@@ -362,7 +362,8 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     assert!(dashboard["moderator_id"].is_string());
     assert_eq!(dashboard["users"].as_array().expect("users").len(), 1);
     assert_eq!(dashboard["digests"].as_array().expect("digests").len(), 1);
-    assert!(!dashboard["triage"].as_array().expect("triage").is_empty());
+    assert_eq!(dashboard["triage"][0]["category"], "tamper");
+    assert_eq!(dashboard["triage"][1]["category"], "tier");
 
     server_handle.abort();
 }
