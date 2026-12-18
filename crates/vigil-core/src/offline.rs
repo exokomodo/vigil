@@ -1,0 +1,736 @@
+//! Offline break-glass challenge-response protocol (Design 0001 Section 2.2).
+//!
+//! - Per-device 256-bit secret `K_offline` derived via HKDF-SHA256 with `"exokomodo-vigil-v1-offline"`.
+//! - Challenge: `CHAL = CrockfordBase32(device_short_id[4B] || challenge_counter[4B] || random_nonce[4B])`.
+//! - Response tag: `Truncate40(HMAC-SHA256(K_offline, "exokomodo-vigil-v1-offline" || device_id || CHAL || action_code))`
+//!   formatted in Crockford Base32 as `<action>-XXXX-XXXX` (e.g., `1-K9M2-P7XQ`).
+//! - Enforces monotonic `challenge_counter` replay protection and max 5 failed attempts per hour.
+
+use std::collections::VecDeque;
+use std::fmt;
+use std::str::FromStr;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use hkdf::Hkdf;
+use hmac::{Hmac, Mac};
+use serde::{Deserialize, Serialize};
+use sha2::Sha256;
+
+/// Domain separation label for offline key derivation and HMAC tags.
+pub const OFFLINE_DOMAIN: &[u8] = b"exokomodo-vigil-v1-offline";
+
+/// Default sliding rate-limit threshold: maximum failed attempts per hour.
+pub const DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR: usize = 5;
+
+/// Sliding rate-limit window duration in seconds (1 hour).
+pub const RATE_LIMIT_WINDOW_SECS: u64 = 3_600;
+
+const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Bounded offline action codes authorized by a Moderator.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[repr(u8)]
+pub enum OfflineAction {
+    /// 15-minute captive portal bypass (`1`).
+    Captive15m = 1,
+    /// 1-hour filtering pause (`2`).
+    Pause1h = 2,
+    /// 24-hour filtering pause (`3`).
+    Pause24h = 3,
+    /// Temporary network allowlist exception (`4`).
+    AllowTempNetwork = 4,
+    /// Clean device unenrollment (`9`).
+    CleanUnenroll = 9,
+}
+
+impl OfflineAction {
+    /// Numeric wire code for this action.
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    /// Construct an [`OfflineAction`] from its numeric action code.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError::InvalidActionCode`] for unrecognized codes.
+    pub const fn from_code(code: u8) -> Result<Self, OfflineError> {
+        match code {
+            1 => Ok(Self::Captive15m),
+            2 => Ok(Self::Pause1h),
+            3 => Ok(Self::Pause24h),
+            4 => Ok(Self::AllowTempNetwork),
+            9 => Ok(Self::CleanUnenroll),
+            other => Err(OfflineError::InvalidActionCode(other)),
+        }
+    }
+
+    /// Human-readable canonical name for this action.
+    #[must_use]
+    pub const fn name(self) -> &'static str {
+        match self {
+            Self::Captive15m => "captive_15m",
+            Self::Pause1h => "pause_1h",
+            Self::Pause24h => "pause_24h",
+            Self::AllowTempNetwork => "allow_temp_network",
+            Self::CleanUnenroll => "clean_unenroll",
+        }
+    }
+}
+
+impl fmt::Display for OfflineAction {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{} ({})", self.code(), self.name())
+    }
+}
+
+impl FromStr for OfflineAction {
+    type Err = OfflineError;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let norm = s.trim().to_ascii_lowercase();
+        match norm.as_str() {
+            "1" | "captive_15m" | "captive-15m" => Ok(Self::Captive15m),
+            "2" | "pause_1h" | "pause-1h" => Ok(Self::Pause1h),
+            "3" | "pause_24h" | "pause-24h" => Ok(Self::Pause24h),
+            "4" | "allow_temp_network" | "allow-temp-network" => Ok(Self::AllowTempNetwork),
+            "9" | "clean_unenroll" | "clean-unenroll" | "unenroll" => Ok(Self::CleanUnenroll),
+            _ => Err(OfflineError::InvalidActionName(s.to_owned())),
+        }
+    }
+}
+
+/// Errors produced by offline secret derivation, challenge parsing, or code verification.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OfflineError {
+    /// HKDF-SHA256 output expansion failed.
+    #[error("HKDF expansion failed")]
+    HkdfExpandFailed,
+
+    /// Encoded secret could not be parsed as 32-byte hex or base64.
+    #[error("invalid offline secret encoding: {0}")]
+    InvalidSecret(String),
+
+    /// Challenge string could not be parsed as 12 bytes of Crockford Base32.
+    #[error("invalid challenge format: {0}")]
+    InvalidChallenge(String),
+
+    /// Response code string did not match `<action>-XXXX-XXXX` Crockford Base32 format.
+    #[error("invalid response code format: {0}")]
+    InvalidResponseFormat(String),
+
+    /// Numeric action code is not one of the supported values (`1, 2, 3, 4, 9`).
+    #[error("unsupported offline action code: {0}")]
+    InvalidActionCode(u8),
+
+    /// Action name could not be parsed.
+    #[error("unsupported offline action: {0}")]
+    InvalidActionName(String),
+
+    /// Challenge `device_short_id` does not match this device.
+    #[error("challenge device_short_id does not match this device")]
+    DeviceMismatch,
+
+    /// Challenge counter is not strictly greater than the last consumed counter.
+    #[error(
+        "offline challenge replay rejected: counter {counter} <= last consumed counter {last_consumed}"
+    )]
+    ReplayDetected {
+        /// Incoming challenge counter.
+        counter: u32,
+        /// Highest previously consumed counter.
+        last_consumed: u32,
+    },
+
+    /// Verification rejected because the sliding hourly rate limit was exceeded.
+    #[error("offline unlock rate limit exceeded; retry in {retry_after_secs}s")]
+    RateLimited {
+        /// Seconds remaining until the oldest failed attempt expires from the 1-hour window.
+        retry_after_secs: u64,
+    },
+
+    /// Computed 40-bit HMAC tag did not match the provided response code.
+    #[error("offline response code verification failed")]
+    InvalidResponseCode,
+}
+
+/// 256-bit per-device offline secret (`K_offline`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct OfflineSecret([u8; 32]);
+
+impl fmt::Debug for OfflineSecret {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("OfflineSecret([REDACTED])")
+    }
+}
+
+impl OfflineSecret {
+    /// Construct an [`OfflineSecret`] from raw 32-byte key material.
+    #[must_use]
+    pub const fn from_bytes(bytes: [u8; 32]) -> Self {
+        Self(bytes)
+    }
+
+    /// Borrow the raw 32-byte secret key material.
+    #[must_use]
+    pub const fn as_bytes(&self) -> &[u8; 32] {
+        &self.0
+    }
+
+    /// Parse a 32-byte offline secret from 64-character hex or base64/base64url.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError::InvalidSecret`] if decoding fails or the length is not 32 bytes.
+    pub fn parse_encoded(input: &str) -> Result<Self, OfflineError> {
+        let trimmed = input.trim();
+        if trimmed.len() == 64 && trimmed.bytes().all(|b| b.is_ascii_hexdigit()) {
+            let bytes = decode_hex_32(trimmed)?;
+            return Ok(Self(bytes));
+        }
+
+        let decoded = URL_SAFE_NO_PAD
+            .decode(trimmed)
+            .or_else(|_| STANDARD.decode(trimmed))
+            .map_err(|e| OfflineError::InvalidSecret(e.to_string()))?;
+
+        let arr: [u8; 32] = decoded.try_into().map_err(|v: Vec<u8>| {
+            OfflineError::InvalidSecret(format!("expected 32 secret bytes, got {}", v.len()))
+        })?;
+        Ok(Self(arr))
+    }
+
+    /// Encode the secret as unpadded base64url.
+    #[must_use]
+    pub fn to_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.0)
+    }
+}
+
+/// Derive a per-device 256-bit [`OfflineSecret`] via HKDF-SHA256 with
+/// `"exokomodo-vigil-v1-offline"` domain separation.
+///
+/// # Errors
+///
+/// Returns [`OfflineError::HkdfExpandFailed`] if HKDF expansion fails.
+pub fn derive_offline_secret(
+    shared_secret_ikm: &[u8],
+    salt: &[u8],
+    device_id: &str,
+) -> Result<OfflineSecret, OfflineError> {
+    let hk = Hkdf::<Sha256>::new(Some(salt), shared_secret_ikm);
+    let mut info = Vec::with_capacity(OFFLINE_DOMAIN.len() + 1 + device_id.len());
+    info.extend_from_slice(OFFLINE_DOMAIN);
+    info.push(b':');
+    info.extend_from_slice(device_id.as_bytes());
+
+    let mut okm = [0u8; 32];
+    hk.expand(&info, &mut okm)
+        .map_err(|_| OfflineError::HkdfExpandFailed)?;
+    Ok(OfflineSecret(okm))
+}
+
+/// Compact 12-byte offline unlock challenge:
+/// `device_short_id[4B] || challenge_counter[4B] || random_nonce[4B]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Challenge {
+    /// 4-byte short device identifier prefix.
+    pub device_short_id: [u8; 4],
+    /// Strictly monotonic per-device challenge counter (big-endian on wire).
+    pub counter: u32,
+    /// 4-byte random nonce.
+    pub nonce: [u8; 4],
+}
+
+impl Challenge {
+    /// Create a new [`Challenge`].
+    #[must_use]
+    pub const fn new(device_short_id: [u8; 4], counter: u32, nonce: [u8; 4]) -> Self {
+        Self {
+            device_short_id,
+            counter,
+            nonce,
+        }
+    }
+
+    /// Serialize into raw 12-byte big-endian representation.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; 12] {
+        let mut out = [0u8; 12];
+        out[0..4].copy_from_slice(&self.device_short_id);
+        out[4..8].copy_from_slice(&self.counter.to_be_bytes());
+        out[8..12].copy_from_slice(&self.nonce);
+        out
+    }
+
+    /// Encode as hyphen-grouped Crockford Base32 (`XXXX-XXXX-XXXX-XXXX-XXXX`).
+    #[must_use]
+    pub fn encode(&self) -> String {
+        let raw = crockford_encode(&self.to_bytes());
+        format_grouped(&raw, 4)
+    }
+
+    /// Encode as canonical unhyphenated uppercase Crockford Base32 (20 chars).
+    #[must_use]
+    pub fn encode_canonical(&self) -> String {
+        crockford_encode(&self.to_bytes())
+    }
+
+    /// Parse a Crockford Base32 challenge string (case-insensitive, ignores hyphens/spaces,
+    /// supports Crockford `I`/`L` -> `1` and `O` -> `0` aliases).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError::InvalidChallenge`] if the input does not decode to 12 bytes.
+    pub fn parse(input: &str) -> Result<Self, OfflineError> {
+        let cleaned = strip_separators(input);
+        if cleaned.len() != 20 {
+            return Err(OfflineError::InvalidChallenge(format!(
+                "expected 20 Crockford Base32 characters, got {}",
+                cleaned.len()
+            )));
+        }
+        let decoded = crockford_decode(&cleaned, 12)
+            .map_err(|msg| OfflineError::InvalidChallenge(msg.to_owned()))?;
+
+        let mut device_short_id = [0u8; 4];
+        let mut counter_bytes = [0u8; 4];
+        let mut nonce = [0u8; 4];
+        device_short_id.copy_from_slice(&decoded[0..4]);
+        counter_bytes.copy_from_slice(&decoded[4..8]);
+        nonce.copy_from_slice(&decoded[8..12]);
+
+        Ok(Self {
+            device_short_id,
+            counter: u32::from_be_bytes(counter_bytes),
+            nonce,
+        })
+    }
+}
+
+/// Compute the 40-bit truncated HMAC-SHA256 response tag for `(device_id, challenge, action)`.
+#[must_use]
+#[allow(clippy::missing_panics_doc)]
+pub fn compute_response_tag(
+    secret: &OfflineSecret,
+    device_id: &str,
+    challenge: &Challenge,
+    action: OfflineAction,
+) -> [u8; 5] {
+    let mut mac =
+        HmacSha256::new_from_slice(secret.as_bytes()).expect("HMAC-SHA256 accepts any key size");
+    mac.update(OFFLINE_DOMAIN);
+    mac.update(device_id.as_bytes());
+    mac.update(challenge.encode_canonical().as_bytes());
+    mac.update(&[action.code()]);
+    let full = mac.finalize().into_bytes();
+
+    let mut tag = [0u8; 5];
+    tag.copy_from_slice(&full[..5]);
+    tag
+}
+
+/// Compute the Crockford Base32 offline response code formatted as `<action>-XXXX-XXXX`
+/// (e.g., `1-K9M2-P7XQ`).
+#[must_use]
+pub fn compute_response_code(
+    secret: &OfflineSecret,
+    device_id: &str,
+    challenge: &Challenge,
+    action: OfflineAction,
+) -> String {
+    let tag = compute_response_tag(secret, device_id, challenge, action);
+    let encoded = crockford_encode(&tag);
+    debug_assert_eq!(encoded.len(), 8);
+    format!("{}-{}-{}", action.code(), &encoded[0..4], &encoded[4..8])
+}
+
+/// Parse a response code formatted as `<action>-XXXX-XXXX` (tolerant of case and hyphens/spaces).
+///
+/// # Errors
+///
+/// Returns [`OfflineError::InvalidResponseFormat`] or [`OfflineError::InvalidActionCode`] if malformed.
+pub fn parse_response_code(input: &str) -> Result<(OfflineAction, [u8; 5]), OfflineError> {
+    let cleaned = strip_separators(input);
+    if cleaned.len() != 9 {
+        return Err(OfflineError::InvalidResponseFormat(format!(
+            "expected 1 action digit + 8 Crockford Base32 chars, got {} chars",
+            cleaned.len()
+        )));
+    }
+    let mut chars = cleaned.chars();
+    let action_char = chars
+        .next()
+        .ok_or_else(|| OfflineError::InvalidResponseFormat("empty response code".to_owned()))?;
+    let action_digit = action_char
+        .to_digit(10)
+        .and_then(|d| u8::try_from(d).ok())
+        .ok_or_else(|| {
+            OfflineError::InvalidResponseFormat(format!("invalid action digit '{action_char}'"))
+        })?;
+    let action = OfflineAction::from_code(action_digit)?;
+    let tag_str = chars.as_str();
+    let tag_bytes = crockford_decode(tag_str, 5)
+        .map_err(|msg| OfflineError::InvalidResponseFormat(msg.to_owned()))?;
+    let mut tag = [0u8; 5];
+    tag.copy_from_slice(&tag_bytes);
+    Ok((action, tag))
+}
+
+/// Device-side offline challenge issuer and verifier with monotonic counter replay
+/// protection and sliding hourly rate limiting (default: 5 failed attempts / hour).
+#[derive(Debug, Clone)]
+pub struct OfflineVerifier {
+    device_id: String,
+    device_short_id: [u8; 4],
+    secret: OfflineSecret,
+    issued_counter: u32,
+    last_consumed_counter: u32,
+    max_failed_attempts_per_hour: usize,
+    failed_attempts: VecDeque<u64>,
+}
+
+impl OfflineVerifier {
+    /// Create a new [`OfflineVerifier`] for a device.
+    #[must_use]
+    pub fn new(
+        device_id: impl Into<String>,
+        device_short_id: [u8; 4],
+        secret: OfflineSecret,
+    ) -> Self {
+        Self {
+            device_id: device_id.into(),
+            device_short_id,
+            secret,
+            issued_counter: 0,
+            last_consumed_counter: 0,
+            max_failed_attempts_per_hour: DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR,
+            failed_attempts: VecDeque::new(),
+        }
+    }
+
+    /// Override the maximum failed attempts permitted within a rolling 1-hour window.
+    #[must_use]
+    pub const fn with_max_failed_attempts_per_hour(mut self, max_attempts: usize) -> Self {
+        self.max_failed_attempts_per_hour = max_attempts;
+        self
+    }
+
+    /// Issue a fresh challenge by incrementing the monotonic `challenge_counter`.
+    #[must_use]
+    pub fn issue_challenge(&mut self, nonce: [u8; 4]) -> Challenge {
+        self.issued_counter = self.issued_counter.saturating_add(1);
+        Challenge::new(self.device_short_id, self.issued_counter, nonce)
+    }
+
+    /// Highest consumed challenge counter (replay floor).
+    #[must_use]
+    pub const fn last_consumed_counter(&self) -> u32 {
+        self.last_consumed_counter
+    }
+
+    /// Number of failed attempts currently active in the rolling 1-hour window at `now_secs`.
+    pub fn recent_failed_attempts(&mut self, now_secs: u64) -> usize {
+        self.prune_old_failures(now_secs);
+        self.failed_attempts.len()
+    }
+
+    /// Verify a response code against `challenge` at `now_secs`.
+    ///
+    /// - Enforces the 5-failures-per-hour sliding rate limit before checking the MAC.
+    /// - Rejects wrong `device_short_id` or replayed `challenge_counter <= last_consumed_counter`.
+    /// - Compares the 40-bit MAC tag in constant time.
+    /// - Advances `last_consumed_counter` on success so the challenge can never be replayed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError`] on rate limit lockout, device mismatch, replay, format error, or bad MAC.
+    pub fn verify_response(
+        &mut self,
+        challenge: &Challenge,
+        response_code: &str,
+        now_secs: u64,
+    ) -> Result<OfflineAction, OfflineError> {
+        self.prune_old_failures(now_secs);
+        if self.failed_attempts.len() >= self.max_failed_attempts_per_hour {
+            let oldest = self.failed_attempts.front().copied().unwrap_or(now_secs);
+            let expires_at = oldest.saturating_add(RATE_LIMIT_WINDOW_SECS);
+            let retry_after_secs = expires_at.saturating_sub(now_secs).max(1);
+            return Err(OfflineError::RateLimited { retry_after_secs });
+        }
+
+        if challenge.device_short_id != self.device_short_id {
+            return Err(OfflineError::DeviceMismatch);
+        }
+
+        if challenge.counter <= self.last_consumed_counter {
+            return Err(OfflineError::ReplayDetected {
+                counter: challenge.counter,
+                last_consumed: self.last_consumed_counter,
+            });
+        }
+
+        let Ok((action, provided_tag)) = parse_response_code(response_code) else {
+            self.failed_attempts.push_back(now_secs);
+            return Err(parse_response_code(response_code).unwrap_err());
+        };
+
+        let expected_tag = compute_response_tag(&self.secret, &self.device_id, challenge, action);
+        if !constant_time_eq_5(expected_tag, provided_tag) {
+            self.failed_attempts.push_back(now_secs);
+            return Err(OfflineError::InvalidResponseCode);
+        }
+
+        self.last_consumed_counter = challenge.counter;
+        Ok(action)
+    }
+
+    fn prune_old_failures(&mut self, now_secs: u64) {
+        let cutoff = now_secs.saturating_sub(RATE_LIMIT_WINDOW_SECS);
+        while let Some(&ts) = self.failed_attempts.front() {
+            if ts <= cutoff {
+                self.failed_attempts.pop_front();
+            } else {
+                break;
+            }
+        }
+    }
+}
+
+fn constant_time_eq_5(a: [u8; 5], b: [u8; 5]) -> bool {
+    let mut diff = 0u8;
+    for i in 0..5 {
+        diff |= a[i] ^ b[i];
+    }
+    diff == 0
+}
+
+fn strip_separators(input: &str) -> String {
+    input
+        .chars()
+        .filter(|c| !matches!(c, '-' | ' ' | '\t' | '\n' | '\r'))
+        .collect()
+}
+
+fn format_grouped(s: &str, group_size: usize) -> String {
+    let mut out = String::with_capacity(s.len() + s.len() / group_size);
+    for (idx, ch) in s.chars().enumerate() {
+        if idx > 0 && idx % group_size == 0 {
+            out.push('-');
+        }
+        out.push(ch);
+    }
+    out
+}
+
+/// Encode bytes into unpadded Crockford Base32 (MSB-first 5-bit groups, zero-padded on the right).
+fn crockford_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+
+    for &byte in bytes {
+        buffer = (buffer << 8) | u32::from(byte);
+        bits += 8;
+        while bits >= 5 {
+            bits -= 5;
+            let idx = ((buffer >> bits) & 0x1F) as usize;
+            out.push(char::from(CROCKFORD_ALPHABET[idx]));
+        }
+    }
+
+    if bits > 0 {
+        let idx = ((buffer << (5 - bits)) & 0x1F) as usize;
+        out.push(char::from(CROCKFORD_ALPHABET[idx]));
+    }
+
+    out
+}
+
+/// Decode Crockford Base32 into exactly `expected_len` bytes.
+fn crockford_decode(encoded: &str, expected_len: usize) -> Result<Vec<u8>, &'static str> {
+    let mut out = Vec::with_capacity(expected_len);
+    let mut buffer: u32 = 0;
+    let mut bits: u32 = 0;
+
+    for ch in encoded.chars() {
+        let val = crockford_char_value(ch).ok_or("invalid Crockford Base32 character")?;
+        buffer = (buffer << 5) | u32::from(val);
+        bits += 5;
+        if bits >= 8 {
+            bits -= 8;
+            let byte = u8::try_from((buffer >> bits) & 0xFF).unwrap_or(0);
+            out.push(byte);
+        }
+    }
+
+    // Remaining trailing padding bits must be zero.
+    if bits > 0 && (buffer & ((1u32 << bits) - 1)) != 0 {
+        return Err("non-zero trailing Crockford Base32 padding bits");
+    }
+
+    if out.len() != expected_len {
+        return Err("decoded byte length mismatch");
+    }
+
+    Ok(out)
+}
+
+const fn crockford_char_value(ch: char) -> Option<u8> {
+    match ch.to_ascii_uppercase() {
+        '0' | 'O' => Some(0),
+        '1' | 'I' | 'L' => Some(1),
+        '2' => Some(2),
+        '3' => Some(3),
+        '4' => Some(4),
+        '5' => Some(5),
+        '6' => Some(6),
+        '7' => Some(7),
+        '8' => Some(8),
+        '9' => Some(9),
+        'A' => Some(10),
+        'B' => Some(11),
+        'C' => Some(12),
+        'D' => Some(13),
+        'E' => Some(14),
+        'F' => Some(15),
+        'G' => Some(16),
+        'H' => Some(17),
+        'J' => Some(18),
+        'K' => Some(19),
+        'M' => Some(20),
+        'N' => Some(21),
+        'P' => Some(22),
+        'Q' => Some(23),
+        'R' => Some(24),
+        'S' => Some(25),
+        'T' => Some(26),
+        'V' => Some(27),
+        'W' => Some(28),
+        'X' => Some(29),
+        'Y' => Some(30),
+        'Z' => Some(31),
+        _ => None,
+    }
+}
+
+fn decode_hex_32(hex: &str) -> Result<[u8; 32], OfflineError> {
+    let mut out = [0u8; 32];
+    let bytes = hex.as_bytes();
+    for i in 0..32 {
+        let hi = hex_nibble(bytes[i * 2])
+            .ok_or_else(|| OfflineError::InvalidSecret("invalid hex digit".to_owned()))?;
+        let lo = hex_nibble(bytes[i * 2 + 1])
+            .ok_or_else(|| OfflineError::InvalidSecret("invalid hex digit".to_owned()))?;
+        out[i] = (hi << 4) | lo;
+    }
+    Ok(out)
+}
+
+const fn hex_nibble(b: u8) -> Option<u8> {
+    match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hkdf_secret_derivation_is_deterministic_and_device_scoped() {
+        let ikm = b"ephemeral-x25519-shared-secret-32";
+        let salt = b"enrollment-salt-01";
+
+        let s1 = derive_offline_secret(ikm, salt, "dev_01A").expect("derive s1");
+        let s1_repeat = derive_offline_secret(ikm, salt, "dev_01A").expect("derive s1 repeat");
+        let s2 = derive_offline_secret(ikm, salt, "dev_01B").expect("derive s2");
+
+        assert_eq!(s1, s1_repeat);
+        assert_ne!(s1, s2);
+    }
+
+    #[test]
+    fn challenge_crockford_round_trip_and_aliases() {
+        let chal = Challenge::new([0xDE, 0xAD, 0xBE, 0xEF], 42, [0x12, 0x34, 0x56, 0x78]);
+        let encoded = chal.encode();
+        assert_eq!(encoded.len(), 24); // 20 chars + 4 hyphens
+
+        let parsed = Challenge::parse(&encoded).expect("parse encoded challenge");
+        assert_eq!(parsed, chal);
+
+        // Lowercase + Crockford aliases (O -> 0, l/i -> 1) should parse identically.
+        let noisy = encoded
+            .to_ascii_lowercase()
+            .replace('0', "o")
+            .replace('1', "l")
+            .replace('-', " ");
+        let parsed_noisy = Challenge::parse(&noisy).expect("parse aliased challenge");
+        assert_eq!(parsed_noisy, chal);
+    }
+
+    #[test]
+    fn response_code_verify_and_replay_protection() {
+        let secret = derive_offline_secret(b"shared-key", b"salt", "dev_01TEST").expect("derive");
+        let mut verifier =
+            OfflineVerifier::new("dev_01TEST", [0xAA, 0xBB, 0xCC, 0xDD], secret.clone());
+
+        let chal = verifier.issue_challenge([0x01, 0x02, 0x03, 0x04]);
+        assert_eq!(chal.counter, 1);
+
+        let code = compute_response_code(&secret, "dev_01TEST", &chal, OfflineAction::Pause1h);
+        assert!(code.starts_with("2-"));
+        assert_eq!(code.len(), 11); // "2-XXXX-XXXX"
+
+        let action = verifier
+            .verify_response(&chal, &code, 1_797_532_800)
+            .expect("valid code accepted");
+        assert_eq!(action, OfflineAction::Pause1h);
+        assert_eq!(verifier.last_consumed_counter(), 1);
+
+        // Replaying the exact same challenge must fail with ReplayDetected.
+        let replay = verifier.verify_response(&chal, &code, 1_797_532_805);
+        assert_eq!(
+            replay,
+            Err(OfflineError::ReplayDetected {
+                counter: 1,
+                last_consumed: 1
+            })
+        );
+    }
+
+    #[test]
+    fn rate_limit_blocks_after_five_failures_per_hour_and_recovers() {
+        let secret = OfflineSecret::from_bytes([0x42; 32]);
+        let mut verifier =
+            OfflineVerifier::new("dev_01RATE", [0x11, 0x22, 0x33, 0x44], secret.clone());
+        let chal = verifier.issue_challenge([0x99, 0x88, 0x77, 0x66]);
+        let valid_code =
+            compute_response_code(&secret, "dev_01RATE", &chal, OfflineAction::Captive15m);
+        let bad_code = "1-0000-0000";
+        assert_ne!(valid_code, bad_code);
+
+        let t0 = 1_797_532_800;
+        for i in 0..5 {
+            let res = verifier.verify_response(&chal, bad_code, t0 + i * 60);
+            assert_eq!(res, Err(OfflineError::InvalidResponseCode));
+        }
+
+        // 6th attempt (even with the correct code!) within the 1-hour window is rate-limited.
+        let blocked = verifier.verify_response(&chal, &valid_code, t0 + 300);
+        assert!(matches!(blocked, Err(OfflineError::RateLimited { .. })));
+
+        // Once the oldest failure ages past 3600s, verification succeeds.
+        let unlocked = verifier
+            .verify_response(&chal, &valid_code, t0 + RATE_LIMIT_WINDOW_SECS + 1)
+            .expect("rate limit window elapsed");
+        assert_eq!(unlocked, OfflineAction::Captive15m);
+    }
+}

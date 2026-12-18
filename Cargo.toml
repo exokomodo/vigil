@@ -1,0 +1,40 @@
+[workspace]
+resolver = "3"
+members = [
+    "crates/vigil-core",
+    "crates/vigil-cli",
+]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "MIT-0"
+repository = "https://github.com/exokomodo/vigil"
+homepage = "https://github.com/exokomodo/workspace/blob/main/planning/designs/0001-vigil.md"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+
+[workspace.dependencies]
+base64 = "0.22"
+clap = { version = "4.5", features = ["derive"] }
+ed25519-dalek = { version = "2.1", features = ["rand_core"] }
+hkdf = "0.12"
+hmac = "0.12"
+rand_core = { version = "0.6", features = ["getrandom"] }
+serde = { version = "1.0", features = ["derive"] }
+serde_json = "1.0"
+sha2 = "0.10"
+thiserror = "2.0"
+toml = "0.8"
+
+[profile.release]
+lto = true
+strip = true
+
+[profile.dev]
+opt-level = 1

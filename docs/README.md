@@ -1,0 +1,13 @@
+# Vigil Documentation (`CC0-1.0`)
+
+This directory houses ExoKomodo-authored architecture guides, deployment runbooks, OS hardening checklists, and threat-model documentation for Vigil.
+
+## Planning & Design References
+
+- [Proposal 0001: Vigil — Public-Domain, Self-Hostable Accountability & Content Blocker](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)
+- [Design 0001: Vigil — Cross-Platform Architecture, Threat Model & Protocol Specification](https://github.com/exokomodo/workspace/blob/main/planning/designs/0001-vigil.md)
+- [ADR 0002: Approved Workspace Languages](https://github.com/exokomodo/workspace/blob/main/planning/decisions/0002-approved-workspace-languages.md)
+
+## License
+
+All documentation in `docs/` is dedicated to the public domain by **ExoKomodo (2026)** under **[CC0 1.0 Universal](../data/LICENSE)** (`CC0-1.0`).

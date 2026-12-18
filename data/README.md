@@ -1,0 +1,14 @@
+# Vigil Curated Data & Taxonomies (`CC0-1.0`)
+
+This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
+
+- `safesearch.toml` — DNS SafeSearch and Restricted Mode rewrite targets (Google, YouTube, Bing, DuckDuckGo, Pixabay).
+- Future curated domain/keyword taxonomies and starter policy templates authored directly by ExoKomodo contributors.
+
+## Third-Party Blocklist Hygiene
+
+Upstream third-party blocklists (such as OISD, HaGeZi, or StevenBlack) and third-party model weights are **never relicensed** into `data/`. Operators fetch external lists at deployment time or maintain them separately with their upstream licenses intact.
+
+## License
+
+All files in `data/` are dedicated to the public domain by **ExoKomodo (2026)** under **[CC0 1.0 Universal](./LICENSE)** (`CC0-1.0`).

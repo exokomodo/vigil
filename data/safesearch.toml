@@ -1,0 +1,60 @@
+# Vigil SafeSearch & Restricted Mode DNS Rewrite Map
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+
+schema_version = 1
+license = "CC0-1.0"
+
+[providers.google]
+description = "Google Search strict SafeSearch VIP"
+strict_cname = "forcesafesearch.google.com"
+domains = [
+    "google.com",
+    "www.google.com",
+    "google.co.uk",
+    "www.google.co.uk",
+    "google.ca",
+    "www.google.ca",
+    "google.de",
+    "www.google.de",
+    "google.fr",
+    "www.google.fr",
+    "google.com.au",
+    "www.google.com.au",
+]
+
+[providers.youtube]
+description = "YouTube Restricted Mode (strict and moderate)"
+strict_cname = "restrict.youtube.com"
+moderate_cname = "restrictmoderate.youtube.com"
+domains = [
+    "www.youtube.com",
+    "m.youtube.com",
+    "youtubei.googleapis.com",
+    "youtube.googleapis.com",
+    "www.youtube-nocookie.com",
+]
+
+[providers.bing]
+description = "Bing strict SafeSearch"
+strict_cname = "strict.bing.com"
+domains = [
+    "bing.com",
+    "www.bing.com",
+]
+
+[providers.duckduckgo]
+description = "DuckDuckGo strict SafeSearch"
+strict_cname = "safe.duckduckgo.com"
+domains = [
+    "duckduckgo.com",
+    "www.duckduckgo.com",
+    "start.duckduckgo.com",
+]
+
+[providers.pixabay]
+description = "Pixabay SafeSearch"
+strict_cname = "safesearch.pixabay.com"
+domains = [
+    "pixabay.com",
+    "www.pixabay.com",
+]

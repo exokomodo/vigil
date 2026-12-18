@@ -1,0 +1,652 @@
+//! Ed25519 signing, verification, domain separation, and monotonic policy anti-rollback.
+//!
+//! Per Design 0001 Sections 4.1–4.2:
+//! - Policy signing message: `"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`
+//! - Grant signing message:  `"exokomodo-vigil:grant:v1\n" || SHA256(payload_jcs)`
+
+use std::fmt::Write as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use rand_core::OsRng;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::jcs::{JcsError, canonicalize_json_str, to_canonical_string};
+use crate::policy::{PolicyBundle, UnlockGrant};
+
+/// Domain separation prefix for signed policy bundles.
+pub const POLICY_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:policy:v1\n";
+
+/// Domain separation prefix for signed temporary unlock grants.
+pub const GRANT_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:grant:v1\n";
+
+/// Error returned when an incoming verified policy attempts to roll back `policy_version`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error(
+    "policy rollback rejected: incoming version {incoming_version} is lower than last applied version {last_applied_version}"
+)]
+pub struct PolicyRollbackError {
+    /// Policy version carried by the rejected incoming bundle.
+    pub incoming_version: u64,
+    /// Highest previously applied policy version persisted on the device.
+    pub last_applied_version: u64,
+}
+
+/// Cryptographic signing, verification, and anti-rollback errors.
+#[derive(Debug, thiserror::Error)]
+pub enum CryptoError {
+    /// RFC 8785 canonicalization failed.
+    #[error("canonicalization failed: {0}")]
+    Jcs(#[from] JcsError),
+
+    /// JSON payload decoding failed.
+    #[error("invalid JSON payload: {0}")]
+    InvalidPayloadJson(#[from] serde_json::Error),
+
+    /// Envelope payload was not in canonical RFC 8785 JCS form.
+    #[error("payload_jcs is not canonical RFC 8785 JSON")]
+    NonCanonicalPayload,
+
+    /// Base64url decoding failed.
+    #[error("invalid base64url encoding: {0}")]
+    InvalidBase64(#[from] base64::DecodeError),
+
+    /// Key material had an unexpected length or invalid curve encoding.
+    #[error("invalid Ed25519 key material: {0}")]
+    InvalidKey(String),
+
+    /// Signature bytes had invalid length or failed Ed25519 verification.
+    #[error("Ed25519 signature verification failed")]
+    InvalidSignature,
+
+    /// Envelope `moderator_key_id` does not match the pinned verifier public key.
+    #[error(
+        "moderator key ID mismatch: envelope has {envelope_key_id}, expected {expected_key_id}"
+    )]
+    KeyIdMismatch {
+        /// Key ID declared in the signed envelope.
+        envelope_key_id: String,
+        /// Key ID derived from the pinned moderator public key.
+        expected_key_id: String,
+    },
+
+    /// Policy rollback attempt (`incoming_version < last_applied_version`).
+    #[error(transparent)]
+    PolicyRollback(#[from] PolicyRollbackError),
+
+    /// Policy reused `last_applied_version` with a different canonical payload hash.
+    #[error("conflicting payload hash for policy version {version}")]
+    PolicyVersionConflict {
+        /// Version number that had conflicting payload digests.
+        version: u64,
+    },
+
+    /// Policy is not yet valid or has expired at the evaluated trusted timestamp.
+    #[error("policy is outside its validity window [{not_before}, {expires_at}] at {trusted_now}")]
+    PolicyExpiredOrNotYetValid {
+        /// Policy `not_before` timestamp.
+        not_before: u64,
+        /// Policy `expires_at` timestamp.
+        expires_at: u64,
+        /// Evaluated trusted Unix timestamp.
+        trusted_now: u64,
+    },
+}
+
+/// Moderator Ed25519 public verification key pinned on enrolled devices.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ModeratorPublicKey {
+    verifying_key: VerifyingKey,
+    key_id: String,
+}
+
+impl ModeratorPublicKey {
+    /// Construct a [`ModeratorPublicKey`] from raw 32-byte Ed25519 public key bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidKey`] if the bytes do not encode a valid Ed25519 point.
+    pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, CryptoError> {
+        let verifying_key =
+            VerifyingKey::from_bytes(bytes).map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
+        let key_id = derive_key_id(verifying_key.as_bytes());
+        Ok(Self {
+            verifying_key,
+            key_id,
+        })
+    }
+
+    /// Decode a base64url (unpadded) Ed25519 public key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidBase64`] or [`CryptoError::InvalidKey`] if invalid.
+    pub fn from_base64url(encoded: &str) -> Result<Self, CryptoError> {
+        let raw = URL_SAFE_NO_PAD.decode(encoded.trim())?;
+        let bytes: [u8; 32] = raw.try_into().map_err(|v: Vec<u8>| {
+            CryptoError::InvalidKey(format!("expected 32 public key bytes, got {}", v.len()))
+        })?;
+        Self::from_bytes(&bytes)
+    }
+
+    /// Encode this public key as unpadded base64url.
+    #[must_use]
+    pub fn to_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.verifying_key.as_bytes())
+    }
+
+    /// Deterministic identifier (`modkey_<16-char base64url hash prefix>`).
+    #[must_use]
+    pub fn key_id(&self) -> &str {
+        &self.key_id
+    }
+
+    /// Raw 32-byte Ed25519 public key bytes.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.verifying_key.to_bytes()
+    }
+}
+
+/// Moderator Ed25519 signing keypair (`mod_sign_sk` / `mod_sign_pk`).
+#[derive(Debug, Clone)]
+pub struct ModeratorKeypair {
+    signing_key: SigningKey,
+    public_key: ModeratorPublicKey,
+}
+
+impl ModeratorKeypair {
+    /// Generate a fresh Ed25519 moderator keypair using the OS CSPRNG.
+    #[must_use]
+    pub fn generate() -> Self {
+        let signing_key = SigningKey::generate(&mut OsRng);
+        let verifying_key = signing_key.verifying_key();
+        let key_id = derive_key_id(verifying_key.as_bytes());
+        Self {
+            signing_key,
+            public_key: ModeratorPublicKey {
+                verifying_key,
+                key_id,
+            },
+        }
+    }
+
+    /// Reconstruct a [`ModeratorKeypair`] from a 32-byte Ed25519 secret seed.
+    #[must_use]
+    pub fn from_secret_bytes(seed: &[u8; 32]) -> Self {
+        let signing_key = SigningKey::from_bytes(seed);
+        let verifying_key = signing_key.verifying_key();
+        let key_id = derive_key_id(verifying_key.as_bytes());
+        Self {
+            signing_key,
+            public_key: ModeratorPublicKey {
+                verifying_key,
+                key_id,
+            },
+        }
+    }
+
+    /// Decode a base64url (unpadded) 32-byte Ed25519 secret seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidBase64`] or [`CryptoError::InvalidKey`] if invalid.
+    pub fn from_secret_base64url(encoded: &str) -> Result<Self, CryptoError> {
+        let raw = URL_SAFE_NO_PAD.decode(encoded.trim())?;
+        let seed: [u8; 32] = raw.try_into().map_err(|v: Vec<u8>| {
+            CryptoError::InvalidKey(format!("expected 32 secret key bytes, got {}", v.len()))
+        })?;
+        Ok(Self::from_secret_bytes(&seed))
+    }
+
+    /// Encode the 32-byte secret seed as unpadded base64url.
+    #[must_use]
+    pub fn secret_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.signing_key.to_bytes())
+    }
+
+    /// Borrow the corresponding [`ModeratorPublicKey`].
+    #[must_use]
+    pub const fn public_key(&self) -> &ModeratorPublicKey {
+        &self.public_key
+    }
+
+    /// Deterministic key identifier matching [`ModeratorPublicKey::key_id`].
+    #[must_use]
+    pub fn key_id(&self) -> &str {
+        self.public_key.key_id()
+    }
+}
+
+/// Signed envelope carrying a canonical JCS JSON payload and its Ed25519 signature.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedEnvelope {
+    /// Deterministic RFC 8785 JCS JSON payload string.
+    pub payload_jcs: String,
+    /// Moderator signing key identifier.
+    pub moderator_key_id: String,
+    /// Unpadded base64url-encoded 64-byte Ed25519 signature.
+    pub signature_ed25519: String,
+}
+
+/// Result of cryptographically verifying a signed policy envelope.
+#[derive(Debug, Clone, PartialEq)]
+pub struct VerifiedPolicy {
+    /// Parsed policy bundle.
+    pub policy: PolicyBundle,
+    /// Lowercase hex SHA-256 digest of `payload_jcs`.
+    pub payload_sha256_hex: String,
+    /// Moderator key ID that signed this bundle.
+    pub moderator_key_id: String,
+}
+
+/// Result of cryptographically verifying a signed [`UnlockGrant`] envelope.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct VerifiedGrant {
+    /// Parsed unlock grant.
+    pub grant: UnlockGrant,
+    /// Lowercase hex SHA-256 digest of `payload_jcs`.
+    pub payload_sha256_hex: String,
+    /// Moderator key ID that signed this grant.
+    pub moderator_key_id: String,
+}
+
+/// Canonicalize and sign a [`PolicyBundle`] with `"exokomodo-vigil:policy:v1\n"` domain separation.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::Jcs`] if canonicalization fails.
+pub fn sign_policy(
+    policy: &PolicyBundle,
+    keypair: &ModeratorKeypair,
+) -> Result<SignedEnvelope, CryptoError> {
+    let payload_jcs = to_canonical_string(policy)?;
+    let sig_b64 = sign_domain_separated(POLICY_DOMAIN_PREFIX, &payload_jcs, keypair);
+    Ok(SignedEnvelope {
+        payload_jcs,
+        moderator_key_id: keypair.key_id().to_owned(),
+        signature_ed25519: sig_b64,
+    })
+}
+
+/// Verify a signed policy envelope against a pinned [`ModeratorPublicKey`].
+///
+/// Checks canonical JCS integrity, `moderator_key_id`, and strict Ed25519 signature over
+/// `"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`.
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] if the key ID mismatches, the payload is non-canonical or invalid JSON,
+/// or the Ed25519 signature fails verification.
+pub fn verify_policy(
+    envelope: &SignedEnvelope,
+    public_key: &ModeratorPublicKey,
+) -> Result<VerifiedPolicy, CryptoError> {
+    let digest = verify_envelope_signature(envelope, POLICY_DOMAIN_PREFIX, public_key)?;
+    let policy: PolicyBundle = serde_json::from_str(&envelope.payload_jcs)?;
+    Ok(VerifiedPolicy {
+        policy,
+        payload_sha256_hex: hex_encode(&digest),
+        moderator_key_id: envelope.moderator_key_id.clone(),
+    })
+}
+
+/// Canonicalize and sign an [`UnlockGrant`] with `"exokomodo-vigil:grant:v1\n"` domain separation.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::Jcs`] if canonicalization fails.
+pub fn sign_grant(
+    grant: &UnlockGrant,
+    keypair: &ModeratorKeypair,
+) -> Result<SignedEnvelope, CryptoError> {
+    let payload_jcs = to_canonical_string(grant)?;
+    let sig_b64 = sign_domain_separated(GRANT_DOMAIN_PREFIX, &payload_jcs, keypair);
+    Ok(SignedEnvelope {
+        payload_jcs,
+        moderator_key_id: keypair.key_id().to_owned(),
+        signature_ed25519: sig_b64,
+    })
+}
+
+/// Verify a signed [`UnlockGrant`] envelope against a pinned [`ModeratorPublicKey`].
+///
+/// Checks canonical JCS integrity, `moderator_key_id`, and strict Ed25519 signature over
+/// `"exokomodo-vigil:grant:v1\n" || SHA256(payload_jcs)`.
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] if the key ID mismatches, the payload is non-canonical or invalid JSON,
+/// or the Ed25519 signature fails verification.
+pub fn verify_grant(
+    envelope: &SignedEnvelope,
+    public_key: &ModeratorPublicKey,
+) -> Result<VerifiedGrant, CryptoError> {
+    let digest = verify_envelope_signature(envelope, GRANT_DOMAIN_PREFIX, public_key)?;
+    let grant: UnlockGrant = serde_json::from_str(&envelope.payload_jcs)?;
+    Ok(VerifiedGrant {
+        grant,
+        payload_sha256_hex: hex_encode(&digest),
+        moderator_key_id: envelope.moderator_key_id.clone(),
+    })
+}
+
+/// Persisted monotonic anti-rollback state for applied policies on a device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct PolicyVersionGuard {
+    last_applied_version: u64,
+    last_applied_sha256: Option<String>,
+}
+
+impl PolicyVersionGuard {
+    /// Create a guard initialized with persisted device state.
+    #[must_use]
+    pub const fn new(last_applied_version: u64, last_applied_sha256: Option<String>) -> Self {
+        Self {
+            last_applied_version,
+            last_applied_sha256,
+        }
+    }
+
+    /// Returns the highest applied `policy_version`.
+    #[must_use]
+    pub const fn last_applied_version(&self) -> u64 {
+        self.last_applied_version
+    }
+
+    /// Returns the SHA-256 hex digest of the last applied policy, if any.
+    #[must_use]
+    pub fn last_applied_sha256(&self) -> Option<&str> {
+        self.last_applied_sha256.as_deref()
+    }
+
+    /// Check monotonic `policy_version` against an already-verified policy without mutating state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`PolicyRollbackError`] if `incoming.policy.policy_version < last_applied_version`.
+    pub const fn check_monotonic(&self, incoming_version: u64) -> Result<(), PolicyRollbackError> {
+        if incoming_version < self.last_applied_version {
+            return Err(PolicyRollbackError {
+                incoming_version,
+                last_applied_version: self.last_applied_version,
+            });
+        }
+        Ok(())
+    }
+
+    /// Verify a signed policy envelope, enforce monotonic anti-rollback and optional
+    /// validity-window checks, and advance persisted state on success.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::PolicyRollback`] on version downgrade,
+    /// [`CryptoError::PolicyVersionConflict`] if the same version carries a different digest,
+    /// [`CryptoError::PolicyExpiredOrNotYetValid`] if `trusted_now` is outside `[not_before, expires_at]`,
+    /// or signature/canonicalization errors.
+    pub fn verify_and_apply(
+        &mut self,
+        envelope: &SignedEnvelope,
+        public_key: &ModeratorPublicKey,
+        trusted_now: Option<u64>,
+    ) -> Result<VerifiedPolicy, CryptoError> {
+        let verified = verify_policy(envelope, public_key)?;
+        let incoming_ver = verified.policy.policy_version;
+
+        self.check_monotonic(incoming_ver)?;
+
+        if incoming_ver == self.last_applied_version
+            && let Some(ref existing_hash) = self.last_applied_sha256
+            && existing_hash != &verified.payload_sha256_hex
+        {
+            return Err(CryptoError::PolicyVersionConflict {
+                version: incoming_ver,
+            });
+        }
+
+        if let Some(now) = trusted_now
+            && (now < verified.policy.not_before || now > verified.policy.expires_at)
+        {
+            return Err(CryptoError::PolicyExpiredOrNotYetValid {
+                not_before: verified.policy.not_before,
+                expires_at: verified.policy.expires_at,
+                trusted_now: now,
+            });
+        }
+
+        self.last_applied_version = incoming_ver;
+        self.last_applied_sha256 = Some(verified.payload_sha256_hex.clone());
+        Ok(verified)
+    }
+}
+
+fn derive_key_id(public_key_bytes: &[u8; 32]) -> String {
+    let digest = Sha256::digest(public_key_bytes);
+    format!("modkey_{}", URL_SAFE_NO_PAD.encode(&digest[..12]))
+}
+
+fn sign_domain_separated(
+    domain_prefix: &[u8],
+    payload_jcs: &str,
+    keypair: &ModeratorKeypair,
+) -> String {
+    let message = build_signing_message(domain_prefix, payload_jcs);
+    let sig: Signature = keypair.signing_key.sign(&message);
+    URL_SAFE_NO_PAD.encode(sig.to_bytes())
+}
+
+fn verify_envelope_signature(
+    envelope: &SignedEnvelope,
+    domain_prefix: &[u8],
+    public_key: &ModeratorPublicKey,
+) -> Result<[u8; 32], CryptoError> {
+    if envelope.moderator_key_id != public_key.key_id() {
+        return Err(CryptoError::KeyIdMismatch {
+            envelope_key_id: envelope.moderator_key_id.clone(),
+            expected_key_id: public_key.key_id().to_owned(),
+        });
+    }
+
+    // Ensure payload_jcs is canonical RFC 8785 JSON before trusting signature or deserializing.
+    let canonical = canonicalize_json_str(&envelope.payload_jcs)?;
+    if canonical != envelope.payload_jcs {
+        return Err(CryptoError::NonCanonicalPayload);
+    }
+
+    let sig_bytes = URL_SAFE_NO_PAD.decode(envelope.signature_ed25519.trim())?;
+    let sig_array: [u8; 64] = sig_bytes
+        .try_into()
+        .map_err(|_| CryptoError::InvalidSignature)?;
+    let signature = Signature::from_bytes(&sig_array);
+
+    let digest: [u8; 32] = Sha256::digest(envelope.payload_jcs.as_bytes()).into();
+    let mut message = Vec::with_capacity(domain_prefix.len() + digest.len());
+    message.extend_from_slice(domain_prefix);
+    message.extend_from_slice(&digest);
+
+    public_key
+        .verifying_key
+        .verify_strict(&message, &signature)
+        .map_err(|_| CryptoError::InvalidSignature)?;
+
+    Ok(digest)
+}
+
+fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
+    let digest = Sha256::digest(payload_jcs.as_bytes());
+    let mut message = Vec::with_capacity(domain_prefix.len() + digest.len());
+    message.extend_from_slice(domain_prefix);
+    message.extend_from_slice(&digest);
+    message
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::policy::{
+        AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
+        GrantScope, KeywordsConfig, LocalAiConfig, SafeSearchConfig,
+    };
+
+    fn make_policy(version: u64) -> PolicyBundle {
+        PolicyBundle {
+            schema_version: 1,
+            policy_id: format!("pol_v{version}"),
+            policy_version: version,
+            user_id: "usr_01TEST".to_owned(),
+            device_id: Some("dev_01TEST".to_owned()),
+            issued_at: 1_797_532_800,
+            not_before: 1_797_532_800,
+            expires_at: 1_800_124_800,
+            enforcement: EnforcementConfig::default(),
+            anti_bypass: AntiBypassConfig::default(),
+            safesearch: SafeSearchConfig::default(),
+            categories: CategoriesConfig::default(),
+            domains: DomainsConfig {
+                allow: vec!["docs.rs".to_owned()],
+                deny: vec!["bad.example.test".to_owned()],
+            },
+            apps: AppsConfig::default(),
+            keywords: KeywordsConfig::default(),
+            local_ai: LocalAiConfig::default(),
+        }
+    }
+
+    fn make_grant() -> UnlockGrant {
+        UnlockGrant {
+            grant_id: "grt_01TEST".to_owned(),
+            device_id: "dev_01TEST".to_owned(),
+            issued_by_moderator_id: "mod_01TEST".to_owned(),
+            scope: GrantScope::AllowDomain("blocked-docs.example.com".to_owned()),
+            reason: "Work debugging".to_owned(),
+            not_before: 1_797_532_800,
+            expires_at: 1_797_536_400,
+            single_use: false,
+        }
+    }
+
+    #[test]
+    fn sign_and_verify_policy_round_trip() {
+        let keypair = ModeratorKeypair::generate();
+        let policy = make_policy(42);
+        let envelope = sign_policy(&policy, &keypair).expect("sign policy");
+
+        let verified = verify_policy(&envelope, keypair.public_key()).expect("verify policy");
+        assert_eq!(verified.policy, policy);
+        assert_eq!(verified.moderator_key_id, keypair.key_id());
+        assert_eq!(verified.payload_sha256_hex.len(), 64);
+    }
+
+    #[test]
+    fn tampered_payload_or_wrong_key_fails_verification() {
+        let keypair = ModeratorKeypair::generate();
+        let other_keypair = ModeratorKeypair::generate();
+        let policy = make_policy(1);
+        let envelope = sign_policy(&policy, &keypair).expect("sign policy");
+
+        // Wrong keypair rejected with KeyIdMismatch.
+        assert!(matches!(
+            verify_policy(&envelope, other_keypair.public_key()),
+            Err(CryptoError::KeyIdMismatch { .. })
+        ));
+
+        // Tampered payload rejected with InvalidSignature.
+        let mut tampered = envelope.clone();
+        tampered.payload_jcs = tampered
+            .payload_jcs
+            .replace("bad.example.test", "ok.example.test");
+        assert!(matches!(
+            verify_policy(&tampered, keypair.public_key()),
+            Err(CryptoError::InvalidSignature)
+        ));
+
+        // Non-canonical whitespace rejected with NonCanonicalPayload.
+        let mut non_canonical = envelope;
+        non_canonical.payload_jcs = format!(" {}", non_canonical.payload_jcs);
+        assert!(matches!(
+            verify_policy(&non_canonical, keypair.public_key()),
+            Err(CryptoError::NonCanonicalPayload)
+        ));
+    }
+
+    #[test]
+    fn domain_separation_prevents_cross_type_replay() {
+        let keypair = ModeratorKeypair::generate();
+        let grant = make_grant();
+        let grant_env = sign_grant(&grant, &keypair).expect("sign grant");
+
+        // Verifying as a grant succeeds.
+        let verified = verify_grant(&grant_env, keypair.public_key()).expect("verify grant");
+        assert_eq!(verified.grant, grant);
+
+        // Even if the raw signature is checked under POLICY_DOMAIN_PREFIX, domain separation fails.
+        assert!(matches!(
+            verify_envelope_signature(&grant_env, POLICY_DOMAIN_PREFIX, keypair.public_key()),
+            Err(CryptoError::InvalidSignature)
+        ));
+    }
+
+    #[test]
+    fn monotonic_anti_rollback_rejects_downgrade_and_conflicting_replays() {
+        let keypair = ModeratorKeypair::generate();
+        let mut guard = PolicyVersionGuard::default();
+
+        let env_v1 = sign_policy(&make_policy(1), &keypair).expect("sign v1");
+        let env_v5 = sign_policy(&make_policy(5), &keypair).expect("sign v5");
+
+        let v5 = guard
+            .verify_and_apply(&env_v5, keypair.public_key(), Some(1_797_533_000))
+            .expect("apply v5");
+        assert_eq!(v5.policy.policy_version, 5);
+        assert_eq!(guard.last_applied_version(), 5);
+
+        // Downgrade to older signed v1 must fail with PolicyRollbackError.
+        let err = guard
+            .verify_and_apply(&env_v1, keypair.public_key(), Some(1_797_533_000))
+            .expect_err("rollback must be rejected");
+        assert!(matches!(
+            err,
+            CryptoError::PolicyRollback(PolicyRollbackError {
+                incoming_version: 1,
+                last_applied_version: 5,
+            })
+        ));
+
+        // Re-applying the exact same v5 envelope is idempotent.
+        guard
+            .verify_and_apply(&env_v5, keypair.public_key(), Some(1_797_533_000))
+            .expect("idempotent v5 reapply");
+
+        // A modified policy reusing v5 must be rejected as a conflict.
+        let mut modified_v5 = make_policy(5);
+        modified_v5.domains.deny.clear();
+        let env_v5_conflict = sign_policy(&modified_v5, &keypair).expect("sign conflicting v5");
+        assert!(matches!(
+            guard.verify_and_apply(&env_v5_conflict, keypair.public_key(), Some(1_797_533_000)),
+            Err(CryptoError::PolicyVersionConflict { version: 5 })
+        ));
+    }
+
+    #[test]
+    fn keypair_base64url_round_trip() {
+        let kp = ModeratorKeypair::generate();
+        let sk_b64 = kp.secret_base64url();
+        let pk_b64 = kp.public_key().to_base64url();
+
+        let restored_kp = ModeratorKeypair::from_secret_base64url(&sk_b64).expect("restore kp");
+        let restored_pk = ModeratorPublicKey::from_base64url(&pk_b64).expect("restore pk");
+
+        assert_eq!(kp.key_id(), restored_kp.key_id());
+        assert_eq!(kp.public_key(), &restored_pk);
+    }
+}

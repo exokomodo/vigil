@@ -1,0 +1,337 @@
+//! `vigilctl` — Operator and Moderator CLI for Vigil.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::ExitCode;
+
+use clap::{Parser, Subcommand};
+use serde::{Deserialize, Serialize};
+use vigil_core::{
+    Challenge, ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
+    PolicyVersionGuard, SignedEnvelope, compute_response_code, sign_policy,
+};
+
+#[derive(Debug, Parser)]
+#[command(
+    name = "vigilctl",
+    version,
+    about = "Vigil Moderator & Operator CLI (key generation, policy signing/verification, offline break-glass codes)"
+)]
+struct Cli {
+    #[command(subcommand)]
+    command: Commands,
+}
+
+#[derive(Debug, Subcommand)]
+enum Commands {
+    /// Print vigilctl version information.
+    Version,
+
+    /// Generate a new Ed25519 Moderator signing keypair.
+    Keygen {
+        /// Write the keypair JSON file to this path instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+
+        /// Also write the base64url public key to this path.
+        #[arg(long)]
+        pub_out: Option<PathBuf>,
+    },
+
+    /// Canonicalize (RFC 8785 JCS) and sign a policy file (TOML or JSON) with a Moderator key.
+    SignPolicy {
+        /// Path to the input policy file (`.toml` or `.json`).
+        #[arg(long)]
+        policy: PathBuf,
+
+        /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
+        #[arg(long)]
+        key: PathBuf,
+
+        /// Write the signed envelope JSON to this path instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Verify a signed policy envelope against a pinned Moderator public key.
+    VerifyPolicy {
+        /// Path to the signed policy envelope JSON file.
+        #[arg(long)]
+        envelope: PathBuf,
+
+        /// Moderator public key (base64url string, or path to a keypair/public-key file).
+        #[arg(long)]
+        pubkey: String,
+
+        /// Enforce anti-rollback minimum `policy_version` (reject versions below this value).
+        #[arg(long)]
+        min_version: Option<u64>,
+
+        /// Optional trusted Unix timestamp (seconds) to check `[not_before, expires_at]`.
+        #[arg(long)]
+        now: Option<u64>,
+    },
+
+    /// Compute an offline break-glass response code from a device challenge and action code.
+    OfflineCode {
+        /// Device 256-bit offline secret (`K_offline`) encoded as 64-char hex or base64/base64url.
+        #[arg(long, conflicts_with = "secret_file")]
+        secret: Option<String>,
+
+        /// Path to a file containing the hex or base64/base64url offline secret.
+        #[arg(long, conflicts_with = "secret")]
+        secret_file: Option<PathBuf>,
+
+        /// Target device identifier (e.g., `dev_01JXYZ...`).
+        #[arg(long)]
+        device_id: String,
+
+        /// Crockford Base32 challenge string displayed by the device.
+        #[arg(long)]
+        challenge: String,
+
+        /// Action code (`1`/`captive_15m`, `2`/`pause_1h`, `3`/`pause_24h`, `4`/`allow_temp_network`, `9`/`clean_unenroll`).
+        #[arg(long)]
+        action: String,
+    },
+}
+
+#[derive(Debug, Serialize, Deserialize)]
+struct KeypairFile {
+    moderator_key_id: String,
+    public_key_b64: String,
+    secret_key_b64: String,
+}
+
+#[derive(Debug, Serialize)]
+struct VerifySummary {
+    valid: bool,
+    policy_id: String,
+    policy_version: u64,
+    user_id: String,
+    device_id: Option<String>,
+    moderator_key_id: String,
+    payload_sha256: String,
+}
+
+fn main() -> ExitCode {
+    let cli = Cli::parse();
+    match run(cli) {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(err) => {
+            eprintln!("error: {err}");
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn run(cli: Cli) -> Result<(), String> {
+    match cli.command {
+        Commands::Version => {
+            println!("vigilctl {}", env!("CARGO_PKG_VERSION"));
+            Ok(())
+        }
+        Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
+        Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
+        Commands::VerifyPolicy {
+            envelope,
+            pubkey,
+            min_version,
+            now,
+        } => cmd_verify_policy(&envelope, &pubkey, min_version, now),
+        Commands::OfflineCode {
+            secret,
+            secret_file,
+            device_id,
+            challenge,
+            action,
+        } => cmd_offline_code(
+            secret.as_deref(),
+            secret_file.as_deref(),
+            &device_id,
+            &challenge,
+            &action,
+        ),
+    }
+}
+
+fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>) -> Result<(), String> {
+    let keypair = ModeratorKeypair::generate();
+    let record = KeypairFile {
+        moderator_key_id: keypair.key_id().to_owned(),
+        public_key_b64: keypair.public_key().to_base64url(),
+        secret_key_b64: keypair.secret_base64url(),
+    };
+    let rendered = serde_json::to_string_pretty(&record)
+        .map_err(|e| format!("failed to format keypair: {e}"))?;
+
+    if let Some(pub_path) = pub_out {
+        fs::write(pub_path, format!("{}\n", record.public_key_b64))
+            .map_err(|e| format!("failed to write public key to {}: {e}", pub_path.display()))?;
+    }
+
+    if let Some(out_path) = out {
+        write_secret_file(out_path, &format!("{rendered}\n"))?;
+        println!(
+            "wrote moderator keypair ({}) to {}",
+            record.moderator_key_id,
+            out_path.display()
+        );
+    } else {
+        println!("{rendered}");
+    }
+    Ok(())
+}
+
+fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> Result<(), String> {
+    let policy_raw = fs::read_to_string(policy_path)
+        .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
+    let policy = parse_policy_file(policy_path, &policy_raw)?;
+
+    let key_raw = fs::read_to_string(key_path)
+        .map_err(|e| format!("failed to read key {}: {e}", key_path.display()))?;
+    let key_file: KeypairFile = serde_json::from_str(&key_raw)
+        .map_err(|e| format!("failed to parse keypair JSON {}: {e}", key_path.display()))?;
+    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
+        .map_err(|e| format!("invalid secret key in {}: {e}", key_path.display()))?;
+
+    let envelope = sign_policy(&policy, &keypair).map_err(|e| format!("signing failed: {e}"))?;
+    let rendered = serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("failed to serialize signed envelope: {e}"))?;
+
+    if let Some(out_path) = out {
+        fs::write(out_path, format!("{rendered}\n")).map_err(|e| {
+            format!(
+                "failed to write signed envelope {}: {e}",
+                out_path.display()
+            )
+        })?;
+    } else {
+        println!("{rendered}");
+    }
+    Ok(())
+}
+
+fn cmd_verify_policy(
+    envelope_path: &Path,
+    pubkey_arg: &str,
+    min_version: Option<u64>,
+    now: Option<u64>,
+) -> Result<(), String> {
+    let env_raw = fs::read_to_string(envelope_path)
+        .map_err(|e| format!("failed to read envelope {}: {e}", envelope_path.display()))?;
+    let envelope: SignedEnvelope =
+        serde_json::from_str(&env_raw).map_err(|e| format!("invalid signed envelope JSON: {e}"))?;
+
+    let public_key = load_public_key(pubkey_arg)?;
+    let mut guard = PolicyVersionGuard::new(min_version.unwrap_or(0), None);
+    let verified = guard
+        .verify_and_apply(&envelope, &public_key, now)
+        .map_err(|e| format!("policy verification failed: {e}"))?;
+
+    let summary = VerifySummary {
+        valid: true,
+        policy_id: verified.policy.policy_id,
+        policy_version: verified.policy.policy_version,
+        user_id: verified.policy.user_id,
+        device_id: verified.policy.device_id,
+        moderator_key_id: verified.moderator_key_id,
+        payload_sha256: verified.payload_sha256_hex,
+    };
+    let rendered = serde_json::to_string_pretty(&summary)
+        .map_err(|e| format!("failed to format verification output: {e}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+fn cmd_offline_code(
+    secret_arg: Option<&str>,
+    secret_file: Option<&Path>,
+    device_id: &str,
+    challenge_arg: &str,
+    action_arg: &str,
+) -> Result<(), String> {
+    let raw_secret = match (secret_arg, secret_file) {
+        (Some(s), None) => s.to_owned(),
+        (None, Some(path)) => fs::read_to_string(path)
+            .map_err(|e| format!("failed to read secret file {}: {e}", path.display()))?,
+        _ => return Err("provide either --secret or --secret-file".to_owned()),
+    };
+
+    let secret = OfflineSecret::parse_encoded(&raw_secret)
+        .map_err(|e| format!("invalid offline secret: {e}"))?;
+    let challenge =
+        Challenge::parse(challenge_arg).map_err(|e| format!("invalid offline challenge: {e}"))?;
+    let action: OfflineAction = action_arg
+        .parse()
+        .map_err(|e| format!("invalid offline action: {e}"))?;
+
+    let code = compute_response_code(&secret, device_id, &challenge, action);
+    println!("{code}");
+    Ok(())
+}
+
+fn parse_policy_file(path: &Path, content: &str) -> Result<PolicyBundle, String> {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .map(str::to_ascii_lowercase);
+
+    match ext.as_deref() {
+        Some("toml") => toml::from_str(content)
+            .map_err(|e| format!("failed to parse TOML policy {}: {e}", path.display())),
+        Some("json") => serde_json::from_str(content)
+            .map_err(|e| format!("failed to parse JSON policy {}: {e}", path.display())),
+        _ => serde_json::from_str(content)
+            .or_else(|_| toml::from_str(content))
+            .map_err(|e| {
+                format!(
+                    "failed to parse policy {} as JSON or TOML: {e}",
+                    path.display()
+                )
+            }),
+    }
+}
+
+fn load_public_key(arg: &str) -> Result<ModeratorPublicKey, String> {
+    let candidate = Path::new(arg);
+    if candidate.is_file() {
+        let content = fs::read_to_string(candidate).map_err(|e| {
+            format!(
+                "failed to read public key file {}: {e}",
+                candidate.display()
+            )
+        })?;
+        if let Ok(keypair_file) = serde_json::from_str::<KeypairFile>(&content) {
+            return ModeratorPublicKey::from_base64url(&keypair_file.public_key_b64)
+                .map_err(|e| format!("invalid public key in {}: {e}", candidate.display()));
+        }
+        return ModeratorPublicKey::from_base64url(content.trim())
+            .map_err(|e| format!("invalid public key in {}: {e}", candidate.display()));
+    }
+
+    ModeratorPublicKey::from_base64url(arg)
+        .map_err(|e| format!("invalid base64url public key: {e}"))
+}
+
+#[cfg(unix)]
+fn write_secret_file(path: &Path, contents: &str) -> Result<(), String> {
+    use std::io::Write as _;
+    use std::os::unix::fs::OpenOptionsExt as _;
+
+    let mut file = fs::OpenOptions::new()
+        .create(true)
+        .truncate(true)
+        .write(true)
+        .mode(0o600)
+        .open(path)
+        .map_err(|e| format!("failed to create key file {}: {e}", path.display()))?;
+    file.write_all(contents.as_bytes())
+        .map_err(|e| format!("failed to write key file {}: {e}", path.display()))
+}
+
+#[cfg(not(unix))]
+fn write_secret_file(path: &Path, contents: &str) -> Result<(), String> {
+    fs::write(path, contents)
+        .map_err(|e| format!("failed to write key file {}: {e}", path.display()))
+}

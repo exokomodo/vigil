@@ -1,0 +1,22 @@
+[package]
+name = "vigil-cli"
+description = "Operator and Moderator CLI (`vigilctl`) for Vigil"
+version.workspace = true
+edition.workspace = true
+license = "MIT-0"
+repository.workspace = true
+homepage.workspace = true
+
+[[bin]]
+name = "vigilctl"
+path = "src/main.rs"
+
+[dependencies]
+clap.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+toml.workspace = true
+vigil-core = { path = "../vigil-core" }
+
+[lints]
+workspace = true
