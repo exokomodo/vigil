@@ -1955,7 +1955,7 @@ dependencies = [
 name = "vigil-core"
 version = "0.2.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "ed25519-dalek",
  "hkdf",
  "hmac",
@@ -1973,7 +1973,7 @@ version = "0.2.0"
 dependencies = [
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "rand_core 0.6.4",
  "reqwest",
@@ -1996,7 +1996,7 @@ dependencies = [
 name = "vigil-ffi"
 version = "0.2.0"
 dependencies = [
- "base64 0.22.1",
+ "base64 0.23.1",
  "serde",
  "serde_json",
  "vigil-core",
@@ -2009,7 +2009,7 @@ dependencies = [
  "argon2",
  "async-trait",
  "axum",
- "base64 0.22.1",
+ "base64 0.23.1",
  "clap",
  "hmac",
  "lettre",
