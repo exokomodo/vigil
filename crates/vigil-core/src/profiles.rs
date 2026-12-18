@@ -1,0 +1,358 @@
+//! Built-in ExoKomodo-authored (`CC0-1.0` / `MIT-0`) starter accountability profiles.
+//!
+//! Provides ready-to-apply [`PolicyBundle`] presets (`standard`, `strict`, `focus`) and
+//! structured [`StarterProfileMetadata`] for `vigilctl init-policy` and `/api/v1/profiles`.
+
+use std::fmt;
+use std::str::FromStr;
+
+use serde::{Deserialize, Serialize};
+
+use crate::policy::{
+    AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
+    KeywordsConfig, LocalAiConfig, PolicyBundle, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
+    Weekday,
+};
+
+/// Built-in starter policy presets for fast device onboarding.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StarterProfileKind {
+    /// Balanced everyday accountability: `adult` & `explicit-video` categories blocked, strict
+    /// `SafeSearch`, anti-bypass enabled, `TIER_2_HARDENED`, and balanced heartbeat intervals.
+    Standard,
+    /// High-accountability preset: stricter category blocks (`proxy-bypass`, `anonymizer`),
+    /// moderate->strict `YouTube` filtering, faster heartbeat cadence (5 min / 30 min grace).
+    Strict,
+    /// Evening focus & rest preset: adds a nightly social/video app curfew schedule (22:00–07:00)
+    /// alongside baseline content protection.
+    Focus,
+}
+
+impl StarterProfileKind {
+    /// Canonical lowercase slug for CLI flags, filenames, and API payloads.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Standard => "standard",
+            Self::Strict => "strict",
+            Self::Focus => "focus",
+        }
+    }
+
+    /// Return all built-in starter profile variants in display order.
+    #[must_use]
+    pub const fn all() -> [Self; 3] {
+        [Self::Standard, Self::Strict, Self::Focus]
+    }
+}
+
+impl fmt::Display for StarterProfileKind {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for StarterProfileKind {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "standard" => Ok(Self::Standard),
+            "strict" => Ok(Self::Strict),
+            "focus" => Ok(Self::Focus),
+            other => Err(format!(
+                "unknown starter profile '{other}' (expected standard, strict, or focus)"
+            )),
+        }
+    }
+}
+
+/// Descriptive catalog entry exposed by `GET /api/v1/profiles` and the Web Portal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct StarterProfileMetadata {
+    /// Canonical profile identifier (`standard`, `strict`, `focus`).
+    pub id: String,
+    /// Human-friendly display title.
+    pub name: String,
+    /// One-line summary suitable for profile cards.
+    pub tagline: String,
+    /// Concise behavioral summary explaining enforcement guarantees.
+    pub summary: String,
+    /// Human-readable `SafeSearch` summary.
+    pub safesearch_summary: String,
+    /// Default heartbeat interval (seconds).
+    pub heartbeat_interval_sec: u64,
+    /// Dead-man's-switch silence grace window (seconds).
+    pub heartbeat_grace_sec: u64,
+    /// Whether this preset includes an evening app curfew schedule.
+    pub has_curfew: bool,
+    /// Denied blocklist categories active by default.
+    pub denied_categories: Vec<String>,
+}
+
+/// Return metadata for all built-in starter accountability profiles.
+#[must_use]
+pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
+    vec![
+        StarterProfileMetadata {
+            id: "standard".to_owned(),
+            name: "Standard Accountability".to_owned(),
+            tagline: "Balanced everyday protection with anti-bypass DNS/QUIC controls".to_owned(),
+            summary: "Blocks adult & explicit-video categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace).".to_owned(),
+            safesearch_summary: "Strict Search · YouTube Moderate".to_owned(),
+            heartbeat_interval_sec: 900,
+            heartbeat_grace_sec: 14_400,
+            has_curfew: false,
+            denied_categories: vec![
+                "adult".to_owned(),
+                "explicit-video".to_owned(),
+                "proxy-bypass".to_owned(),
+            ],
+        },
+        StarterProfileMetadata {
+            id: "strict".to_owned(),
+            name: "Strict Guardrail".to_owned(),
+            tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
+            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and dating-hookup categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes.".to_owned(),
+            safesearch_summary: "Strict All Providers + Explicit Search Screening".to_owned(),
+            heartbeat_interval_sec: 300,
+            heartbeat_grace_sec: 1_800,
+            has_curfew: false,
+            denied_categories: vec![
+                "adult".to_owned(),
+                "explicit-video".to_owned(),
+                "proxy-bypass".to_owned(),
+                "anonymizer".to_owned(),
+                "explicit-forums".to_owned(),
+            ],
+        },
+        StarterProfileMetadata {
+            id: "focus".to_owned(),
+            name: "Focus & Rest Curfew".to_owned(),
+            tagline: "Standard filtering plus a nightly 22:00–07:00 distraction curfew".to_owned(),
+            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered.".to_owned(),
+            safesearch_summary: "Strict Search · YouTube Moderate + Nightly Curfew".to_owned(),
+            heartbeat_interval_sec: 600,
+            heartbeat_grace_sec: 7_200,
+            has_curfew: true,
+            denied_categories: vec![
+                "adult".to_owned(),
+                "explicit-video".to_owned(),
+                "proxy-bypass".to_owned(),
+                "late-night-streaming".to_owned(),
+            ],
+        },
+    ]
+}
+
+/// Construct a deterministic [`PolicyBundle`] for a built-in [`StarterProfileKind`].
+#[must_use]
+#[allow(clippy::too_many_lines)]
+pub fn build_starter_policy(
+    kind: StarterProfileKind,
+    policy_id: impl Into<String>,
+    user_id: impl Into<String>,
+    device_id: Option<String>,
+    issued_at: u64,
+    ttl_days: u64,
+) -> PolicyBundle {
+    let clamped_days = ttl_days.max(1);
+    let expires_at = issued_at.saturating_add(clamped_days.saturating_mul(86_400));
+
+    let (enforcement, safesearch, categories, apps, keywords) = match kind {
+        StarterProfileKind::Standard => (
+            EnforcementConfig {
+                min_protection_tier: ProtectionTier::Tier2Hardened,
+                heartbeat_interval_sec: 900,
+                heartbeat_grace_sec: 14_400,
+                fail_closed_on_clock_tamper: true,
+                block_quic_for_monitored: true,
+                strip_ech_records: true,
+            },
+            SafeSearchConfig {
+                google: SafeSearchLevel::Strict,
+                youtube: SafeSearchLevel::Moderate,
+                bing: SafeSearchLevel::Strict,
+                duckduckgo: SafeSearchLevel::Strict,
+            },
+            CategoriesConfig {
+                deny: vec![
+                    "adult".to_owned(),
+                    "explicit-video".to_owned(),
+                    "proxy-bypass".to_owned(),
+                ],
+                list_bundle_sha256: None,
+            },
+            AppsConfig::default(),
+            KeywordsConfig {
+                url_path_deny: Vec::new(),
+                search_query_deny_lists: vec!["cc0-explicit-terms-v1".to_owned()],
+            },
+        ),
+        StarterProfileKind::Strict => (
+            EnforcementConfig {
+                min_protection_tier: ProtectionTier::Tier2Hardened,
+                heartbeat_interval_sec: 300,
+                heartbeat_grace_sec: 1_800,
+                fail_closed_on_clock_tamper: true,
+                block_quic_for_monitored: true,
+                strip_ech_records: true,
+            },
+            SafeSearchConfig {
+                google: SafeSearchLevel::Strict,
+                youtube: SafeSearchLevel::Strict,
+                bing: SafeSearchLevel::Strict,
+                duckduckgo: SafeSearchLevel::Strict,
+            },
+            CategoriesConfig {
+                deny: vec![
+                    "adult".to_owned(),
+                    "explicit-video".to_owned(),
+                    "proxy-bypass".to_owned(),
+                    "anonymizer".to_owned(),
+                    "explicit-forums".to_owned(),
+                ],
+                list_bundle_sha256: None,
+            },
+            AppsConfig::default(),
+            KeywordsConfig {
+                url_path_deny: vec!["/nsfw".to_owned(), "/proxy".to_owned()],
+                search_query_deny_lists: vec![
+                    "cc0-explicit-terms-v1".to_owned(),
+                    "cc0-bypass-terms-v1".to_owned(),
+                ],
+            },
+        ),
+        StarterProfileKind::Focus => (
+            EnforcementConfig {
+                min_protection_tier: ProtectionTier::Tier2Hardened,
+                heartbeat_interval_sec: 600,
+                heartbeat_grace_sec: 7_200,
+                fail_closed_on_clock_tamper: true,
+                block_quic_for_monitored: true,
+                strip_ech_records: true,
+            },
+            SafeSearchConfig {
+                google: SafeSearchLevel::Strict,
+                youtube: SafeSearchLevel::Moderate,
+                bing: SafeSearchLevel::Strict,
+                duckduckgo: SafeSearchLevel::Strict,
+            },
+            CategoriesConfig {
+                deny: vec![
+                    "adult".to_owned(),
+                    "explicit-video".to_owned(),
+                    "proxy-bypass".to_owned(),
+                    "late-night-streaming".to_owned(),
+                ],
+                list_bundle_sha256: None,
+            },
+            AppsConfig {
+                deny: Vec::new(),
+                schedules: vec![AppSchedule {
+                    id: "nightly-rest-curfew".to_owned(),
+                    apps: vec!["category:social".to_owned(), "category:video".to_owned()],
+                    days: vec![
+                        Weekday::Mon,
+                        Weekday::Tue,
+                        Weekday::Wed,
+                        Weekday::Thu,
+                        Weekday::Fri,
+                        Weekday::Sat,
+                        Weekday::Sun,
+                    ],
+                    block_start_local: "22:00".to_owned(),
+                    block_end_local: "07:00".to_owned(),
+                    timezone: "UTC".to_owned(),
+                }],
+            },
+            KeywordsConfig {
+                url_path_deny: Vec::new(),
+                search_query_deny_lists: vec!["cc0-explicit-terms-v1".to_owned()],
+            },
+        ),
+    };
+
+    PolicyBundle {
+        schema_version: 1,
+        policy_id: policy_id.into(),
+        policy_version: 1,
+        user_id: user_id.into(),
+        device_id,
+        issued_at,
+        not_before: issued_at,
+        expires_at,
+        enforcement,
+        anti_bypass: AntiBypassConfig::default(),
+        safesearch,
+        categories,
+        domains: DomainsConfig::default(),
+        apps,
+        keywords,
+        local_ai: LocalAiConfig::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::clock::ClockHealth;
+    use crate::policy::{Decision, PolicyEvaluator};
+
+    const STANDARD_TOML: &str = include_str!("../../../data/profiles/standard.toml");
+    const STRICT_TOML: &str = include_str!("../../../data/profiles/strict.toml");
+    const FOCUS_TOML: &str = include_str!("../../../data/profiles/focus.toml");
+
+    #[test]
+    fn catalog_and_starter_policies_round_trip() {
+        let catalog = starter_profile_catalog();
+        assert_eq!(catalog.len(), 3);
+
+        for kind in StarterProfileKind::all() {
+            assert!(catalog.iter().any(|entry| entry.id == kind.as_str()));
+            let policy = build_starter_policy(
+                kind,
+                format!("pol_{}", kind.as_str()),
+                "usr_test",
+                None,
+                1_797_500_000,
+                90,
+            );
+            assert_eq!(policy.schema_version, 1);
+            assert_eq!(policy.policy_version, 1);
+            assert!(policy.expires_at > policy.issued_at);
+
+            let rendered = toml::to_string_pretty(&policy).expect("serialize toml");
+            let reparsed: PolicyBundle = toml::from_str(&rendered).expect("reparse toml");
+            assert_eq!(policy, reparsed);
+        }
+    }
+
+    #[test]
+    fn shipped_cc0_profile_tomls_parse_and_enforce() {
+        for (raw, want_categories, want_schedules) in [
+            (STANDARD_TOML, 3_usize, 0_usize),
+            (STRICT_TOML, 5_usize, 0_usize),
+            (FOCUS_TOML, 4_usize, 1_usize),
+        ] {
+            let bundle: PolicyBundle = toml::from_str(raw).expect("parse shipped starter TOML");
+            assert_eq!(bundle.categories.deny.len(), want_categories);
+            assert_eq!(bundle.apps.schedules.len(), want_schedules);
+            assert!(bundle.anti_bypass.block_icloud_private_relay);
+
+            let eval = PolicyEvaluator::new(bundle);
+            let res = eval.evaluate_domain(
+                "adult.example.test",
+                &["adult"],
+                ClockHealth::Verified {
+                    trusted_now: 1_797_500_100,
+                },
+            );
+            assert!(
+                matches!(res, Decision::Deny(_)),
+                "expected deny, got {res:?}"
+            );
+        }
+    }
+}

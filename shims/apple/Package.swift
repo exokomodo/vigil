@@ -18,6 +18,10 @@ let package = Package(
             name: "VigilAppleShims",
             targets: ["VigilAppleShims"]
         ),
+        .executable(
+            name: "vigil-menubar",
+            targets: ["VigilMenuBar"]
+        ),
     ],
     targets: [
         .systemLibrary(
@@ -32,6 +36,11 @@ let package = Package(
                 .unsafeFlags(["-L../../target/release", "-L../../target/debug"]),
                 .linkedLibrary("vigil_ffi"),
             ]
+        ),
+        .executableTarget(
+            name: "VigilMenuBar",
+            dependencies: [],
+            path: "Sources/VigilMenuBar"
         ),
     ]
 )

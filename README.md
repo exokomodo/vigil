@@ -94,6 +94,30 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 - Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query` and `/dns-query/{profile_id}`, with `GatewayWitness` detecting home-enrolled devices that stop querying the gateway while actively heartbeating.
 - Require two distinct assigned moderators to authorize device unenrollment via `POST /api/v1/mod/devices/{id}/unenroll-quorum`, `GET /api/v1/mod/quorum`, and `POST /api/v1/mod/quorum/{id}/approve`.
 
+### 5. Daily Accountability Digest, Starter Profiles & macOS Companion
+
+- **Starter Profiles (`standard`, `strict`, `focus`):** Zero-friction policy generation via `vigilctl init-policy --profile strict --user-id usr_...` and signed human grant issuance via `vigilctl sign-grant` (plus `CC0-1.0` templates in `data/profiles/`).
+- **Daily Accountability & Mutual Check-Ins:** Clean-day streak tracking, `0–100` protection score, plain-English triage diagnostics (`GET /api/v1/mod/users/{id}/digest`), shared check-ins (`POST /api/v1/user/{id}/check-ins`, `POST /api/v1/mod/users/{id}/check-ins`), and upgraded Moderator & Transparent User web portal (`web/src/app.ts` -> `web/dist/app.js`).
+- **macOS Companion (`vigil-daemon` + `vigil-menubar`):** Self-service posture inspection (`vigil-daemon status`), turnkey hardening bundle generation (`vigil-daemon macos-bundle`), and thin Swift menu bar companion (`shims/apple/Sources/VigilMenuBar`).
+
+## macOS Quickstart
+
+```sh
+# 1. Generate a signed starter policy and run server + portal
+vigilctl keygen --out moderator.json --pub-out moderator.pub
+vigilctl init-policy --profile standard --user-id usr_123 --out policy.toml
+cargo run -p vigil-server
+
+# 2. Generate macOS LaunchDaemon + browser DoH plists + .mobileconfig bundle
+cargo build -p vigil-daemon
+./target/debug/vigil-daemon macos-bundle --out-dir ./macos-bundle --org "My Accountability Group"
+./target/debug/vigil-daemon status
+
+# 3. Smoke-test or launch the Swift menu bar companion
+(cd shims/apple && swift build --product vigil-menubar)
+./shims/apple/.build/debug/vigil-menubar --once --daemon-bin ./target/debug/vigil-daemon --portal-url http://127.0.0.1:8080/
+```
+
 ## Documentation Index
 
 See [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS gateway, and local AI privacy guides.

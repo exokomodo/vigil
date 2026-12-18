@@ -266,6 +266,84 @@ pub struct TamperEventRecord {
     pub metadata_json: String,
 }
 
+/// Mutual check-in / conversation note row (`check_ins`).
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct CheckInRecord {
+    /// Unique check-in ID (`chk_...`).
+    pub id: String,
+    /// Protected user ID.
+    pub user_id: String,
+    /// Author role (`user | moderator`).
+    pub author_role: String,
+    /// Author identifier (`usr_...` or `mod_...`).
+    pub author_id: String,
+    /// Mood or event tag (`strong | tempted | struggled | note`).
+    pub mood: String,
+    /// Plain-text check-in reflection or encouragement note.
+    pub note: String,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+}
+
+/// Plain-English triage item summarizing a device or compliance condition.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct TriageItem {
+    /// Target device ID.
+    pub device_id: String,
+    /// Device display name.
+    pub device_name: String,
+    /// Device platform (`macos | linux | windows | ios | android`).
+    pub platform: String,
+    /// Category (`deadman | tamper | tier | unenrolled`).
+    pub category: String,
+    /// Severity level (`info | warn | high | critical`).
+    pub severity: String,
+    /// Concise plain-English headline.
+    pub headline: String,
+    /// Actionable next step for user or ally.
+    pub next_step: String,
+}
+
+/// Aggregated activity counters over a trailing lookback window.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct WindowSummary {
+    /// Window length in days.
+    pub days: u64,
+    /// Total registered devices (including cleanly unenrolled).
+    pub device_count: usize,
+    /// Active devices currently in `healthy` dead-man's-switch state.
+    pub healthy_device_count: usize,
+    /// Total tamper/telemetry events inside the lookback window.
+    pub tamper_event_count: usize,
+    /// `HIGH_TAMPER` or `CRITICAL_DEADMAN` events inside the lookback window.
+    pub high_tamper_count: usize,
+    /// Check-in and ally notes posted inside the lookback window.
+    pub check_in_count: usize,
+    /// Temporary access requests submitted inside the lookback window.
+    pub request_count: usize,
+}
+
+/// Full daily accountability digest computed for a protected user.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+pub struct AccountabilityDigest {
+    /// Protected user ID.
+    pub user_id: String,
+    /// Protected user display name.
+    pub display_name: String,
+    /// Generation timestamp (Unix seconds).
+    pub generated_at: u64,
+    /// Whole days elapsed since the latest severe event (or earliest active enrollment).
+    pub clean_streak_days: u64,
+    /// Overall protection posture score from `0` to `100`.
+    pub protection_score: u8,
+    /// Trailing lookback window metrics.
+    pub window: WindowSummary,
+    /// Prioritized plain-English diagnostics for any degraded or unhardened device.
+    pub triage: Vec<TriageItem>,
+    /// Most recent mutual check-in notes.
+    pub recent_check_ins: Vec<CheckInRecord>,
+}
+
 /// Stored alert channel configuration row (`alert_channels`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct AlertChannelRecord {
@@ -716,6 +794,19 @@ impl Database {
                 approved_at         INTEGER NOT NULL,
                 PRIMARY KEY (quorum_id, moderator_id)
             );
+
+            CREATE TABLE IF NOT EXISTS check_ins (
+                id          TEXT PRIMARY KEY,
+                user_id     TEXT NOT NULL REFERENCES users(id),
+                author_role TEXT NOT NULL CHECK (author_role IN ('user', 'moderator')),
+                author_id   TEXT NOT NULL,
+                mood        TEXT NOT NULL CHECK (mood IN ('strong', 'tempted', 'struggled', 'note')),
+                note        TEXT NOT NULL,
+                created_at  INTEGER NOT NULL
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_check_ins_user_created
+                ON check_ins(user_id, created_at DESC);
             ",
         )?;
 
@@ -2465,6 +2556,322 @@ impl Database {
         }
         Ok(out)
     }
+
+    /// List protected users assigned to a moderator, ordered by creation time.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn list_users_for_moderator(&self, moderator_id: &str) -> Result<Vec<UserRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT u.id, u.display_name, u.email, u.status, u.created_at
+             FROM users u
+             JOIN moderator_assignments ma ON ma.user_id = u.id
+             WHERE ma.moderator_id = ?1
+             ORDER BY u.created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![moderator_id], |r| {
+            Ok(UserRecord {
+                id: r.get(0)?,
+                display_name: r.get(1)?,
+                email: r.get(2)?,
+                status: r.get(3)?,
+                created_at: from_i64(r.get(4)?),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Insert a new mutual accountability check-in or encouragement note.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the insert fails (e.g. foreign key or constraint error).
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn insert_check_in(&self, record: &CheckInRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO check_ins (id, user_id, author_role, author_id, mood, note, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                record.id,
+                record.user_id,
+                record.author_role,
+                record.author_id,
+                record.mood,
+                record.note,
+                to_i64(record.created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List recent check-ins for a protected user in reverse chronological order.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn list_check_ins_for_user(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<CheckInRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, author_role, author_id, mood, note, created_at
+             FROM check_ins
+             WHERE user_id = ?1
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, i64::try_from(limit).unwrap_or(100)], |r| {
+            Ok(CheckInRecord {
+                id: r.get(0)?,
+                user_id: r.get(1)?,
+                author_role: r.get(2)?,
+                author_id: r.get(3)?,
+                mood: r.get(4)?,
+                note: r.get(5)?,
+                created_at: from_i64(r.get(6)?),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// List telemetry and tamper events across all devices belonging to a protected user.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn list_tamper_events_for_user(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TamperEventRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT te.id, te.device_id, te.seq, te.event_ts, te.received_at,
+                    te.severity, te.kind, te.metadata_json
+             FROM tamper_events te
+             JOIN devices d ON d.id = te.device_id
+             WHERE d.user_id = ?1
+             ORDER BY te.received_at DESC, te.rowid DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, i64::try_from(limit).unwrap_or(100)], |r| {
+            Ok(TamperEventRecord {
+                id: r.get(0)?,
+                device_id: r.get(1)?,
+                seq: from_i64(r.get(2)?),
+                event_ts: from_i64(r.get(3)?),
+                received_at: from_i64(r.get(4)?),
+                severity: r.get(5)?,
+                kind: r.get(6)?,
+                metadata_json: r.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Compute a protected user's accountability digest (streak, posture score, triage, check-ins).
+    ///
+    /// Returns `Ok(None)` if `user_id` does not exist.
+    ///
+    /// # Errors
+    /// Returns [`DbError`] if any underlying database query fails.
+    pub fn compute_user_accountability_digest(
+        &self,
+        user_id: &str,
+        now_ts: u64,
+        window_days: u64,
+    ) -> Result<Option<AccountabilityDigest>, DbError> {
+        let Some(user) = self.get_user(user_id)? else {
+            return Ok(None);
+        };
+        let days = window_days.clamp(1, 90);
+        let window_start = now_ts.saturating_sub(days.saturating_mul(86_400));
+
+        let devices = self.list_devices_for_user(user_id)?;
+        let tamper_events = self.list_tamper_events_for_user(user_id, 500)?;
+        let check_ins = self.list_check_ins_for_user(user_id, 200)?;
+        let requests = self.list_requests_for_user(user_id, 200)?;
+
+        let active_devices: Vec<&DeviceRecord> = devices
+            .iter()
+            .filter(|d| d.unenrolled_at.is_none())
+            .collect();
+        let healthy_device_count = active_devices
+            .iter()
+            .filter(|d| d.deadman_state == "healthy")
+            .count();
+
+        let window_events: Vec<&TamperEventRecord> = tamper_events
+            .iter()
+            .filter(|ev| ev.received_at >= window_start)
+            .collect();
+        let tamper_event_count = window_events.len();
+        let high_tamper_count = window_events
+            .iter()
+            .filter(|ev| is_severe_severity(&ev.severity))
+            .count();
+        let check_in_count = check_ins
+            .iter()
+            .filter(|ci| ci.created_at >= window_start)
+            .count();
+        let request_count = requests
+            .iter()
+            .filter(|req| req.created_at >= window_start)
+            .count();
+
+        let clean_streak_days = if active_devices.is_empty() {
+            0
+        } else {
+            let start_anchor = active_devices
+                .iter()
+                .map(|d| d.enrolled_at)
+                .min()
+                .unwrap_or(user.created_at);
+            let latest_severe_ts = tamper_events
+                .iter()
+                .filter(|ev| is_severe_severity(&ev.severity))
+                .map(|ev| ev.received_at)
+                .max();
+            let streak_since = latest_severe_ts.map_or(start_anchor, |ts| start_anchor.max(ts));
+            now_ts.saturating_sub(streak_since) / 86_400
+        };
+
+        let protection_score = compute_protection_score(&active_devices, high_tamper_count);
+        let triage = build_triage_items(&devices);
+        let recent_check_ins = check_ins.into_iter().take(25).collect();
+
+        Ok(Some(AccountabilityDigest {
+            user_id: user.id,
+            display_name: user.display_name,
+            generated_at: now_ts,
+            clean_streak_days,
+            protection_score,
+            window: WindowSummary {
+                days,
+                device_count: devices.len(),
+                healthy_device_count,
+                tamper_event_count,
+                high_tamper_count,
+                check_in_count,
+                request_count,
+            },
+            triage,
+            recent_check_ins,
+        }))
+    }
+}
+
+fn is_severe_severity(severity: &str) -> bool {
+    matches!(
+        severity.to_ascii_uppercase().as_str(),
+        "HIGH_TAMPER" | "CRITICAL_DEADMAN"
+    )
+}
+
+fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count: usize) -> u8 {
+    if active_devices.is_empty() {
+        return 0;
+    }
+    let mut score: i32 = 100;
+    let mut tier_penalty: i32 = 0;
+    for dev in active_devices {
+        if dev.protection_tier != "TIER_2_HARDENED" {
+            tier_penalty = (tier_penalty + 15).min(30);
+        }
+        match dev.deadman_state.as_str() {
+            "missing" | "tamper_suspected" => score -= 35,
+            "degraded" => score -= 15,
+            _ => {}
+        }
+    }
+    score -= tier_penalty;
+    let tamper_penalty = i32::try_from(high_tamper_count)
+        .unwrap_or(i32::MAX)
+        .saturating_mul(10)
+        .min(40);
+    score -= tamper_penalty;
+    u8::try_from(score.clamp(0, 100)).unwrap_or(0)
+}
+
+fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
+    let mut items = Vec::new();
+    for dev in devices {
+        if dev.unenrolled_at.is_some() || dev.deadman_state == "unenrolled" {
+            items.push(TriageItem {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                platform: dev.platform.clone(),
+                category: "unenrolled".to_owned(),
+                severity: "info".to_owned(),
+                headline: format!("{} ({}) cleanly unenrolled", dev.name, dev.platform),
+                next_step:
+                    "Re-enroll the device from its companion app when protection should resume."
+                        .to_owned(),
+            });
+            continue;
+        }
+        match dev.deadman_state.as_str() {
+            "missing" => items.push(TriageItem {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                platform: dev.platform.clone(),
+                category: "deadman".to_owned(),
+                severity: "critical".to_owned(),
+                headline: format!("{} missed its check-in window", dev.name),
+                next_step: "Check if the device is offline/asleep or verify vigil-daemon / System Extension is active."
+                    .to_owned(),
+            }),
+            "tamper_suspected" => items.push(TriageItem {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                platform: dev.platform.clone(),
+                category: "tamper".to_owned(),
+                severity: "critical".to_owned(),
+                headline: format!("{} reported possible bypass or rule tamper", dev.name),
+                next_step: "Inspect recent events together and confirm firewall/extension posture on the device."
+                    .to_owned(),
+            }),
+            "degraded" => items.push(TriageItem {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                platform: dev.platform.clone(),
+                category: "deadman".to_owned(),
+                severity: "warn".to_owned(),
+                headline: format!("{} enforcement health is degraded", dev.name),
+                next_step: "Run `vigil-daemon status` (or open Vigil menu bar) to inspect disabled components."
+                    .to_owned(),
+            }),
+            _ => {}
+        }
+        if dev.protection_tier != "TIER_2_HARDENED" {
+            items.push(TriageItem {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                platform: dev.platform.clone(),
+                category: "tier".to_owned(),
+                severity: "warn".to_owned(),
+                headline: format!(
+                    "{} is running at {} instead of TIER_2_HARDENED",
+                    dev.name, dev.protection_tier
+                ),
+                next_step: "Install supervised MDM / System Extension / non-admin setup to harden against local removal."
+                    .to_owned(),
+            });
+        }
+    }
+    items
 }
 
 /// Hash a password with Argon2id and a CSPRNG salt.

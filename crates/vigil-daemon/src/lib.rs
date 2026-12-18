@@ -26,8 +26,9 @@ pub use firewall::{
 };
 pub use macos::{
     InMemoryMacosBackend, MACOS_LAUNCHDAEMON_LABEL, MACOS_XPC_MACH_SERVICE, MacosError,
-    MacosPosture, MacosWatchdog, MacosWatchdogBackend, SystemMacosBackend,
-    render_launchdaemon_plist, render_macos_chrome_doh_plist, render_macos_firefox_doh_plist,
+    MacosPosture, MacosStatusReport, MacosWatchdog, MacosWatchdogBackend, SystemMacosBackend,
+    build_macos_status_report, render_launchdaemon_plist, render_macos_chrome_doh_plist,
+    render_macos_firefox_doh_plist, render_macos_install_script,
     render_macos_safari_restrictions_plist,
 };
 pub use windows::{

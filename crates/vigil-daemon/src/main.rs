@@ -2,31 +2,51 @@
 
 use std::fs;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
-use vigil_core::{ModeratorPublicKey, PolicyBundle, ProtectionTier};
+use vigil_core::{
+    MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, render_mobileconfig,
+};
+use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::templates::{
     CHROMIUM_DOH_POLICY_TEMPLATE, FIREFOX_DOH_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
     SYSTEMD_UNIT_TEMPLATE,
 };
 use vigil_daemon::{
-    DaemonAgent, EnrollOptions, NftablesBackend, NftablesConfig, UdpUpstreamResolver,
-    render_nftables_ruleset,
+    DaemonAgent, EnrollOptions, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend,
+    NftablesBackend, NftablesConfig, SystemMacosBackend, UdpUpstreamResolver,
+    build_macos_status_report, render_launchdaemon_plist, render_macos_chrome_doh_plist,
+    render_macos_firefox_doh_plist, render_macos_install_script,
+    render_macos_safari_restrictions_plist, render_nftables_ruleset,
 };
 
 #[derive(Debug, Parser)]
 #[command(
     name = "vigil-daemon",
     version,
-    about = "Vigil Linux enforcement daemon (local DNS proxy, nftables watchdog, signed heartbeats)"
+    about = "Vigil desktop enforcement daemon (local DNS proxy, platform hardening, signed heartbeats)"
 )]
 struct Cli {
     #[command(subcommand)]
     command: Commands,
+}
+
+const fn default_platform() -> &'static str {
+    if cfg!(target_os = "macos") {
+        "macos"
+    } else if cfg!(target_os = "windows") {
+        "windows"
+    } else {
+        "linux"
+    }
+}
+
+fn default_device_name() -> String {
+    format!("{}-workstation", default_platform())
 }
 
 #[derive(Debug, Subcommand)]
@@ -64,8 +84,12 @@ enum Commands {
         moderator_pk: String,
 
         /// Human-readable device name.
-        #[arg(long, default_value = "linux-workstation")]
+        #[arg(long, default_value_t = default_device_name())]
         device_name: String,
+
+        /// Platform identifier (`linux | macos | windows`).
+        #[arg(long, default_value_t = default_platform().to_owned())]
+        platform: String,
 
         /// Local UDP bind address for the enforcing DNS proxy.
         #[arg(long, default_value = "127.0.0.1:5353")]
@@ -79,9 +103,70 @@ enum Commands {
         #[arg(long, default_value = "/var/lib/vigil")]
         state_dir: PathBuf,
 
+        /// Optional file path where daemon status JSON snapshots are persisted for `vigil-menubar`.
+        #[arg(long)]
+        status_file: Option<PathBuf>,
+
+        /// Optional accountability portal URL recorded in status JSON snapshots.
+        #[arg(long)]
+        portal_url: Option<String>,
+
         /// Heartbeat cadence override in seconds.
         #[arg(long, default_value_t = 900)]
         heartbeat_secs: u64,
+    },
+
+    /// Inspect local macOS posture and print plain-English next steps.
+    Status {
+        /// Output machine-readable JSON for `vigil-menubar` or scripts.
+        #[arg(long)]
+        json: bool,
+
+        /// Optional pre-recorded daemon status snapshot file (falls back to live posture inspection).
+        #[arg(long)]
+        status_file: Option<PathBuf>,
+
+        /// Optional accountability web portal URL to include in the report.
+        #[arg(long)]
+        portal_url: Option<String>,
+    },
+
+    /// Print macOS `LaunchDaemon`, browser `DoH`-disable plists, and setup script templates.
+    PrintMacosTemplates {
+        /// Template kind: `launchdaemon`, `chrome`, `firefox`, `safari`, `install-script`, or `all`.
+        #[arg(long, default_value = "all")]
+        kind: String,
+
+        /// Path to `vigil-daemon` binary on macOS.
+        #[arg(long, default_value = "/usr/local/bin/vigil-daemon")]
+        binary_path: String,
+
+        /// Path to daemon configuration file on macOS.
+        #[arg(long, default_value = "/etc/vigil/daemon.toml")]
+        config_path: String,
+    },
+
+    /// Generate a turnkey macOS hardening bundle (`LaunchDaemon`, browser plists, install script, `.mobileconfig`).
+    MacosBundle {
+        /// Output directory where generated macOS files will be written.
+        #[arg(long)]
+        out_dir: PathBuf,
+
+        /// Installed `vigil-daemon` binary path referenced by templates.
+        #[arg(long, default_value = "/usr/local/bin/vigil-daemon")]
+        binary_path: String,
+
+        /// Daemon config TOML path referenced by templates.
+        #[arg(long, default_value = "/etc/vigil/daemon.toml")]
+        config_path: String,
+
+        /// Organization or accountability group display name for `.mobileconfig`.
+        #[arg(long, default_value = "Vigil Accountability")]
+        org: String,
+
+        /// Control-plane URL embedded in the `.mobileconfig` supervision profile.
+        #[arg(long, default_value = "https://vigil.example.org")]
+        server_url: String,
     },
 }
 
@@ -156,9 +241,12 @@ async fn execute(cli: Cli) -> Result<(), String> {
             enrollment_token,
             moderator_pk,
             device_name,
+            platform,
             dns_bind,
             upstream_dns,
             state_dir: _,
+            status_file,
+            portal_url,
             heartbeat_secs,
         } => {
             let pinned_mod_pk = ModeratorPublicKey::from_base64url(&moderator_pk)
@@ -171,7 +259,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
                     server_url,
                     enrollment_token,
                     device_name,
-                    platform: "linux".to_owned(),
+                    platform,
                     os_version: std::env::consts::OS.to_owned(),
                     protection_tier: ProtectionTier::Tier2Hardened,
                     pinned_moderator_pk: pinned_mod_pk,
@@ -202,6 +290,16 @@ async fn execute(cli: Cli) -> Result<(), String> {
                 "vigil-daemon active"
             );
 
+            if let Some(ref path) = status_file
+                && let Err(err) = persist_status_snapshot(
+                    path,
+                    portal_url.as_deref(),
+                    Some(agent.active_policy_version()),
+                )
+            {
+                tracing::warn!(error = %err, "failed to write initial status snapshot");
+            }
+
             let mut ticker = tokio::time::interval(Duration::from_secs(heartbeat_secs.max(10)));
             loop {
                 ticker.tick().await;
@@ -215,6 +313,15 @@ async fn execute(cli: Cli) -> Result<(), String> {
                     tamper = report.firewall_tamper_remediated,
                     "heartbeat acknowledged"
                 );
+                if let Some(ref path) = status_file
+                    && let Err(err) = persist_status_snapshot(
+                        path,
+                        portal_url.as_deref(),
+                        Some(agent.active_policy_version()),
+                    )
+                {
+                    tracing::warn!(error = %err, "failed to update status snapshot");
+                }
                 if report.unenrolled {
                     tracing::info!("clean unenrollment verified; exiting");
                     break;
@@ -222,7 +329,205 @@ async fn execute(cli: Cli) -> Result<(), String> {
             }
             Ok(())
         }
+        Commands::Status {
+            json,
+            status_file,
+            portal_url,
+        } => handle_status(json, status_file.as_deref(), portal_url),
+        Commands::PrintMacosTemplates {
+            kind,
+            binary_path,
+            config_path,
+        } => handle_print_macos_templates(&kind, &binary_path, &config_path),
+        Commands::MacosBundle {
+            out_dir,
+            binary_path,
+            config_path,
+            org,
+            server_url,
+        } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url),
     }
+}
+
+fn current_macos_status(
+    portal_url: Option<String>,
+    policy_version: Option<u64>,
+) -> Result<MacosStatusReport, String> {
+    let posture = SystemMacosBackend::default()
+        .inspect_posture()
+        .map_err(|e| format!("inspect macOS posture: {e}"))?;
+    Ok(build_macos_status_report(
+        posture,
+        unix_now(),
+        portal_url,
+        policy_version,
+    ))
+}
+
+fn persist_status_snapshot(
+    status_file: &Path,
+    portal_url: Option<&str>,
+    policy_version: Option<u64>,
+) -> Result<(), String> {
+    let report = current_macos_status(portal_url.map(str::to_owned), policy_version)?;
+    if let Some(parent) = status_file.parent()
+        && !parent.as_os_str().is_empty()
+    {
+        fs::create_dir_all(parent).map_err(|e| format!("create status dir: {e}"))?;
+    }
+    let payload =
+        serde_json::to_vec_pretty(&report).map_err(|e| format!("serialize status report: {e}"))?;
+    fs::write(status_file, payload).map_err(|e| format!("write {}: {e}", status_file.display()))
+}
+
+fn handle_status(
+    json: bool,
+    status_file: Option<&Path>,
+    portal_url: Option<String>,
+) -> Result<(), String> {
+    let mut report = if let Some(path) = status_file
+        && path.exists()
+    {
+        let raw = fs::read_to_string(path).map_err(|e| format!("read {}: {e}", path.display()))?;
+        serde_json::from_str::<MacosStatusReport>(&raw)
+            .map_err(|e| format!("parse {}: {e}", path.display()))?
+    } else {
+        current_macos_status(portal_url.clone(), None)?
+    };
+    if let Some(url) = portal_url {
+        report.portal_url = Some(url);
+    }
+
+    if json {
+        let formatted = serde_json::to_string_pretty(&report)
+            .map_err(|e| format!("serialize status JSON: {e}"))?;
+        println!("{formatted}");
+    } else {
+        println!("{}", report.summary);
+        println!(
+            "Platform: {} | Tier: {} | Healthy: {}",
+            report.platform,
+            protection_tier_label(report.tier),
+            report.overall_healthy
+        );
+        if let Some(url) = &report.portal_url {
+            println!("Portal: {url}");
+        }
+        if !report.issues.is_empty() {
+            println!("Issues:");
+            for issue in &report.issues {
+                println!("  - {issue}");
+            }
+        }
+        if !report.next_steps.is_empty() {
+            println!("Next Steps:");
+            for step in &report.next_steps {
+                println!("  - {step}");
+            }
+        }
+    }
+    Ok(())
+}
+
+fn handle_print_macos_templates(
+    kind: &str,
+    binary_path: &str,
+    config_path: &str,
+) -> Result<(), String> {
+    let daemon_plist = render_launchdaemon_plist(binary_path, config_path);
+    let chrome = render_macos_chrome_doh_plist(None);
+    let firefox = render_macos_firefox_doh_plist(None);
+    let safari = render_macos_safari_restrictions_plist();
+    let install_script =
+        render_macos_install_script(binary_path, config_path, "./vigil-macos.mobileconfig");
+
+    match kind {
+        "launchdaemon" => println!("{daemon_plist}"),
+        "chrome" => println!("{chrome}"),
+        "firefox" => println!("{firefox}"),
+        "safari" => println!("{safari}"),
+        "install-script" => println!("{install_script}"),
+        "all" => {
+            println!(
+                "=== /Library/LaunchDaemons/{MACOS_LAUNCHDAEMON_LABEL}.plist ===\n{daemon_plist}"
+            );
+            println!("=== /Library/Preferences/com.google.Chrome.plist ===\n{chrome}");
+            println!("=== /Library/Preferences/org.mozilla.firefox.plist ===\n{firefox}");
+            println!("=== /Library/Preferences/com.apple.Safari.plist ===\n{safari}");
+            println!("=== install-macos.sh ===\n{install_script}");
+        }
+        other => {
+            return Err(format!(
+                "unknown macOS template '{other}' (expected launchdaemon, chrome, firefox, safari, install-script, or all)"
+            ));
+        }
+    }
+    Ok(())
+}
+
+fn handle_macos_bundle(
+    out_dir: &Path,
+    binary_path: &str,
+    config_path: &str,
+    org: String,
+    server_url: String,
+) -> Result<(), String> {
+    fs::create_dir_all(out_dir)
+        .map_err(|e| format!("create bundle dir {}: {e}", out_dir.display()))?;
+
+    let plist_name = format!("{MACOS_LAUNCHDAEMON_LABEL}.plist");
+    let daemon_plist = render_launchdaemon_plist(binary_path, config_path);
+    let chrome = render_macos_chrome_doh_plist(None);
+    let firefox = render_macos_firefox_doh_plist(None);
+    let safari = render_macos_safari_restrictions_plist();
+    let install_script =
+        render_macos_install_script(binary_path, config_path, "./vigil-macos.mobileconfig");
+
+    let mut mc_opts = MobileConfigOptions::hardened_defaults(
+        "dev_macos_template",
+        "Mac",
+        "EXOKOMODO1",
+        server_url,
+    );
+    mc_opts.organization = org;
+    let mobileconfig = render_mobileconfig(&mc_opts);
+
+    for (name, body) in [
+        (plist_name.as_str(), daemon_plist.as_str()),
+        ("com.google.Chrome.plist", chrome.as_str()),
+        ("org.mozilla.firefox.plist", firefox.as_str()),
+        ("com.apple.Safari.plist", safari.as_str()),
+        ("install-macos.sh", install_script.as_str()),
+        ("vigil-macos.mobileconfig", mobileconfig.as_str()),
+    ] {
+        let dest = out_dir.join(name);
+        fs::write(&dest, body).map_err(|e| format!("write {}: {e}", dest.display()))?;
+    }
+
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let script_path = out_dir.join("install-macos.sh");
+        let mut perms = fs::metadata(&script_path)
+            .map_err(|e| format!("stat {}: {e}", script_path.display()))?
+            .permissions();
+        perms.set_mode(0o755);
+        fs::set_permissions(&script_path, perms)
+            .map_err(|e| format!("chmod {}: {e}", script_path.display()))?;
+    }
+
+    println!("Generated macOS hardening bundle in {}", out_dir.display());
+    println!("Next steps:");
+    println!(
+        "  1. Review files and run: sudo {}/install-macos.sh",
+        out_dir.display()
+    );
+    println!(
+        "  2. Open and install the MDM profile with your ally: open {}/vigil-macos.mobileconfig",
+        out_dir.display()
+    );
+    println!("  3. Check status anytime with: vigil-daemon status");
+    Ok(())
 }
 
 fn unix_now() -> u64 {

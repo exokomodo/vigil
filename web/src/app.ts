@@ -1,6 +1,14 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
+interface UserSummaryItem {
+  id: string;
+  display_name: string;
+  email: string | null;
+  status: string;
+  created_at: number;
+}
+
 interface DeviceSummary {
   id: string;
   user_id: string;
@@ -16,7 +24,6 @@ interface DeviceSummary {
 interface AccessRequestSummary {
   id: string;
   device_id: string;
-  user_id: string;
   requested_scope: string;
   requested_ttl_s: number;
   user_reason: string;
@@ -29,15 +36,59 @@ interface EventSummary {
   device_id: string;
   severity: string;
   kind: string;
-  event_ts: number;
+  received_at: number;
   metadata_json: string;
+}
+
+interface TriageItem {
+  device_id: string;
+  device_name: string;
+  platform: string;
+  category: string;
+  severity: string;
+  headline: string;
+  next_step: string;
+}
+
+interface CheckInItem {
+  id: string;
+  user_id: string;
+  author_role: string;
+  author_id: string;
+  mood: string;
+  note: string;
+  created_at: number;
+}
+
+interface WindowSummary {
+  days: number;
+  device_count: number;
+  healthy_device_count: number;
+  tamper_event_count: number;
+  high_tamper_count: number;
+  check_in_count: number;
+  request_count: number;
+}
+
+interface AccountabilityDigest {
+  user_id: string;
+  display_name: string;
+  generated_at: number;
+  clean_streak_days: number;
+  protection_score: number;
+  window: WindowSummary;
+  triage: TriageItem[];
+  recent_check_ins: CheckInItem[];
 }
 
 interface DashboardResponse {
   moderator_id: string;
+  users?: UserSummaryItem[];
   devices: DeviceSummary[];
   pending_requests: AccessRequestSummary[];
   recent_events: EventSummary[];
+  triage?: TriageItem[];
+  digests?: AccountabilityDigest[];
 }
 
 interface UserPortalSummary {
@@ -48,59 +99,84 @@ interface UserPortalSummary {
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AccessRequestSummary[];
+  clean_streak_days?: number;
+  protection_score?: number;
+  window?: WindowSummary;
+  triage?: TriageItem[];
+  recent_check_ins?: CheckInItem[];
 }
 
-let sessionToken = localStorage.getItem("vigil_mod_token") ?? "";
+interface StarterProfileMeta {
+  id: string;
+  name: string;
+  tagline: string;
+  summary: string;
+  safesearch_summary: string;
+  heartbeat_interval_sec: number;
+  heartbeat_grace_sec: number;
+  recommended_tier: string;
+}
+
+let sessionToken: string | null = localStorage.getItem("vigil_mod_token");
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) {
-    throw new Error(`Missing DOM element #${id}`);
+    throw new Error(`Missing required element #${id}`);
   }
   return el as T;
 }
 
 function escapeHtml(text: string): string {
   return text
-    .replace(/&/g, "&amp;")
-    .replace(/</g, "&lt;")
-    .replace(/>/g, "&gt;")
-    .replace(/"/g, "&quot;");
+    .replaceAll("&", "&amp;")
+    .replaceAll("<", "&lt;")
+    .replaceAll(">", "&gt;")
+    .replaceAll('"', "&quot;");
 }
 
 function formatTs(ts: number | null): string {
   if (!ts) return "never";
-  return new Date(ts * 1000).toISOString().replace("T", " ").slice(0, 19) + "Z";
+  return new Date(ts * 1000).toISOString();
 }
 
 function tierBadgeClass(tier: string): string {
   if (tier === "TIER_2_HARDENED") return "badge badge-ok";
   if (tier === "TIER_1_STANDARD") return "badge badge-warn";
-  return "badge badge-danger";
+  return "badge badge-bad";
 }
 
 function stateBadgeClass(state: string): string {
   if (state === "healthy") return "badge badge-ok";
-  if (state === "travel") return "badge badge-info";
-  if (state === "degraded") return "badge badge-warn";
-  if (state === "unenrolled") return "badge badge-muted";
-  return "badge badge-danger";
+  if (state === "travel" || state === "degraded") return "badge badge-warn";
+  return "badge badge-bad";
+}
+
+function triageBadgeClass(severity: string): string {
+  if (severity === "critical" || severity === "high") return "badge badge-bad";
+  if (severity === "warn") return "badge badge-warn";
+  return "badge badge-info";
+}
+
+function moodBadgeClass(mood: string): string {
+  if (mood === "strong") return "badge badge-ok";
+  if (mood === "tempted") return "badge badge-warn";
+  if (mood === "struggled") return "badge badge-bad";
+  return "badge badge-info";
 }
 
 async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
-  const headers = new Headers(init.headers ?? {});
-  if (!headers.has("Content-Type") && init.body) {
-    headers.set("Content-Type", "application/json");
-  }
+  const headers = new Headers(init.headers);
+  headers.set("Content-Type", "application/json");
   if (sessionToken) {
     headers.set("Authorization", `Bearer ${sessionToken}`);
   }
   const resp = await fetch(path, { ...init, headers });
-  const text = await resp.text();
   if (!resp.ok) {
-    throw new Error(`${resp.status} ${resp.statusText}: ${text}`);
+    const body = await resp.text();
+    throw new Error(`HTTP ${resp.status}: ${body}`);
   }
-  return text ? (JSON.parse(text) as T) : ({} as T);
+  return (await resp.json()) as T;
 }
 
 function setStatus(msg: string, isError = false): void {
@@ -109,9 +185,40 @@ function setStatus(msg: string, isError = false): void {
   banner.className = isError ? "banner banner-error" : "banner banner-ok";
 }
 
+async function loadProfiles(): Promise<void> {
+  const grid = byId<HTMLDivElement>("profiles-grid");
+  try {
+    const profiles = await apiFetch<StarterProfileMeta[]>("/api/v1/profiles");
+    if (profiles.length === 0) {
+      grid.innerHTML = `<p class="muted">No starter profiles available.</p>`;
+      return;
+    }
+    grid.innerHTML = profiles
+      .map(
+        (p) => `
+        <article class="profile-card">
+          <div class="triage-head">
+            <h3>${escapeHtml(p.name)}</h3>
+            <span class="${tierBadgeClass(p.recommended_tier)}">${escapeHtml(p.recommended_tier)}</span>
+          </div>
+          <p class="muted">${escapeHtml(p.tagline)}</p>
+          <p>${escapeHtml(p.summary)}</p>
+          <p class="muted">SafeSearch: ${escapeHtml(p.safesearch_summary)} · Grace ${p.heartbeat_grace_sec}s</p>
+          <p><code>vigilctl init-policy --profile ${escapeHtml(p.id)}</code></p>
+        </article>`
+      )
+      .join("");
+  } catch (err) {
+    grid.innerHTML = `<p class="muted">Could not load starter profiles (${escapeHtml(String(err))}).</p>`;
+  }
+}
+
 async function loadDashboard(): Promise<void> {
   try {
     const data = await apiFetch<DashboardResponse>("/api/v1/mod/dashboard");
+    renderModeratorKpis(data);
+    renderTriage(byId<HTMLDivElement>("triage-list"), data.triage ?? []);
+    populateModeratorUsers(data.users ?? [], data.digests ?? []);
     renderDevices(data.devices);
     renderRequests(data.pending_requests);
     renderEvents(data.recent_events);
@@ -121,19 +228,118 @@ async function loadDashboard(): Promise<void> {
   }
 }
 
+function renderModeratorKpis(data: DashboardResponse): void {
+  const digests = data.digests ?? [];
+  const bestStreak = digests.reduce((max, d) => Math.max(max, d.clean_streak_days), 0);
+  const avgScore =
+    digests.length > 0
+      ? Math.round(digests.reduce((acc, d) => acc + d.protection_score, 0) / digests.length)
+      : null;
+  const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
+
+  byId<HTMLElement>("mod-kpi-streak").textContent =
+    digests.length > 0 ? `${bestStreak}d` : "—";
+  byId<HTMLElement>("mod-kpi-score").textContent =
+    avgScore !== null ? `${avgScore} / 100` : "—";
+  byId<HTMLElement>("mod-kpi-devices").textContent =
+    `${healthyDevices} / ${data.devices.length}`;
+  byId<HTMLElement>("mod-kpi-requests").textContent = String(data.pending_requests.length);
+}
+
+function populateModeratorUsers(
+  users: UserSummaryItem[],
+  digests: AccountabilityDigest[]
+): void {
+  const select = byId<HTMLSelectElement>("mod-checkin-user");
+  const previous = select.value;
+  if (users.length === 0) {
+    select.innerHTML = `<option value="">No assigned protected users yet</option>`;
+    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), []);
+    return;
+  }
+  select.innerHTML = users
+    .map(
+      (u) =>
+        `<option value="${escapeHtml(u.id)}">${escapeHtml(u.display_name)} (${escapeHtml(u.id)})</option>`
+    )
+    .join("");
+  if (previous && users.some((u) => u.id === previous)) {
+    select.value = previous;
+  }
+  const selectedId = select.value;
+  const selectedDigest = digests.find((d) => d.user_id === selectedId);
+  renderCheckIns(
+    byId<HTMLDivElement>("mod-checkins-list"),
+    selectedDigest?.recent_check_ins ?? []
+  );
+}
+
+async function loadModeratorCheckIns(userId: string): Promise<void> {
+  if (!userId) return;
+  try {
+    const checkIns = await apiFetch<CheckInItem[]>(
+      `/api/v1/mod/users/${encodeURIComponent(userId)}/check-ins`
+    );
+    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), checkIns);
+  } catch (err) {
+    setStatus(`Failed to load check-ins: ${String(err)}`, true);
+  }
+}
+
+function renderTriage(container: HTMLDivElement, items: TriageItem[]): void {
+  if (items.length === 0) {
+    container.innerHTML = `<p class="muted">All enrolled devices look healthy with zero open action items.</p>`;
+    return;
+  }
+  container.innerHTML = items
+    .map(
+      (item) => `
+      <div class="triage-card">
+        <div class="triage-head">
+          <strong>${escapeHtml(item.headline)}</strong>
+          <span class="${triageBadgeClass(item.severity)}">${escapeHtml(item.severity.toUpperCase())}</span>
+        </div>
+        <p>${escapeHtml(item.next_step)}</p>
+        <p class="muted">${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code></p>
+      </div>`
+    )
+    .join("");
+}
+
+function renderCheckIns(container: HTMLDivElement, items: CheckInItem[]): void {
+  if (items.length === 0) {
+    container.innerHTML = `<p class="muted">No check-ins recorded yet. Start the conversation cleanly.</p>`;
+    return;
+  }
+  container.innerHTML = items
+    .map(
+      (ci) => `
+      <div class="checkin-item">
+        <div class="checkin-head">
+          <span>
+            <span class="${moodBadgeClass(ci.mood)}">${escapeHtml(ci.mood)}</span>
+            <strong>${ci.author_role === "moderator" ? "Ally" : "User"}</strong>
+          </span>
+          <span class="muted">${escapeHtml(formatTs(ci.created_at))}</span>
+        </div>
+        <p>${escapeHtml(ci.note)}</p>
+      </div>`
+    )
+    .join("");
+}
+
 function renderDevices(devices: DeviceSummary[]): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="7" class="muted">No devices enrolled yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="6" class="muted">No enrolled devices yet.</td></tr>`;
     return;
   }
   tbody.innerHTML = devices
     .map(
       (d) => `
       <tr>
-        <td><code>${escapeHtml(d.id)}</code></td>
-        <td>${escapeHtml(d.name)} <span class="muted">(${escapeHtml(d.platform)})</span></td>
-        <td><code>${escapeHtml(d.user_id)}</code></td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><span class="muted">${escapeHtml(d.id)}</span></td>
+        <td>${escapeHtml(d.platform)}</td>
         <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
         <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
         <td>v${d.active_policy_version}</td>
@@ -186,21 +392,60 @@ function renderRequests(requests: AccessRequestSummary[]): void {
 function renderEvents(events: EventSummary[]): void {
   const tbody = byId<HTMLTableSectionElement>("events-tbody");
   if (events.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="5" class="muted">No tamper or telemetry events recorded.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="5" class="muted">No tamper events reported.</td></tr>`;
     return;
   }
   tbody.innerHTML = events
     .map(
-      (e) => `
+      (ev) => `
       <tr>
-        <td>${formatTs(e.event_ts)}</td>
-        <td><code>${escapeHtml(e.device_id)}</code></td>
-        <td><span class="badge ${e.severity === "CRITICAL_DEADMAN" || e.severity === "HIGH_TAMPER" ? "badge-danger" : "badge-info"}">${escapeHtml(e.severity)}</span></td>
-        <td><code>${escapeHtml(e.kind)}</code></td>
-        <td><code>${escapeHtml(e.metadata_json)}</code></td>
+        <td>${formatTs(ev.received_at)}</td>
+        <td><span class="badge ${ev.severity === "INFO" ? "badge-ok" : "badge-bad"}">${escapeHtml(ev.severity)}</span></td>
+        <td>${escapeHtml(ev.kind)}</td>
+        <td><code>${escapeHtml(ev.device_id)}</code></td>
+        <td><code>${escapeHtml(ev.metadata_json)}</code></td>
       </tr>`
     )
     .join("");
+}
+
+function renderUserSummary(summary: UserPortalSummary): void {
+  const streak = summary.clean_streak_days ?? 0;
+  const score = summary.protection_score ?? 0;
+  const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
+
+  byId<HTMLElement>("user-streak-days").textContent = `${streak}d`;
+  byId<HTMLElement>("user-protection-score").textContent = `${score} / 100`;
+  byId<HTMLElement>("user-active-devices").textContent =
+    `${healthyCount} / ${summary.devices.length}`;
+  byId<HTMLElement>("user-policy-version").textContent =
+    summary.active_policy_version !== null ? `v${summary.active_policy_version}` : "None";
+
+  renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage ?? []);
+  renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins ?? []);
+
+  const devicesBox = byId<HTMLDivElement>("user-devices-list");
+  if (summary.devices.length === 0) {
+    devicesBox.innerHTML = `<p class="muted">No devices enrolled yet.</p>`;
+  } else {
+    devicesBox.innerHTML = summary.devices
+      .map(
+        (d) => `
+        <div class="card-row">
+          <div>
+            <strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})
+            <div class="muted">Last check-in: ${escapeHtml(formatTs(d.last_heartbeat_at))}</div>
+          </div>
+          <div class="actions">
+            <span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span>
+            <span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span>
+          </div>
+        </div>`
+      )
+      .join("");
+  }
+
+  byId<HTMLPreElement>("user-portal-output").textContent = JSON.stringify(summary, null, 2);
 }
 
 async function handleLogin(ev: Event): Promise<void> {
@@ -235,36 +480,92 @@ async function handleOfflineCalc(ev: Event): Promise<void> {
       }
     );
     byId<HTMLElement>("offline-result").textContent = `${res.response_code} (${res.action})`;
-    setStatus(`Generated offline code for ${deviceId}`);
+    setStatus("Computed single-use offline response code");
   } catch (err) {
-    setStatus(`Offline code error: ${String(err)}`, true);
+    setStatus(`Offline calculation failed: ${String(err)}`, true);
   }
+}
+
+async function fetchUserSummary(userId: string): Promise<void> {
+  const summary = await apiFetch<UserPortalSummary>(
+    `/api/v1/user/${encodeURIComponent(userId)}/summary`
+  );
+  renderUserSummary(summary);
+  setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
 }
 
 async function handleUserSummary(ev: Event): Promise<void> {
   ev.preventDefault();
   const userId = byId<HTMLInputElement>("user-portal-id").value.trim();
-  if (!userId) return;
   try {
-    const summary = await apiFetch<UserPortalSummary>(
-      `/api/v1/user/${encodeURIComponent(userId)}/summary`
-    );
-    byId<HTMLPreElement>("user-portal-output").textContent = JSON.stringify(summary, null, 2);
-    setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    await fetchUserSummary(userId);
   } catch (err) {
     setStatus(`Could not load user summary: ${String(err)}`, true);
   }
+}
+
+async function handleModCheckIn(ev: Event): Promise<void> {
+  ev.preventDefault();
+  const userId = byId<HTMLSelectElement>("mod-checkin-user").value.trim();
+  const mood = byId<HTMLSelectElement>("mod-checkin-mood").value;
+  const noteEl = byId<HTMLTextAreaElement>("mod-checkin-note");
+  const note = noteEl.value.trim();
+  if (!userId) {
+    setStatus("Select a protected user before sending a note", true);
+    return;
+  }
+  try {
+    await apiFetch<CheckInItem>(`/api/v1/mod/users/${encodeURIComponent(userId)}/check-ins`, {
+      method: "POST",
+      body: JSON.stringify({ mood, note }),
+    });
+    noteEl.value = "";
+    setStatus("Sent ally note to shared accountability feed");
+    await loadModeratorCheckIns(userId);
+    await loadDashboard();
+  } catch (err) {
+    setStatus(`Failed to post ally note: ${String(err)}`, true);
+  }
+}
+
+async function handleUserCheckIn(ev: Event): Promise<void> {
+  ev.preventDefault();
+  const userId = byId<HTMLInputElement>("user-portal-id").value.trim();
+  const mood = byId<HTMLSelectElement>("user-checkin-mood").value;
+  const noteEl = byId<HTMLTextAreaElement>("user-checkin-note");
+  const note = noteEl.value.trim();
+  if (!userId) {
+    setStatus("Enter and load your User ID above before posting a daily check-in", true);
+    return;
+  }
+  try {
+    await apiFetch<CheckInItem>(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
+      method: "POST",
+      body: JSON.stringify({ mood, note }),
+    });
+    noteEl.value = "";
+    setStatus("Saved your daily accountability check-in");
+    await fetchUserSummary(userId);
+  } catch (err) {
+    setStatus(`Failed to save check-in: ${String(err)}`, true);
+  }
+}
+
+function activateTab(target: string): void {
+  const buttons = document.querySelectorAll<HTMLButtonElement>("[data-tab]");
+  buttons.forEach((b) => b.classList.toggle("active", b.dataset.tab === target));
+  document.querySelectorAll<HTMLElement>("[data-panel]").forEach((panel) => {
+    panel.hidden = panel.dataset.panel !== target;
+  });
 }
 
 function setupTabs(): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>("[data-tab]");
   buttons.forEach((btn) => {
     btn.addEventListener("click", () => {
-      const target = btn.dataset.tab;
-      buttons.forEach((b) => b.classList.toggle("active", b === btn));
-      document.querySelectorAll<HTMLElement>("[data-panel]").forEach((panel) => {
-        panel.hidden = panel.dataset.panel !== target;
-      });
+      if (btn.dataset.tab) {
+        activateTab(btn.dataset.tab);
+      }
     });
   });
 }
@@ -277,8 +578,35 @@ window.addEventListener("DOMContentLoaded", () => {
     "submit",
     (e) => void handleUserSummary(e)
   );
+  byId<HTMLFormElement>("mod-checkin-form").addEventListener(
+    "submit",
+    (e) => void handleModCheckIn(e)
+  );
+  byId<HTMLFormElement>("user-checkin-form").addEventListener(
+    "submit",
+    (e) => void handleUserCheckIn(e)
+  );
+  byId<HTMLSelectElement>("mod-checkin-user").addEventListener("change", (e) => {
+    const target = e.currentTarget as HTMLSelectElement;
+    void loadModeratorCheckIns(target.value);
+  });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());
+
+  void loadProfiles();
   if (sessionToken) {
     void loadDashboard();
+  }
+
+  const params = new URLSearchParams(window.location.search);
+  const requestedTab = params.get("tab");
+  const requestedUser = params.get("user_id");
+  if (requestedTab === "user" || requestedUser) {
+    activateTab("user");
+  }
+  if (requestedUser) {
+    byId<HTMLInputElement>("user-portal-id").value = requestedUser;
+    void fetchUserSummary(requestedUser).catch((err) => {
+      setStatus(`Could not load user summary: ${String(err)}`, true);
+    });
   }
 });

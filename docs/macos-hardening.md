@@ -154,7 +154,38 @@ Optionally force-install the Vigil WebExtension (`browser-ext/`) via Chrome's `E
 
 ---
 
-## 5. Clean Unenrollment
+## 5. Turnkey macOS Bundle Generation & Menu Bar Companion (`vigil-daemon` + `vigil-menubar`)
+
+Use `vigil-daemon` directly on macOS to inspect local posture, generate turnkey deployment bundles, and pair with the lightweight Swift menu bar companion:
+
+```sh
+# 1. Inspect current posture in plain English or JSON
+vigil-daemon status
+vigil-daemon status --json --portal-url "https://vigil.example.test/?tab=user&user_id=usr_123"
+
+# 2. Print or generate a complete macOS hardening bundle (LaunchDaemon, Chrome/Firefox/Safari plists,
+#    install-macos.sh, and vigil-macos.mobileconfig)
+vigil-daemon print-macos-templates --kind all
+vigil-daemon macos-bundle \
+  --out-dir ./macos-bundle \
+  --org "ExoKomodo Family" \
+  --server-url "https://vigil.example.test"
+
+# Apply browser DoH policies and register the LaunchDaemon (Moderator admin privileges required)
+sudo ./macos-bundle/install-macos.sh
+open ./macos-bundle/vigil-macos.mobileconfig
+
+# 3. Build and run the thin Swift menu bar companion
+cd shims/apple && swift build --product vigil-menubar
+./shims/apple/.build/debug/vigil-menubar --once --daemon-bin ./target/debug/vigil-daemon
+./shims/apple/.build/debug/vigil-menubar --daemon-bin /usr/local/bin/vigil-daemon --portal-url "https://vigil.example.test/?tab=user&user_id=usr_123"
+```
+
+When running live (`vigil-daemon run --status-file /var/db/vigil/status.json --portal-url ...`), the daemon persists fresh `MacosStatusReport` snapshots cleanly for `vigil-menubar --status-file /var/db/vigil/status.json`.
+
+---
+
+## 6. Clean Unenrollment
 
 When the Moderator authorizes unenrollment (via online `UnenrollGrant` or offline break-glass action code `9`):
 

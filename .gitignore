@@ -9,3 +9,8 @@ devenv.local.nix
 
 # direnv
 .direnv
+
+# TypeScript / Web tooling & Apple SwiftPM build artifacts
+node_modules/
+web/node_modules/
+shims/apple/.build/

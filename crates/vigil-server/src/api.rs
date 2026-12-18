@@ -16,17 +16,17 @@ use uuid::Uuid;
 use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
     ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, SignedHeartbeat,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
-    derive_offline_secret, render_mobileconfig, sign_server_time, verify_device_request,
-    verify_grant, verify_heartbeat, verify_policy,
+    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    compute_response_code, derive_offline_secret, render_mobileconfig, sign_server_time,
+    starter_profile_catalog, verify_device_request, verify_grant, verify_heartbeat, verify_policy,
 };
 
 use crate::AppState;
 use crate::db::{
-    AccessRequestRecord, AlertChannelRecord, AuditLogRecord, DbError, DeviceRecord,
-    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
-    QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord,
-    UnlockGrantRecord, UserRecord, verify_password,
+    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AuditLogRecord, CheckInRecord,
+    DbError, DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
+    PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals,
+    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, verify_password,
 };
 use crate::dns_gateway;
 use crate::mdm;
@@ -101,14 +101,20 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/", get(web::index))
         .route("/assets/app.js", get(web::app_js))
         .route("/assets/styles.css", get(web::styles_css))
-        // Health check
+        // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
+        .route("/api/v1/profiles", get(list_starter_profiles))
         // Moderator auth & administration
         .route("/api/v1/mod/register", post(mod_register))
         .route("/api/v1/mod/login", post(mod_login))
         .route(
             "/api/v1/mod/users",
             post(mod_create_user).get(mod_list_users),
+        )
+        .route("/api/v1/mod/users/{user_id}/digest", get(mod_user_digest))
+        .route(
+            "/api/v1/mod/users/{user_id}/check-ins",
+            get(mod_list_user_check_ins).post(mod_create_check_in),
         )
         .route("/api/v1/mod/assignments", post(mod_assign_user))
         .route("/api/v1/enroll/start", post(mod_create_enrollment_token))
@@ -173,6 +179,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         // Transparent User Portal
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
+        .route(
+            "/api/v1/user/{user_id}/check-ins",
+            post(user_create_check_in),
+        )
         // Device endpoints (Prompt canonical paths + Design 0001 /device/* aliases)
         .route("/api/v1/enroll", post(device_enroll))
         .route("/api/v1/enroll/complete", post(device_enroll))
@@ -521,9 +531,12 @@ async fn mod_publish_policy(
 #[derive(Debug, Serialize)]
 struct DashboardResp {
     moderator_id: String,
+    users: Vec<UserRecord>,
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
     recent_events: Vec<TamperEventRecord>,
+    triage: Vec<TriageItem>,
+    digests: Vec<AccountabilityDigest>,
 }
 
 async fn mod_dashboard(
@@ -531,15 +544,133 @@ async fn mod_dashboard(
     headers: HeaderMap,
 ) -> Result<Json<DashboardResp>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
+    let users = state.db.list_users_for_moderator(&moderator.id)?;
     let devices = state.db.list_devices(Some(&moderator.id))?;
     let pending_requests = state.db.list_pending_requests(&moderator.id)?;
     let recent_events = state.db.list_tamper_events(&moderator.id, 100)?;
+
+    let now = state.clock.now_unix_ts();
+    let mut digests = Vec::with_capacity(users.len());
+    let mut triage = Vec::new();
+    for user in &users {
+        if let Some(digest) = state
+            .db
+            .compute_user_accountability_digest(&user.id, now, 7)?
+        {
+            triage.extend(digest.triage.clone());
+            digests.push(digest);
+        }
+    }
+
     Ok(Json(DashboardResp {
         moderator_id: moderator.id,
+        users,
         devices,
         pending_requests,
         recent_events,
+        triage,
+        digests,
     }))
+}
+
+#[derive(Debug, Deserialize)]
+struct DigestQuery {
+    days: Option<u64>,
+}
+
+async fn list_starter_profiles() -> Json<Vec<StarterProfileMetadata>> {
+    Json(starter_profile_catalog())
+}
+
+async fn mod_user_digest(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+    Query(query): Query<DigestQuery>,
+) -> Result<Json<AccountabilityDigest>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    let now = state.clock.now_unix_ts();
+    let digest = state
+        .db
+        .compute_user_accountability_digest(&user_id, now, query.days.unwrap_or(7))?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    Ok(Json(digest))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateCheckInReq {
+    #[serde(default = "default_check_in_mood")]
+    mood: String,
+    note: String,
+}
+
+fn default_check_in_mood() -> String {
+    "note".to_owned()
+}
+
+fn validate_check_in_input(mood: &str, note: &str) -> Result<(String, String), ApiError> {
+    let normalized_mood = mood.trim().to_ascii_lowercase();
+    if !matches!(
+        normalized_mood.as_str(),
+        "strong" | "tempted" | "struggled" | "note"
+    ) {
+        return Err(ApiError::BadRequest(format!(
+            "unsupported check-in mood '{mood}' (expected strong|tempted|struggled|note)"
+        )));
+    }
+    let trimmed_note = note.trim();
+    if trimmed_note.is_empty() {
+        return Err(ApiError::BadRequest(
+            "check-in note must not be empty".to_owned(),
+        ));
+    }
+    if trimmed_note.len() > 2000 {
+        return Err(ApiError::BadRequest(
+            "check-in note exceeds 2000 character limit".to_owned(),
+        ));
+    }
+    Ok((normalized_mood, trimmed_note.to_owned()))
+}
+
+async fn mod_list_user_check_ins(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Result<Json<Vec<CheckInRecord>>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    let _user = state
+        .db
+        .get_user(&user_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    Ok(Json(state.db.list_check_ins_for_user(&user_id, 50)?))
+}
+
+async fn mod_create_check_in(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+    Json(req): Json<CreateCheckInReq>,
+) -> Result<(StatusCode, Json<CheckInRecord>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    let _user = state
+        .db
+        .get_user(&user_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    let (mood, note) = validate_check_in_input(&req.mood, &req.note)?;
+    let record = CheckInRecord {
+        id: format!("chk_{}", Uuid::new_v4().simple()),
+        user_id,
+        author_role: "moderator".to_owned(),
+        author_id: moderator.id,
+        mood,
+        note,
+        created_at: state.clock.now_unix_ts(),
+    };
+    state.db.insert_check_in(&record)?;
+    Ok((StatusCode::CREATED, Json(record)))
 }
 
 async fn mod_list_devices(
@@ -1219,6 +1350,11 @@ struct UserSummaryResp {
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
+    clean_streak_days: u64,
+    protection_score: u8,
+    window: WindowSummary,
+    triage: Vec<TriageItem>,
+    recent_check_ins: Vec<CheckInRecord>,
 }
 
 async fn user_summary(
@@ -1232,6 +1368,11 @@ async fn user_summary(
     let devices = state.db.list_devices_for_user(&user_id)?;
     let latest_policy = state.db.get_latest_policy(&user_id, None)?;
     let recent_requests = state.db.list_requests_for_user(&user_id, 25)?;
+    let now = state.clock.now_unix_ts();
+    let digest = state
+        .db
+        .compute_user_accountability_digest(&user_id, now, 7)?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
 
     let (active_policy_version, active_policy_summary) = if let Some(pol) = latest_policy {
         let parsed: serde_json::Value =
@@ -1249,7 +1390,64 @@ async fn user_summary(
         active_policy_version,
         active_policy_summary,
         recent_requests,
+        clean_streak_days: digest.clean_streak_days,
+        protection_score: digest.protection_score,
+        window: digest.window,
+        triage: digest.triage,
+        recent_check_ins: digest.recent_check_ins,
     }))
+}
+
+async fn user_create_check_in(
+    State(state): State<Arc<AppState>>,
+    Path(user_id): Path<String>,
+    Json(req): Json<CreateCheckInReq>,
+) -> Result<(StatusCode, Json<CheckInRecord>), ApiError> {
+    let user = state
+        .db
+        .get_user(&user_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    let (mood, note) = validate_check_in_input(&req.mood, &req.note)?;
+    let now = state.clock.now_unix_ts();
+    let record = CheckInRecord {
+        id: format!("chk_{}", Uuid::new_v4().simple()),
+        user_id: user.id.clone(),
+        author_role: "user".to_owned(),
+        author_id: user.id.clone(),
+        mood: mood.clone(),
+        note: note.clone(),
+        created_at: now,
+    };
+    state.db.insert_check_in(&record)?;
+
+    if mood == "tempted" || mood == "struggled" {
+        let _ = state
+            .dispatcher
+            .dispatch_for_user(
+                &state.db,
+                &user.id,
+                &AlertMessage {
+                    severity: TelemetrySeverity::Info,
+                    kind: TamperEventKind::OfflineUnlockUsed,
+                    device_id: "portal".to_owned(),
+                    user_id: user.id.clone(),
+                    title: format!("Check-in from {} ({mood})", user.display_name),
+                    body: format!(
+                        "{} shared a daily check-in ({mood}): {note}",
+                        user.display_name
+                    ),
+                    timestamp: now,
+                    metadata: serde_json::json!({
+                        "event": "daily_check_in",
+                        "check_in_id": record.id,
+                        "mood": mood,
+                    }),
+                },
+            )
+            .await;
+    }
+
+    Ok((StatusCode::CREATED, Json(record)))
 }
 
 // ---------------------------------------------------------------------------

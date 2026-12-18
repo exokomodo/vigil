@@ -11,6 +11,7 @@ pub mod jcs;
 pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
+pub mod profiles;
 pub mod protocol;
 pub mod quic;
 pub mod sni;
@@ -58,6 +59,9 @@ pub use policy::{
     DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, LocalTimeContext,
     PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
     UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
+};
+pub use profiles::{
+    StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
 };
 pub use protocol::{
     DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey, HEARTBEAT_DOMAIN_PREFIX,

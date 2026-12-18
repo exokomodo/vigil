@@ -6,7 +6,10 @@ use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
-use vigil_core::{Challenge, OfflineAction, OfflineSecret, OfflineVerifier};
+use vigil_core::{
+    Challenge, GrantScope, ModeratorPublicKey, OfflineAction, OfflineSecret, OfflineVerifier,
+    SignedEnvelope, verify_grant,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -371,6 +374,127 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_expected_tier"],
         "TIER_2_HARDENED"
     );
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[allow(clippy::too_many_lines)]
+fn cli_init_policy_and_sign_grant_round_trips() {
+    let dir = unique_temp_dir("init-policy-grant");
+    let key_path = dir.join("moderator.json");
+    let pub_path = dir.join("moderator.pub");
+    let policy_path = dir.join("strict.toml");
+    let envelope_path = dir.join("strict.signed.json");
+    let grant_path = dir.join("grant.signed.json");
+
+    let keygen = Command::new(vigilctl_bin())
+        .args([
+            "keygen",
+            "--out",
+            key_path.to_str().expect("key path utf8"),
+            "--pub-out",
+            pub_path.to_str().expect("pub path utf8"),
+        ])
+        .output()
+        .expect("run vigilctl keygen");
+    assert!(keygen.status.success());
+
+    for profile in ["standard", "strict", "focus"] {
+        let out_file = dir.join(format!("{profile}.toml"));
+        let init = Command::new(vigilctl_bin())
+            .args([
+                "init-policy",
+                "--profile",
+                profile,
+                "--user-id",
+                "usr_01CLI",
+                "--issued-at",
+                "1797532800",
+                "--ttl-days",
+                "30",
+                "--out",
+                out_file.to_str().expect("out_file utf8"),
+            ])
+            .output()
+            .expect("run vigilctl init-policy");
+        assert!(
+            init.status.success(),
+            "init-policy {profile} failed: {}",
+            String::from_utf8_lossy(&init.stderr)
+        );
+    }
+
+    let sign = Command::new(vigilctl_bin())
+        .args([
+            "sign-policy",
+            "--policy",
+            policy_path.to_str().expect("policy path utf8"),
+            "--key",
+            key_path.to_str().expect("key path utf8"),
+            "--out",
+            envelope_path.to_str().expect("envelope path utf8"),
+        ])
+        .output()
+        .expect("run sign-policy on init-policy output");
+    assert!(sign.status.success());
+
+    let verify = Command::new(vigilctl_bin())
+        .args([
+            "verify-policy",
+            "--envelope",
+            envelope_path.to_str().expect("envelope path utf8"),
+            "--pubkey",
+            pub_path.to_str().expect("pub path utf8"),
+            "--now",
+            "1797533000",
+        ])
+        .output()
+        .expect("run verify-policy on strict profile");
+    assert!(verify.status.success());
+    let summary: Value = serde_json::from_slice(&verify.stdout).expect("parse verify json");
+    assert_eq!(summary["valid"], true);
+    assert_eq!(summary["user_id"], "usr_01CLI");
+
+    let sign_grant_out = Command::new(vigilctl_bin())
+        .args([
+            "sign-grant",
+            "--device-id",
+            "dev_01MAC",
+            "--scope",
+            "domain:docs.example.test",
+            "--ttl-secs",
+            "1800",
+            "--reason",
+            "Temporary documentation lookup",
+            "--key",
+            key_path.to_str().expect("key path utf8"),
+            "--now",
+            "1797532900",
+            "--single-use",
+            "--out",
+            grant_path.to_str().expect("grant path utf8"),
+        ])
+        .output()
+        .expect("run sign-grant");
+    assert!(
+        sign_grant_out.status.success(),
+        "sign-grant failed: {}",
+        String::from_utf8_lossy(&sign_grant_out.stderr)
+    );
+
+    let grant_env: SignedEnvelope =
+        serde_json::from_str(&fs::read_to_string(&grant_path).expect("read signed grant"))
+            .expect("parse signed grant envelope");
+    let pub_raw = fs::read_to_string(&pub_path).expect("read pubkey");
+    let mod_pk = ModeratorPublicKey::from_base64url(pub_raw.trim()).expect("parse pubkey");
+    let verified_grant = verify_grant(&grant_env, &mod_pk).expect("verify signed grant");
+    assert_eq!(verified_grant.grant.device_id, "dev_01MAC");
+    assert_eq!(
+        verified_grant.grant.scope,
+        GrantScope::AllowDomain("docs.example.test".to_owned())
+    );
+    assert!(verified_grant.grant.single_use);
 
     let _ = fs::remove_dir_all(&dir);
 }

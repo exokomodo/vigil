@@ -1,0 +1,116 @@
+name: Release
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: read
+
+jobs:
+  build-binaries:
+    name: Build (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            target: aarch64-apple-darwin
+            ext: ""
+            archive: tar.gz
+            swift_menubar: true
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+            ext: ""
+            archive: tar.gz
+            swift_menubar: false
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+            ext: ".exe"
+            archive: zip
+            swift_menubar: false
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          target: ${{ matrix.target }}
+          rustflags: ""
+
+      - name: Build Rust release binaries
+        run: cargo build --release --locked --target ${{ matrix.target }} -p vigil-server -p vigil-daemon -p vigil-cli
+
+      - name: Build macOS Swift menu bar companion
+        if: matrix.swift_menubar
+        run: |
+          cd shims/apple
+          swift build -c release --product vigil-menubar
+
+      - name: Package Unix release archive
+        if: matrix.archive == 'tar.gz'
+        shell: bash
+        run: |
+          TAG="${GITHUB_REF_NAME:-dev}"
+          STAGE="dist/vigil-${TAG}-${{ matrix.target }}"
+          mkdir -p "$STAGE"
+          cp "target/${{ matrix.target }}/release/vigil-server" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/vigil-daemon" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/vigilctl" "$STAGE/"
+          if [[ "${{ matrix.swift_menubar }}" == "true" ]]; then
+            cp "shims/apple/.build/release/vigil-menubar" "$STAGE/"
+          fi
+          cp LICENSE "$STAGE/LICENSE"
+          mkdir -p release-assets
+          tar -C dist -czf "release-assets/vigil-${TAG}-${{ matrix.target }}.tar.gz" "vigil-${TAG}-${{ matrix.target }}"
+
+      - name: Package Windows release archive
+        if: matrix.archive == 'zip'
+        shell: pwsh
+        run: |
+          $tag = if ($env:GITHUB_REF_NAME) { $env:GITHUB_REF_NAME } else { "dev" }
+          $stage = "dist/vigil-$tag-${{ matrix.target }}"
+          New-Item -ItemType Directory -Force -Path $stage | Out-Null
+          Copy-Item "target/${{ matrix.target }}/release/vigil-server.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/vigil-daemon.exe" "$stage/"
+          Copy-Item "target/${{ matrix.target }}/release/vigilctl.exe" "$stage/"
+          Copy-Item "LICENSE" "$stage/LICENSE"
+          New-Item -ItemType Directory -Force -Path release-assets | Out-Null
+          Compress-Archive -Path "$stage" -DestinationPath "release-assets/vigil-$tag-${{ matrix.target }}.zip"
+
+      - name: Upload target archive
+        uses: actions/upload-artifact@v4
+        with:
+          name: vigil-${{ matrix.target }}
+          path: release-assets/*
+
+  publish:
+    name: Checksums & GitHub Release
+    needs: build-binaries
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+
+    steps:
+      - name: Download build artifacts
+        uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: Generate SHA256SUMS
+        working-directory: artifacts
+        run: sha256sum * > SHA256SUMS
+
+      - name: Publish GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            artifacts/*
+          generate_release_notes: true

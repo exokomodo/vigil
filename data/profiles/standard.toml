@@ -1,0 +1,53 @@
+# Vigil Starter Profile: Standard Accountability (CC0-1.0 — ExoKomodo 2026)
+schema_version = 1
+policy_id = "pol_starter_standard"
+policy_version = 1
+user_id = "usr_replace_me"
+issued_at = 1797500000
+not_before = 1797500000
+expires_at = 1805276000
+
+[enforcement]
+min_protection_tier = "TIER_2_HARDENED"
+heartbeat_interval_sec = 900
+heartbeat_grace_sec = 14400
+fail_closed_on_clock_tamper = true
+block_quic_for_monitored = true
+strip_ech_records = true
+
+[anti_bypass]
+block_third_party_dns = true
+block_doh_endpoints = true
+block_icloud_private_relay = true
+block_unauthorized_vpn = true
+allowed_vpn_endpoints = []
+
+[safesearch]
+google = "strict"
+youtube = "moderate"
+bing = "strict"
+duckduckgo = "strict"
+
+[categories]
+deny = ["adult", "explicit-video", "proxy-bypass"]
+
+[domains]
+allow = []
+deny = []
+
+[apps]
+deny = []
+schedules = []
+
+[keywords]
+url_path_deny = []
+search_query_deny_lists = ["cc0-explicit-terms-v1"]
+
+[local_ai]
+enabled = false
+mode = "metadata_only"
+confidence_threshold = 0.88
+consecutive_frames = 2
+sample_interval_ms = 5000
+monitored_app_categories = ["browsers", "social"]
+extra_excluded_apps = []

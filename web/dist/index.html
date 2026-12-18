@@ -1,28 +1,50 @@
 <!DOCTYPE html>
 <html lang="en">
 <head>
-  <meta charset="utf-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1" />
-  <title>Vigil Control Plane — Moderator &amp; User Portal</title>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Vigil Control Plane &amp; Accountability Portal</title>
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body>
   <header class="topbar">
-    <div>
-      <h1>Vigil Control Plane</h1>
-      <p class="subtitle">Public-Domain Accountability &amp; Content Blocker (MIT-0)</p>
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Public-Domain Accountability &amp; Content Protection Portal</p>
+      </div>
+      <nav class="tabs" aria-label="Portal views">
+        <button class="tab active" data-tab="mod">Moderator Console</button>
+        <button class="tab" data-tab="user">Transparent User View</button>
+      </nav>
     </div>
-    <nav class="tabs">
-      <button class="tab active" data-tab="moderator">Moderator Console</button>
-      <button class="tab" data-tab="user">Transparent User View</button>
-    </nav>
   </header>
 
   <main class="container">
     <div id="status-banner" class="banner banner-info">Ready. Sign in as a Moderator or open the Transparent User View.</div>
 
-    <section data-panel="moderator">
-      <div class="grid">
+    <!-- Moderator Console -->
+    <section data-panel="mod">
+      <div id="mod-kpi-strip" class="kpi-grid" aria-label="Moderator accountability overview">
+        <div class="kpi-card">
+          <span class="kpi-label">Clean Streak (Best)</span>
+          <strong id="mod-kpi-streak" class="kpi-value">—</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Protection Score</span>
+          <strong id="mod-kpi-score" class="kpi-value">—</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Healthy Devices</span>
+          <strong id="mod-kpi-devices" class="kpi-value">0 / 0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Pending Requests</span>
+          <strong id="mod-kpi-requests" class="kpi-value">0</strong>
+        </div>
+      </div>
+
+      <div class="grid-2">
         <div class="card">
           <h2>Moderator Sign-In</h2>
           <form id="login-form" class="form-stack">
@@ -36,17 +58,16 @@
         </div>
 
         <div class="card">
-          <h2>Offline Break-Glass Code Calculator</h2>
+          <h2>Offline Break-Glass Code</h2>
           <form id="offline-form" class="form-stack">
             <label>Device ID <input id="offline-device-id" type="text" required placeholder="dev_..." /></label>
             <label>Challenge <input id="offline-challenge" type="text" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
             <label>Action
               <select id="offline-action">
-                <option value="captive_15m">1 — Captive Portal Bypass (15m)</option>
-                <option value="pause_1h">2 — Pause Filtering (1h)</option>
-                <option value="pause_24h">3 — Pause Filtering (24h)</option>
-                <option value="allow_temp_network">4 — Allow Temporary Network</option>
-                <option value="clean_unenroll">9 — Clean Unenroll</option>
+                <option value="unlock_temp_15m">Temporary 15m Unlock</option>
+                <option value="unlock_temp_1h">Temporary 1h Unlock</option>
+                <option value="pause_safesearch_1h">Pause SafeSearch 1h</option>
+                <option value="clean_unenroll">Clean Unenrollment</option>
               </select>
             </label>
             <button type="submit" class="btn btn-primary">Compute Response Code</button>
@@ -56,13 +77,51 @@
       </div>
 
       <div class="card">
-        <h2>Enrolled Devices &amp; Dead-Man's-Switch Matrix</h2>
-        <table>
+        <h2>Plain-English Triage &amp; Action Items</h2>
+        <div id="triage-list"><p class="muted">Sign in to review plain-English device posture and action items.</p></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Daily Ally Check-In &amp; Encouragement</h2>
+          <form id="mod-checkin-form" class="form-stack">
+            <label>Protected User
+              <select id="mod-checkin-user" required>
+                <option value="">Sign in to load users…</option>
+              </select>
+            </label>
+            <label>Tag
+              <select id="mod-checkin-mood">
+                <option value="note">Encouragement / Note</option>
+                <option value="strong">Celebrate Win (Strong)</option>
+              </select>
+            </label>
+            <label>Note
+              <textarea id="mod-checkin-note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
+            </label>
+            <button type="submit" class="btn btn-primary">Send Ally Note</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Recent Check-In Thread</h2>
+          <div id="mod-checkins-list"><p class="muted">Select a protected user to read recent check-ins.</p></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Starter Accountability Profiles</h2>
+        <p class="muted">Opinionated public-domain starter bundles (`standard`, `strict`, `focus`) ready via <code>vigilctl init-policy</code>.</p>
+        <div id="profiles-grid" class="profiles-grid"><p class="muted">Loading starter profiles…</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Enrolled Devices</h2>
+        <table class="data-table">
           <thead>
             <tr>
-              <th>Device ID</th>
-              <th>Name</th>
-              <th>User</th>
+              <th>Device</th>
+              <th>Platform</th>
               <th>Protection Tier</th>
               <th>Dead-Man State</th>
               <th>Policy</th>
@@ -70,47 +129,101 @@
             </tr>
           </thead>
           <tbody id="devices-tbody">
-            <tr><td colspan="7" class="muted">Sign in to inspect enrolled devices.</td></tr>
+            <tr><td colspan="6" class="muted">Sign in to view devices.</td></tr>
           </tbody>
         </table>
       </div>
 
       <div class="card">
-        <h2>Pending Access Requests</h2>
+        <h2>Pending Temporary Access Requests</h2>
         <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
       </div>
 
       <div class="card">
-        <h2>Tamper &amp; Telemetry Timeline</h2>
-        <table>
+        <h2>Recent Telemetry &amp; Tamper Events</h2>
+        <table class="data-table">
           <thead>
             <tr>
-              <th>Timestamp</th>
-              <th>Device</th>
+              <th>Received</th>
               <th>Severity</th>
-              <th>Event Kind</th>
+              <th>Kind</th>
+              <th>Device</th>
               <th>Metadata</th>
             </tr>
           </thead>
           <tbody id="events-tbody">
-            <tr><td colspan="5" class="muted">Sign in to view tamper events.</td></tr>
+            <tr><td colspan="5" class="muted">Sign in to view events.</td></tr>
           </tbody>
         </table>
       </div>
     </section>
 
+    <!-- Transparent User View -->
     <section data-panel="user" hidden>
       <div class="card">
         <h2>Transparent User Accountability View</h2>
-        <p class="muted">
-          Vigil is transparent by design — never hidden spyware. Enter your User ID to view your active
-          rules, enrolled devices, active unlock grants, and recent exception requests.
-        </p>
+        <p class="muted">No secret surveillance: you and your ally see the exact same rules, device health, streak, and check-ins.</p>
         <form id="user-portal-form" class="form-inline">
           <input id="user-portal-id" type="text" required placeholder="usr_..." />
-          <button type="submit" class="btn btn-primary">View My Summary</button>
+          <button type="submit" class="btn btn-primary">Load My Summary</button>
         </form>
-        <pre id="user-portal-output" class="json-box">Enter a User ID above.</pre>
+      </div>
+
+      <div id="user-kpi-strip" class="kpi-grid">
+        <div class="kpi-card">
+          <span class="kpi-label">Clean Streak</span>
+          <strong id="user-streak-days" class="kpi-value">—</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Protection Score</span>
+          <strong id="user-protection-score" class="kpi-value">—</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Healthy Devices</span>
+          <strong id="user-active-devices" class="kpi-value">0 / 0</strong>
+        </div>
+        <div class="kpi-card">
+          <span class="kpi-label">Active Policy</span>
+          <strong id="user-policy-version" class="kpi-value">—</strong>
+        </div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Post Daily Check-In</h2>
+          <form id="user-checkin-form" class="form-stack">
+            <label>How are you doing today?
+              <select id="user-checkin-mood">
+                <option value="strong">Strong — steady today</option>
+                <option value="tempted">Tempted — could use encouragement</option>
+                <option value="struggled">Struggled — resetting honestly</option>
+                <option value="note">General note</option>
+              </select>
+            </label>
+            <label>Reflection or Request for Support
+              <textarea id="user-checkin-note" rows="3" required placeholder="Share a quick check-in with your accountability ally..."></textarea>
+            </label>
+            <button type="submit" class="btn btn-primary">Save Daily Check-In</button>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Device Health &amp; Triage</h2>
+          <div id="user-triage-list"><p class="muted">Load your user ID above to see plain-English device posture.</p></div>
+          <div id="user-devices-list"></div>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Mutual Check-Ins &amp; Ally Notes</h2>
+        <div id="user-checkins-list"><p class="muted">No check-ins loaded yet.</p></div>
+      </div>
+
+      <div class="card">
+        <details class="details-box">
+          <summary>Raw Accountability &amp; Policy JSON (Advanced)</summary>
+          <pre id="user-portal-output" class="json-box">Enter a User ID above.</pre>
+        </details>
       </div>
     </section>
   </main>

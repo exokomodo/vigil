@@ -3,14 +3,19 @@
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BlocklistBuilder, BlocklistRef, Challenge, MobileConfigOptions, ModeratorKeypair,
+    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, MobileConfigOptions, ModeratorKeypair,
     ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyVersionGuard,
-    SignedEnvelope, compute_response_code, render_mobileconfig, sign_policy,
+    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, compute_response_code,
+    render_mobileconfig, sign_grant, sign_policy,
 };
+
+static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -27,6 +32,84 @@ struct Cli {
 enum Commands {
     /// Print vigilctl version information.
     Version,
+
+    /// Generate a ready-to-sign starter policy bundle (`standard`, `strict`, or `focus`).
+    InitPolicy {
+        /// Starter preset (`standard`, `strict`, or `focus`).
+        #[arg(long, default_value = "standard")]
+        profile: String,
+
+        /// Protected user identifier (`usr_...`).
+        #[arg(long)]
+        user_id: String,
+
+        /// Optional single target device identifier (`dev_...`).
+        #[arg(long)]
+        device_id: Option<String>,
+
+        /// Optional custom policy identifier.
+        #[arg(long)]
+        policy_id: Option<String>,
+
+        /// Validity duration in days (minimum `1`).
+        #[arg(long, default_value_t = 90)]
+        ttl_days: u64,
+
+        /// Optional Unix timestamp override for `issued_at` / `not_before`.
+        #[arg(long)]
+        issued_at: Option<u64>,
+
+        /// Output format (`toml` or `json`).
+        #[arg(long, default_value = "toml")]
+        format: String,
+
+        /// Write rendered policy to this path instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
+
+    /// Canonicalize (RFC 8785 JCS) and sign an unlock/exception grant for a device.
+    SignGrant {
+        /// Target device identifier (`dev_...`).
+        #[arg(long)]
+        device_id: String,
+
+        /// Grant scope (`pause_all`, `captive_portal_bypass`, `travel_window`, `unenroll`, `domain:<host>`, or `app:<id>`).
+        #[arg(long)]
+        scope: String,
+
+        /// Validity TTL in seconds from issuance (minimum `60`).
+        #[arg(long, default_value_t = 3_600)]
+        ttl_secs: u64,
+
+        /// Human-readable audit reason recorded on the signed grant.
+        #[arg(long)]
+        reason: String,
+
+        /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
+        #[arg(long)]
+        key: PathBuf,
+
+        /// Issuing moderator identifier embedded in the grant payload.
+        #[arg(long, default_value = "mod_cli")]
+        issued_by: String,
+
+        /// Optional explicit grant identifier.
+        #[arg(long)]
+        grant_id: Option<String>,
+
+        /// Restrict grant redemption to single use.
+        #[arg(long)]
+        single_use: bool,
+
+        /// Optional Unix timestamp override for `not_before`.
+        #[arg(long)]
+        now: Option<u64>,
+
+        /// Write signed grant envelope JSON to this path instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 
     /// Generate a new Ed25519 Moderator signing keypair.
     Keygen {
@@ -248,12 +331,55 @@ fn main() -> ExitCode {
     }
 }
 
+#[allow(clippy::too_many_lines)]
 fn run(cli: Cli) -> Result<(), String> {
     match cli.command {
         Commands::Version => {
             println!("vigilctl {}", env!("CARGO_PKG_VERSION"));
             Ok(())
         }
+        Commands::InitPolicy {
+            profile,
+            user_id,
+            device_id,
+            policy_id,
+            ttl_days,
+            issued_at,
+            format,
+            out,
+        } => cmd_init_policy(&InitPolicyArgs {
+            profile: &profile,
+            user_id: &user_id,
+            device_id: device_id.as_deref(),
+            policy_id: policy_id.as_deref(),
+            ttl_days,
+            issued_at,
+            format: &format,
+            out: out.as_deref(),
+        }),
+        Commands::SignGrant {
+            device_id,
+            scope,
+            ttl_secs,
+            reason,
+            key,
+            issued_by,
+            grant_id,
+            single_use,
+            now,
+            out,
+        } => cmd_sign_grant(&SignGrantArgs {
+            device_id: &device_id,
+            scope: &scope,
+            ttl_secs,
+            reason: &reason,
+            key_path: &key,
+            issued_by: &issued_by,
+            grant_id: grant_id.as_deref(),
+            single_use,
+            now,
+            out: out.as_deref(),
+        }),
         Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
         Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
         Commands::VerifyPolicy {
@@ -324,6 +450,152 @@ fn run(cli: Cli) -> Result<(), String> {
             out: out.as_deref(),
         }),
     }
+}
+
+struct InitPolicyArgs<'a> {
+    profile: &'a str,
+    user_id: &'a str,
+    device_id: Option<&'a str>,
+    policy_id: Option<&'a str>,
+    ttl_days: u64,
+    issued_at: Option<u64>,
+    format: &'a str,
+    out: Option<&'a Path>,
+}
+
+fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
+    let kind: StarterProfileKind = args.profile.parse()?;
+    let issued_at = args.issued_at.unwrap_or_else(unix_now_secs);
+    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let generated_id = format!("pol_{}_{issued_at}_{seq}", kind.as_str());
+    let policy_id = args.policy_id.unwrap_or(&generated_id);
+    let bundle = build_starter_policy(
+        kind,
+        policy_id,
+        args.user_id,
+        args.device_id.map(ToOwned::to_owned),
+        issued_at,
+        args.ttl_days,
+    );
+
+    let rendered = match args.format.trim().to_ascii_lowercase().as_str() {
+        "toml" => toml::to_string_pretty(&bundle)
+            .map_err(|e| format!("failed to serialize starter TOML policy: {e}"))?,
+        "json" => serde_json::to_string_pretty(&bundle)
+            .map_err(|e| format!("failed to serialize starter JSON policy: {e}"))?,
+        other => {
+            return Err(format!(
+                "unknown output format '{other}' (expected toml or json)"
+            ));
+        }
+    };
+
+    if let Some(out_path) = args.out {
+        fs::write(out_path, format!("{rendered}\n")).map_err(|e| {
+            format!(
+                "failed to write starter policy to {}: {e}",
+                out_path.display()
+            )
+        })?;
+    } else {
+        println!("{rendered}");
+    }
+    Ok(())
+}
+
+struct SignGrantArgs<'a> {
+    device_id: &'a str,
+    scope: &'a str,
+    ttl_secs: u64,
+    reason: &'a str,
+    key_path: &'a Path,
+    issued_by: &'a str,
+    grant_id: Option<&'a str>,
+    single_use: bool,
+    now: Option<u64>,
+    out: Option<&'a Path>,
+}
+
+fn parse_cli_grant_scope(raw: &str) -> Result<GrantScope, String> {
+    let trimmed = raw.trim();
+    if let Some(host) = trimmed.strip_prefix("domain:") {
+        let host = host.trim();
+        if host.is_empty() {
+            return Err("domain: scope requires a non-empty hostname".to_owned());
+        }
+        return Ok(GrantScope::AllowDomain(host.to_owned()));
+    }
+    if let Some(app_id) = trimmed.strip_prefix("app:") {
+        let app_id = app_id.trim();
+        if app_id.is_empty() {
+            return Err("app: scope requires a non-empty app identifier".to_owned());
+        }
+        return Ok(GrantScope::AllowApp(app_id.to_owned()));
+    }
+    match trimmed.to_ascii_lowercase().as_str() {
+        "pause_all" | "pause_filtering" => Ok(GrantScope::PauseFiltering),
+        "captive_portal_bypass" | "captive" => Ok(GrantScope::CaptivePortalBypass),
+        "travel_window" | "travel" => Ok(GrantScope::TravelWindow),
+        "unenroll" => Ok(GrantScope::Unenroll),
+        other => Err(format!(
+            "unknown grant scope '{other}' (expected pause_all, captive_portal_bypass, travel_window, unenroll, domain:<host>, or app:<id>)"
+        )),
+    }
+}
+
+fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
+    if args.reason.trim().is_empty() {
+        return Err("grant reason must not be empty".to_owned());
+    }
+    let scope = parse_cli_grant_scope(args.scope)?;
+    let now = args.now.unwrap_or_else(unix_now_secs);
+    let ttl = args.ttl_secs.max(60);
+    let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
+    let generated_id = format!("grt_{now}_{seq}");
+    let grant = UnlockGrant {
+        grant_id: args.grant_id.unwrap_or(&generated_id).to_owned(),
+        device_id: args.device_id.to_owned(),
+        issued_by_moderator_id: args.issued_by.to_owned(),
+        scope,
+        reason: args.reason.trim().to_owned(),
+        not_before: now,
+        expires_at: now.saturating_add(ttl),
+        single_use: args.single_use,
+    };
+
+    let key_raw = fs::read_to_string(args.key_path)
+        .map_err(|e| format!("failed to read key {}: {e}", args.key_path.display()))?;
+    let key_file: KeypairFile = serde_json::from_str(&key_raw).map_err(|e| {
+        format!(
+            "failed to parse keypair JSON {}: {e}",
+            args.key_path.display()
+        )
+    })?;
+    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
+        .map_err(|e| format!("invalid secret key in {}: {e}", args.key_path.display()))?;
+
+    let envelope =
+        sign_grant(&grant, &keypair).map_err(|e| format!("grant signing failed: {e}"))?;
+    let rendered = serde_json::to_string_pretty(&envelope)
+        .map_err(|e| format!("failed to serialize signed grant: {e}"))?;
+
+    if let Some(out_path) = args.out {
+        fs::write(out_path, format!("{rendered}\n")).map_err(|e| {
+            format!(
+                "failed to write signed grant to {}: {e}",
+                out_path.display()
+            )
+        })?;
+    } else {
+        println!("{rendered}");
+    }
+    Ok(())
+}
+
+fn unix_now_secs() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs())
 }
 
 fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>) -> Result<(), String> {

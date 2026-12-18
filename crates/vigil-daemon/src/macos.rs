@@ -20,8 +20,8 @@ use std::sync::{Arc, Mutex};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID, PolicyBundle, TamperEventKind,
-    TelemetryEvent, TelemetrySeverity, xml_escape,
+    DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID, PolicyBundle, ProtectionTier,
+    TamperEventKind, TelemetryEvent, TelemetrySeverity, xml_escape,
 };
 
 /// Default macOS `LaunchDaemon` reverse-DNS label.
@@ -712,6 +712,180 @@ pub fn render_macos_safari_restrictions_plist() -> String {
     .to_owned()
 }
 
+/// Machine- and human-readable macOS posture status report (`vigil-daemon status --json`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct MacosStatusReport {
+    /// Target host platform (`"macos"`).
+    pub platform: String,
+    /// Inferred effective protection tier based on extensions and MDM locks.
+    pub tier: ProtectionTier,
+    /// Raw macOS posture flags gathered from system probes or daemon state.
+    pub posture: MacosPosture,
+    /// True only when every anti-bypass and hardening check is healthy.
+    pub overall_healthy: bool,
+    /// One-line plain-English status summary suitable for menu bar display.
+    pub summary: String,
+    /// Plain-English descriptions of any inactive extensions or weakened locks.
+    pub issues: Vec<String>,
+    /// Concrete plain-English remediation steps for the user or accountability ally.
+    pub next_steps: Vec<String>,
+    /// Unix timestamp (seconds) when posture was evaluated.
+    pub checked_at: u64,
+    /// Optional accountability web portal URL for deep-linking from menu bar UX.
+    pub portal_url: Option<String>,
+    /// Active signed policy version, when running inside a live daemon loop.
+    pub policy_version: Option<u64>,
+}
+
+/// Format a [`ProtectionTier`] using its canonical wire identifier (`TIER_2_HARDENED`, etc.).
+#[must_use]
+pub const fn protection_tier_label(tier: ProtectionTier) -> &'static str {
+    match tier {
+        ProtectionTier::Tier0NetworkOnly => "TIER_0_NETWORK_ONLY",
+        ProtectionTier::Tier1Standard => "TIER_1_STANDARD",
+        ProtectionTier::Tier2Hardened => "TIER_2_HARDENED",
+    }
+}
+
+/// Build a plain-English [`MacosStatusReport`] from a [`MacosPosture`] snapshot.
+#[must_use]
+pub fn build_macos_status_report(
+    posture: MacosPosture,
+    checked_at: u64,
+    portal_url: Option<String>,
+    policy_version: Option<u64>,
+) -> MacosStatusReport {
+    let tier = if posture.filter_extension_active
+        && posture.dns_proxy_extension_active
+        && posture.mdm_profile_installed
+    {
+        ProtectionTier::Tier2Hardened
+    } else {
+        ProtectionTier::Tier1Standard
+    };
+
+    let mut issues = Vec::new();
+    let mut next_steps = Vec::new();
+
+    if !posture.filter_extension_active {
+        issues.push("Content filter Network System Extension is not active".to_owned());
+        next_steps.push(
+            "Enable the Vigil Network Filter System Extension in System Settings -> Privacy & Security (or install vigil-macos.mobileconfig)."
+                .to_owned(),
+        );
+    }
+    if !posture.dns_proxy_extension_active {
+        issues.push("DNS proxy Network System Extension is not active".to_owned());
+        next_steps.push(
+            "Enable the Vigil DNS Proxy System Extension or run `sudo ./install-macos.sh` from your generated bundle."
+                .to_owned(),
+        );
+    }
+    if !posture.mdm_profile_installed {
+        issues.push("Locked Vigil .mobileconfig profile is not installed".to_owned());
+        next_steps.push(
+            "Generate a bundle with `vigil-daemon macos-bundle` and install `vigil-macos.mobileconfig` with your ally."
+                .to_owned(),
+        );
+    }
+    if !posture.icloud_private_relay_disabled {
+        issues.push("iCloud Private Relay is not restricted via MDM profile".to_owned());
+        next_steps.push(
+            "Disable iCloud Private Relay or apply the `vigil-macos.mobileconfig` restriction payload."
+                .to_owned(),
+        );
+    }
+    if !posture.automatic_date_time_locked {
+        issues.push("Automatic Network Date & Time is not active".to_owned());
+        next_steps.push(
+            "Enable 'Set time and date automatically' in System Settings -> General -> Date & Time."
+                .to_owned(),
+        );
+    }
+    if !posture.browser_doh_policies_intact {
+        issues.push("Managed browser DoH-disable preferences were not found".to_owned());
+        next_steps.push(
+            "Run `sudo ./install-macos.sh` from `macos-bundle` to install Chrome, Firefox, and Safari preference plists."
+                .to_owned(),
+        );
+    }
+    if !posture.xpc_bridge_healthy {
+        issues.push("Vigil XPC health bridge is offline".to_owned());
+        next_steps.push(
+            "Start or reload the `com.exokomodo.vigil.daemon` LaunchDaemon via `launchctl`."
+                .to_owned(),
+        );
+    }
+
+    let overall_healthy = issues.is_empty();
+    let summary = if overall_healthy {
+        "Protected (TIER_2_HARDENED): all extensions, MDM locks, and browser policies active"
+            .to_owned()
+    } else {
+        format!(
+            "Attention needed ({}, {} check(s) require action)",
+            protection_tier_label(tier),
+            issues.len()
+        )
+    };
+
+    MacosStatusReport {
+        platform: "macos".to_owned(),
+        tier,
+        posture,
+        overall_healthy,
+        summary,
+        issues,
+        next_steps,
+        checked_at,
+        portal_url,
+        policy_version,
+    }
+}
+
+/// Render an idempotent macOS setup helper script accompanying `vigil-daemon macos-bundle`.
+#[must_use]
+pub fn render_macos_install_script(
+    binary_path: &str,
+    config_path: &str,
+    profile_path: &str,
+) -> String {
+    format!(
+        r#"#!/usr/bin/env bash
+set -euo pipefail
+
+if [[ "${{EUID:-$(id -u)}}" -ne 0 ]]; then
+  echo "Please run with sudo: sudo $0" >&2
+  exit 1
+fi
+
+BUNDLE_DIR="$(cd "$(dirname "$0")" && pwd)"
+DAEMON_BIN="{binary_path}"
+CONFIG_PATH="{config_path}"
+PROFILE_PATH="{profile_path}"
+PLIST_LABEL="{MACOS_LAUNCHDAEMON_LABEL}"
+
+if [[ ! -x "$DAEMON_BIN" ]]; then
+  echo "Warning: expected vigil-daemon binary at $DAEMON_BIN" >&2
+fi
+
+mkdir -p "$(dirname "$CONFIG_PATH")" /var/db/vigil /var/log/vigil "/Library/Managed Preferences"
+
+install -m 0644 -o root -g wheel "$BUNDLE_DIR/com.google.Chrome.plist" "/Library/Preferences/com.google.Chrome.plist"
+install -m 0644 -o root -g wheel "$BUNDLE_DIR/org.mozilla.firefox.plist" "/Library/Preferences/org.mozilla.firefox.plist"
+install -m 0644 -o root -g wheel "$BUNDLE_DIR/com.apple.Safari.plist" "/Library/Preferences/com.apple.Safari.plist"
+
+install -m 0644 -o root -g wheel "$BUNDLE_DIR/$PLIST_LABEL.plist" "/Library/LaunchDaemons/$PLIST_LABEL.plist"
+launchctl bootout "system/$PLIST_LABEL" >/dev/null 2>&1 || true
+launchctl bootstrap system "/Library/LaunchDaemons/$PLIST_LABEL.plist"
+
+echo "Installed browser DoH-disable preferences and $PLIST_LABEL."
+echo "Next step: install the locked MDM configuration profile with your accountability ally:"
+echo "  open \"$PROFILE_PATH\""
+"#
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -795,5 +969,45 @@ mod tests {
         // Managed browser DoH policies were atomically re-applied!
         assert_eq!(backend.browser_reapply_count(), 2);
         assert!(backend.posture().browser_doh_policies_intact);
+    }
+
+    #[test]
+    fn builds_plain_english_macos_status_report_for_healthy_and_degraded_postures() {
+        let healthy =
+            build_macos_status_report(MacosPosture::healthy(100), 1_700_000_000, None, Some(3));
+        assert!(healthy.overall_healthy);
+        assert_eq!(healthy.tier, ProtectionTier::Tier2Hardened);
+        assert_eq!(healthy.issues, Vec::<String>::new());
+        assert_eq!(healthy.next_steps, Vec::<String>::new());
+        assert!(healthy.summary.contains("Protected"));
+
+        let mut degraded_posture = MacosPosture::healthy(100);
+        degraded_posture.mdm_profile_installed = false;
+        degraded_posture.browser_doh_policies_intact = false;
+        let degraded = build_macos_status_report(
+            degraded_posture,
+            1_700_000_010,
+            Some("http://127.0.0.1:8080/?tab=user&user_id=usr_1".to_owned()),
+            None,
+        );
+        assert!(!degraded.overall_healthy);
+        assert_eq!(degraded.tier, ProtectionTier::Tier1Standard);
+        assert_eq!(degraded.issues.len(), 2);
+        assert_eq!(degraded.next_steps.len(), 2);
+        assert!(degraded.summary.contains("Attention needed"));
+    }
+
+    #[test]
+    fn renders_macos_install_script_with_target_paths() {
+        let script = render_macos_install_script(
+            "/opt/vigil/vigil-daemon",
+            "/etc/vigil/daemon.toml",
+            "./vigil-macos.mobileconfig",
+        );
+        assert!(script.starts_with("#!/usr/bin/env bash"));
+        assert!(script.contains("/opt/vigil/vigil-daemon"));
+        assert!(script.contains("/Library/LaunchDaemons/"));
+        assert!(script.contains("com.google.Chrome.plist"));
+        assert!(script.contains("vigil-macos.mobileconfig"));
     }
 }
