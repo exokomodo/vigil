@@ -321,8 +321,8 @@ pub fn build_test_quic_initial_packet(sni: Option<&str>, dcid: &[u8]) -> Vec<u8>
     let mask = Aes128::new(&keys.hp).encrypt_block(sample);
 
     packet[0] ^= mask[0] & 0x0F;
-    for i in 0..4 {
-        packet[pn_offset + i] ^= mask[1 + i];
+    for (dst, &m) in packet[pn_offset..pn_offset + 4].iter_mut().zip(&mask[1..5]) {
+        *dst ^= m;
     }
 
     packet
@@ -518,8 +518,8 @@ fn hkdf_expand_label(hk: &Hkdf<Sha256>, label: &str, out: &mut [u8]) -> Option<(
 fn build_quic_nonce(iv: &[u8; 12], packet_number: u64) -> [u8; 12] {
     let mut nonce = *iv;
     let pn_be = packet_number.to_be_bytes();
-    for i in 0..8 {
-        nonce[4 + i] ^= pn_be[i];
+    for (n, &p) in nonce[4..].iter_mut().zip(&pn_be) {
+        *n ^= p;
     }
     nonce
 }
@@ -576,11 +576,11 @@ impl Aes128 {
 
     fn encrypt_block(&self, mut state: [u8; 16]) -> [u8; 16] {
         xor_in_place(&mut state, &self.round_keys[0]);
-        for round in 1..=9 {
+        for round_key in &self.round_keys[1..=9] {
             sub_bytes(&mut state);
             shift_rows(&mut state);
             mix_columns(&mut state);
-            xor_in_place(&mut state, &self.round_keys[round]);
+            xor_in_place(&mut state, round_key);
         }
         sub_bytes(&mut state);
         shift_rows(&mut state);
@@ -590,8 +590,8 @@ impl Aes128 {
 }
 
 fn xor_in_place(dst: &mut [u8; 16], src: &[u8; 16]) {
-    for i in 0..16 {
-        dst[i] ^= src[i];
+    for (d, s) in dst.iter_mut().zip(src.iter()) {
+        *d ^= *s;
     }
 }
 
@@ -739,8 +739,8 @@ fn aes128_gcm_decrypt(
     xor_in_place(&mut expected_tag, &s);
 
     let mut diff = 0u8;
-    for i in 0..16 {
-        diff |= expected_tag[i] ^ provided_tag[i];
+    for (&e, &p) in expected_tag.iter().zip(provided_tag.iter()) {
+        diff |= e ^ p;
     }
     if diff != 0 {
         return None;

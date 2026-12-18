@@ -7,9 +7,9 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    Challenge, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
-    OfflineSecret, PolicyBundle, PolicyVersionGuard, SignedEnvelope, compute_response_code,
-    render_mobileconfig, sign_policy,
+    BlocklistBuilder, BlocklistRef, Challenge, MobileConfigOptions, ModeratorKeypair,
+    ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyVersionGuard,
+    SignedEnvelope, compute_response_code, render_mobileconfig, sign_policy,
 };
 
 #[derive(Debug, Parser)]
@@ -122,6 +122,79 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Compile domain blocklists into a compact, deterministic binary `lists.blk` artifact.
+    CompileLists {
+        /// Input domain list files (`<path>` or `<category>=<path>`). May be repeated.
+        #[arg(long = "input", required = true)]
+        inputs: Vec<String>,
+
+        /// Default category applied to lines without an explicit category prefix.
+        #[arg(long, default_value = "adult")]
+        category: String,
+
+        /// Output path for the compiled `lists.blk` binary artifact.
+        #[arg(long)]
+        out: PathBuf,
+    },
+
+    /// Verify a compiled `lists.blk` artifact's magic, SHA-256 payload digest, and optional lookup.
+    VerifyLists {
+        /// Path to the compiled `lists.blk` file.
+        #[arg(long)]
+        file: PathBuf,
+
+        /// Optional expected SHA-256 hex digest (`PolicyBundle.categories.list_bundle_sha256`).
+        #[arg(long)]
+        expected_sha256: Option<String>,
+
+        /// Optional domain to query against the verified `lists.blk` table.
+        #[arg(long)]
+        lookup: Option<String>,
+    },
+
+    /// Generate Android Device Owner factory-reset QR provisioning JSON.
+    AndroidQr {
+        /// HTTPS URL where the Vigil Android APK can be downloaded during setup.
+        #[arg(long)]
+        apk_url: String,
+
+        /// Base64url SHA-256 signature checksum of the APK signing certificate.
+        #[arg(long)]
+        apk_checksum: String,
+
+        /// Self-hosted `vigil-server` base URL embedded in provisioning admin extras.
+        #[arg(long)]
+        server_url: String,
+
+        /// Single-use Moderator-issued enrollment token (`enr_...`).
+        #[arg(long)]
+        enrollment_token: String,
+
+        /// Pinned Moderator Ed25519 public key (base64url).
+        #[arg(long)]
+        moderator_pk: String,
+
+        /// Android `DeviceAdminReceiver` component name.
+        #[arg(long, default_value = "com.exokomodo.vigil/.VigilDeviceAdminReceiver")]
+        component: String,
+
+        /// Optional Wi-Fi SSID for zero-touch setup before downloading the APK.
+        #[arg(long)]
+        wifi_ssid: Option<String>,
+
+        /// Optional Wi-Fi password (used when `--wifi-ssid` is set).
+        #[arg(long)]
+        wifi_password: Option<String>,
+
+        /// Optional Wi-Fi security type (`WPA`, `WEP`, `NONE`).
+        #[arg(long, default_value = "WPA")]
+        wifi_security: String,
+
+        /// Write provisioning JSON to this path instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -140,6 +213,28 @@ struct VerifySummary {
     device_id: Option<String>,
     moderator_key_id: String,
     payload_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct CompileListsSummary {
+    out: String,
+    entry_count: usize,
+    categories: Vec<String>,
+    size_bytes: usize,
+    payload_sha256: String,
+}
+
+#[derive(Debug, Serialize)]
+struct VerifyListsSummary {
+    valid: bool,
+    entry_count: usize,
+    categories: Vec<String>,
+    size_bytes: usize,
+    payload_sha256: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lookup_domain: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    lookup_categories: Option<Vec<String>>,
 }
 
 fn main() -> ExitCode {
@@ -195,6 +290,39 @@ fn run(cli: Cli) -> Result<(), String> {
             &organization,
             out.as_deref(),
         ),
+        Commands::CompileLists {
+            inputs,
+            category,
+            out,
+        } => cmd_compile_lists(&inputs, &category, &out),
+        Commands::VerifyLists {
+            file,
+            expected_sha256,
+            lookup,
+        } => cmd_verify_lists(&file, expected_sha256.as_deref(), lookup.as_deref()),
+        Commands::AndroidQr {
+            apk_url,
+            apk_checksum,
+            server_url,
+            enrollment_token,
+            moderator_pk,
+            component,
+            wifi_ssid,
+            wifi_password,
+            wifi_security,
+            out,
+        } => cmd_android_qr(&AndroidQrArgs {
+            apk_url: &apk_url,
+            apk_checksum: &apk_checksum,
+            server_url: &server_url,
+            enrollment_token: &enrollment_token,
+            moderator_pk: &moderator_pk,
+            component: &component,
+            wifi_ssid: wifi_ssid.as_deref(),
+            wifi_password: wifi_password.as_deref(),
+            wifi_security: &wifi_security,
+            out: out.as_deref(),
+        }),
     }
 }
 
@@ -336,6 +464,182 @@ fn cmd_mobileconfig(
         })?;
     } else {
         print!("{xml}");
+    }
+    Ok(())
+}
+
+fn cmd_compile_lists(
+    inputs: &[String],
+    default_category: &str,
+    out_path: &Path,
+) -> Result<(), String> {
+    let mut builder = BlocklistBuilder::new();
+    for spec in inputs {
+        let (cat, path_str) = if let Some((lhs, rhs)) = spec.split_once('=')
+            && !lhs.is_empty()
+            && !rhs.is_empty()
+            && !Path::new(spec).exists()
+        {
+            (lhs, rhs)
+        } else {
+            (default_category, spec.as_str())
+        };
+        let path = Path::new(path_str);
+        let content = fs::read_to_string(path)
+            .map_err(|e| format!("failed to read domain list {}: {e}", path.display()))?;
+        builder
+            .add_text_list(&content, cat)
+            .map_err(|e| format!("failed to parse domain list {}: {e}", path.display()))?;
+    }
+
+    let bytes = builder
+        .build()
+        .map_err(|e| format!("failed to build lists.blk: {e}"))?;
+    let parsed = BlocklistRef::parse(&bytes)
+        .map_err(|e| format!("self-verification of compiled lists.blk failed: {e}"))?;
+
+    fs::write(out_path, &bytes)
+        .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
+
+    let summary = CompileListsSummary {
+        out: out_path.display().to_string(),
+        entry_count: parsed.entry_count(),
+        categories: parsed
+            .categories()
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect(),
+        size_bytes: parsed.byte_len(),
+        payload_sha256: parsed.payload_sha256_hex(),
+    };
+    let rendered = serde_json::to_string_pretty(&summary)
+        .map_err(|e| format!("failed to serialize compile summary: {e}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+fn cmd_verify_lists(
+    file_path: &Path,
+    expected_sha256: Option<&str>,
+    lookup: Option<&str>,
+) -> Result<(), String> {
+    let bytes =
+        fs::read(file_path).map_err(|e| format!("failed to read {}: {e}", file_path.display()))?;
+    let parsed =
+        BlocklistRef::parse(&bytes).map_err(|e| format!("blocklist verification failed: {e}"))?;
+
+    if let Some(expected) = expected_sha256 {
+        parsed
+            .verify_expected_sha256(expected)
+            .map_err(|e| format!("blocklist digest verification failed: {e}"))?;
+    }
+
+    let (lookup_domain, lookup_categories) = if let Some(domain) = lookup {
+        let mask = parsed.lookup_mask(domain);
+        let cats = parsed
+            .categories_for_mask(mask)
+            .into_iter()
+            .map(ToOwned::to_owned)
+            .collect();
+        (Some(domain.to_owned()), Some(cats))
+    } else {
+        (None, None)
+    };
+
+    let summary = VerifyListsSummary {
+        valid: true,
+        entry_count: parsed.entry_count(),
+        categories: parsed
+            .categories()
+            .iter()
+            .map(|c| (*c).to_owned())
+            .collect(),
+        size_bytes: parsed.byte_len(),
+        payload_sha256: parsed.payload_sha256_hex(),
+        lookup_domain,
+        lookup_categories,
+    };
+    let rendered = serde_json::to_string_pretty(&summary)
+        .map_err(|e| format!("failed to serialize verify summary: {e}"))?;
+    println!("{rendered}");
+    Ok(())
+}
+
+struct AndroidQrArgs<'a> {
+    apk_url: &'a str,
+    apk_checksum: &'a str,
+    server_url: &'a str,
+    enrollment_token: &'a str,
+    moderator_pk: &'a str,
+    component: &'a str,
+    wifi_ssid: Option<&'a str>,
+    wifi_password: Option<&'a str>,
+    wifi_security: &'a str,
+    out: Option<&'a Path>,
+}
+
+fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
+    let mut payload = serde_json::Map::new();
+    payload.insert(
+        "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME".to_owned(),
+        serde_json::Value::String(args.component.to_owned()),
+    );
+    payload.insert(
+        "android.app.extra.PROVISIONING_DEVICE_ADMIN_PACKAGE_DOWNLOAD_LOCATION".to_owned(),
+        serde_json::Value::String(args.apk_url.to_owned()),
+    );
+    payload.insert(
+        "android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM".to_owned(),
+        serde_json::Value::String(args.apk_checksum.to_owned()),
+    );
+    payload.insert(
+        "android.app.extra.PROVISIONING_LEAVE_ALL_SYSTEM_APPS_ENABLED".to_owned(),
+        serde_json::Value::Bool(true),
+    );
+    payload.insert(
+        "android.app.extra.PROVISIONING_SKIP_ENCRYPTION".to_owned(),
+        serde_json::Value::Bool(false),
+    );
+
+    if let Some(ssid) = args.wifi_ssid {
+        payload.insert(
+            "android.app.extra.PROVISIONING_WIFI_SSID".to_owned(),
+            serde_json::Value::String(ssid.to_owned()),
+        );
+        payload.insert(
+            "android.app.extra.PROVISIONING_WIFI_SECURITY_TYPE".to_owned(),
+            serde_json::Value::String(args.wifi_security.to_owned()),
+        );
+        if let Some(pass) = args.wifi_password {
+            payload.insert(
+                "android.app.extra.PROVISIONING_WIFI_PASSWORD".to_owned(),
+                serde_json::Value::String(pass.to_owned()),
+            );
+        }
+    }
+
+    payload.insert(
+        "android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE".to_owned(),
+        serde_json::json!({
+            "vigil_server_url": args.server_url,
+            "vigil_enrollment_token": args.enrollment_token,
+            "vigil_moderator_pk_b64": args.moderator_pk,
+            "vigil_expected_tier": "TIER_2_HARDENED",
+        }),
+    );
+
+    let rendered = serde_json::to_string_pretty(&serde_json::Value::Object(payload))
+        .map_err(|e| format!("failed to serialize Android QR provisioning JSON: {e}"))?;
+
+    if let Some(out_path) = args.out {
+        fs::write(out_path, format!("{rendered}\n")).map_err(|e| {
+            format!(
+                "failed to write Android QR JSON to {}: {e}",
+                out_path.display()
+            )
+        })?;
+    } else {
+        println!("{rendered}");
     }
     Ok(())
 }

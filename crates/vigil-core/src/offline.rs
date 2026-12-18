@@ -503,8 +503,8 @@ impl OfflineVerifier {
 
 fn constant_time_eq_5(a: [u8; 5], b: [u8; 5]) -> bool {
     let mut diff = 0u8;
-    for i in 0..5 {
-        diff |= a[i] ^ b[i];
+    for (x, y) in a.into_iter().zip(b) {
+        diff |= x ^ y;
     }
     diff == 0
 }
@@ -621,12 +621,12 @@ const fn crockford_char_value(ch: char) -> Option<u8> {
 fn decode_hex_32(hex: &str) -> Result<[u8; 32], OfflineError> {
     let mut out = [0u8; 32];
     let bytes = hex.as_bytes();
-    for i in 0..32 {
-        let hi = hex_nibble(bytes[i * 2])
+    for (slot, pair) in out.iter_mut().zip(bytes.chunks_exact(2)) {
+        let hi = hex_nibble(pair[0])
             .ok_or_else(|| OfflineError::InvalidSecret("invalid hex digit".to_owned()))?;
-        let lo = hex_nibble(bytes[i * 2 + 1])
+        let lo = hex_nibble(pair[1])
             .ok_or_else(|| OfflineError::InvalidSecret("invalid hex digit".to_owned()))?;
-        out[i] = (hi << 4) | lo;
+        *slot = (hi << 4) | lo;
     }
     Ok(out)
 }

@@ -78,6 +78,24 @@ public struct VigilURLDecision: Decodable, Sendable {
     }
 }
 
+public struct VigilBlocklistDecision: Decodable, Sendable {
+    public let matched: Bool
+    public let blocked: Bool
+    public let matchedCategories: [String]
+    public let blockedCategory: String?
+    public let payloadSha256: String
+    public let entryCount: Int
+
+    enum CodingKeys: String, CodingKey {
+        case matched
+        case blocked
+        case matchedCategories = "matched_categories"
+        case blockedCategory = "blocked_category"
+        case payloadSha256 = "payload_sha256"
+        case entryCount = "entry_count"
+    }
+}
+
 private struct FFIEnvelope<T: Decodable>: Decodable {
     let ok: Bool
     let data: T?
@@ -98,12 +116,21 @@ public final class VigilFFI: Sendable {
         policyJSON: String,
         grantsJSON: String = "[]",
         packet: Data,
+        listsBlkB64: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
     ) throws -> VigilDNSDecision {
-        let req = """
-        {"policy":\(policyJSON),"grants":\(grantsJSON),"packet_b64":"\(packet.base64EncodedString())","trusted_now":\(trustedNow),"clock_tampered":\(clockTampered)}
-        """
+        var fields: [String] = [
+            "\"policy\":\(policyJSON)",
+            "\"grants\":\(grantsJSON)",
+            "\"packet_b64\":\"\(packet.base64EncodedString())\"",
+            "\"trusted_now\":\(trustedNow)",
+            "\"clock_tampered\":\(clockTampered)",
+        ]
+        if let listsBlkB64 {
+            fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
+        let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_dns_packet)
     }
 
@@ -115,6 +142,7 @@ public final class VigilFFI: Sendable {
         dstIP: String? = nil,
         dstPort: UInt16 = 443,
         isUDP: Bool = false,
+        listsBlkB64: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
     ) throws -> VigilSNIDecision {
@@ -135,8 +163,32 @@ public final class VigilFFI: Sendable {
         if let dstIP {
             fields.append("\"dst_ip\":\(Self.jsonStringLiteral(dstIP))")
         }
+        if let listsBlkB64 {
+            fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_sni)
+    }
+
+    public func evaluateBlocklist(
+        listsBlkB64: String,
+        domain: String,
+        denyCategories: [String] = [],
+        expectedSha256: String? = nil
+    ) throws -> VigilBlocklistDecision {
+        let catsEncoded = denyCategories
+            .map { Self.jsonStringLiteral($0) }
+            .joined(separator: ",")
+        var fields: [String] = [
+            "\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))",
+            "\"domain\":\(Self.jsonStringLiteral(domain))",
+            "\"deny_categories\":[\(catsEncoded)]",
+        ]
+        if let expectedSha256 {
+            fields.append("\"expected_sha256\":\(Self.jsonStringLiteral(expectedSha256))")
+        }
+        let req = "{\(fields.joined(separator: ","))}"
+        return try invokeDecoded(req, fn: vigil_ffi_evaluate_blocklist)
     }
 
     public func evaluateURL(

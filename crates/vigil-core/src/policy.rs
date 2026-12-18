@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::blocklist::{BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
 
 /// Verified OS enforcement tier reported by enrolled devices.
@@ -613,6 +614,26 @@ impl PolicyEvaluator {
         domain_categories: &[&str],
         clock: ClockHealth,
     ) -> Decision {
+        self.evaluate_domain_with_blocklist(domain, domain_categories, None, clock)
+    }
+
+    /// Evaluate a domain query against active grants, explicit deny/allow lists, supplied
+    /// `domain_categories`, and an optional zero-allocation compiled [`BlocklistRef`] (`lists.blk`).
+    ///
+    /// Precedence:
+    /// 1. Active [`UnlockGrant`] (ignored when `clock` is tampered and `fail_closed_on_clock_tamper` is set).
+    /// 2. Explicit `domains.deny` (overrides `domains.allow`).
+    /// 3. Explicit `domains.allow` (overrides `categories.deny` and compiled `lists.blk` entries).
+    /// 4. Denied categories matching `domain_categories` or `blocklist`.
+    /// 5. Default allow.
+    #[must_use]
+    pub fn evaluate_domain_with_blocklist(
+        &self,
+        domain: &str,
+        domain_categories: &[&str],
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> Decision {
         let normalized = normalize_domain(domain);
         let trusted_now = clock.trusted_now();
         let grants_permitted =
@@ -646,7 +667,43 @@ impl PolicyEvaluator {
             }
         }
 
+        if let Some(bl) = blocklist {
+            let denied_mask =
+                bl.mask_for_categories(self.deny_categories.iter().map(String::as_str));
+            if let Some(matched_cat) = bl.first_matching_category(&normalized, denied_mask) {
+                return Decision::Deny(DecisionReason::CategoryDeny {
+                    category: matched_cat.to_owned(),
+                });
+            }
+        }
+
         Decision::Allow(DecisionReason::DefaultAllow)
+    }
+
+    /// Parse an optional raw `lists.blk` byte slice, verify it against
+    /// `policy.categories.list_bundle_sha256` when configured, and evaluate `domain`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlocklistError`] if `blocklist_bytes` fails magic, checksum, or policy digest validation.
+    pub fn evaluate_domain_with_blocklist_bytes(
+        &self,
+        domain: &str,
+        domain_categories: &[&str],
+        blocklist_bytes: Option<&[u8]>,
+        clock: ClockHealth,
+    ) -> Result<Decision, BlocklistError> {
+        let parsed = match blocklist_bytes {
+            Some(bytes) => {
+                let bl = BlocklistRef::parse(bytes)?;
+                if let Some(ref expected) = self.policy.categories.list_bundle_sha256 {
+                    bl.verify_expected_sha256(expected)?;
+                }
+                Some(bl)
+            }
+            None => None,
+        };
+        Ok(self.evaluate_domain_with_blocklist(domain, domain_categories, parsed.as_ref(), clock))
     }
 
     /// Evaluate an application launch against active grants, `apps.deny`, and curfew schedules.

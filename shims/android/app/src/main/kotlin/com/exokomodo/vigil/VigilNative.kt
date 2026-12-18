@@ -1,0 +1,148 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// Razor-thin JNA/C-ABI bridge forwarding 100% of policy verification, DNS/SNI/QUIC
+// inspection, `lists.blk` matching, URL filtering, anti-bypass checks, and offline
+// break-glass challenge-response verification directly to Rust (`libvigil_ffi.so`).
+//
+// Zero cryptographic, policy, or protocol logic is duplicated in Kotlin.
+
+package com.exokomodo.vigil
+
+import android.util.Base64
+import com.sun.jna.Library
+import com.sun.jna.Native
+import com.sun.jna.Pointer
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** Raw C ABI symbol table exported by `crates/vigil-ffi` (`libvigil_ffi.so`). */
+private interface VigilFfiLibrary : Library {
+    fun vigil_ffi_verify_policy(requestJson: String): Pointer?
+    fun vigil_ffi_evaluate_dns_packet(requestJson: String): Pointer?
+    fun vigil_ffi_evaluate_sni(requestJson: String): Pointer?
+    fun vigil_ffi_evaluate_url(requestJson: String): Pointer?
+    fun vigil_ffi_evaluate_blocklist(requestJson: String): Pointer?
+    fun vigil_ffi_check_antibypass(requestJson: String): Pointer?
+    fun vigil_ffi_verify_offline_response(requestJson: String): Pointer?
+    fun vigil_ffi_string_free(ptr: Pointer?)
+}
+
+/** Thread-safe Kotlin bridge to `libvigil_ffi.so`. */
+object VigilNative {
+    private val lib: VigilFfiLibrary by lazy {
+        Native.load("vigil_ffi", VigilFfiLibrary::class.java)
+    }
+
+    /** Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback. */
+    fun verifyPolicy(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_verify_policy(it) }
+
+    /** Evaluate a raw DNS wire-format query or response packet against policy + optional `lists.blk`. */
+    fun evaluateDnsPacket(
+        policyJson: String,
+        grantsJson: String = "[]",
+        packet: ByteArray,
+        listsBlkB64: String? = null,
+        trustedNow: Long,
+        clockTampered: Boolean = false,
+    ): JSONObject {
+        val req = JSONObject()
+            .put("policy", JSONObject(policyJson))
+            .put("grants", JSONArray(grantsJson))
+            .put("packet_b64", Base64.encodeToString(packet, Base64.NO_WRAP))
+            .put("trusted_now", trustedNow)
+            .put("clock_tampered", clockTampered)
+        if (!listsBlkB64.isNullOrEmpty()) {
+            req.put("lists_blk_b64", listsBlkB64)
+        }
+        return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_dns_packet(it) }
+    }
+
+    /** Evaluate a TCP TLS ClientHello or UDP QUIC Initial packet + connection tuple. */
+    fun evaluateSni(
+        policyJson: String,
+        grantsJson: String = "[]",
+        payload: ByteArray? = null,
+        hostname: String? = null,
+        dstIp: String? = null,
+        dstPort: Int = 443,
+        isUdp: Boolean = false,
+        listsBlkB64: String? = null,
+        trustedNow: Long,
+        clockTampered: Boolean = false,
+    ): JSONObject {
+        val req = JSONObject()
+            .put("policy", JSONObject(policyJson))
+            .put("grants", JSONArray(grantsJson))
+            .put("dst_port", dstPort)
+            .put("is_udp", isUdp)
+            .put("trusted_now", trustedNow)
+            .put("clock_tampered", clockTampered)
+        if (payload != null && payload.isNotEmpty()) {
+            req.put("payload_b64", Base64.encodeToString(payload, Base64.NO_WRAP))
+        }
+        if (!hostname.isNullOrEmpty()) {
+            req.put("hostname", hostname)
+        }
+        if (!dstIp.isNullOrEmpty()) {
+            req.put("dst_ip", dstIp)
+        }
+        if (!listsBlkB64.isNullOrEmpty()) {
+            req.put("lists_blk_b64", listsBlkB64)
+        }
+        return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_sni(it) }
+    }
+
+    /** Evaluate a domain directly against a compiled binary `lists.blk` artifact. */
+    fun evaluateBlocklist(
+        listsBlkB64: String,
+        domain: String,
+        denyCategories: List<String> = emptyList(),
+        expectedSha256: String? = null,
+    ): JSONObject {
+        val req = JSONObject()
+            .put("lists_blk_b64", listsBlkB64)
+            .put("domain", domain)
+            .put("deny_categories", JSONArray(denyCategories))
+        if (!expectedSha256.isNullOrEmpty()) {
+            req.put("expected_sha256", expectedSha256)
+        }
+        return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_blocklist(it) }
+    }
+
+    /** Check an outbound connection tuple against Layer 4 anti-bypass rules. */
+    fun checkAntiBypass(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_check_antibypass(it) }
+
+    /** Verify an offline break-glass challenge-response code against `K_offline`. */
+    fun verifyOfflineResponse(
+        deviceId: String,
+        deviceShortIdHex: String,
+        offlineSecretEncoded: String,
+        challenge: String,
+        responseCode: String,
+        lastConsumedCounter: Long,
+        nowSecs: Long,
+    ): JSONObject {
+        val req = JSONObject()
+            .put("device_id", deviceId)
+            .put("device_short_id_hex", deviceShortIdHex)
+            .put("offline_secret_encoded", offlineSecretEncoded)
+            .put("challenge", challenge)
+            .put("response_code", responseCode)
+            .put("last_consumed_counter", lastConsumedCounter)
+            .put("now_secs", nowSecs)
+        return invokeJson(req.toString()) { lib.vigil_ffi_verify_offline_response(it) }
+    }
+
+    private inline fun invokeJson(requestJson: String, call: (String) -> Pointer?): JSONObject {
+        val ptr = call(requestJson)
+            ?: throw IllegalStateException("vigil_ffi returned null pointer")
+        return try {
+            val raw = ptr.getString(0, "UTF-8")
+            JSONObject(raw)
+        } finally {
+            lib.vigil_ffi_string_free(ptr)
+        }
+    }
+}

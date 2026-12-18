@@ -42,19 +42,41 @@ public final class VigilPolicyStore: @unchecked Sendable {
     private let lock = NSLock()
     private var policyJSON: String?
     private var grantsJSON: String = "[]"
+    private var listsBlkB64: String?
     private var trustedNowOffset: Int64 = 0
     private var clockTampered: Bool = false
 
     private init() {}
 
-    public func update(policyJSON: String, grantsJSON: String, trustedNowUnixTS: UInt64, clockTampered: Bool) {
+    public func update(
+        policyJSON: String,
+        grantsJSON: String,
+        trustedNowUnixTS: UInt64,
+        clockTampered: Bool,
+        listsBlkB64: String? = nil
+    ) {
         lock.lock()
         defer { lock.unlock() }
         self.policyJSON = policyJSON
         self.grantsJSON = grantsJSON
+        if let listsBlkB64 {
+            self.listsBlkB64 = listsBlkB64
+        }
         let wallNow = Int64(Date().timeIntervalSince1970)
         self.trustedNowOffset = Int64(bitPattern: trustedNowUnixTS) - wallNow
         self.clockTampered = clockTampered
+    }
+
+    public func updateBlocklist(listsBlkB64: String?) {
+        lock.lock()
+        defer { lock.unlock() }
+        self.listsBlkB64 = listsBlkB64
+    }
+
+    public func blocklistB64() -> String? {
+        lock.lock()
+        defer { lock.unlock() }
+        return listsBlkB64
     }
 
     public func snapshot() -> (policyJSON: String, grantsJSON: String, trustedNow: UInt64, clockTampered: Bool)? {

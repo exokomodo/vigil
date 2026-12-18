@@ -3,6 +3,7 @@
 //! verification primitives for Vigil.
 
 pub mod antibypass;
+pub mod blocklist;
 pub mod clock;
 pub mod crypto;
 pub mod dns;
@@ -19,6 +20,11 @@ pub use antibypass::{
     AntiBypassDetector, BypassFinding, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_DOH_DOMAINS,
     KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS, TamperEventKind,
     TelemetrySeverity, is_known_doh_ip,
+};
+pub use blocklist::{
+    BLOCKLIST_ENTRY_LEN, BLOCKLIST_HEADER_LEN, BLOCKLIST_MAGIC, BlocklistBuilder, BlocklistError,
+    BlocklistRef, ENTRY_KIND_EXACT, ENTRY_KIND_WILDCARD, MAX_BLOCKLIST_CATEGORIES,
+    reverse_domain_into_buf,
 };
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use crypto::{
@@ -38,7 +44,9 @@ pub use jcs::{
 };
 pub use mobileconfig::{
     DEFAULT_APP_BUNDLE_ID, DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID,
-    MobileConfigOptions, deterministic_profile_uuid, render_mobileconfig, xml_escape,
+    DEFAULT_MDM_ACCESS_RIGHTS, MdmCommand, MdmEnrollmentProfileOptions, MobileConfigOptions,
+    PlistError, PlistValue, deterministic_profile_uuid, parse_plist_dict, render_mdm_command_plist,
+    render_mdm_enrollment_mobileconfig, render_mobileconfig, xml_escape, xml_unescape,
 };
 pub use offline::{
     Challenge, DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR, OFFLINE_DOMAIN, OfflineAction, OfflineError,

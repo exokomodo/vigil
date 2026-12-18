@@ -19,12 +19,12 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AntiBypassDetector, Challenge, ClockHealth, ClockTamperReason, Decision, DecisionReason,
-    DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
-    PolicyVersionGuard, QuicInspectResult, SafeSearchMap, SignedEnvelope, SniParseResult,
-    TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
-    build_safesearch_cname_response, extract_client_hello_sni, extract_cname_targets,
-    inspect_quic_initial, parse_query, strip_ech_from_response,
+    AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, Decision,
+    DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle,
+    PolicyEvaluator, PolicyVersionGuard, QuicInspectResult, SafeSearchMap, SignedEnvelope,
+    SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator,
+    build_nxdomain_response, build_safesearch_cname_response, extract_client_hello_sni,
+    extract_cname_targets, inspect_quic_initial, parse_query, strip_ech_from_response,
 };
 
 #[derive(Debug, Serialize)]
@@ -70,6 +70,9 @@ struct EvaluateDnsRequest {
     packet_b64: String,
     #[serde(default)]
     domain_categories: Vec<String>,
+    /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
+    #[serde(default)]
+    lists_blk_b64: Option<String>,
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
@@ -114,6 +117,9 @@ struct EvaluateSniRequest {
     is_udp: bool,
     #[serde(default)]
     domain_categories: Vec<String>,
+    /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
+    #[serde(default)]
+    lists_blk_b64: Option<String>,
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
@@ -209,6 +215,32 @@ struct VerifyOfflineResponse {
     action_code: u8,
     action_name: String,
     consumed_counter: u32,
+}
+
+/// JSON request payload for `vigil_ffi_evaluate_blocklist`.
+#[derive(Debug, Deserialize)]
+struct EvaluateBlocklistRequest {
+    /// Compiled binary `lists.blk` artifact encoded as standard base64.
+    lists_blk_b64: String,
+    /// Domain name to query against the sorted reverse-label table.
+    domain: String,
+    /// Optional denied category names (when supplied, reports whether `domain` is blocked).
+    #[serde(default)]
+    deny_categories: Vec<String>,
+    /// Optional expected `PolicyBundle.categories.list_bundle_sha256` hex digest.
+    #[serde(default)]
+    expected_sha256: Option<String>,
+}
+
+/// JSON response data for `vigil_ffi_evaluate_blocklist`.
+#[derive(Debug, Serialize)]
+struct EvaluateBlocklistResponse {
+    matched: bool,
+    blocked: bool,
+    matched_categories: Vec<String>,
+    blocked_category: Option<String>,
+    payload_sha256: String,
+    entry_count: usize,
 }
 
 fn make_clock_health(trusted_now: u64, clock_tampered: bool) -> ClockHealth {
@@ -314,11 +346,39 @@ fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse
     })
 }
 
+fn decode_optional_blocklist(
+    lists_blk_b64: Option<&str>,
+    expected_sha256: Option<&str>,
+) -> Result<Option<Vec<u8>>, String> {
+    let Some(raw_b64) = lists_blk_b64.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    let bytes = BASE64_STANDARD
+        .decode(raw_b64)
+        .map_err(|e| format!("invalid base64 lists.blk: {e}"))?;
+    let bl = BlocklistRef::parse(&bytes).map_err(|e| format!("invalid lists.blk: {e}"))?;
+    if let Some(expected) = expected_sha256 {
+        bl.verify_expected_sha256(expected)
+            .map_err(|e| e.to_string())?;
+    }
+    Ok(Some(bytes))
+}
+
 #[allow(clippy::too_many_lines)]
 fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
     let raw_packet = BASE64_STANDARD
         .decode(req.packet_b64.trim())
         .map_err(|e| format!("invalid base64 DNS packet: {e}"))?;
+    let blocklist_bytes = decode_optional_blocklist(
+        req.lists_blk_b64.as_deref(),
+        req.policy.categories.list_bundle_sha256.as_deref(),
+    )?;
+    let blocklist_ref = blocklist_bytes
+        .as_deref()
+        .map(BlocklistRef::parse)
+        .transpose()
+        .map_err(|e| format!("invalid lists.blk: {e}"))?;
+
     let msg = DnsMessage::parse(&raw_packet).map_err(|e| format!("malformed DNS packet: {e}"))?;
     let clock = make_clock_health(req.trusted_now, req.clock_tampered);
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
@@ -341,7 +401,12 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                     tamper_severity: Some(finding.severity),
                 });
             }
-            if let Decision::Deny(reason) = evaluator.evaluate_domain(&target, &cat_refs, clock) {
+            if let Decision::Deny(reason) = evaluator.evaluate_domain_with_blocklist(
+                &target,
+                &cat_refs,
+                blocklist_ref.as_ref(),
+                clock,
+            ) {
                 let blocked = build_nxdomain_response(&raw_packet).ok();
                 return Ok(EvaluateDnsResponse {
                     action: "block".to_owned(),
@@ -402,8 +467,13 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
         });
     }
 
-    // 2. Policy domain evaluation (active grants -> explicit deny -> explicit allow -> categories)
-    match evaluator.evaluate_domain(&domain, &cat_refs, clock) {
+    // 2. Policy domain evaluation (active grants -> explicit deny -> explicit allow -> categories/lists.blk)
+    match evaluator.evaluate_domain_with_blocklist(
+        &domain,
+        &cat_refs,
+        blocklist_ref.as_ref(),
+        clock,
+    ) {
         Decision::Deny(reason) => {
             let nx = build_nxdomain_response(&raw_packet)
                 .map_err(|e| format!("failed to build NXDOMAIN: {e}"))?;
@@ -533,12 +603,27 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
         });
     }
 
-    // Evaluate SNI hostname against Layer 2 domain policy + UnlockGrants.
+    // Evaluate SNI hostname against Layer 2 domain policy + lists.blk + UnlockGrants.
     if let Some(ref sni) = extracted_sni {
+        let blocklist_bytes = decode_optional_blocklist(
+            req.lists_blk_b64.as_deref(),
+            req.policy.categories.list_bundle_sha256.as_deref(),
+        )?;
+        let blocklist_ref = blocklist_bytes
+            .as_deref()
+            .map(BlocklistRef::parse)
+            .transpose()
+            .map_err(|e| format!("invalid lists.blk: {e}"))?;
+
         let clock = make_clock_health(req.trusted_now, req.clock_tampered);
         let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
         let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
-        match evaluator.evaluate_domain(sni, &cat_refs, clock) {
+        match evaluator.evaluate_domain_with_blocklist(
+            sni,
+            &cat_refs,
+            blocklist_ref.as_ref(),
+            clock,
+        ) {
             Decision::Deny(reason) => {
                 return Ok(EvaluateSniResponse {
                     action: "block".to_owned(),
@@ -624,6 +709,43 @@ fn handle_check_antibypass(req: CheckAntiBypassRequest) -> Result<CheckAntiBypas
     Ok(CheckAntiBypassResponse {
         blocked: finding.is_some(),
         finding,
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn handle_evaluate_blocklist(
+    req: EvaluateBlocklistRequest,
+) -> Result<EvaluateBlocklistResponse, String> {
+    let bytes = BASE64_STANDARD
+        .decode(req.lists_blk_b64.trim())
+        .map_err(|e| format!("invalid base64 lists.blk: {e}"))?;
+    let bl = BlocklistRef::parse(&bytes).map_err(|e| format!("invalid lists.blk: {e}"))?;
+    if let Some(ref expected) = req.expected_sha256 {
+        bl.verify_expected_sha256(expected)
+            .map_err(|e| e.to_string())?;
+    }
+
+    let mask = bl.lookup_mask(&req.domain);
+    let matched_categories: Vec<String> = bl
+        .categories_for_mask(mask)
+        .into_iter()
+        .map(ToOwned::to_owned)
+        .collect();
+    let denied_mask = bl.mask_for_categories(req.deny_categories.iter().map(String::as_str));
+    let blocked_category = if req.deny_categories.is_empty() {
+        matched_categories.first().cloned()
+    } else {
+        bl.first_matching_category(&req.domain, denied_mask)
+            .map(ToOwned::to_owned)
+    };
+
+    Ok(EvaluateBlocklistResponse {
+        matched: mask != 0,
+        blocked: blocked_category.is_some(),
+        matched_categories,
+        blocked_category,
+        payload_sha256: bl.payload_sha256_hex(),
+        entry_count: bl.entry_count(),
     })
 }
 
@@ -736,6 +858,18 @@ pub unsafe extern "C" fn vigil_ffi_check_antibypass(request_json: *const c_char)
     run_ffi_json(request_json, handle_check_antibypass)
 }
 
+/// Query a compiled binary blocklist (`lists.blk`) for exact/wildcard domain category matches.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `EvaluateBlocklistRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_evaluate_blocklist(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, handle_evaluate_blocklist)
+}
+
 /// Verify an offline break-glass challenge-response code against `K_offline`.
 ///
 /// # Safety
@@ -776,9 +910,9 @@ pub unsafe extern "C" fn vigil_ffi_string_free(ptr: *mut c_char) {
 /// integration tests in sibling crates to verify full C ABI round-trips.
 pub mod c_abi_bridge {
     use super::{
-        CStr, CString, c_char, vigil_ffi_check_antibypass, vigil_ffi_evaluate_dns_packet,
-        vigil_ffi_evaluate_sni, vigil_ffi_evaluate_url, vigil_ffi_string_free,
-        vigil_ffi_verify_offline_response, vigil_ffi_verify_policy,
+        CStr, CString, c_char, vigil_ffi_check_antibypass, vigil_ffi_evaluate_blocklist,
+        vigil_ffi_evaluate_dns_packet, vigil_ffi_evaluate_sni, vigil_ffi_evaluate_url,
+        vigil_ffi_string_free, vigil_ffi_verify_offline_response, vigil_ffi_verify_policy,
     };
 
     #[allow(unsafe_code)]
@@ -837,6 +971,13 @@ pub mod c_abi_bridge {
         round_trip(vigil_ffi_check_antibypass, request_json)
     }
 
+    /// Invoke `vigil_ffi_evaluate_blocklist` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn evaluate_blocklist(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_evaluate_blocklist, request_json)
+    }
+
     /// Invoke `vigil_ffi_verify_offline_response` through the C ABI.
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
@@ -849,11 +990,11 @@ pub mod c_abi_bridge {
 mod tests {
     use super::*;
     use vigil_core::{
-        AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
-        GrantScope, KeywordsConfig, LocalAiConfig, ModeratorKeypair, OfflineAction,
-        SafeSearchConfig, TYPE_A, build_query, build_test_client_hello_handshake,
-        build_test_quic_initial_packet, compute_response_code, derive_offline_secret, sign_policy,
-        wrap_tls_records,
+        AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CategoriesConfig,
+        DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig,
+        ModeratorKeypair, OfflineAction, SafeSearchConfig, TYPE_A, build_query,
+        build_test_client_hello_handshake, build_test_quic_initial_packet, compute_response_code,
+        derive_offline_secret, sign_policy, wrap_tls_records,
     };
 
     #[allow(unsafe_code)]
@@ -1111,5 +1252,115 @@ mod tests {
             let parsed: serde_json::Value = serde_json::from_str(&txt).expect("json");
             assert_eq!(parsed["ok"], false);
         }
+    }
+
+    #[test]
+    fn ffi_blocklist_round_trip_and_dns_sni_lists_blk_integration() {
+        let mut builder = BlocklistBuilder::new();
+        builder
+            .add_rule("explicit-cat.test", "adult")
+            .expect("add adult exact");
+        builder
+            .add_rule("*.explicit-mirror.test", "explicit-video")
+            .expect("add wildcard");
+        builder
+            .add_rule("docs.rs", "adult")
+            .expect("add explicitly allowed domain to test precedence");
+        let blk_bytes = builder.build().expect("build lists.blk");
+        let blk_ref = BlocklistRef::parse(&blk_bytes).expect("parse lists.blk");
+        let blk_sha = blk_ref.payload_sha256_hex();
+        let blk_b64 = BASE64_STANDARD.encode(&blk_bytes);
+
+        // 1. Direct C ABI `vigil_ffi_evaluate_blocklist`
+        let hit = call_ffi(
+            vigil_ffi_evaluate_blocklist,
+            &serde_json::json!({
+                "lists_blk_b64": blk_b64,
+                "domain": "cdn.explicit-mirror.test",
+                "deny_categories": ["adult", "explicit-video"],
+                "expected_sha256": blk_sha,
+            }),
+        );
+        assert_eq!(hit["ok"], true);
+        assert_eq!(hit["data"]["matched"], true);
+        assert_eq!(hit["data"]["blocked"], true);
+        assert_eq!(hit["data"]["blocked_category"], "explicit-video");
+
+        // Digest mismatch rejected cleanly
+        let bad_sha = call_ffi(
+            vigil_ffi_evaluate_blocklist,
+            &serde_json::json!({
+                "lists_blk_b64": blk_b64,
+                "domain": "explicit-cat.test",
+                "expected_sha256": "0000000000000000000000000000000000000000000000000000000000000000",
+            }),
+        );
+        assert_eq!(bad_sha["ok"], false);
+
+        // Corrupt checksum rejected cleanly
+        let mut corrupt = blk_bytes.clone();
+        let last = corrupt.len() - 1;
+        corrupt[last] ^= 0xFF;
+        let bad_crc = call_ffi(
+            vigil_ffi_evaluate_blocklist,
+            &serde_json::json!({
+                "lists_blk_b64": BASE64_STANDARD.encode(&corrupt),
+                "domain": "explicit-cat.test",
+            }),
+        );
+        assert_eq!(bad_crc["ok"], false);
+
+        // 2. DNS & SNI evaluation using `lists_blk_b64` bound to `policy.categories.list_bundle_sha256`
+        let mut policy = sample_policy();
+        policy.categories.deny = vec!["adult".to_owned(), "explicit-video".to_owned()];
+        policy.categories.list_bundle_sha256 = Some(blk_sha);
+
+        let dns_q = build_query(0x3456, "video.explicit-mirror.test", TYPE_A).expect("query");
+        let dns_blk = call_ffi(
+            vigil_ffi_evaluate_dns_packet,
+            &serde_json::json!({
+                "policy": policy,
+                "packet_b64": BASE64_STANDARD.encode(&dns_q),
+                "lists_blk_b64": blk_b64,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(dns_blk["ok"], true);
+        assert_eq!(dns_blk["data"]["action"], "block");
+        assert_eq!(dns_blk["data"]["reason"], "category_deny:explicit-video");
+
+        // Explicit `domains.allow` (`docs.rs`) overrides `lists.blk` category block!
+        let docs_q = build_query(0x4567, "docs.rs", TYPE_A).expect("docs query");
+        let dns_allow = call_ffi(
+            vigil_ffi_evaluate_dns_packet,
+            &serde_json::json!({
+                "policy": policy,
+                "packet_b64": BASE64_STANDARD.encode(&docs_q),
+                "lists_blk_b64": blk_b64,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(dns_allow["ok"], true);
+        assert_eq!(dns_allow["data"]["action"], "allow");
+
+        // SNI check blocks category hit from `lists_blk_b64`
+        let tls_pkt = wrap_tls_records(
+            &build_test_client_hello_handshake(Some("explicit-cat.test")),
+            512,
+        );
+        let sni_blk = call_ffi(
+            vigil_ffi_evaluate_sni,
+            &serde_json::json!({
+                "policy": policy,
+                "payload_b64": BASE64_STANDARD.encode(&tls_pkt),
+                "dst_port": 443,
+                "is_udp": false,
+                "lists_blk_b64": blk_b64,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(sni_blk["ok"], true);
+        assert_eq!(sni_blk["data"]["action"], "block");
+        assert_eq!(sni_blk["data"]["reason"], "category_deny:adult");
     }
 }

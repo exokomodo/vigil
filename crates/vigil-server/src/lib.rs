@@ -8,6 +8,7 @@ pub mod api;
 pub mod clock;
 pub mod db;
 pub mod deadman;
+pub mod mdm;
 pub mod notify;
 pub mod web;
 

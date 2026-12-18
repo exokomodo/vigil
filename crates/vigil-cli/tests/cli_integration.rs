@@ -234,3 +234,143 @@ fn cli_mobileconfig_generates_locked_apple_profile() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_compile_lists_verify_lists_and_corrupt_rejection() {
+    let dir = unique_temp_dir("lists");
+    let adult_path = dir.join("adult.txt");
+    let proxy_path = dir.join("proxy.txt");
+    let out_blk = dir.join("lists.blk");
+
+    fs::write(
+        &adult_path,
+        "# Sample adult list\nexample-adult.test\n*.explicit-mirror.test\n0.0.0.0 hosts-adult.test\n",
+    )
+    .expect("write adult list");
+    fs::write(&proxy_path, "*.proxy-bypass.test\n").expect("write proxy list");
+
+    let compile = Command::new(vigilctl_bin())
+        .args([
+            "compile-lists",
+            "--input",
+            &format!("adult={}", adult_path.display()),
+            "--input",
+            &format!("proxy-bypass={}", proxy_path.display()),
+            "--out",
+            out_blk.to_str().expect("out_blk utf8"),
+        ])
+        .output()
+        .expect("run compile-lists");
+    assert!(
+        compile.status.success(),
+        "compile-lists failed: {}",
+        String::from_utf8_lossy(&compile.stderr)
+    );
+    let comp_json: Value = serde_json::from_slice(&compile.stdout).expect("compile json");
+    assert_eq!(comp_json["entry_count"], 4);
+    let sha = comp_json["payload_sha256"]
+        .as_str()
+        .expect("payload_sha256")
+        .to_owned();
+    assert_eq!(sha.len(), 64);
+
+    // Verify with matching SHA-256 and wildcard lookup
+    let verify = Command::new(vigilctl_bin())
+        .args([
+            "verify-lists",
+            "--file",
+            out_blk.to_str().expect("out_blk utf8"),
+            "--expected-sha256",
+            &sha,
+            "--lookup",
+            "cdn.explicit-mirror.test",
+        ])
+        .output()
+        .expect("run verify-lists");
+    assert!(
+        verify.status.success(),
+        "verify-lists failed: {}",
+        String::from_utf8_lossy(&verify.stderr)
+    );
+    let ver_json: Value = serde_json::from_slice(&verify.stdout).expect("verify json");
+    assert_eq!(ver_json["valid"], true);
+    assert_eq!(ver_json["lookup_categories"], serde_json::json!(["adult"]));
+
+    // Corrupt a byte in lists.blk -> verify-lists must reject!
+    let mut raw = fs::read(&out_blk).expect("read blk");
+    let last = raw.len() - 1;
+    raw[last] ^= 0x01;
+    fs::write(&out_blk, raw).expect("write corrupt blk");
+
+    let verify_corrupt = Command::new(vigilctl_bin())
+        .args([
+            "verify-lists",
+            "--file",
+            out_blk.to_str().expect("out_blk utf8"),
+        ])
+        .output()
+        .expect("run corrupt verify-lists");
+    assert!(!verify_corrupt.status.success());
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_android_qr_generates_device_owner_provisioning_json() {
+    let dir = unique_temp_dir("android-qr");
+    let out_path = dir.join("android-qr.json");
+
+    let output = Command::new(vigilctl_bin())
+        .args([
+            "android-qr",
+            "--apk-url",
+            "https://vigil.example.test/downloads/vigil.apk",
+            "--apk-checksum",
+            "ABCDEF1234567890checksum",
+            "--server-url",
+            "https://vigil.example.test",
+            "--enrollment-token",
+            "enr_testtoken123",
+            "--moderator-pk",
+            "modpk_base64url_test",
+            "--wifi-ssid",
+            "HomeNet",
+            "--wifi-password",
+            "SecretPass",
+            "--out",
+            out_path.to_str().expect("utf8 path"),
+        ])
+        .output()
+        .expect("run vigilctl android-qr");
+    assert!(
+        output.status.success(),
+        "android-qr failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let parsed: Value =
+        serde_json::from_str(&fs::read_to_string(&out_path).expect("read android qr"))
+            .expect("parse android qr json");
+    assert_eq!(
+        parsed["android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME"],
+        "com.exokomodo.vigil/.VigilDeviceAdminReceiver"
+    );
+    assert_eq!(
+        parsed["android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM"],
+        "ABCDEF1234567890checksum"
+    );
+    assert_eq!(
+        parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
+        "HomeNet"
+    );
+    assert_eq!(
+        parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_enrollment_token"],
+        "enr_testtoken123"
+    );
+    assert_eq!(
+        parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_expected_tier"],
+        "TIER_2_HARDENED"
+    );
+
+    let _ = fs::remove_dir_all(&dir);
+}

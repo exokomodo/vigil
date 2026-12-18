@@ -868,7 +868,7 @@ mod tests {
         assert!(nx_msg.header.is_response());
         assert!(nx_msg.header.recursion_desired());
         assert_eq!(nx_msg.header.rcode(), RCODE_NXDOMAIN);
-        assert_eq!(nx_msg.answers.len(), 0);
+        assert!(nx_msg.answers.is_empty());
 
         // 0.0.0.0 response for A query
         let zero_a = build_zero_ip_response(&query, 60).expect("build zero A");

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
+<resources>
+    <string name="vigil_device_admin_description">Enforces Vigil Tier 2 Device Owner Always-On VPN lockdown, Private DNS lock, and tamper accountability.</string>
+</resources>

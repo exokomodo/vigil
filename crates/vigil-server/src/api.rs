@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post};
+use axum::routing::{get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -27,6 +27,7 @@ use crate::db::{
     ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, TamperEventRecord,
     UnlockGrantRecord, UserRecord, verify_password,
 };
+use crate::mdm;
 use crate::notify::{AlertMessage, NtfyNotifier, SmtpConfig, SmtpNotifier, WebhookNotifier};
 use crate::web;
 
@@ -137,8 +138,22 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/mod/alerts/channels",
             get(mod_list_alert_channels).put(mod_upsert_alert_channel),
         )
-        // Optional Apple MDM .mobileconfig profile generator (authenticated to assigned Moderator)
+        // Optional Apple MDM .mobileconfig profile generator + built-in lightweight MDM server
         .route("/api/v1/mdm/profile/{device_id}", get(mod_mdm_profile))
+        .route(
+            "/api/v1/mdm/enroll-profile/{device_id}",
+            get(mdm::mod_mdm_enroll_profile),
+        )
+        .route("/api/v1/mdm/checkin", put(mdm::mdm_checkin))
+        .route("/api/v1/mdm/connect", put(mdm::mdm_connect))
+        .route(
+            "/api/v1/mod/mdm/devices/{udid}",
+            get(mdm::mod_get_mdm_device),
+        )
+        .route(
+            "/api/v1/mod/mdm/devices/{udid}/commands",
+            post(mdm::mod_enqueue_mdm_command),
+        )
         // Transparent User Portal
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
         // Device endpoints (Prompt canonical paths + Design 0001 /device/* aliases)
@@ -1486,7 +1501,7 @@ fn verify_and_store_grant(
     Ok(record)
 }
 
-fn authenticate_moderator(
+pub(crate) fn authenticate_moderator(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<ModeratorRecord, ApiError> {
@@ -1524,7 +1539,7 @@ fn extract_moderator_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
-fn ensure_moderator_assigned(
+pub(crate) fn ensure_moderator_assigned(
     state: &AppState,
     moderator_id: &str,
     user_id: &str,

@@ -304,6 +304,57 @@ pub struct AuditLogRecord {
     pub created_at: u64,
 }
 
+/// Stored Apple MDM device enrollment (`mdm_enrollments`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdmEnrollmentRecord {
+    /// Apple hardware device UDID.
+    pub udid: String,
+    /// Optional linked Vigil enrolled `devices.id`.
+    pub device_id: Option<String>,
+    /// APNs MDM push certificate topic.
+    pub topic: String,
+    /// APNs `PushMagic` string received during `TokenUpdate`.
+    pub push_magic: Option<String>,
+    /// Base64 APNs device push token received during `TokenUpdate`.
+    pub push_token_b64: Option<String>,
+    /// Base64 MDM `UnlockToken` (redacted from public JSON serialization).
+    #[serde(skip_serializing)]
+    pub unlock_token_b64: Option<String>,
+    /// Enrollment lifecycle state (`authenticated | enrolled | checked_out`).
+    pub status: String,
+    /// First `Authenticate` Unix timestamp.
+    pub enrolled_at: u64,
+    /// Most recent `CheckIn` or `Connect` Unix timestamp.
+    pub last_checkin_at: u64,
+    /// Timestamp when `CheckOut` (profile removal) was received, if any.
+    pub checked_out_at: Option<u64>,
+}
+
+/// Stored queued/delivered Apple MDM command (`mdm_commands`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MdmCommandRecord {
+    /// Unique Apple MDM `CommandUUID`.
+    pub command_uuid: String,
+    /// Target Apple device UDID.
+    pub udid: String,
+    /// Apple MDM `RequestType` (e.g., `InstallProfile`, `Restrictions`, `RemoveProfile`).
+    pub request_type: String,
+    /// Full XML plist delivered to the device on `PUT /api/v1/mdm/connect`.
+    pub payload_plist: String,
+    /// Lifecycle status (`pending | sent | acknowledged | error | not_now`).
+    pub status: String,
+    /// Raw XML plist response returned by the device, if received.
+    pub response_plist: Option<String>,
+    /// Moderator ID who queued this command, if any.
+    pub queued_by: Option<String>,
+    /// Creation timestamp.
+    pub created_at: u64,
+    /// Timestamp when delivered to the device.
+    pub sent_at: Option<u64>,
+    /// Timestamp when `Acknowledged` or `Error` was received.
+    pub completed_at: Option<u64>,
+}
+
 /// Input parameters for registering a new enrolled device.
 pub struct NewDevice<'a> {
     /// Device ID.
@@ -533,6 +584,35 @@ impl Database {
                 details_json    TEXT NOT NULL,
                 created_at      INTEGER NOT NULL
             );
+
+            CREATE TABLE IF NOT EXISTS mdm_enrollments (
+                udid              TEXT PRIMARY KEY,
+                device_id         TEXT REFERENCES devices(id),
+                topic             TEXT NOT NULL,
+                push_magic        TEXT,
+                push_token_b64    TEXT,
+                unlock_token_b64  TEXT,
+                status            TEXT NOT NULL DEFAULT 'authenticated',
+                enrolled_at       INTEGER NOT NULL,
+                last_checkin_at   INTEGER NOT NULL,
+                checked_out_at    INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS mdm_commands (
+                command_uuid      TEXT PRIMARY KEY,
+                udid              TEXT NOT NULL REFERENCES mdm_enrollments(udid),
+                request_type      TEXT NOT NULL,
+                payload_plist     TEXT NOT NULL,
+                status            TEXT NOT NULL DEFAULT 'pending',
+                response_plist    TEXT,
+                queued_by         TEXT REFERENCES moderators(id),
+                created_at        INTEGER NOT NULL,
+                sent_at           INTEGER,
+                completed_at      INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mdm_commands_udid_status
+                ON mdm_commands (udid, status, created_at);
             ",
         )?;
 
@@ -1618,6 +1698,301 @@ impl Database {
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
+
+    // -----------------------------------------------------------------------
+    // Apple MDM Enrollments & Command Queue
+    // -----------------------------------------------------------------------
+
+    /// Record an Apple MDM `Authenticate` check-in (inserting or refreshing `mdm_enrollments`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn upsert_mdm_authenticate(
+        &self,
+        udid: &str,
+        device_id: Option<&str>,
+        topic: &str,
+        now_ts: u64,
+    ) -> Result<MdmEnrollmentRecord, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO mdm_enrollments (udid, device_id, topic, status, enrolled_at, last_checkin_at, checked_out_at)
+             VALUES (?1, ?2, ?3, 'authenticated', ?4, ?4, NULL)
+             ON CONFLICT(udid) DO UPDATE SET
+                 device_id = COALESCE(excluded.device_id, mdm_enrollments.device_id),
+                 topic = excluded.topic,
+                 status = 'authenticated',
+                 last_checkin_at = excluded.last_checkin_at,
+                 checked_out_at = NULL",
+            params![udid, device_id, topic, to_i64(now_ts)],
+        )?;
+        conn.query_row(
+            "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
+                    status, enrolled_at, last_checkin_at, checked_out_at
+             FROM mdm_enrollments WHERE udid = ?1",
+            params![udid],
+            map_mdm_enrollment,
+        )
+        .map_err(DbError::from)
+    }
+
+    /// Record an Apple MDM `TokenUpdate` check-in (`PushMagic`, `Token`, optional `UnlockToken`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc, clippy::too_many_arguments)]
+    pub fn update_mdm_token(
+        &self,
+        udid: &str,
+        device_id: Option<&str>,
+        topic: &str,
+        push_magic: &str,
+        push_token_b64: &str,
+        unlock_token_b64: Option<&str>,
+        now_ts: u64,
+    ) -> Result<MdmEnrollmentRecord, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO mdm_enrollments
+                (udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64, status, enrolled_at, last_checkin_at, checked_out_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'enrolled', ?7, ?7, NULL)
+             ON CONFLICT(udid) DO UPDATE SET
+                 device_id = COALESCE(excluded.device_id, mdm_enrollments.device_id),
+                 topic = excluded.topic,
+                 push_magic = excluded.push_magic,
+                 push_token_b64 = excluded.push_token_b64,
+                 unlock_token_b64 = COALESCE(excluded.unlock_token_b64, mdm_enrollments.unlock_token_b64),
+                 status = 'enrolled',
+                 last_checkin_at = excluded.last_checkin_at,
+                 checked_out_at = NULL",
+            params![
+                udid,
+                device_id,
+                topic,
+                push_magic,
+                push_token_b64,
+                unlock_token_b64,
+                to_i64(now_ts),
+            ],
+        )?;
+        conn.query_row(
+            "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
+                    status, enrolled_at, last_checkin_at, checked_out_at
+             FROM mdm_enrollments WHERE udid = ?1",
+            params![udid],
+            map_mdm_enrollment,
+        )
+        .map_err(DbError::from)
+    }
+
+    /// Record an Apple MDM `CheckOut` check-in (MDM profile removed by device/user).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn mark_mdm_checkout(
+        &self,
+        udid: &str,
+        now_ts: u64,
+    ) -> Result<Option<MdmEnrollmentRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "UPDATE mdm_enrollments
+             SET status = 'checked_out', last_checkin_at = ?2, checked_out_at = ?2
+             WHERE udid = ?1",
+            params![udid, to_i64(now_ts)],
+        )?;
+        conn.query_row(
+            "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
+                    status, enrolled_at, last_checkin_at, checked_out_at
+             FROM mdm_enrollments WHERE udid = ?1",
+            params![udid],
+            map_mdm_enrollment,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Fetch an Apple MDM enrollment record by `udid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_mdm_enrollment(&self, udid: &str) -> Result<Option<MdmEnrollmentRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
+                    status, enrolled_at, last_checkin_at, checked_out_at
+             FROM mdm_enrollments WHERE udid = ?1",
+            params![udid],
+            map_mdm_enrollment,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Update `last_checkin_at` for an MDM enrollment when the device connects.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn touch_mdm_checkin(&self, udid: &str, now_ts: u64) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "UPDATE mdm_enrollments SET last_checkin_at = ?2 WHERE udid = ?1",
+            params![udid, to_i64(now_ts)],
+        )?;
+        Ok(())
+    }
+
+    /// Enqueue a new Apple MDM command for `udid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn enqueue_mdm_command(
+        &self,
+        command_uuid: &str,
+        udid: &str,
+        request_type: &str,
+        payload_plist: &str,
+        queued_by: Option<&str>,
+        created_at: u64,
+    ) -> Result<MdmCommandRecord, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO mdm_commands
+                (command_uuid, udid, request_type, payload_plist, status, response_plist, queued_by, created_at, sent_at, completed_at)
+             VALUES (?1, ?2, ?3, ?4, 'pending', NULL, ?5, ?6, NULL, NULL)",
+            params![
+                command_uuid,
+                udid,
+                request_type,
+                payload_plist,
+                queued_by,
+                to_i64(created_at),
+            ],
+        )?;
+        Ok(MdmCommandRecord {
+            command_uuid: command_uuid.to_owned(),
+            udid: udid.to_owned(),
+            request_type: request_type.to_owned(),
+            payload_plist: payload_plist.to_owned(),
+            status: "pending".to_owned(),
+            response_plist: None,
+            queued_by: queued_by.map(ToOwned::to_owned),
+            created_at,
+            sent_at: None,
+            completed_at: None,
+        })
+    }
+
+    /// Dequeue the oldest deliverable (`pending` or `not_now`) MDM command for `udid`,
+    /// atomically marking it `sent` with `sent_at = now_ts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn next_pending_mdm_command(
+        &self,
+        udid: &str,
+        now_ts: u64,
+    ) -> Result<Option<MdmCommandRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let next = conn
+            .query_row(
+                "SELECT command_uuid, udid, request_type, payload_plist, status, response_plist,
+                        queued_by, created_at, sent_at, completed_at
+                 FROM mdm_commands
+                 WHERE udid = ?1 AND status IN ('pending', 'not_now')
+                 ORDER BY created_at ASC, rowid ASC
+                 LIMIT 1",
+                params![udid],
+                map_mdm_command,
+            )
+            .optional()?;
+
+        let Some(mut cmd) = next else {
+            return Ok(None);
+        };
+
+        conn.execute(
+            "UPDATE mdm_commands SET status = 'sent', sent_at = ?2 WHERE command_uuid = ?1",
+            params![&cmd.command_uuid, to_i64(now_ts)],
+        )?;
+        "sent".clone_into(&mut cmd.status);
+        cmd.sent_at = Some(now_ts);
+        Ok(Some(cmd))
+    }
+
+    /// Update an Apple MDM command status upon receiving `Acknowledged`, `Error`, or `NotNow`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn update_mdm_command_result(
+        &self,
+        command_uuid: &str,
+        udid: &str,
+        status: &str,
+        response_plist: &str,
+        now_ts: u64,
+    ) -> Result<Option<MdmCommandRecord>, DbError> {
+        let completed_at = if matches!(status, "acknowledged" | "error") {
+            Some(to_i64(now_ts))
+        } else {
+            None
+        };
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "UPDATE mdm_commands
+             SET status = ?3, response_plist = ?4, completed_at = COALESCE(?5, completed_at)
+             WHERE command_uuid = ?1 AND udid = ?2",
+            params![command_uuid, udid, status, response_plist, completed_at],
+        )?;
+        conn.query_row(
+            "SELECT command_uuid, udid, request_type, payload_plist, status, response_plist,
+                    queued_by, created_at, sent_at, completed_at
+             FROM mdm_commands WHERE command_uuid = ?1 AND udid = ?2",
+            params![command_uuid, udid],
+            map_mdm_command,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// List recent MDM commands for `udid` ordered newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_mdm_commands(
+        &self,
+        udid: &str,
+        limit: usize,
+    ) -> Result<Vec<MdmCommandRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT command_uuid, udid, request_type, payload_plist, status, response_plist,
+                    queued_by, created_at, sent_at, completed_at
+             FROM mdm_commands
+             WHERE udid = ?1
+             ORDER BY created_at DESC, rowid DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![udid, to_i64(limit as u64)], map_mdm_command)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
 }
 
 /// Hash a password with Argon2id and a CSPRNG salt.
@@ -1795,6 +2170,36 @@ fn map_access_request(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccessRequestRe
         grant_id: r.get(8)?,
         created_at: from_i64(r.get(9)?),
         resolved_at: r.get::<_, Option<i64>>(10)?.map(from_i64),
+    })
+}
+
+fn map_mdm_enrollment(r: &rusqlite::Row<'_>) -> rusqlite::Result<MdmEnrollmentRecord> {
+    Ok(MdmEnrollmentRecord {
+        udid: r.get(0)?,
+        device_id: r.get(1)?,
+        topic: r.get(2)?,
+        push_magic: r.get(3)?,
+        push_token_b64: r.get(4)?,
+        unlock_token_b64: r.get(5)?,
+        status: r.get(6)?,
+        enrolled_at: from_i64(r.get(7)?),
+        last_checkin_at: from_i64(r.get(8)?),
+        checked_out_at: r.get::<_, Option<i64>>(9)?.map(from_i64),
+    })
+}
+
+fn map_mdm_command(r: &rusqlite::Row<'_>) -> rusqlite::Result<MdmCommandRecord> {
+    Ok(MdmCommandRecord {
+        command_uuid: r.get(0)?,
+        udid: r.get(1)?,
+        request_type: r.get(2)?,
+        payload_plist: r.get(3)?,
+        status: r.get(4)?,
+        response_plist: r.get(5)?,
+        queued_by: r.get(6)?,
+        created_at: from_i64(r.get(7)?),
+        sent_at: r.get::<_, Option<i64>>(8)?.map(from_i64),
+        completed_at: r.get::<_, Option<i64>>(9)?.map(from_i64),
     })
 }
 

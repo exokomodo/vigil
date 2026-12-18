@@ -31,16 +31,23 @@ char *vigil_ffi_verify_policy(const char *request_json);
 
 /**
  * Evaluate a DNS wire-format query or response packet (base64) for anti-bypass,
- * domain policy, CNAME cloaking, SafeSearch rewrite, and HTTPS/SVCB ECH stripping.
- * Request JSON: { policy, grants?, packet_b64, domain_categories?, trusted_now, clock_tampered? }
+ * domain policy, compiled lists.blk categories, CNAME cloaking, SafeSearch rewrite,
+ * and HTTPS/SVCB ECH stripping.
+ * Request JSON: { policy, grants?, packet_b64, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 
 /**
  * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
- * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_sni(const char *request_json);
+
+/**
+ * Evaluate a domain against a compiled binary blocklist (`lists.blk`, base64).
+ * Request JSON: { lists_blk_b64, domain, deny_categories?, expected_sha256? }
+ */
+char *vigil_ffi_evaluate_blocklist(const char *request_json);
 
 /**
  * Evaluate a Layer 3 URL against domain policy, url_path_deny, search_query_deny_lists,

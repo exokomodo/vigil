@@ -7,6 +7,8 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Linux Tier-2 Hardening & Non-`sudo` Deployment Guide](./linux-hardening.md)
 - [macOS Tier-2 Hardening, MDM & Personal Self-Signing Guide](./macos-hardening.md)
 - [Windows Tier-2 Hardening, WFP Service & GPO Deployment Guide](./windows-hardening.md)
+- [iOS / iPadOS Tier-1 & Tier-2 Supervised MDM Hardening Guide](./ios-hardening.md)
+- [Android Device Owner (Tier-2) Hardening & Provisioning Guide](./android-hardening.md)
 
 ## Planning & Design References
 
