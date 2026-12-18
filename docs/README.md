@@ -10,6 +10,11 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [iOS / iPadOS Tier-1 & Tier-2 Supervised MDM Hardening Guide](./ios-hardening.md)
 - [Android Device Owner (Tier-2) Hardening & Provisioning Guide](./android-hardening.md)
 
+## Defense-in-Depth & Privacy Guides
+
+- [Self-Hosted DNS Gateway (`DoH`/`DoT`/`WireGuard`) & `GatewayWitness` Guide](./dns-gateway.md)
+- [Optional On-Device Local AI (`vigil-ai`) Privacy & Architecture Specification](./local-ai-privacy.md)
+
 ## Planning & Design References
 
 - [Proposal 0001: Vigil — Public-Domain, Self-Hostable Accountability & Content Blocker](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)

@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/vigil-core",
     "crates/vigil-ffi",
+    "crates/vigil-ai",
     "crates/vigil-cli",
     "crates/vigil-server",
     "crates/vigil-daemon",
@@ -11,7 +12,6 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-license = "MIT-0"
 repository = "https://github.com/exokomodo/vigil"
 homepage = "https://github.com/exokomodo/workspace/blob/main/planning/designs/0001-vigil.md"
 
@@ -45,6 +45,7 @@ toml = "0.8"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 uuid = { version = "1.11", features = ["v4"] }
+zeroize = { version = "1.8", features = ["derive"] }
 
 [profile.release]
 lto = true

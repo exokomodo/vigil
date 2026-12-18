@@ -1,0 +1,18 @@
+[package]
+name = "vigil-ai"
+description = "Optional metadata-only on-device local AI classifier with volatile RAM zeroization and mandatory sensitive-app exclusions"
+version.workspace = true
+edition.workspace = true
+license = "MIT-0"
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+vigil-core = { path = "../vigil-core" }
+zeroize.workspace = true
+
+[lints]
+workspace = true

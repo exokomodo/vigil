@@ -117,7 +117,10 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
                 timestamp: now,
                 metadata,
             };
-            let _ = state.dispatcher.dispatch(&alert).await;
+            let _ = state
+                .dispatcher
+                .dispatch_for_user(&state.db, &device.user_id, &alert)
+                .await;
 
             transitions.push(DeadmanTransition {
                 device_id: device.id,

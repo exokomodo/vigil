@@ -8,6 +8,7 @@ pub mod api;
 pub mod clock;
 pub mod db;
 pub mod deadman;
+pub mod dns_gateway;
 pub mod mdm;
 pub mod notify;
 pub mod web;
@@ -22,6 +23,7 @@ use vigil_core::ServerKeypair;
 
 use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
+use crate::dns_gateway::DnsGateway;
 use crate::notify::AlertDispatcher;
 
 /// Shared application state injected into Axum handlers and background schedulers.
@@ -34,6 +36,8 @@ pub struct AppState {
     pub clock: Arc<dyn ServerClock>,
     /// Pluggable alert fan-out dispatcher.
     pub dispatcher: AlertDispatcher,
+    /// Optional self-hosted `DoH`/`DoT` enforcing DNS gateway.
+    pub gateway: Arc<DnsGateway>,
 }
 
 impl AppState {
@@ -45,6 +49,7 @@ impl AppState {
             server_keypair: ServerKeypair::generate(),
             clock: Arc::new(SystemServerClock),
             dispatcher: AlertDispatcher::new(),
+            gateway: Arc::new(DnsGateway::default_gateway()),
         }
     }
 
@@ -61,7 +66,15 @@ impl AppState {
             server_keypair,
             clock,
             dispatcher,
+            gateway: Arc::new(DnsGateway::default_gateway()),
         }
+    }
+
+    /// Replace the mounted [`DnsGateway`] on this [`AppState`].
+    #[must_use]
+    pub fn with_gateway(mut self, gateway: Arc<DnsGateway>) -> Self {
+        self.gateway = gateway;
+        self
     }
 }
 

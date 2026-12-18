@@ -273,7 +273,7 @@ pub struct AlertChannelRecord {
     pub id: String,
     /// Owning moderator ID.
     pub moderator_id: String,
-    /// Channel kind (`email | webhook | ntfy`).
+    /// Channel kind (`email | webhook | ntfy | matrix | signal`).
     pub kind: String,
     /// Decrypted JSON config string.
     pub config_json: String,
@@ -353,6 +353,76 @@ pub struct MdmCommandRecord {
     pub sent_at: Option<u64>,
     /// Timestamp when `Acknowledged` or `Error` was received.
     pub completed_at: Option<u64>,
+}
+
+/// Stored DNS gateway witness enrollment & last query timestamp (`gateway_witness`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct GatewayWitnessRecord {
+    /// Enrolled device ID monitored by the self-hosted DNS gateway.
+    pub device_id: String,
+    /// Whether the device is home-enrolled for DNS gateway witness checks.
+    pub home_enrolled: bool,
+    /// Allowed silence window (seconds) on the DNS gateway while actively heartbeating.
+    pub grace_sec: u64,
+    /// Most recent Unix timestamp when a DNS query from this device hit the gateway.
+    pub last_dns_query_at: Option<u64>,
+    /// Timestamp when a `GATEWAY_WITNESS_MISSING` alert was last emitted (cleared on new query).
+    pub last_alerted_at: Option<u64>,
+}
+
+/// Stored multi-moderator unenroll quorum request (`quorum_requests`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuorumRequestRecord {
+    /// Unique quorum request ID (`qrm_...`).
+    pub id: String,
+    /// Target enrolled device ID.
+    pub device_id: String,
+    /// Protected user ID owning `device_id`.
+    pub user_id: String,
+    /// Requested action (e.g., `"unenroll"`).
+    pub action: String,
+    /// Human-readable audit reason.
+    pub reason: String,
+    /// Initiating moderator ID.
+    pub requested_by: String,
+    /// Required number of distinct assigned moderator approvals (default `2`).
+    pub required_approvals: u32,
+    /// Quorum status (`pending | approved | expired | cancelled`).
+    pub status: String,
+    /// Issued `unlock_grants.id` once quorum is satisfied.
+    pub grant_id: Option<String>,
+    /// Creation Unix timestamp.
+    pub created_at: u64,
+    /// Expiration Unix timestamp.
+    pub expires_at: u64,
+    /// Resolution Unix timestamp, if finalized.
+    pub resolved_at: Option<u64>,
+}
+
+/// Individual distinct moderator approval row (`quorum_approvals`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuorumApprovalRecord {
+    /// Parent quorum request ID.
+    pub quorum_id: String,
+    /// Approving assigned moderator ID.
+    pub moderator_id: String,
+    /// Approving moderator's Ed25519 key ID.
+    pub moderator_key_id: String,
+    /// Optional canonical JCS payload of a Moderator-signed `UnenrollGrant`.
+    pub grant_payload_jcs: Option<String>,
+    /// Optional Base64url Ed25519 signature of `grant_payload_jcs`.
+    pub signature_b64: Option<String>,
+    /// Approval Unix timestamp.
+    pub approved_at: u64,
+}
+
+/// Combined quorum request view including all recorded moderator approvals.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct QuorumRequestWithApprovals {
+    /// Quorum request metadata.
+    pub request: QuorumRequestRecord,
+    /// Distinct moderator approvals recorded so far.
+    pub approvals: Vec<QuorumApprovalRecord>,
 }
 
 /// Input parameters for registering a new enrolled device.
@@ -613,6 +683,39 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_mdm_commands_udid_status
                 ON mdm_commands (udid, status, created_at);
+
+            CREATE TABLE IF NOT EXISTS gateway_witness (
+                device_id          TEXT PRIMARY KEY REFERENCES devices(id),
+                home_enrolled      INTEGER NOT NULL DEFAULT 1,
+                grace_sec          INTEGER NOT NULL DEFAULT 3600,
+                last_dns_query_at  INTEGER,
+                last_alerted_at    INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS quorum_requests (
+                id                  TEXT PRIMARY KEY,
+                device_id           TEXT NOT NULL REFERENCES devices(id),
+                user_id             TEXT NOT NULL REFERENCES users(id),
+                action              TEXT NOT NULL DEFAULT 'unenroll',
+                reason              TEXT NOT NULL,
+                requested_by        TEXT NOT NULL REFERENCES moderators(id),
+                required_approvals  INTEGER NOT NULL DEFAULT 2,
+                status              TEXT NOT NULL DEFAULT 'pending',
+                grant_id            TEXT REFERENCES unlock_grants(id),
+                created_at          INTEGER NOT NULL,
+                expires_at          INTEGER NOT NULL,
+                resolved_at         INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS quorum_approvals (
+                quorum_id           TEXT NOT NULL REFERENCES quorum_requests(id),
+                moderator_id        TEXT NOT NULL REFERENCES moderators(id),
+                moderator_key_id    TEXT NOT NULL,
+                grant_payload_jcs   TEXT,
+                signature_b64       TEXT,
+                approved_at         INTEGER NOT NULL,
+                PRIMARY KEY (quorum_id, moderator_id)
+            );
             ",
         )?;
 
@@ -890,6 +993,64 @@ impl Database {
             )
             .optional()?;
         Ok(exists.is_some())
+    }
+
+    /// Fetch the [`ModeratorAssignment`] for `(moderator_id, user_id)`, if assigned.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_moderator_assignment(
+        &self,
+        moderator_id: &str,
+        user_id: &str,
+    ) -> Result<Option<ModeratorAssignment>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT moderator_id, user_id, role, created_at
+             FROM moderator_assignments
+             WHERE moderator_id = ?1 AND user_id = ?2",
+            params![moderator_id, user_id],
+            |r| {
+                Ok(ModeratorAssignment {
+                    moderator_id: r.get(0)?,
+                    user_id: r.get(1)?,
+                    role: r.get(2)?,
+                    created_at: from_i64(r.get(3)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// List all moderators assigned to `user_id` (`primary`, `backup`, `quorum_cosigner`, `viewer`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_assigned_moderators(
+        &self,
+        user_id: &str,
+    ) -> Result<Vec<ModeratorAssignment>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT moderator_id, user_id, role, created_at
+             FROM moderator_assignments
+             WHERE user_id = ?1
+             ORDER BY created_at ASC, moderator_id ASC",
+        )?;
+        let rows = stmt.query_map(params![user_id], |r| {
+            Ok(ModeratorAssignment {
+                moderator_id: r.get(0)?,
+                user_id: r.get(1)?,
+                role: r.get(2)?,
+                created_at: from_i64(r.get(3)?),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
     /// Store a single-use enrollment token (storing only its SHA-256 hash).
@@ -1993,6 +2154,317 @@ impl Database {
         let rows = stmt.query_map(params![udid, to_i64(limit as u64)], map_mdm_command)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
+
+    // -----------------------------------------------------------------------
+    // DNS Gateway Witness Persistence
+    // -----------------------------------------------------------------------
+
+    /// Enroll or update a home-network device for DNS gateway witness monitoring.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn upsert_gateway_witness(
+        &self,
+        device_id: &str,
+        home_enrolled: bool,
+        grace_sec: u64,
+        last_dns_query_at: Option<u64>,
+    ) -> Result<GatewayWitnessRecord, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO gateway_witness (device_id, home_enrolled, grace_sec, last_dns_query_at, last_alerted_at)
+             VALUES (?1, ?2, ?3, ?4, NULL)
+             ON CONFLICT(device_id) DO UPDATE SET
+                 home_enrolled = excluded.home_enrolled,
+                 grace_sec = excluded.grace_sec,
+                 last_dns_query_at = COALESCE(excluded.last_dns_query_at, gateway_witness.last_dns_query_at)",
+            params![
+                device_id,
+                i64::from(home_enrolled),
+                to_i64(grace_sec),
+                last_dns_query_at.map(to_i64),
+            ],
+        )?;
+        conn.query_row(
+            "SELECT device_id, home_enrolled, grace_sec, last_dns_query_at, last_alerted_at
+             FROM gateway_witness WHERE device_id = ?1",
+            params![device_id],
+            map_gateway_witness,
+        )
+        .map_err(DbError::from)
+    }
+
+    /// Record a live DNS gateway query timestamp for `device_id` (clearing prior alert state).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn record_gateway_dns_query(&self, device_id: &str, query_ts: u64) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "UPDATE gateway_witness
+             SET last_dns_query_at = CASE
+                     WHEN last_dns_query_at IS NULL OR last_dns_query_at < ?2 THEN ?2
+                     ELSE last_dns_query_at
+                 END,
+                 last_alerted_at = NULL
+             WHERE device_id = ?1",
+            params![device_id, to_i64(query_ts)],
+        )?;
+        Ok(())
+    }
+
+    /// Mark that a `GATEWAY_WITNESS_MISSING` alert was emitted for `device_id` at `alerted_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn mark_gateway_witness_alerted(
+        &self,
+        device_id: &str,
+        alerted_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "UPDATE gateway_witness SET last_alerted_at = ?2 WHERE device_id = ?1",
+            params![device_id, to_i64(alerted_at)],
+        )?;
+        Ok(())
+    }
+
+    /// Fetch a single DNS gateway witness row for `device_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_gateway_witness(
+        &self,
+        device_id: &str,
+    ) -> Result<Option<GatewayWitnessRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT device_id, home_enrolled, grace_sec, last_dns_query_at, last_alerted_at
+             FROM gateway_witness WHERE device_id = ?1",
+            params![device_id],
+            map_gateway_witness,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// List all home-enrolled DNS gateway witness records.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_home_gateway_witnesses(&self) -> Result<Vec<GatewayWitnessRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT device_id, home_enrolled, grace_sec, last_dns_query_at, last_alerted_at
+             FROM gateway_witness
+             WHERE home_enrolled = 1
+             ORDER BY device_id ASC",
+        )?;
+        let rows = stmt.query_map([], map_gateway_witness)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    // -----------------------------------------------------------------------
+    // Multi-Moderator 2-of-2 Unenroll Quorum Tables
+    // -----------------------------------------------------------------------
+
+    /// Insert a new multi-moderator quorum request (`quorum_requests`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_quorum_request(&self, req: &QuorumRequestRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO quorum_requests (
+                id, device_id, user_id, action, reason, requested_by,
+                required_approvals, status, grant_id, created_at, expires_at, resolved_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+            params![
+                req.id,
+                req.device_id,
+                req.user_id,
+                req.action,
+                req.reason,
+                req.requested_by,
+                i64::from(req.required_approvals),
+                req.status,
+                req.grant_id,
+                to_i64(req.created_at),
+                to_i64(req.expires_at),
+                req.resolved_at.map(to_i64),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetch a quorum request by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_quorum_request(
+        &self,
+        quorum_id: &str,
+    ) -> Result<Option<QuorumRequestRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT id, device_id, user_id, action, reason, requested_by,
+                    required_approvals, status, grant_id, created_at, expires_at, resolved_at
+             FROM quorum_requests WHERE id = ?1",
+            params![quorum_id],
+            map_quorum_request,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Record a distinct moderator's approval for `quorum_id`.
+    ///
+    /// Rejects duplicate approval by the same moderator with [`DbError::Conflict`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if `(quorum_id, moderator_id)` already approved, or
+    /// [`DbError::Sqlite`] on database errors.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn add_quorum_approval(
+        &self,
+        approval: &QuorumApprovalRecord,
+    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let existing: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
+                params![approval.quorum_id, approval.moderator_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        if existing.is_some() {
+            return Err(DbError::Conflict(format!(
+                "moderator {} has already approved quorum request {}",
+                approval.moderator_id, approval.quorum_id
+            )));
+        }
+
+        conn.execute(
+            "INSERT INTO quorum_approvals (
+                quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                approval.quorum_id,
+                approval.moderator_id,
+                approval.moderator_key_id,
+                approval.grant_payload_jcs,
+                approval.signature_b64,
+                to_i64(approval.approved_at),
+            ],
+        )?;
+
+        let mut stmt = conn.prepare(
+            "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+             FROM quorum_approvals
+             WHERE quorum_id = ?1
+             ORDER BY approved_at ASC, moderator_id ASC",
+        )?;
+        let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// List all recorded approvals for `quorum_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_quorum_approvals(
+        &self,
+        quorum_id: &str,
+    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+             FROM quorum_approvals
+             WHERE quorum_id = ?1
+             ORDER BY approved_at ASC, moderator_id ASC",
+        )?;
+        let rows = stmt.query_map(params![quorum_id], map_quorum_approval)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Finalize a pending quorum request (e.g., `approved` with issued `grant_id`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if already finalized, or [`DbError::Sqlite`] on DB error.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn resolve_quorum_request(
+        &self,
+        quorum_id: &str,
+        status: &str,
+        grant_id: Option<&str>,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let updated = conn.execute(
+            "UPDATE quorum_requests
+             SET status = ?1, grant_id = ?2, resolved_at = ?3
+             WHERE id = ?4 AND status = 'pending'",
+            params![status, grant_id, to_i64(resolved_at), quorum_id],
+        )?;
+        if updated != 1 {
+            return Err(DbError::Conflict(format!(
+                "quorum request {quorum_id} is not pending or does not exist"
+            )));
+        }
+        Ok(())
+    }
+
+    /// List all quorum requests (with their approvals) visible to `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_quorum_requests_for_moderator(
+        &self,
+        moderator_id: &str,
+    ) -> Result<Vec<QuorumRequestWithApprovals>, DbError> {
+        let requests = {
+            let conn = self.conn.lock().expect("db lock");
+            let mut stmt = conn.prepare(
+                "SELECT qr.id, qr.device_id, qr.user_id, qr.action, qr.reason, qr.requested_by,
+                        qr.required_approvals, qr.status, qr.grant_id, qr.created_at,
+                        qr.expires_at, qr.resolved_at
+                 FROM quorum_requests qr
+                 JOIN moderator_assignments ma ON ma.user_id = qr.user_id
+                 WHERE ma.moderator_id = ?1
+                 ORDER BY qr.created_at DESC",
+            )?;
+            let rows = stmt.query_map(params![moderator_id], map_quorum_request)?;
+            rows.collect::<Result<Vec<_>, _>>()?
+        };
+
+        let mut out = Vec::with_capacity(requests.len());
+        for request in requests {
+            let approvals = self.list_quorum_approvals(&request.id)?;
+            out.push(QuorumRequestWithApprovals { request, approvals });
+        }
+        Ok(out)
+    }
 }
 
 /// Hash a password with Argon2id and a CSPRNG salt.
@@ -2200,6 +2672,45 @@ fn map_mdm_command(r: &rusqlite::Row<'_>) -> rusqlite::Result<MdmCommandRecord> 
         created_at: from_i64(r.get(7)?),
         sent_at: r.get::<_, Option<i64>>(8)?.map(from_i64),
         completed_at: r.get::<_, Option<i64>>(9)?.map(from_i64),
+    })
+}
+
+fn map_gateway_witness(r: &rusqlite::Row<'_>) -> rusqlite::Result<GatewayWitnessRecord> {
+    Ok(GatewayWitnessRecord {
+        device_id: r.get(0)?,
+        home_enrolled: r.get::<_, i64>(1)? != 0,
+        grace_sec: from_i64(r.get(2)?),
+        last_dns_query_at: r.get::<_, Option<i64>>(3)?.map(from_i64),
+        last_alerted_at: r.get::<_, Option<i64>>(4)?.map(from_i64),
+    })
+}
+
+fn map_quorum_request(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuorumRequestRecord> {
+    let req_approvals_i64: i64 = r.get(6)?;
+    Ok(QuorumRequestRecord {
+        id: r.get(0)?,
+        device_id: r.get(1)?,
+        user_id: r.get(2)?,
+        action: r.get(3)?,
+        reason: r.get(4)?,
+        requested_by: r.get(5)?,
+        required_approvals: u32::try_from(req_approvals_i64).unwrap_or(2),
+        status: r.get(7)?,
+        grant_id: r.get(8)?,
+        created_at: from_i64(r.get(9)?),
+        expires_at: from_i64(r.get(10)?),
+        resolved_at: r.get::<_, Option<i64>>(11)?.map(from_i64),
+    })
+}
+
+fn map_quorum_approval(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuorumApprovalRecord> {
+    Ok(QuorumApprovalRecord {
+        quorum_id: r.get(0)?,
+        moderator_id: r.get(1)?,
+        moderator_key_id: r.get(2)?,
+        grant_payload_jcs: r.get(3)?,
+        signature_b64: r.get(4)?,
+        approved_at: from_i64(r.get(5)?),
     })
 }
 

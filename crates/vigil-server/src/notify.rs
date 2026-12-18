@@ -2,6 +2,8 @@
 //! - Signed HMAC-SHA256 Webhook (`X-Vigil-Signature: sha256=<hex>`)
 //! - `ntfy` HTTP push notifier with severity-to-priority mapping
 //! - SMTP email adapter (`lettre` with rustls TLS)
+//! - Matrix Client-Server API adapter (`PUT /_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn_id}`)
+//! - Signal adapter (`POST /v2/send` targeting `signal-cli-rest-api`)
 //! - In-memory notifier for deterministic integration tests
 
 use std::fmt::Write as _;
@@ -15,7 +17,10 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
+
+use crate::db::{AlertChannelRecord, Database};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -318,6 +323,245 @@ impl Notifier for SmtpNotifier {
     }
 }
 
+/// Configuration for [`MatrixNotifier`] targeting the Matrix Client-Server API v3.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct MatrixConfig {
+    /// Matrix homeserver base URL (e.g., `https://matrix.example.org`).
+    pub homeserver_url: String,
+    /// Target private Moderator room ID (e.g., `!abc123:matrix.example.org`).
+    pub room_id: String,
+    /// Matrix bot/moderator access token sent as `Authorization: Bearer <token>`.
+    pub access_token: String,
+}
+
+/// Matrix Client-Server API notifier (`PUT /_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn_id}`).
+#[derive(Debug, Clone)]
+pub struct MatrixNotifier {
+    config: MatrixConfig,
+    client: Client,
+}
+
+impl MatrixNotifier {
+    /// Create a new Matrix room notifier.
+    #[must_use]
+    pub fn new(config: MatrixConfig) -> Self {
+        Self {
+            config,
+            client: Client::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl Notifier for MatrixNotifier {
+    fn name(&self) -> &'static str {
+        "matrix"
+    }
+
+    async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
+        let txn_id = format!("vigil_{}", Uuid::new_v4().simple());
+        let encoded_room = percent_encode_path_segment(&self.config.room_id);
+        let endpoint = format!(
+            "{}/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn_id}",
+            self.config.homeserver_url.trim_end_matches('/')
+        );
+
+        let plain_body = format!(
+            "[Vigil {}] {}\n{}\nDevice: {} | User: {} | Kind: {}",
+            alert.severity.as_str(),
+            alert.title,
+            alert.body,
+            alert.device_id,
+            alert.user_id,
+            alert.kind.as_str()
+        );
+        let html_body = format!(
+            "<b>[Vigil {}]</b> {}<br/>{}<br/><code>device={} user={} kind={}</code>",
+            html_escape(alert.severity.as_str()),
+            html_escape(&alert.title),
+            html_escape(&alert.body),
+            html_escape(&alert.device_id),
+            html_escape(&alert.user_id),
+            html_escape(alert.kind.as_str()),
+        );
+
+        let payload = serde_json::json!({
+            "msgtype": "m.text",
+            "body": plain_body,
+            "format": "org.matrix.custom.html",
+            "formatted_body": html_body,
+        });
+
+        let resp = self
+            .client
+            .put(&endpoint)
+            .bearer_auth(&self.config.access_token)
+            .json(&payload)
+            .send()
+            .await
+            .map_err(|e| NotifyError::Http(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            return Err(NotifyError::Http(format!(
+                "matrix endpoint {endpoint} returned HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Configuration for [`SignalNotifier`] targeting self-hosted `signal-cli-rest-api`.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct SignalConfig {
+    /// Base URL of `signal-cli-rest-api` (e.g., `http://127.0.0.1:8080`).
+    pub api_url: String,
+    /// Registered sender phone number in E.164 format (e.g., `+15550001111`).
+    pub sender_number: String,
+    /// Recipient Moderator phone numbers or group IDs.
+    pub recipients: Vec<String>,
+    /// Optional Bearer authentication token if fronted by a reverse proxy.
+    #[serde(default)]
+    pub bearer_token: Option<String>,
+}
+
+/// Signal notifier dispatching via `POST /v2/send` on self-hosted `signal-cli-rest-api`.
+#[derive(Debug, Clone)]
+pub struct SignalNotifier {
+    config: SignalConfig,
+    client: Client,
+}
+
+impl SignalNotifier {
+    /// Create a new Signal notifier.
+    #[must_use]
+    pub fn new(config: SignalConfig) -> Self {
+        Self {
+            config,
+            client: Client::new(),
+        }
+    }
+}
+
+#[async_trait]
+impl Notifier for SignalNotifier {
+    fn name(&self) -> &'static str {
+        "signal"
+    }
+
+    async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
+        let endpoint = format!("{}/v2/send", self.config.api_url.trim_end_matches('/'));
+        let message = format!(
+            "[Vigil {}] {}\n{}\nDevice: {} | User: {} | Kind: {}",
+            alert.severity.as_str(),
+            alert.title,
+            alert.body,
+            alert.device_id,
+            alert.user_id,
+            alert.kind.as_str()
+        );
+        let payload = serde_json::json!({
+            "message": message,
+            "number": self.config.sender_number,
+            "recipients": self.config.recipients,
+        });
+
+        let mut req = self.client.post(&endpoint).json(&payload);
+        if let Some(ref token) = self.config.bearer_token {
+            req = req.bearer_auth(token);
+        }
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| NotifyError::Http(e.to_string()))?;
+        if !resp.status().is_success() {
+            return Err(NotifyError::Http(format!(
+                "signal endpoint {endpoint} returned HTTP {}",
+                resp.status()
+            )));
+        }
+        Ok(())
+    }
+}
+
+/// Build a concrete [`Notifier`] from a persisted [`AlertChannelRecord`].
+///
+/// Supports `"webhook"`, `"ntfy"`, `"email"`/`"smtp"`, `"matrix"`, and `"signal"`.
+///
+/// # Errors
+///
+/// Returns an explanatory error string if the channel kind is unsupported or its JSON
+/// configuration is missing required fields.
+pub fn build_notifier_from_channel(
+    record: &AlertChannelRecord,
+) -> Result<Arc<dyn Notifier>, String> {
+    let cfg: serde_json::Value =
+        serde_json::from_str(&record.config_json).map_err(|e| e.to_string())?;
+    match record.kind.as_str() {
+        "webhook" => {
+            let url = cfg
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "webhook channel requires 'url'".to_owned())?;
+            let secret = cfg
+                .get("secret")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "webhook channel requires 'secret'".to_owned())?;
+            Ok(Arc::new(WebhookNotifier::new(url, secret.as_bytes())))
+        }
+        "ntfy" => {
+            let base_url = cfg
+                .get("base_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("https://ntfy.sh");
+            let topic = cfg
+                .get("topic")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| "ntfy channel requires 'topic'".to_owned())?;
+            let token = cfg
+                .get("bearer_token")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned);
+            Ok(Arc::new(NtfyNotifier::new(base_url, topic, token)))
+        }
+        "email" | "smtp" => {
+            let smtp_cfg: SmtpConfig =
+                serde_json::from_value(cfg).map_err(|e| format!("invalid SMTP config: {e}"))?;
+            Ok(Arc::new(SmtpNotifier::new(smtp_cfg)))
+        }
+        "matrix" => {
+            let matrix_cfg: MatrixConfig =
+                serde_json::from_value(cfg).map_err(|e| format!("invalid Matrix config: {e}"))?;
+            if matrix_cfg.homeserver_url.trim().is_empty()
+                || matrix_cfg.room_id.trim().is_empty()
+                || matrix_cfg.access_token.trim().is_empty()
+            {
+                return Err(
+                    "matrix channel requires non-empty homeserver_url, room_id, and access_token"
+                        .to_owned(),
+                );
+            }
+            Ok(Arc::new(MatrixNotifier::new(matrix_cfg)))
+        }
+        "signal" => {
+            let signal_cfg: SignalConfig =
+                serde_json::from_value(cfg).map_err(|e| format!("invalid Signal config: {e}"))?;
+            if signal_cfg.api_url.trim().is_empty()
+                || signal_cfg.sender_number.trim().is_empty()
+                || signal_cfg.recipients.is_empty()
+            {
+                return Err(
+                    "signal channel requires non-empty api_url, sender_number, and recipients"
+                        .to_owned(),
+                );
+            }
+            Ok(Arc::new(SignalNotifier::new(signal_cfg)))
+        }
+        other => Err(format!("unsupported alert channel kind '{other}'")),
+    }
+}
+
 /// Thread-safe in-memory notifier recording every dispatched [`AlertMessage`] for tests.
 #[derive(Debug, Default, Clone)]
 pub struct MemoryNotifier {
@@ -410,6 +654,105 @@ impl AlertDispatcher {
         }
         errors
     }
+
+    /// Dispatch `alert` both to globally registered sinks AND to every enabled alert channel
+    /// belonging to any moderator assigned to `user_id` (`primary`, `backup`, `quorum_cosigner`,
+    /// `viewer`). Delivery errors are logged and collected without short-circuiting other sinks.
+    pub async fn dispatch_for_user(
+        &self,
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> Vec<(String, String)> {
+        let mut errors = self.dispatch(alert).await;
+
+        let assignments = match db.list_assigned_moderators(user_id) {
+            Ok(list) => list,
+            Err(err) => {
+                tracing::warn!(user_id, error = %err, "failed to load assigned moderators for alert fanout");
+                return errors;
+            }
+        };
+
+        for assignment in assignments {
+            let channels = match db.list_alert_channels(&assignment.moderator_id) {
+                Ok(chs) => chs,
+                Err(err) => {
+                    tracing::warn!(
+                        moderator_id = assignment.moderator_id,
+                        error = %err,
+                        "failed to load moderator alert channels"
+                    );
+                    continue;
+                }
+            };
+
+            for ch in channels {
+                if !ch.enabled {
+                    continue;
+                }
+                let min_sev =
+                    TelemetrySeverity::parse(&ch.min_severity).unwrap_or(TelemetrySeverity::Warn);
+                if alert.severity < min_sev {
+                    continue;
+                }
+                match build_notifier_from_channel(&ch) {
+                    Ok(notifier) => {
+                        if let Err(err) = notifier.send(alert).await {
+                            tracing::warn!(
+                                moderator_id = assignment.moderator_id,
+                                channel_id = ch.id,
+                                notifier = notifier.name(),
+                                error = %err,
+                                "per-moderator alert delivery failed"
+                            );
+                            errors.push((
+                                format!("{}:{}", assignment.moderator_id, notifier.name()),
+                                err.to_string(),
+                            ));
+                        }
+                    }
+                    Err(err) => {
+                        tracing::warn!(
+                            moderator_id = assignment.moderator_id,
+                            channel_id = ch.id,
+                            error = %err,
+                            "invalid persisted alert channel config"
+                        );
+                        errors.push((format!("{}:{}", assignment.moderator_id, ch.kind), err));
+                    }
+                }
+            }
+        }
+
+        errors
+    }
+}
+
+fn percent_encode_path_segment(input: &str) -> String {
+    let mut out = String::with_capacity(input.len() + 8);
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
+            out.push(char::from(b));
+        } else {
+            let _ = write!(out, "%{b:02X}");
+        }
+    }
+    out
+}
+
+fn html_escape(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for ch in input.chars() {
+        match ch {
+            '&' => out.push_str("&amp;"),
+            '<' => out.push_str("&lt;"),
+            '>' => out.push_str("&gt;"),
+            '"' => out.push_str("&quot;"),
+            _ => out.push(ch),
+        }
+    }
+    out
 }
 
 fn constant_time_str_eq(a: &str, b: &str) -> bool {

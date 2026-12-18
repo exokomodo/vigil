@@ -254,20 +254,25 @@ pub async fn mdm_checkin(
                 .map_or_else(|| "mdm_unlinked".to_owned(), |d| d.user_id.clone());
             let alert_device_name = linked_device.as_ref().map_or(udid, |d| d.name.as_str());
 
+            let alert_user_id_for_fanout = alert_user_id.clone();
             let _ = state
                 .dispatcher
-                .dispatch(&AlertMessage {
-                    severity: TelemetrySeverity::HighTamper,
-                    kind: TamperEventKind::MdmProfileRemoved,
-                    device_id: alert_device_id,
-                    user_id: alert_user_id,
-                    title: format!("HIGH TAMPER: MDM profile removed on '{alert_device_name}'"),
-                    body: format!(
-                        "Apple MDM CheckOut received for UDID {udid}. Supervision/MDM profile was removed."
-                    ),
-                    timestamp: now,
-                    metadata,
-                })
+                .dispatch_for_user(
+                    &state.db,
+                    &alert_user_id_for_fanout,
+                    &AlertMessage {
+                        severity: TelemetrySeverity::HighTamper,
+                        kind: TamperEventKind::MdmProfileRemoved,
+                        device_id: alert_device_id,
+                        user_id: alert_user_id,
+                        title: format!("HIGH TAMPER: MDM profile removed on '{alert_device_name}'"),
+                        body: format!(
+                            "Apple MDM CheckOut received for UDID {udid}. Supervision/MDM profile was removed."
+                        ),
+                        timestamp: now,
+                        metadata,
+                    },
+                )
                 .await;
 
             Ok(xml_plist_response(EMPTY_PLIST_XML))

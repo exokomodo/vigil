@@ -167,6 +167,10 @@ pub enum TamperEventKind {
     CleanUnenroll,
     /// Dead-man's-switch heartbeat grace window exceeded.
     CriticalDeadman,
+    /// Home-enrolled device continues heartbeating while silent on the self-hosted DNS gateway.
+    GatewayWitnessMissing,
+    /// Optional on-device local AI classifier emitted a sustained metadata-only alert.
+    LocalAiFlagged,
 }
 
 impl TamperEventKind {
@@ -191,6 +195,8 @@ impl TamperEventKind {
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
+            Self::GatewayWitnessMissing => "GATEWAY_WITNESS_MISSING",
+            Self::LocalAiFlagged => "LOCAL_AI_FLAGGED",
         }
     }
 }

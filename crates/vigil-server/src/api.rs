@@ -24,11 +24,13 @@ use vigil_core::{
 use crate::AppState;
 use crate::db::{
     AccessRequestRecord, AlertChannelRecord, AuditLogRecord, DbError, DeviceRecord,
-    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, TamperEventRecord,
+    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
+    QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord,
     UnlockGrantRecord, UserRecord, verify_password,
 };
+use crate::dns_gateway;
 use crate::mdm;
-use crate::notify::{AlertMessage, NtfyNotifier, SmtpConfig, SmtpNotifier, WebhookNotifier};
+use crate::notify::{AlertMessage, build_notifier_from_channel};
 use crate::web;
 
 /// Default session lifetime (24 hours).
@@ -126,6 +128,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/mod/devices/{id}/unenroll",
             post(mod_unenroll_device),
         )
+        .route(
+            "/api/v1/mod/devices/{id}/unenroll-quorum",
+            post(mod_create_unenroll_quorum),
+        )
+        .route("/api/v1/mod/quorum", get(mod_list_quorum))
+        .route("/api/v1/mod/quorum/{id}/approve", post(mod_approve_quorum))
         .route("/api/v1/mod/devices/{id}/grants", post(mod_issue_grant))
         .route("/api/v1/mod/requests", get(mod_list_requests))
         .route(
@@ -153,6 +161,15 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/mdm/devices/{udid}/commands",
             post(mdm::mod_enqueue_mdm_command),
+        )
+        // Optional Self-Hosted DNS Gateway (RFC 8484 DoH)
+        .route(
+            "/dns-query",
+            get(dns_gateway::doh_get).post(dns_gateway::doh_post),
+        )
+        .route(
+            "/dns-query/{profile_id}",
+            get(dns_gateway::doh_get_profile).post(dns_gateway::doh_post_profile),
         )
         // Transparent User Portal
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
@@ -360,9 +377,12 @@ async fn mod_assign_user(
     Json(req): Json<AssignModeratorReq>,
 ) -> Result<(StatusCode, Json<ModeratorAssignment>), ApiError> {
     let caller = authenticate_moderator(&state, &headers)?;
-    if !matches!(req.role.as_str(), "primary" | "backup" | "viewer") {
+    if !matches!(
+        req.role.as_str(),
+        "primary" | "backup" | "quorum_cosigner" | "viewer"
+    ) {
         return Err(ApiError::BadRequest(
-            "role must be 'primary', 'backup', or 'viewer'".to_owned(),
+            "role must be 'primary', 'backup', 'quorum_cosigner', or 'viewer'".to_owned(),
         ));
     }
     let now = state.clock.now_unix_ts();
@@ -767,6 +787,295 @@ async fn mod_unenroll_device(
     Ok((StatusCode::CREATED, Json(record)))
 }
 
+/// Default expiration TTL for a pending 2-of-2 unenroll quorum request (24 hours).
+const DEFAULT_QUORUM_TTL_SECS: u64 = 86_400;
+
+#[derive(Debug, Deserialize)]
+struct CreateUnenrollQuorumReq {
+    reason: String,
+    ttl_secs: Option<u64>,
+    grant_envelope: Option<SignedEnvelope>,
+}
+
+#[derive(Debug, Deserialize)]
+struct ApproveQuorumReq {
+    grant_envelope: Option<SignedEnvelope>,
+}
+
+#[derive(Debug, Serialize)]
+struct QuorumActionResp {
+    quorum: QuorumRequestRecord,
+    approvals: Vec<QuorumApprovalRecord>,
+    grant: Option<UnlockGrantRecord>,
+}
+
+async fn mod_create_unenroll_quorum(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    Json(req): Json<CreateUnenrollQuorumReq>,
+) -> Result<(StatusCode, Json<QuorumActionResp>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let device = state
+        .db
+        .get_device(&device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
+
+    let (grant_payload_jcs, signature_b64) = if let Some(ref env) = req.grant_envelope {
+        verify_unenroll_grant_envelope(&moderator, &device.id, env)?;
+        (
+            Some(env.payload_jcs.clone()),
+            Some(env.signature_ed25519.clone()),
+        )
+    } else {
+        (None, None)
+    };
+
+    let now = state.clock.now_unix_ts();
+    let ttl = req.ttl_secs.unwrap_or(DEFAULT_QUORUM_TTL_SECS).max(60);
+    let quorum = QuorumRequestRecord {
+        id: format!("qrm_{}", Uuid::new_v4().simple()),
+        device_id: device.id.clone(),
+        user_id: device.user_id.clone(),
+        action: "unenroll".to_owned(),
+        reason: req.reason,
+        requested_by: moderator.id.clone(),
+        required_approvals: 2,
+        status: "pending".to_owned(),
+        grant_id: None,
+        created_at: now,
+        expires_at: now.saturating_add(ttl),
+        resolved_at: None,
+    };
+
+    state.db.create_quorum_request(&quorum)?;
+    let approvals = state.db.add_quorum_approval(&QuorumApprovalRecord {
+        quorum_id: quorum.id.clone(),
+        moderator_id: moderator.id.clone(),
+        moderator_key_id: moderator.signing_key_id.clone(),
+        grant_payload_jcs,
+        signature_b64,
+        approved_at: now,
+    })?;
+
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "UNENROLL_QUORUM_REQUESTED",
+        Some(&quorum.id),
+        &serde_json::json!({
+            "device_id": device.id,
+            "required_approvals": quorum.required_approvals,
+            "reason": quorum.reason,
+        }),
+        now,
+    )?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(QuorumActionResp {
+            quorum,
+            approvals,
+            grant: None,
+        }),
+    ))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn mod_approve_quorum(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(quorum_id): Path<String>,
+    Json(req): Json<ApproveQuorumReq>,
+) -> Result<Json<QuorumActionResp>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let mut quorum = state
+        .db
+        .get_quorum_request(&quorum_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("quorum request {quorum_id} not found")))?;
+
+    // Must be assigned to the target user with a non-viewer role (`primary | backup | quorum_cosigner`).
+    ensure_moderator_signing_role(&state, &moderator.id, &quorum.user_id)?;
+
+    let now = state.clock.now_unix_ts();
+    if quorum.status != "pending" {
+        return Err(ApiError::Conflict(format!(
+            "quorum request {quorum_id} is already {}",
+            quorum.status
+        )));
+    }
+    if now > quorum.expires_at {
+        let _ = state
+            .db
+            .resolve_quorum_request(&quorum_id, "expired", None, now);
+        return Err(ApiError::Conflict(format!(
+            "quorum request {quorum_id} has expired"
+        )));
+    }
+
+    // Validate caller's optional grant_envelope before mutating DB state.
+    if let Some(ref env) = req.grant_envelope {
+        verify_unenroll_grant_envelope(&moderator, &quorum.device_id, env)?;
+    }
+
+    // Reject duplicate self-approval up front as well as via DB uniqueness.
+    let existing_approvals = state.db.list_quorum_approvals(&quorum_id)?;
+    if existing_approvals
+        .iter()
+        .any(|a| a.moderator_id == moderator.id)
+    {
+        return Err(ApiError::Conflict(format!(
+            "moderator {} already approved quorum request {quorum_id}; a distinct second moderator is required",
+            moderator.id
+        )));
+    }
+
+    let will_satisfy = existing_approvals.len() + 1 >= quorum.required_approvals as usize;
+    let selected_grant_source: Option<(ModeratorRecord, SignedEnvelope)> = if will_satisfy {
+        if let Some(env) = req.grant_envelope.clone() {
+            Some((moderator.clone(), env))
+        } else {
+            // Fall back to a verified UnenrollGrant envelope provided by an earlier approver.
+            let mut found = None;
+            for prev in &existing_approvals {
+                if let (Some(payload_jcs), Some(sig_b64)) =
+                    (&prev.grant_payload_jcs, &prev.signature_b64)
+                    && let Some(prev_mod) = state.db.get_moderator_by_id(&prev.moderator_id)?
+                {
+                    found = Some((
+                        prev_mod,
+                        SignedEnvelope {
+                            payload_jcs: payload_jcs.clone(),
+                            moderator_key_id: prev.moderator_key_id.clone(),
+                            signature_ed25519: sig_b64.clone(),
+                        },
+                    ));
+                    break;
+                }
+            }
+            if found.is_none() {
+                return Err(ApiError::BadRequest(
+                    "finalizing 2-of-2 unenroll quorum requires a Moderator-signed UnenrollGrant grant_envelope"
+                        .to_owned(),
+                ));
+            }
+            found
+        }
+    } else {
+        None
+    };
+
+    let (grant_payload_jcs, signature_b64) = match &req.grant_envelope {
+        Some(env) => (
+            Some(env.payload_jcs.clone()),
+            Some(env.signature_ed25519.clone()),
+        ),
+        None => (None, None),
+    };
+
+    let approvals = state.db.add_quorum_approval(&QuorumApprovalRecord {
+        quorum_id: quorum_id.clone(),
+        moderator_id: moderator.id.clone(),
+        moderator_key_id: moderator.signing_key_id.clone(),
+        grant_payload_jcs,
+        signature_b64,
+        approved_at: now,
+    })?;
+
+    let grant = if let Some((signing_mod, env)) = selected_grant_source {
+        let grant_record =
+            verify_and_store_grant(&state, &signing_mod, &quorum.device_id, env, now)?;
+        state
+            .db
+            .resolve_quorum_request(&quorum_id, "approved", Some(&grant_record.id), now)?;
+        "approved".clone_into(&mut quorum.status);
+        quorum.grant_id = Some(grant_record.id.clone());
+        quorum.resolved_at = Some(now);
+
+        let approver_ids: Vec<&str> = approvals.iter().map(|a| a.moderator_id.as_str()).collect();
+        state.db.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "UNENROLL_QUORUM_APPROVED",
+            Some(&quorum.device_id),
+            &serde_json::json!({
+                "quorum_id": quorum.id,
+                "grant_id": grant_record.id,
+                "approvers": approver_ids,
+            }),
+            now,
+        )?;
+        Some(grant_record)
+    } else {
+        None
+    };
+
+    Ok(Json(QuorumActionResp {
+        quorum,
+        approvals,
+        grant,
+    }))
+}
+
+async fn mod_list_quorum(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<QuorumRequestWithApprovals>>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(
+        state.db.list_quorum_requests_for_moderator(&moderator.id)?,
+    ))
+}
+
+fn verify_unenroll_grant_envelope(
+    moderator: &ModeratorRecord,
+    expected_device_id: &str,
+    envelope: &SignedEnvelope,
+) -> Result<(), ApiError> {
+    let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let verified = verify_grant(envelope, &mod_pk)
+        .map_err(|e| ApiError::BadRequest(format!("invalid unenroll grant signature: {e}")))?;
+    if verified.grant.scope != GrantScope::Unenroll {
+        return Err(ApiError::BadRequest(
+            "quorum unenroll requires a grant with scope 'unenroll'".to_owned(),
+        ));
+    }
+    if verified.grant.device_id != expected_device_id {
+        return Err(ApiError::BadRequest(format!(
+            "grant device_id '{}' does not match target device '{expected_device_id}'",
+            verified.grant.device_id
+        )));
+    }
+    Ok(())
+}
+
+fn ensure_moderator_signing_role(
+    state: &AppState,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let assignment = state
+        .db
+        .get_moderator_assignment(moderator_id, user_id)?
+        .ok_or_else(|| {
+            ApiError::Forbidden(format!(
+                "moderator {moderator_id} is not assigned to user {user_id}"
+            ))
+        })?;
+    if !matches!(
+        assignment.role.as_str(),
+        "primary" | "backup" | "quorum_cosigner"
+    ) {
+        return Err(ApiError::Forbidden(format!(
+            "moderator role '{}' cannot approve unenroll quorum requests",
+            assignment.role
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Debug, Deserialize)]
 struct OfflineCodeReq {
     challenge: String,
@@ -890,69 +1199,11 @@ async fn mod_upsert_alert_channel(
         enabled: req.enabled,
     };
 
-    if record.enabled {
-        register_live_notifier(&state, &record, min_sev)?;
-    }
+    // Validate channel config (supports webhook, ntfy, email/smtp, matrix, signal).
+    let _notifier = build_notifier_from_channel(&record).map_err(ApiError::BadRequest)?;
 
     state.db.upsert_alert_channel(&record)?;
     Ok(Json(record))
-}
-
-fn register_live_notifier(
-    state: &AppState,
-    record: &AlertChannelRecord,
-    min_sev: TelemetrySeverity,
-) -> Result<(), ApiError> {
-    let cfg: serde_json::Value = serde_json::from_str(&record.config_json)
-        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    match record.kind.as_str() {
-        "webhook" => {
-            let url = cfg
-                .get("url")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| ApiError::BadRequest("webhook channel requires 'url'".to_owned()))?;
-            let secret = cfg
-                .get("secret")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| {
-                    ApiError::BadRequest("webhook channel requires 'secret'".to_owned())
-                })?;
-            state.dispatcher.add_notifier(
-                min_sev,
-                Arc::new(WebhookNotifier::new(url, secret.as_bytes())),
-            );
-        }
-        "ntfy" => {
-            let base_url = cfg
-                .get("base_url")
-                .and_then(serde_json::Value::as_str)
-                .unwrap_or("https://ntfy.sh");
-            let topic = cfg
-                .get("topic")
-                .and_then(serde_json::Value::as_str)
-                .ok_or_else(|| ApiError::BadRequest("ntfy channel requires 'topic'".to_owned()))?;
-            let token = cfg
-                .get("bearer_token")
-                .and_then(serde_json::Value::as_str)
-                .map(ToOwned::to_owned);
-            state
-                .dispatcher
-                .add_notifier(min_sev, Arc::new(NtfyNotifier::new(base_url, topic, token)));
-        }
-        "email" | "smtp" => {
-            let smtp_cfg: SmtpConfig = serde_json::from_value(cfg)
-                .map_err(|e| ApiError::BadRequest(format!("invalid SMTP config: {e}")))?;
-            state
-                .dispatcher
-                .add_notifier(min_sev, Arc::new(SmtpNotifier::new(smtp_cfg)));
-        }
-        other => {
-            return Err(ApiError::BadRequest(format!(
-                "unsupported alert channel kind '{other}'"
-            )));
-        }
-    }
-    Ok(())
 }
 
 // ---------------------------------------------------------------------------
@@ -1173,22 +1424,26 @@ async fn device_heartbeat(
             .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
         let _ = state
             .dispatcher
-            .dispatch(&AlertMessage {
-                severity: TelemetrySeverity::HighTamper,
-                kind: TamperEventKind::ClockTamper,
-                device_id: device.id.clone(),
-                user_id: device.user_id.clone(),
-                title: format!(
-                    "HIGH TAMPER: Non-monotonic heartbeat seq on '{}'",
-                    device.name
-                ),
-                body: format!(
-                    "Received heartbeat seq={} <= last_seq={}",
-                    signed_hb.payload.seq, device.last_heartbeat_seq
-                ),
-                timestamp: now,
-                metadata: meta,
-            })
+            .dispatch_for_user(
+                &state.db,
+                &device.user_id,
+                &AlertMessage {
+                    severity: TelemetrySeverity::HighTamper,
+                    kind: TamperEventKind::ClockTamper,
+                    device_id: device.id.clone(),
+                    user_id: device.user_id.clone(),
+                    title: format!(
+                        "HIGH TAMPER: Non-monotonic heartbeat seq on '{}'",
+                        device.name
+                    ),
+                    body: format!(
+                        "Received heartbeat seq={} <= last_seq={}",
+                        signed_hb.payload.seq, device.last_heartbeat_seq
+                    ),
+                    timestamp: now,
+                    metadata: meta,
+                },
+            )
             .await;
 
         return Err(ApiError::Conflict(format!(
@@ -1346,21 +1601,26 @@ async fn device_create_access_request(
         now,
     )?;
 
+    let alert_user_id = device.user_id.clone();
     let _ = state
         .dispatcher
-        .dispatch(&AlertMessage {
-            severity: TelemetrySeverity::Info,
-            kind: TamperEventKind::OfflineUnlockUsed,
-            device_id: device.id,
-            user_id: device.user_id,
-            title: format!("Access request from '{}'", device.name),
-            body: format!(
-                "Requested '{}' for {}s: {}",
-                record.requested_scope, record.requested_ttl_s, record.user_reason
-            ),
-            timestamp: now,
-            metadata: serde_json::json!({ "request_id": record.id }),
-        })
+        .dispatch_for_user(
+            &state.db,
+            &alert_user_id,
+            &AlertMessage {
+                severity: TelemetrySeverity::Info,
+                kind: TamperEventKind::OfflineUnlockUsed,
+                device_id: device.id,
+                user_id: device.user_id,
+                title: format!("Access request from '{}'", device.name),
+                body: format!(
+                    "Requested '{}' for {}s: {}",
+                    record.requested_scope, record.requested_ttl_s, record.user_reason
+                ),
+                timestamp: now,
+                metadata: serde_json::json!({ "request_id": record.id }),
+            },
+        )
         .await;
 
     Ok((StatusCode::CREATED, Json(record)))
@@ -1434,26 +1694,30 @@ async fn ingest_device_events(
         {
             let _ = state
                 .dispatcher
-                .dispatch(&AlertMessage {
-                    severity: event.severity,
-                    kind: event.kind,
-                    device_id: device.id.clone(),
-                    user_id: device.user_id.clone(),
-                    title: format!(
-                        "{}: {} on '{}'",
-                        event.severity.as_str(),
-                        event.kind.as_str(),
-                        device.name
-                    ),
-                    body: format!(
-                        "Device {} reported {} at {}",
-                        device.id,
-                        event.kind.as_str(),
-                        event.ts
-                    ),
-                    timestamp: now,
-                    metadata: event.metadata.clone(),
-                })
+                .dispatch_for_user(
+                    &state.db,
+                    &device.user_id,
+                    &AlertMessage {
+                        severity: event.severity,
+                        kind: event.kind,
+                        device_id: device.id.clone(),
+                        user_id: device.user_id.clone(),
+                        title: format!(
+                            "{}: {} on '{}'",
+                            event.severity.as_str(),
+                            event.kind.as_str(),
+                            device.name
+                        ),
+                        body: format!(
+                            "Device {} reported {} at {}",
+                            device.id,
+                            event.kind.as_str(),
+                            event.ts
+                        ),
+                        timestamp: now,
+                        metadata: event.metadata.clone(),
+                    },
+                )
                 .await;
         }
     }
