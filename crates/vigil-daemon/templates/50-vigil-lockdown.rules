@@ -1,0 +1,22 @@
+// /etc/polkit-1/rules.d/50-vigil-lockdown.rules
+// Prevents non-root users from stopping/restarting vigil-daemon or overriding NetworkManager DNS.
+// Dedicated to the public domain under MIT-0 (Copyright 2026 ExoKomodo).
+
+polkit.addRule(function(action, subject) {
+    if (subject.user === "root") {
+        return polkit.Result.YES;
+    }
+
+    if (action.id === "org.freedesktop.systemd1.manage-units") {
+        var unit = action.lookup("unit");
+        if (unit === "vigil-daemon.service" || unit === "nftables.service") {
+            return polkit.Result.NO;
+        }
+    }
+
+    if (action.id.indexOf("org.freedesktop.NetworkManager.settings.modify") === 0 ||
+        action.id === "org.freedesktop.timedate1.set-time" ||
+        action.id === "org.freedesktop.timedate1.set-ntp") {
+        return polkit.Result.AUTH_ADMIN;
+    }
+});

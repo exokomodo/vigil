@@ -1,0 +1,1524 @@
+//! Axum HTTP REST API for `vigil-server` (Design 0001 Section 4.5).
+
+use std::sync::Arc;
+
+use axum::body::Bytes;
+use axum::extract::{Path, State};
+use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
+use axum::response::{IntoResponse, Response};
+use axum::routing::{get, post};
+use axum::{Json, Router};
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use rand_core::{OsRng, RngCore};
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use vigil_core::{
+    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, ModeratorPublicKey, OfflineAction,
+    ProtectionTier, SignedEnvelope, SignedHeartbeat, TamperEventKind, TelemetryEvent,
+    TelemetrySeverity, compute_response_code, derive_offline_secret, sign_server_time,
+    verify_device_request, verify_grant, verify_heartbeat, verify_policy,
+};
+
+use crate::AppState;
+use crate::db::{
+    AccessRequestRecord, AlertChannelRecord, AuditLogRecord, DbError, DeviceRecord,
+    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, TamperEventRecord,
+    UnlockGrantRecord, UserRecord, verify_password,
+};
+use crate::notify::{AlertMessage, NtfyNotifier, SmtpConfig, SmtpNotifier, WebhookNotifier};
+use crate::web;
+
+/// Default session lifetime (24 hours).
+const SESSION_TTL_SECS: u64 = 86_400;
+
+/// Default enrollment token TTL (30 minutes).
+const DEFAULT_ENROLL_TTL_SECS: u64 = 1_800;
+
+/// Maximum permitted clock skew on authenticated device HTTP request headers (15 minutes).
+const MAX_DEVICE_HEADER_SKEW_SECS: u64 = 900;
+
+/// API error mapped cleanly to JSON HTTP responses.
+#[derive(Debug, thiserror::Error)]
+pub enum ApiError {
+    /// Invalid client input.
+    #[error("bad request: {0}")]
+    BadRequest(String),
+
+    /// Missing or invalid authentication credentials or signature.
+    #[error("unauthorized: {0}")]
+    Unauthorized(String),
+
+    /// Authenticated actor lacks authorization for this resource.
+    #[error("forbidden: {0}")]
+    Forbidden(String),
+
+    /// Resource not found.
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    /// State conflict (replay, duplicate, monotonic version violation).
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    /// Internal server or persistence error.
+    #[error("internal error: {0}")]
+    Internal(String),
+}
+
+impl From<DbError> for ApiError {
+    fn from(err: DbError) -> Self {
+        match err {
+            DbError::NotFound(m) => Self::NotFound(m),
+            DbError::Conflict(m) => Self::Conflict(m),
+            other => Self::Internal(other.to_string()),
+        }
+    }
+}
+
+impl IntoResponse for ApiError {
+    fn into_response(self) -> Response {
+        let (status, msg) = match self {
+            Self::BadRequest(m) => (StatusCode::BAD_REQUEST, m),
+            Self::Unauthorized(m) => (StatusCode::UNAUTHORIZED, m),
+            Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
+            Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
+            Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+        };
+        (status, Json(serde_json::json!({ "error": msg }))).into_response()
+    }
+}
+
+/// Build the complete Axum router for `vigil-server`.
+pub fn build_router(state: Arc<AppState>) -> Router {
+    Router::new()
+        // Embedded Web Portal
+        .route("/", get(web::index))
+        .route("/assets/app.js", get(web::app_js))
+        .route("/assets/styles.css", get(web::styles_css))
+        // Health check
+        .route("/api/v1/health", get(health))
+        // Moderator auth & administration
+        .route("/api/v1/mod/register", post(mod_register))
+        .route("/api/v1/mod/login", post(mod_login))
+        .route(
+            "/api/v1/mod/users",
+            post(mod_create_user).get(mod_list_users),
+        )
+        .route("/api/v1/mod/assignments", post(mod_assign_user))
+        .route("/api/v1/enroll/start", post(mod_create_enrollment_token))
+        .route(
+            "/api/v1/mod/enrollment-tokens",
+            post(mod_create_enrollment_token),
+        )
+        .route("/api/v1/mod/policies", post(mod_publish_policy))
+        .route("/api/v1/mod/dashboard", get(mod_dashboard))
+        .route("/api/v1/mod/devices", get(mod_list_devices))
+        .route("/api/v1/mod/devices/{id}", get(mod_get_device))
+        .route(
+            "/api/v1/mod/devices/{id}/offline-code",
+            post(mod_offline_code),
+        )
+        .route(
+            "/api/v1/mod/devices/{id}/unenroll",
+            post(mod_unenroll_device),
+        )
+        .route("/api/v1/mod/devices/{id}/grants", post(mod_issue_grant))
+        .route("/api/v1/mod/requests", get(mod_list_requests))
+        .route(
+            "/api/v1/mod/requests/{id}/resolve",
+            post(mod_resolve_request),
+        )
+        .route("/api/v1/mod/events", get(mod_list_events))
+        .route("/api/v1/mod/audit", get(mod_list_audit))
+        .route(
+            "/api/v1/mod/alerts/channels",
+            get(mod_list_alert_channels).put(mod_upsert_alert_channel),
+        )
+        // Transparent User Portal
+        .route("/api/v1/user/{user_id}/summary", get(user_summary))
+        // Device endpoints (Prompt canonical paths + Design 0001 /device/* aliases)
+        .route("/api/v1/enroll", post(device_enroll))
+        .route("/api/v1/enroll/complete", post(device_enroll))
+        .route("/api/v1/policy/latest", get(device_latest_policy))
+        .route("/api/v1/device/policy/latest", get(device_latest_policy))
+        .route("/api/v1/heartbeat", post(device_heartbeat))
+        .route("/api/v1/device/heartbeat", post(device_heartbeat))
+        .route("/api/v1/events", post(device_submit_events))
+        .route("/api/v1/device/events", post(device_submit_events))
+        .route(
+            "/api/v1/access-requests",
+            post(device_create_access_request),
+        )
+        .route(
+            "/api/v1/device/requests",
+            post(device_create_access_request),
+        )
+        .route("/api/v1/grants/active", get(device_active_grants))
+        .route("/api/v1/device/grants/active", get(device_active_grants))
+        .with_state(state)
+}
+
+async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
+    Json(serde_json::json!({
+        "status": "ok",
+        "server_unix_ts": state.clock.now_unix_ts(),
+        "server_pk_b64": state.server_keypair.public_key().to_base64url(),
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct RegisterModeratorReq {
+    email: String,
+    display_name: String,
+    password: String,
+    signing_pk_b64: String,
+}
+
+#[derive(Debug, Serialize)]
+struct RegisterModeratorResp {
+    moderator: ModeratorRecord,
+}
+
+async fn mod_register(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<RegisterModeratorReq>,
+) -> Result<(StatusCode, Json<RegisterModeratorResp>), ApiError> {
+    let existing = state.db.count_moderators()?;
+    if existing > 0 {
+        // After initial bootstrap, only an authenticated moderator may add another moderator.
+        let _auth = authenticate_moderator(&state, &headers)?;
+    }
+
+    let pubkey = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
+        .map_err(|e| ApiError::BadRequest(format!("invalid moderator Ed25519 public key: {e}")))?;
+    let now = state.clock.now_unix_ts();
+    let mod_id = format!("mod_{}", Uuid::new_v4().simple());
+
+    let moderator = state.db.create_moderator(
+        &mod_id,
+        &req.email,
+        &req.display_name,
+        &req.password,
+        &pubkey.to_base64url(),
+        pubkey.key_id(),
+        now,
+    )?;
+
+    state.db.append_audit_log(
+        "moderator",
+        &mod_id,
+        "MODERATOR_REGISTERED",
+        Some(&mod_id),
+        &serde_json::json!({ "email": moderator.email, "key_id": moderator.signing_key_id }),
+        now,
+    )?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(RegisterModeratorResp { moderator }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct LoginReq {
+    email: String,
+    password: String,
+}
+
+#[derive(Debug, Serialize)]
+struct LoginResp {
+    token: String,
+    moderator_id: String,
+    signing_key_id: String,
+    expires_at: u64,
+}
+
+async fn mod_login(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<LoginReq>,
+) -> Result<Response, ApiError> {
+    let moderator = state
+        .db
+        .get_moderator_by_email(&req.email)?
+        .ok_or_else(|| ApiError::Unauthorized("invalid email or password".to_owned()))?;
+
+    if !verify_password(&req.password, &moderator.password_hash) {
+        return Err(ApiError::Unauthorized(
+            "invalid email or password".to_owned(),
+        ));
+    }
+
+    let now = state.clock.now_unix_ts();
+    let expires_at = now.saturating_add(SESSION_TTL_SECS);
+    let token = generate_random_token();
+    state
+        .db
+        .create_moderator_session(&token, &moderator.id, now, expires_at)?;
+
+    let body = Json(LoginResp {
+        token: token.clone(),
+        moderator_id: moderator.id,
+        signing_key_id: moderator.signing_key_id,
+        expires_at,
+    });
+
+    let mut resp = (StatusCode::OK, body).into_response();
+    if let Ok(cookie) = HeaderValue::from_str(&format!(
+        "vigil_session={token}; HttpOnly; SameSite=Strict; Path=/"
+    )) {
+        resp.headers_mut().insert(header::SET_COOKIE, cookie);
+    }
+    Ok(resp)
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateUserReq {
+    display_name: String,
+    email: Option<String>,
+    #[serde(default = "default_true")]
+    auto_assign_primary: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+async fn mod_create_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateUserReq>,
+) -> Result<(StatusCode, Json<UserRecord>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let now = state.clock.now_unix_ts();
+    let user_id = format!("usr_{}", Uuid::new_v4().simple());
+    let user = state
+        .db
+        .create_user(&user_id, &req.display_name, req.email.as_deref(), now)?;
+
+    if req.auto_assign_primary {
+        state
+            .db
+            .assign_moderator(&moderator.id, &user.id, "primary", now)?;
+    }
+
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "USER_CREATED",
+        Some(&user.id),
+        &serde_json::json!({ "display_name": user.display_name }),
+        now,
+    )?;
+
+    Ok((StatusCode::CREATED, Json(user)))
+}
+
+async fn mod_list_users(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<UserRecord>>, ApiError> {
+    let _moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(state.db.list_users()?))
+}
+
+#[derive(Debug, Deserialize)]
+struct AssignModeratorReq {
+    moderator_id: String,
+    user_id: String,
+    #[serde(default = "default_primary_role")]
+    role: String,
+}
+
+fn default_primary_role() -> String {
+    "primary".to_owned()
+}
+
+async fn mod_assign_user(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<AssignModeratorReq>,
+) -> Result<(StatusCode, Json<ModeratorAssignment>), ApiError> {
+    let caller = authenticate_moderator(&state, &headers)?;
+    if !matches!(req.role.as_str(), "primary" | "backup" | "viewer") {
+        return Err(ApiError::BadRequest(
+            "role must be 'primary', 'backup', or 'viewer'".to_owned(),
+        ));
+    }
+    let now = state.clock.now_unix_ts();
+    let assignment = state
+        .db
+        .assign_moderator(&req.moderator_id, &req.user_id, &req.role, now)?;
+    state.db.append_audit_log(
+        "moderator",
+        &caller.id,
+        "MODERATOR_ASSIGNED",
+        Some(&req.user_id),
+        &serde_json::json!({ "moderator_id": req.moderator_id, "role": req.role }),
+        now,
+    )?;
+    Ok((StatusCode::CREATED, Json(assignment)))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateEnrollmentTokenReq {
+    user_id: String,
+    #[serde(default)]
+    expected_tier: ProtectionTier,
+    ttl_secs: Option<u64>,
+}
+
+#[derive(Debug, Serialize)]
+struct CreateEnrollmentTokenResp {
+    enrollment_token: String,
+    user_id: String,
+    moderator_id: String,
+    moderator_pk_b64: String,
+    moderator_key_id: String,
+    server_pk_b64: String,
+    expected_tier: String,
+    expires_at: u64,
+}
+
+async fn mod_create_enrollment_token(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<CreateEnrollmentTokenReq>,
+) -> Result<(StatusCode, Json<CreateEnrollmentTokenResp>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &req.user_id)?;
+
+    let now = state.clock.now_unix_ts();
+    let expires_at = now.saturating_add(req.ttl_secs.unwrap_or(DEFAULT_ENROLL_TTL_SECS));
+    let expected_tier = tier_to_str(req.expected_tier).to_owned();
+    let raw_token = format!("enr_{}", generate_random_token());
+
+    state.db.create_enrollment_token(
+        &raw_token,
+        &req.user_id,
+        &moderator.id,
+        &expected_tier,
+        expires_at,
+    )?;
+
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "ENROLLMENT_TOKEN_CREATED",
+        Some(&req.user_id),
+        &serde_json::json!({ "expected_tier": expected_tier, "expires_at": expires_at }),
+        now,
+    )?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(CreateEnrollmentTokenResp {
+            enrollment_token: raw_token,
+            user_id: req.user_id,
+            moderator_id: moderator.id,
+            moderator_pk_b64: moderator.signing_pk_b64,
+            moderator_key_id: moderator.signing_key_id,
+            server_pk_b64: state.server_keypair.public_key().to_base64url(),
+            expected_tier,
+            expires_at,
+        }),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct PublishPolicyResp {
+    policy: PolicyRecord,
+}
+
+async fn mod_publish_policy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(envelope): Json<SignedEnvelope>,
+) -> Result<(StatusCode, Json<PublishPolicyResp>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
+        .map_err(|e| ApiError::Internal(format!("stored moderator pk invalid: {e}")))?;
+
+    let verified = verify_policy(&envelope, &mod_pk)
+        .map_err(|e| ApiError::BadRequest(format!("invalid signed policy envelope: {e}")))?;
+
+    ensure_moderator_assigned(&state, &moderator.id, &verified.policy.user_id)?;
+
+    let now = state.clock.now_unix_ts();
+    let record = PolicyRecord {
+        id: verified.policy.policy_id.clone(),
+        user_id: verified.policy.user_id.clone(),
+        device_id: verified.policy.device_id.clone(),
+        version: verified.policy.policy_version,
+        payload_jcs: envelope.payload_jcs,
+        payload_sha256: verified.payload_sha256_hex,
+        moderator_key_id: verified.moderator_key_id,
+        signature_b64: envelope.signature_ed25519,
+        created_at: now,
+    };
+
+    state.db.insert_policy(&record)?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "POLICY_PUBLISHED",
+        Some(&record.id),
+        &serde_json::json!({
+            "user_id": record.user_id,
+            "device_id": record.device_id,
+            "version": record.version,
+            "sha256": record.payload_sha256,
+        }),
+        now,
+    )?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(PublishPolicyResp { policy: record }),
+    ))
+}
+
+#[derive(Debug, Serialize)]
+struct DashboardResp {
+    moderator_id: String,
+    devices: Vec<DeviceRecord>,
+    pending_requests: Vec<AccessRequestRecord>,
+    recent_events: Vec<TamperEventRecord>,
+}
+
+async fn mod_dashboard(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<DashboardResp>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let devices = state.db.list_devices(Some(&moderator.id))?;
+    let pending_requests = state.db.list_pending_requests(&moderator.id)?;
+    let recent_events = state.db.list_tamper_events(&moderator.id, 100)?;
+    Ok(Json(DashboardResp {
+        moderator_id: moderator.id,
+        devices,
+        pending_requests,
+        recent_events,
+    }))
+}
+
+async fn mod_list_devices(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<DeviceRecord>>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(state.db.list_devices(Some(&moderator.id))?))
+}
+
+async fn mod_get_device(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+) -> Result<Json<DeviceRecord>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let device = state
+        .db
+        .get_device(&device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    Ok(Json(device))
+}
+
+async fn mod_list_requests(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AccessRequestRecord>>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(state.db.list_pending_requests(&moderator.id)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct ResolveRequestReq {
+    approve: bool,
+    /// Required when `approve = true`: Moderator-signed [`UnlockGrant`] envelope.
+    grant_envelope: Option<SignedEnvelope>,
+}
+
+#[derive(Debug, Serialize)]
+struct ResolveRequestResp {
+    request_id: String,
+    status: String,
+    grant_id: Option<String>,
+}
+
+async fn mod_resolve_request(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(request_id): Path<String>,
+    Json(req): Json<ResolveRequestReq>,
+) -> Result<Json<ResolveRequestResp>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let access_req = state
+        .db
+        .get_access_request(&request_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("access request {request_id} not found")))?;
+    ensure_moderator_assigned(&state, &moderator.id, &access_req.user_id)?;
+
+    let now = state.clock.now_unix_ts();
+
+    if !req.approve {
+        state
+            .db
+            .resolve_access_request(&request_id, "denied", &moderator.id, None, now)?;
+        state.db.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "ACCESS_REQUEST_DENIED",
+            Some(&request_id),
+            &serde_json::json!({ "device_id": access_req.device_id }),
+            now,
+        )?;
+        return Ok(Json(ResolveRequestResp {
+            request_id,
+            status: "denied".to_owned(),
+            grant_id: None,
+        }));
+    }
+
+    let envelope = req.grant_envelope.ok_or_else(|| {
+        ApiError::BadRequest(
+            "approving an access request requires a signed grant_envelope".to_owned(),
+        )
+    })?;
+    let grant_record =
+        verify_and_store_grant(&state, &moderator, &access_req.device_id, envelope, now)?;
+
+    state.db.resolve_access_request(
+        &request_id,
+        "approved",
+        &moderator.id,
+        Some(&grant_record.id),
+        now,
+    )?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "ACCESS_REQUEST_APPROVED",
+        Some(&request_id),
+        &serde_json::json!({ "device_id": access_req.device_id, "grant_id": grant_record.id }),
+        now,
+    )?;
+
+    Ok(Json(ResolveRequestResp {
+        request_id,
+        status: "approved".to_owned(),
+        grant_id: Some(grant_record.id),
+    }))
+}
+
+async fn mod_issue_grant(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    Json(envelope): Json<SignedEnvelope>,
+) -> Result<(StatusCode, Json<UnlockGrantRecord>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let device = state
+        .db
+        .get_device(&device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+
+    let now = state.clock.now_unix_ts();
+    let record = verify_and_store_grant(&state, &moderator, &device_id, envelope, now)?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "GRANT_ISSUED",
+        Some(&record.id),
+        &serde_json::json!({ "device_id": device_id, "scope": record.scope_json }),
+        now,
+    )?;
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+async fn mod_unenroll_device(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    Json(envelope): Json<SignedEnvelope>,
+) -> Result<(StatusCode, Json<UnlockGrantRecord>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let device = state
+        .db
+        .get_device(&device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+
+    let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let verified = verify_grant(&envelope, &mod_pk)
+        .map_err(|e| ApiError::BadRequest(format!("invalid unenroll grant signature: {e}")))?;
+    if verified.grant.scope != GrantScope::Unenroll {
+        return Err(ApiError::BadRequest(
+            "unenroll endpoint requires a grant with scope 'unenroll'".to_owned(),
+        ));
+    }
+
+    let now = state.clock.now_unix_ts();
+    let record = verify_and_store_grant(&state, &moderator, &device_id, envelope, now)?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "UNENROLL_GRANT_ISSUED",
+        Some(&device_id),
+        &serde_json::json!({ "grant_id": record.id }),
+        now,
+    )?;
+
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+#[derive(Debug, Deserialize)]
+struct OfflineCodeReq {
+    challenge: String,
+    action: String,
+}
+
+#[derive(Debug, Serialize)]
+struct OfflineCodeResp {
+    device_id: String,
+    action: String,
+    action_code: u8,
+    response_code: String,
+}
+
+async fn mod_offline_code(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    Json(req): Json<OfflineCodeReq>,
+) -> Result<Json<OfflineCodeResp>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let device = state
+        .db
+        .get_device(&device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+
+    let challenge = Challenge::parse(&req.challenge)
+        .map_err(|e| ApiError::BadRequest(format!("invalid offline challenge: {e}")))?;
+    let action: OfflineAction = req
+        .action
+        .parse()
+        .map_err(|e| ApiError::BadRequest(format!("invalid offline action: {e}")))?;
+
+    let secret = state.db.decrypt_device_offline_secret(&device)?;
+    let response_code = compute_response_code(&secret, &device.id, &challenge, action);
+
+    let now = state.clock.now_unix_ts();
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "OFFLINE_CODE_GENERATED",
+        Some(&device.id),
+        &serde_json::json!({ "action": action.name(), "counter": challenge.counter }),
+        now,
+    )?;
+
+    Ok(Json(OfflineCodeResp {
+        device_id: device.id,
+        action: action.name().to_owned(),
+        action_code: action.code(),
+        response_code,
+    }))
+}
+
+async fn mod_list_events(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<TamperEventRecord>>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(state.db.list_tamper_events(&moderator.id, 200)?))
+}
+
+async fn mod_list_audit(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
+    let _moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(state.db.list_audit_log(200)?))
+}
+
+#[derive(Debug, Deserialize)]
+struct UpsertAlertChannelReq {
+    id: Option<String>,
+    kind: String,
+    config: serde_json::Value,
+    #[serde(default = "default_warn")]
+    min_severity: String,
+    #[serde(default = "default_instant")]
+    digest_mode: String,
+    #[serde(default = "default_true")]
+    enabled: bool,
+}
+
+fn default_warn() -> String {
+    "WARN".to_owned()
+}
+
+fn default_instant() -> String {
+    "instant".to_owned()
+}
+
+async fn mod_list_alert_channels(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<Vec<AlertChannelRecord>>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    Ok(Json(state.db.list_alert_channels(&moderator.id)?))
+}
+
+async fn mod_upsert_alert_channel(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<UpsertAlertChannelReq>,
+) -> Result<Json<AlertChannelRecord>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let min_sev = TelemetrySeverity::parse(&req.min_severity).ok_or_else(|| {
+        ApiError::BadRequest(format!("invalid min_severity '{}'", req.min_severity))
+    })?;
+
+    let record = AlertChannelRecord {
+        id: req
+            .id
+            .unwrap_or_else(|| format!("chn_{}", Uuid::new_v4().simple())),
+        moderator_id: moderator.id.clone(),
+        kind: req.kind.to_ascii_lowercase(),
+        config_json: serde_json::to_string(&req.config)
+            .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+        min_severity: min_sev.as_str().to_owned(),
+        digest_mode: req.digest_mode,
+        enabled: req.enabled,
+    };
+
+    if record.enabled {
+        register_live_notifier(&state, &record, min_sev)?;
+    }
+
+    state.db.upsert_alert_channel(&record)?;
+    Ok(Json(record))
+}
+
+fn register_live_notifier(
+    state: &AppState,
+    record: &AlertChannelRecord,
+    min_sev: TelemetrySeverity,
+) -> Result<(), ApiError> {
+    let cfg: serde_json::Value = serde_json::from_str(&record.config_json)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    match record.kind.as_str() {
+        "webhook" => {
+            let url = cfg
+                .get("url")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| ApiError::BadRequest("webhook channel requires 'url'".to_owned()))?;
+            let secret = cfg
+                .get("secret")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| {
+                    ApiError::BadRequest("webhook channel requires 'secret'".to_owned())
+                })?;
+            state.dispatcher.add_notifier(
+                min_sev,
+                Arc::new(WebhookNotifier::new(url, secret.as_bytes())),
+            );
+        }
+        "ntfy" => {
+            let base_url = cfg
+                .get("base_url")
+                .and_then(serde_json::Value::as_str)
+                .unwrap_or("https://ntfy.sh");
+            let topic = cfg
+                .get("topic")
+                .and_then(serde_json::Value::as_str)
+                .ok_or_else(|| ApiError::BadRequest("ntfy channel requires 'topic'".to_owned()))?;
+            let token = cfg
+                .get("bearer_token")
+                .and_then(serde_json::Value::as_str)
+                .map(ToOwned::to_owned);
+            state
+                .dispatcher
+                .add_notifier(min_sev, Arc::new(NtfyNotifier::new(base_url, topic, token)));
+        }
+        "email" | "smtp" => {
+            let smtp_cfg: SmtpConfig = serde_json::from_value(cfg)
+                .map_err(|e| ApiError::BadRequest(format!("invalid SMTP config: {e}")))?;
+            state
+                .dispatcher
+                .add_notifier(min_sev, Arc::new(SmtpNotifier::new(smtp_cfg)));
+        }
+        other => {
+            return Err(ApiError::BadRequest(format!(
+                "unsupported alert channel kind '{other}'"
+            )));
+        }
+    }
+    Ok(())
+}
+
+// ---------------------------------------------------------------------------
+// Transparent User Portal
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Serialize)]
+struct UserSummaryResp {
+    user_id: String,
+    display_name: String,
+    status: String,
+    devices: Vec<DeviceRecord>,
+    active_policy_version: Option<u64>,
+    active_policy_summary: Option<serde_json::Value>,
+    recent_requests: Vec<AccessRequestRecord>,
+}
+
+async fn user_summary(
+    State(state): State<Arc<AppState>>,
+    Path(user_id): Path<String>,
+) -> Result<Json<UserSummaryResp>, ApiError> {
+    let user = state
+        .db
+        .get_user(&user_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    let devices = state.db.list_devices_for_user(&user_id)?;
+    let latest_policy = state.db.get_latest_policy(&user_id, None)?;
+    let recent_requests = state.db.list_requests_for_user(&user_id, 25)?;
+
+    let (active_policy_version, active_policy_summary) = if let Some(pol) = latest_policy {
+        let parsed: serde_json::Value =
+            serde_json::from_str(&pol.payload_jcs).unwrap_or(serde_json::Value::Null);
+        (Some(pol.version), Some(parsed))
+    } else {
+        (None, None)
+    };
+
+    Ok(Json(UserSummaryResp {
+        user_id: user.id,
+        display_name: user.display_name,
+        status: user.status,
+        devices,
+        active_policy_version,
+        active_policy_summary,
+        recent_requests,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Device Endpoints
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct EnrollReq {
+    enrollment_token: String,
+    device_name: String,
+    platform: String,
+    device_pk_b64: String,
+    #[serde(default)]
+    protection_tier: ProtectionTier,
+    /// Optional client-contributed 32-byte key exchange secret (base64url) for deriving `K_offline`.
+    offline_ikm_b64: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+struct EnrollResp {
+    device_id: String,
+    user_id: String,
+    moderator_pk_b64: String,
+    moderator_key_id: String,
+    server_pk_b64: String,
+    offline_secret_b64: String,
+    initial_policy: Option<SignedEnvelope>,
+    server_unix_ts: u64,
+    server_time_sig_ed25519: String,
+}
+
+async fn device_enroll(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<EnrollReq>,
+) -> Result<(StatusCode, Json<EnrollResp>), ApiError> {
+    let now = state.clock.now_unix_ts();
+    let device_pk = DevicePublicKey::from_base64url(&req.device_pk_b64)
+        .map_err(|e| ApiError::BadRequest(format!("invalid device_pk_b64: {e}")))?;
+
+    let token_rec = state
+        .db
+        .consume_enrollment_token(&req.enrollment_token, now)?;
+    let moderator = state
+        .db
+        .get_moderator_by_id(&token_rec.moderator_id)?
+        .ok_or_else(|| ApiError::Internal("issuing moderator missing".to_owned()))?;
+
+    let device_id = format!("dev_{}", Uuid::new_v4().simple());
+
+    // Derive K_offline via HKDF-SHA256 using client-provided IKM (if supplied) or fresh CSPRNG material.
+    let ikm = if let Some(ref b64) = req.offline_ikm_b64 {
+        URL_SAFE_NO_PAD
+            .decode(b64.trim())
+            .map_err(|e| ApiError::BadRequest(format!("invalid offline_ikm_b64: {e}")))?
+    } else {
+        let mut buf = [0u8; 32];
+        OsRng.fill_bytes(&mut buf);
+        buf.to_vec()
+    };
+    let mut salt = [0u8; 16];
+    OsRng.fill_bytes(&mut salt);
+    let offline_secret = derive_offline_secret(&ikm, &salt, &device_id)
+        .map_err(|e| ApiError::Internal(format!("offline secret derivation failed: {e}")))?;
+
+    let initial_policy = state.db.get_latest_policy(&token_rec.user_id, None)?;
+    let grace_sec = initial_policy
+        .as_ref()
+        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
+        .map_or(14_400, |b| b.enforcement.heartbeat_grace_sec);
+
+    let tier_str = tier_to_str(req.protection_tier);
+    state.db.create_device(&NewDevice {
+        id: &device_id,
+        user_id: &token_rec.user_id,
+        name: &req.device_name,
+        platform: &req.platform,
+        device_pk_b64: &device_pk.to_base64url(),
+        offline_secret: &offline_secret,
+        protection_tier: tier_str,
+        heartbeat_grace_sec: grace_sec,
+        enrolled_at: now,
+    })?;
+
+    state.db.append_audit_log(
+        "device",
+        &device_id,
+        "DEVICE_ENROLLED",
+        Some(&device_id),
+        &serde_json::json!({
+            "user_id": token_rec.user_id,
+            "platform": req.platform,
+            "protection_tier": tier_str,
+        }),
+        now,
+    )?;
+
+    let latest_version = initial_policy.as_ref().map_or(0, |p| p.version);
+    let server_time_sig = sign_server_time(&state.server_keypair, &device_id, now, latest_version);
+
+    Ok((
+        StatusCode::CREATED,
+        Json(EnrollResp {
+            device_id,
+            user_id: token_rec.user_id,
+            moderator_pk_b64: moderator.signing_pk_b64,
+            moderator_key_id: moderator.signing_key_id,
+            server_pk_b64: state.server_keypair.public_key().to_base64url(),
+            offline_secret_b64: offline_secret.to_base64url(),
+            initial_policy: initial_policy.map(|p| p.to_envelope()),
+            server_unix_ts: now,
+            server_time_sig_ed25519: server_time_sig,
+        }),
+    ))
+}
+
+async fn device_latest_policy(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Result<Json<SignedEnvelope>, ApiError> {
+    let device = authenticate_device_request(&state, &headers, "GET", uri.path(), &[])?;
+    let policy = state
+        .db
+        .get_latest_policy(&device.user_id, Some(&device.id))?
+        .ok_or_else(|| ApiError::NotFound("no policy published for this device yet".to_owned()))?;
+    Ok(Json(policy.to_envelope()))
+}
+
+#[allow(clippy::too_many_lines)]
+async fn device_heartbeat(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Result<Json<HeartbeatResponse>, ApiError> {
+    let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
+    let signed_hb: SignedHeartbeat =
+        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
+    if signed_hb.payload.device_id != device.id {
+        return Err(ApiError::Forbidden(
+            "heartbeat device_id does not match authenticated device".to_owned(),
+        ));
+    }
+
+    let device_pk = DevicePublicKey::from_base64url(&device.device_pk_b64)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    verify_heartbeat(&signed_hb, &device_pk)
+        .map_err(|e| ApiError::Unauthorized(format!("invalid heartbeat Ed25519 signature: {e}")))?;
+
+    let now = state.clock.now_unix_ts();
+
+    // Enforce strictly monotonic sequence number.
+    if signed_hb.payload.seq <= device.last_heartbeat_seq {
+        let meta = serde_json::json!({
+            "incoming_seq": signed_hb.payload.seq,
+            "last_heartbeat_seq": device.last_heartbeat_seq,
+        });
+        let evt = TamperEventRecord {
+            id: format!("evt_{}", Uuid::new_v4().simple()),
+            device_id: device.id.clone(),
+            seq: signed_hb.payload.seq,
+            event_ts: now,
+            received_at: now,
+            severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
+            kind: TamperEventKind::ClockTamper.as_str().to_owned(),
+            metadata_json: serde_json::to_string(&meta).unwrap_or_default(),
+        };
+        state.db.insert_tamper_event(&evt)?;
+        state
+            .db
+            .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
+        let _ = state
+            .dispatcher
+            .dispatch(&AlertMessage {
+                severity: TelemetrySeverity::HighTamper,
+                kind: TamperEventKind::ClockTamper,
+                device_id: device.id.clone(),
+                user_id: device.user_id.clone(),
+                title: format!(
+                    "HIGH TAMPER: Non-monotonic heartbeat seq on '{}'",
+                    device.name
+                ),
+                body: format!(
+                    "Received heartbeat seq={} <= last_seq={}",
+                    signed_hb.payload.seq, device.last_heartbeat_seq
+                ),
+                timestamp: now,
+                metadata: meta,
+            })
+            .await;
+
+        return Err(ApiError::Conflict(format!(
+            "heartbeat seq {} must be strictly greater than {}",
+            signed_hb.payload.seq, device.last_heartbeat_seq
+        )));
+    }
+
+    let latest_policy = state
+        .db
+        .get_latest_policy(&device.user_id, Some(&device.id))?;
+    let latest_policy_version = latest_policy.as_ref().map_or(0, |p| p.version);
+    let policy_grace_sec = latest_policy
+        .as_ref()
+        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
+        .map(|b| b.enforcement.heartbeat_grace_sec);
+
+    let has_clean_unenroll = signed_hb
+        .payload
+        .events
+        .iter()
+        .any(|e| e.kind == TamperEventKind::CleanUnenroll);
+    let new_state = if has_clean_unenroll {
+        "unenrolled"
+    } else if signed_hb.payload.health_flags.is_healthy() {
+        "healthy"
+    } else {
+        "degraded"
+    };
+
+    let health_json = serde_json::to_string(&signed_hb.payload.health_flags)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let counters_json = serde_json::to_string(&signed_hb.payload.counters_since_last)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    state.db.record_heartbeat(&NewHeartbeat {
+        device_id: &device.id,
+        seq: signed_hb.payload.seq,
+        device_unix_ts: signed_hb.payload.device_unix_ts,
+        received_at: now,
+        monotonic_uptime_sec: signed_hb.payload.monotonic_uptime_sec,
+        active_policy_version: signed_hb.payload.active_policy_version,
+        protection_tier: tier_to_str(signed_hb.payload.protection_tier),
+        health_flags_json: &health_json,
+        counters_json: &counters_json,
+        deadman_state: new_state,
+        heartbeat_grace_sec: policy_grace_sec,
+    })?;
+
+    if has_clean_unenroll {
+        state
+            .db
+            .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
+    }
+
+    ingest_device_events(
+        &state,
+        &device,
+        signed_hb.payload.seq,
+        &signed_hb.payload.events,
+        now,
+    )
+    .await?;
+
+    let active_grants = state.db.list_active_grants(&device.id, now)?;
+    let pending_grant_ids = active_grants.into_iter().map(|g| g.id).collect();
+    let server_time_sig = sign_server_time(
+        &state.server_keypair,
+        &device.id,
+        now,
+        latest_policy_version,
+    );
+
+    Ok(Json(HeartbeatResponse {
+        server_unix_ts: now,
+        latest_policy_version,
+        pending_grant_ids,
+        server_time_sig_ed25519: server_time_sig,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct SubmitEventsReq {
+    events: Vec<TelemetryEvent>,
+}
+
+#[derive(Debug, Serialize)]
+struct SubmitEventsResp {
+    ingested: usize,
+    server_unix_ts: u64,
+}
+
+async fn device_submit_events(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Result<Json<SubmitEventsResp>, ApiError> {
+    let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
+    let req: SubmitEventsReq =
+        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let now = state.clock.now_unix_ts();
+
+    ingest_device_events(&state, &device, device.last_heartbeat_seq, &req.events, now).await?;
+
+    Ok(Json(SubmitEventsResp {
+        ingested: req.events.len(),
+        server_unix_ts: now,
+    }))
+}
+
+#[derive(Debug, Deserialize)]
+struct CreateAccessRequestReq {
+    requested_scope: String,
+    requested_ttl_s: u64,
+    user_reason: String,
+}
+
+async fn device_create_access_request(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+    body: Bytes,
+) -> Result<(StatusCode, Json<AccessRequestRecord>), ApiError> {
+    let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
+    let req: CreateAccessRequestReq =
+        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    let now = state.clock.now_unix_ts();
+
+    let record = AccessRequestRecord {
+        id: format!("req_{}", Uuid::new_v4().simple()),
+        device_id: device.id.clone(),
+        user_id: device.user_id.clone(),
+        requested_scope: req.requested_scope,
+        requested_ttl_s: req.requested_ttl_s,
+        user_reason: req.user_reason,
+        status: "pending".to_owned(),
+        resolved_by: None,
+        grant_id: None,
+        created_at: now,
+        resolved_at: None,
+    };
+
+    state.db.create_access_request(&record)?;
+    state.db.append_audit_log(
+        "user",
+        &device.user_id,
+        "ACCESS_REQUEST_SUBMITTED",
+        Some(&record.id),
+        &serde_json::json!({
+            "device_id": device.id,
+            "scope": record.requested_scope,
+            "ttl_s": record.requested_ttl_s,
+        }),
+        now,
+    )?;
+
+    let _ = state
+        .dispatcher
+        .dispatch(&AlertMessage {
+            severity: TelemetrySeverity::Info,
+            kind: TamperEventKind::OfflineUnlockUsed,
+            device_id: device.id,
+            user_id: device.user_id,
+            title: format!("Access request from '{}'", device.name),
+            body: format!(
+                "Requested '{}' for {}s: {}",
+                record.requested_scope, record.requested_ttl_s, record.user_reason
+            ),
+            timestamp: now,
+            metadata: serde_json::json!({ "request_id": record.id }),
+        })
+        .await;
+
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+#[derive(Debug, Serialize)]
+struct ActiveGrantsResp {
+    grants: Vec<SignedEnvelope>,
+    server_unix_ts: u64,
+}
+
+async fn device_active_grants(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
+) -> Result<Json<ActiveGrantsResp>, ApiError> {
+    let device = authenticate_device_request(&state, &headers, "GET", uri.path(), &[])?;
+    let now = state.clock.now_unix_ts();
+    let grants = state
+        .db
+        .list_active_grants(&device.id, now)?
+        .into_iter()
+        .map(|g| g.to_envelope())
+        .collect();
+    Ok(Json(ActiveGrantsResp {
+        grants,
+        server_unix_ts: now,
+    }))
+}
+
+// ---------------------------------------------------------------------------
+// Internal helpers
+// ---------------------------------------------------------------------------
+
+async fn ingest_device_events(
+    state: &AppState,
+    device: &DeviceRecord,
+    seq: u64,
+    events: &[TelemetryEvent],
+    now: u64,
+) -> Result<(), ApiError> {
+    for event in events {
+        let metadata_json =
+            serde_json::to_string(&event.metadata).unwrap_or_else(|_| "{}".to_owned());
+        state.db.insert_tamper_event(&TamperEventRecord {
+            id: event.event_id.clone(),
+            device_id: device.id.clone(),
+            seq,
+            event_ts: event.ts,
+            received_at: now,
+            severity: event.severity.as_str().to_owned(),
+            kind: event.kind.as_str().to_owned(),
+            metadata_json,
+        })?;
+
+        if event.kind == TamperEventKind::CleanUnenroll {
+            state
+                .db
+                .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
+            state.db.append_audit_log(
+                "device",
+                &device.id,
+                "CLEAN_UNENROLL",
+                Some(&device.id),
+                &event.metadata,
+                now,
+            )?;
+        }
+
+        if event.severity >= TelemetrySeverity::Warn || event.kind == TamperEventKind::CleanUnenroll
+        {
+            let _ = state
+                .dispatcher
+                .dispatch(&AlertMessage {
+                    severity: event.severity,
+                    kind: event.kind,
+                    device_id: device.id.clone(),
+                    user_id: device.user_id.clone(),
+                    title: format!(
+                        "{}: {} on '{}'",
+                        event.severity.as_str(),
+                        event.kind.as_str(),
+                        device.name
+                    ),
+                    body: format!(
+                        "Device {} reported {} at {}",
+                        device.id,
+                        event.kind.as_str(),
+                        event.ts
+                    ),
+                    timestamp: now,
+                    metadata: event.metadata.clone(),
+                })
+                .await;
+        }
+    }
+    Ok(())
+}
+
+fn verify_and_store_grant(
+    state: &AppState,
+    moderator: &ModeratorRecord,
+    expected_device_id: &str,
+    envelope: SignedEnvelope,
+    now: u64,
+) -> Result<UnlockGrantRecord, ApiError> {
+    let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
+        .map_err(|e| ApiError::Internal(format!("stored moderator pk invalid: {e}")))?;
+
+    let verified = verify_grant(&envelope, &mod_pk)
+        .map_err(|e| ApiError::BadRequest(format!("invalid signed grant envelope: {e}")))?;
+    if verified.grant.device_id != expected_device_id {
+        return Err(ApiError::BadRequest(format!(
+            "grant device_id '{}' does not match target device '{expected_device_id}'",
+            verified.grant.device_id
+        )));
+    }
+
+    let scope_json = serde_json::to_string(&verified.grant.scope)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    let record = UnlockGrantRecord {
+        id: verified.grant.grant_id.clone(),
+        device_id: verified.grant.device_id.clone(),
+        moderator_id: moderator.id.clone(),
+        scope_json,
+        reason: verified.grant.reason.clone(),
+        not_before: verified.grant.not_before,
+        expires_at: verified.grant.expires_at,
+        payload_jcs: envelope.payload_jcs,
+        moderator_key_id: verified.moderator_key_id,
+        signature_b64: envelope.signature_ed25519,
+        revoked_at: None,
+        created_at: now,
+    };
+
+    state.db.insert_unlock_grant(&record)?;
+    Ok(record)
+}
+
+fn authenticate_moderator(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<ModeratorRecord, ApiError> {
+    let token = extract_moderator_token(headers)
+        .ok_or_else(|| ApiError::Unauthorized("missing moderator session token".to_owned()))?;
+    let now = state.clock.now_unix_ts();
+    state
+        .db
+        .authenticate_session(&token, now)?
+        .ok_or_else(|| ApiError::Unauthorized("invalid or expired moderator session".to_owned()))
+}
+
+fn extract_moderator_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(auth) = headers
+        .get(header::AUTHORIZATION)
+        .and_then(|v| v.to_str().ok())
+        && let Some(bearer) = auth.strip_prefix("Bearer ")
+    {
+        return Some(bearer.trim().to_owned());
+    }
+    if let Some(tok) = headers
+        .get("x-moderator-token")
+        .and_then(|v| v.to_str().ok())
+    {
+        return Some(tok.trim().to_owned());
+    }
+    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
+        for part in cookie_hdr.split(';') {
+            let trimmed = part.trim();
+            if let Some(val) = trimmed.strip_prefix("vigil_session=") {
+                return Some(val.trim().to_owned());
+            }
+        }
+    }
+    None
+}
+
+fn ensure_moderator_assigned(
+    state: &AppState,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    if !state.db.is_moderator_assigned(moderator_id, user_id)? {
+        return Err(ApiError::Forbidden(format!(
+            "moderator {moderator_id} is not assigned to user {user_id}"
+        )));
+    }
+    Ok(())
+}
+
+fn authenticate_device_request(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &[u8],
+) -> Result<DeviceRecord, ApiError> {
+    let device_id = headers
+        .get("x-device-id")
+        .and_then(|v| v.to_str().ok())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| ApiError::Unauthorized("missing X-Device-Id header".to_owned()))?;
+
+    let ts_str = headers
+        .get("x-device-timestamp")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::Unauthorized("missing X-Device-Timestamp header".to_owned()))?;
+    let ts: u64 = ts_str
+        .trim()
+        .parse()
+        .map_err(|_| ApiError::Unauthorized("invalid X-Device-Timestamp".to_owned()))?;
+
+    let sig = headers
+        .get("x-device-signature")
+        .and_then(|v| v.to_str().ok())
+        .ok_or_else(|| ApiError::Unauthorized("missing X-Device-Signature header".to_owned()))?;
+
+    let now = state.clock.now_unix_ts();
+    if now.abs_diff(ts) > MAX_DEVICE_HEADER_SKEW_SECS {
+        return Err(ApiError::Unauthorized(
+            "X-Device-Timestamp skew exceeds limit".to_owned(),
+        ));
+    }
+
+    let device = state
+        .db
+        .get_device(device_id)?
+        .ok_or_else(|| ApiError::Unauthorized("unknown device".to_owned()))?;
+    let device_pk = DevicePublicKey::from_base64url(&device.device_pk_b64)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+
+    verify_device_request(&device_pk, method, path, ts, body, sig)
+        .map_err(|_| ApiError::Unauthorized("invalid X-Device-Signature".to_owned()))?;
+
+    Ok(device)
+}
+
+fn generate_random_token() -> String {
+    let mut bytes = [0u8; 32];
+    OsRng.fill_bytes(&mut bytes);
+    URL_SAFE_NO_PAD.encode(bytes)
+}
+
+const fn tier_to_str(tier: ProtectionTier) -> &'static str {
+    match tier {
+        ProtectionTier::Tier0NetworkOnly => "TIER_0_NETWORK_ONLY",
+        ProtectionTier::Tier1Standard => "TIER_1_STANDARD",
+        ProtectionTier::Tier2Hardened => "TIER_2_HARDENED",
+    }
+}

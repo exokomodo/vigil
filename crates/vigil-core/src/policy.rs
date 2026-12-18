@@ -15,14 +15,16 @@ use crate::clock::ClockHealth;
 
 /// Verified OS enforcement tier reported by enrolled devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum ProtectionTier {
     /// Network-only DNS gateway protection without an enrolled OS agent.
+    #[serde(rename = "TIER_0_NETWORK_ONLY")]
     Tier0NetworkOnly,
     /// Standard OS enforcement without Supervised MDM / Device Owner / non-admin separation.
+    #[serde(rename = "TIER_1_STANDARD")]
     Tier1Standard,
     /// Hardened OS enforcement (Supervised MDM, Android Device Owner, or non-admin desktop separation).
     #[default]
+    #[serde(rename = "TIER_2_HARDENED")]
     Tier2Hardened,
 }
 

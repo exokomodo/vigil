@@ -1,0 +1,120 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Vigil Control Plane — Moderator &amp; User Portal</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div>
+      <h1>Vigil Control Plane</h1>
+      <p class="subtitle">Public-Domain Accountability &amp; Content Blocker (MIT-0)</p>
+    </div>
+    <nav class="tabs">
+      <button class="tab active" data-tab="moderator">Moderator Console</button>
+      <button class="tab" data-tab="user">Transparent User View</button>
+    </nav>
+  </header>
+
+  <main class="container">
+    <div id="status-banner" class="banner banner-info">Ready. Sign in as a Moderator or open the Transparent User View.</div>
+
+    <section data-panel="moderator">
+      <div class="grid">
+        <div class="card">
+          <h2>Moderator Sign-In</h2>
+          <form id="login-form" class="form-stack">
+            <label>Email <input id="login-email" type="email" required placeholder="mod@example.org" /></label>
+            <label>Password <input id="login-password" type="password" required /></label>
+            <div class="actions">
+              <button type="submit" class="btn btn-primary">Sign In</button>
+              <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
+            </div>
+          </form>
+        </div>
+
+        <div class="card">
+          <h2>Offline Break-Glass Code Calculator</h2>
+          <form id="offline-form" class="form-stack">
+            <label>Device ID <input id="offline-device-id" type="text" required placeholder="dev_..." /></label>
+            <label>Challenge <input id="offline-challenge" type="text" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
+            <label>Action
+              <select id="offline-action">
+                <option value="captive_15m">1 — Captive Portal Bypass (15m)</option>
+                <option value="pause_1h">2 — Pause Filtering (1h)</option>
+                <option value="pause_24h">3 — Pause Filtering (24h)</option>
+                <option value="allow_temp_network">4 — Allow Temporary Network</option>
+                <option value="clean_unenroll">9 — Clean Unenroll</option>
+              </select>
+            </label>
+            <button type="submit" class="btn btn-primary">Compute Response Code</button>
+          </form>
+          <p class="code-result">Response: <code id="offline-result">—</code></p>
+        </div>
+      </div>
+
+      <div class="card">
+        <h2>Enrolled Devices &amp; Dead-Man's-Switch Matrix</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Device ID</th>
+              <th>Name</th>
+              <th>User</th>
+              <th>Protection Tier</th>
+              <th>Dead-Man State</th>
+              <th>Policy</th>
+              <th>Last Heartbeat</th>
+            </tr>
+          </thead>
+          <tbody id="devices-tbody">
+            <tr><td colspan="7" class="muted">Sign in to inspect enrolled devices.</td></tr>
+          </tbody>
+        </table>
+      </div>
+
+      <div class="card">
+        <h2>Pending Access Requests</h2>
+        <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Tamper &amp; Telemetry Timeline</h2>
+        <table>
+          <thead>
+            <tr>
+              <th>Timestamp</th>
+              <th>Device</th>
+              <th>Severity</th>
+              <th>Event Kind</th>
+              <th>Metadata</th>
+            </tr>
+          </thead>
+          <tbody id="events-tbody">
+            <tr><td colspan="5" class="muted">Sign in to view tamper events.</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <section data-panel="user" hidden>
+      <div class="card">
+        <h2>Transparent User Accountability View</h2>
+        <p class="muted">
+          Vigil is transparent by design — never hidden spyware. Enter your User ID to view your active
+          rules, enrolled devices, active unlock grants, and recent exception requests.
+        </p>
+        <form id="user-portal-form" class="form-inline">
+          <input id="user-portal-id" type="text" required placeholder="usr_..." />
+          <button type="submit" class="btn btn-primary">View My Summary</button>
+        </form>
+        <pre id="user-portal-output" class="json-box">Enter a User ID above.</pre>
+      </div>
+    </section>
+  </main>
+
+  <script type="module" src="/assets/app.js"></script>
+</body>
+</html>

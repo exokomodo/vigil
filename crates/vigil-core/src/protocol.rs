@@ -1,0 +1,492 @@
+//! Shared wire-protocol schemas, device Ed25519 request/heartbeat signing,
+//! and server-signed timestamp anchor verification (Design 0001 Sections 4.3 & 4.5).
+
+use std::fmt::Write as _;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
+use rand_core::OsRng;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+
+use crate::antibypass::{TamperEventKind, TelemetrySeverity};
+use crate::crypto::CryptoError;
+use crate::jcs::to_canonical_string;
+use crate::policy::ProtectionTier;
+
+/// Domain separation prefix for signed device heartbeats.
+pub const HEARTBEAT_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:heartbeat:v1\n";
+
+/// Domain separation prefix for authenticated device HTTP requests.
+pub const DEVICE_REQUEST_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:device-req:v1\n";
+
+/// Domain separation prefix for server-signed timestamp anchors.
+pub const SERVER_TIME_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:server-time:v1\n";
+
+/// Device Ed25519 public identity key registered during enrollment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePublicKey {
+    verifying_key: VerifyingKey,
+}
+
+impl DevicePublicKey {
+    /// Construct from raw 32-byte Ed25519 public key bytes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidKey`] if the point is invalid.
+    pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, CryptoError> {
+        let verifying_key =
+            VerifyingKey::from_bytes(bytes).map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
+        Ok(Self { verifying_key })
+    }
+
+    /// Decode an unpadded base64url 32-byte Ed25519 public key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError`] on base64 or curve decoding failure.
+    pub fn from_base64url(encoded: &str) -> Result<Self, CryptoError> {
+        let raw = URL_SAFE_NO_PAD.decode(encoded.trim())?;
+        let arr: [u8; 32] = raw.try_into().map_err(|v: Vec<u8>| {
+            CryptoError::InvalidKey(format!("expected 32 device pk bytes, got {}", v.len()))
+        })?;
+        Self::from_bytes(&arr)
+    }
+
+    /// Encode as unpadded base64url.
+    #[must_use]
+    pub fn to_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.verifying_key.as_bytes())
+    }
+
+    /// Raw 32-byte public key.
+    #[must_use]
+    pub fn to_bytes(&self) -> [u8; 32] {
+        self.verifying_key.to_bytes()
+    }
+
+    /// Verify a base64url Ed25519 signature over `message`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidSignature`] if verification fails.
+    pub fn verify_raw(&self, message: &[u8], sig_b64: &str) -> Result<(), CryptoError> {
+        let sig_bytes = URL_SAFE_NO_PAD.decode(sig_b64.trim())?;
+        let sig_arr: [u8; 64] = sig_bytes
+            .try_into()
+            .map_err(|_| CryptoError::InvalidSignature)?;
+        let signature = Signature::from_bytes(&sig_arr);
+        self.verifying_key
+            .verify_strict(message, &signature)
+            .map_err(|_| CryptoError::InvalidSignature)
+    }
+}
+
+/// Device Ed25519 identity keypair (`device_sign_sk` / `device_sign_pk`).
+#[derive(Debug, Clone)]
+pub struct DeviceKeypair {
+    signing_key: SigningKey,
+    public_key: DevicePublicKey,
+}
+
+impl DeviceKeypair {
+    /// Generate a fresh device identity keypair using OS CSPRNG.
+    #[must_use]
+    pub fn generate() -> Self {
+        let signing_key = SigningKey::generate(&mut OsRng);
+        let public_key = DevicePublicKey {
+            verifying_key: signing_key.verifying_key(),
+        };
+        Self {
+            signing_key,
+            public_key,
+        }
+    }
+
+    /// Reconstruct from a 32-byte secret seed.
+    #[must_use]
+    pub fn from_secret_bytes(seed: &[u8; 32]) -> Self {
+        let signing_key = SigningKey::from_bytes(seed);
+        let public_key = DevicePublicKey {
+            verifying_key: signing_key.verifying_key(),
+        };
+        Self {
+            signing_key,
+            public_key,
+        }
+    }
+
+    /// Reconstruct from unpadded base64url secret seed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError`] if decoding fails.
+    pub fn from_secret_base64url(encoded: &str) -> Result<Self, CryptoError> {
+        let raw = URL_SAFE_NO_PAD.decode(encoded.trim())?;
+        let seed: [u8; 32] = raw.try_into().map_err(|v: Vec<u8>| {
+            CryptoError::InvalidKey(format!("expected 32 device sk bytes, got {}", v.len()))
+        })?;
+        Ok(Self::from_secret_bytes(&seed))
+    }
+
+    /// Encode the secret seed as unpadded base64url.
+    #[must_use]
+    pub fn secret_base64url(&self) -> String {
+        URL_SAFE_NO_PAD.encode(self.signing_key.to_bytes())
+    }
+
+    /// Borrow the corresponding [`DevicePublicKey`].
+    #[must_use]
+    pub const fn public_key(&self) -> &DevicePublicKey {
+        &self.public_key
+    }
+
+    /// Sign an arbitrary message and return an unpadded base64url signature.
+    #[must_use]
+    pub fn sign_raw(&self, message: &[u8]) -> String {
+        let sig: Signature = self.signing_key.sign(message);
+        URL_SAFE_NO_PAD.encode(sig.to_bytes())
+    }
+}
+
+/// Server Ed25519 public key used by devices to verify server-signed timestamp anchors.
+pub type ServerPublicKey = DevicePublicKey;
+
+/// Server Ed25519 signing keypair used to sign timestamp anchors in heartbeat responses.
+pub type ServerKeypair = DeviceKeypair;
+
+/// Enforcement health flags reported inside each device heartbeat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct HealthFlags {
+    /// Local DNS proxy is active and intercepting queries.
+    pub dns_proxy_active: bool,
+    /// OS firewall / network filter is active and matches expected fingerprint.
+    pub network_filter_active: bool,
+    /// Device Owner / MDM / non-sudo root separation is active.
+    pub device_owner_or_mdm_active: bool,
+    /// Monotonic `ClockGuard` reports verified time.
+    pub clock_verified: bool,
+    /// Local AI screening state (`"disabled"` in Phase 1).
+    pub local_ai_state: String,
+}
+
+impl Default for HealthFlags {
+    fn default() -> Self {
+        Self {
+            dns_proxy_active: true,
+            network_filter_active: true,
+            device_owner_or_mdm_active: true,
+            clock_verified: true,
+            local_ai_state: "disabled".to_owned(),
+        }
+    }
+}
+
+impl HealthFlags {
+    /// Returns `true` if core enforcement components are healthy.
+    #[must_use]
+    pub const fn is_healthy(&self) -> bool {
+        self.dns_proxy_active && self.network_filter_active && self.clock_verified
+    }
+}
+
+/// Telemetry counters accumulated since the previous heartbeat.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TelemetryCounters {
+    /// Total DNS queries processed.
+    pub dns_queries_total: u64,
+    /// Total DNS queries blocked by policy or CNAME cloaking defense.
+    pub dns_blocked: u64,
+    /// Total TLS SNI connections blocked.
+    pub sni_blocked: u64,
+    /// Total Layer 4 anti-bypass attempts blocked.
+    pub bypass_attempts_blocked: u64,
+}
+
+/// Single structured tamper or accountability event emitted by a device.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TelemetryEvent {
+    /// Unique event identifier.
+    pub event_id: String,
+    /// Unix timestamp (seconds) when the event occurred.
+    pub ts: u64,
+    /// Severity classification.
+    pub severity: TelemetrySeverity,
+    /// Event kind.
+    pub kind: TamperEventKind,
+    /// Structured metadata (never raw screenshots or media).
+    #[serde(default)]
+    pub metadata: serde_json::Value,
+}
+
+/// Unsigned heartbeat payload (canonicalized via RFC 8785 JCS before signing).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatPayload {
+    /// Enrolled device identifier.
+    pub device_id: String,
+    /// Strictly monotonic heartbeat sequence counter.
+    pub seq: u64,
+    /// Device wall-clock Unix timestamp (seconds).
+    pub device_unix_ts: u64,
+    /// Monotonic uptime in seconds.
+    pub monotonic_uptime_sec: u64,
+    /// Currently enforced policy version.
+    pub active_policy_version: u64,
+    /// SHA-256 hex digest of currently enforced policy JCS payload.
+    pub active_policy_sha256: String,
+    /// Operating system platform (`linux`, `macos`, `windows`, `ios`, `android`).
+    pub platform: String,
+    /// Operating system version string.
+    pub os_version: String,
+    /// Vigil client/daemon semver version.
+    pub client_version: String,
+    /// Reported protection tier.
+    pub protection_tier: ProtectionTier,
+    /// Component health flags.
+    pub health_flags: HealthFlags,
+    /// Delta counters since the last heartbeat.
+    pub counters_since_last: TelemetryCounters,
+    /// Tamper/bypass/audit events queued since the last heartbeat.
+    #[serde(default)]
+    pub events: Vec<TelemetryEvent>,
+}
+
+/// Device-signed heartbeat wire payload (Design 0001 Section 4.3).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SignedHeartbeat {
+    /// Flattened heartbeat fields.
+    #[serde(flatten)]
+    pub payload: HeartbeatPayload,
+    /// Unpadded base64url Ed25519 signature over `"exokomodo-vigil:heartbeat:v1\n" || SHA256(JCS(payload))`.
+    pub signature_ed25519: String,
+}
+
+/// Server response to a verified heartbeat, including a server-signed timestamp anchor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HeartbeatResponse {
+    /// Authoritative server Unix timestamp (seconds).
+    pub server_unix_ts: u64,
+    /// Latest policy version available for this device.
+    pub latest_policy_version: u64,
+    /// Active grant IDs pending delivery to this device.
+    pub pending_grant_ids: Vec<String>,
+    /// Server Ed25519 signature anchoring `server_unix_ts` for this device.
+    pub server_time_sig_ed25519: String,
+}
+
+/// Sign a [`HeartbeatPayload`] using the device's Ed25519 identity keypair.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::Jcs`] if canonicalization fails.
+pub fn sign_heartbeat(
+    payload: HeartbeatPayload,
+    keypair: &DeviceKeypair,
+) -> Result<SignedHeartbeat, CryptoError> {
+    let msg = build_heartbeat_signing_message(&payload)?;
+    let signature_ed25519 = keypair.sign_raw(&msg);
+    Ok(SignedHeartbeat {
+        payload,
+        signature_ed25519,
+    })
+}
+
+/// Verify a [`SignedHeartbeat`] against the device's pinned [`DevicePublicKey`].
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] if canonicalization or signature verification fails.
+pub fn verify_heartbeat(
+    signed: &SignedHeartbeat,
+    public_key: &DevicePublicKey,
+) -> Result<(), CryptoError> {
+    let msg = build_heartbeat_signing_message(&signed.payload)?;
+    public_key.verify_raw(&msg, &signed.signature_ed25519)
+}
+
+/// Sign an authenticated device HTTP request (`METHOD || PATH || TIMESTAMP || SHA256(BODY)`).
+#[must_use]
+pub fn sign_device_request(
+    keypair: &DeviceKeypair,
+    method: &str,
+    path: &str,
+    timestamp: u64,
+    body: &[u8],
+) -> String {
+    let msg = build_device_request_message(method, path, timestamp, body);
+    keypair.sign_raw(&msg)
+}
+
+/// Verify an authenticated device HTTP request signature.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::InvalidSignature`] if verification fails.
+pub fn verify_device_request(
+    public_key: &DevicePublicKey,
+    method: &str,
+    path: &str,
+    timestamp: u64,
+    body: &[u8],
+    sig_b64: &str,
+) -> Result<(), CryptoError> {
+    let msg = build_device_request_message(method, path, timestamp, body);
+    public_key.verify_raw(&msg, sig_b64)
+}
+
+/// Sign a server timestamp anchor returned in [`HeartbeatResponse`].
+#[must_use]
+pub fn sign_server_time(
+    server_keypair: &ServerKeypair,
+    device_id: &str,
+    server_unix_ts: u64,
+    latest_policy_version: u64,
+) -> String {
+    let msg = build_server_time_message(device_id, server_unix_ts, latest_policy_version);
+    server_keypair.sign_raw(&msg)
+}
+
+/// Verify a server-signed timestamp anchor before updating [`crate::ClockGuard`].
+///
+/// # Errors
+///
+/// Returns [`CryptoError::InvalidSignature`] if the signature is invalid.
+pub fn verify_server_time(
+    server_public_key: &ServerPublicKey,
+    device_id: &str,
+    server_unix_ts: u64,
+    latest_policy_version: u64,
+    sig_b64: &str,
+) -> Result<(), CryptoError> {
+    let msg = build_server_time_message(device_id, server_unix_ts, latest_policy_version);
+    server_public_key.verify_raw(&msg, sig_b64)
+}
+
+fn build_heartbeat_signing_message(payload: &HeartbeatPayload) -> Result<Vec<u8>, CryptoError> {
+    let jcs = to_canonical_string(payload)?;
+    let digest = Sha256::digest(jcs.as_bytes());
+    let mut msg = Vec::with_capacity(HEARTBEAT_DOMAIN_PREFIX.len() + digest.len());
+    msg.extend_from_slice(HEARTBEAT_DOMAIN_PREFIX);
+    msg.extend_from_slice(&digest);
+    Ok(msg)
+}
+
+fn build_device_request_message(method: &str, path: &str, timestamp: u64, body: &[u8]) -> Vec<u8> {
+    let body_hash = hex_encode(&Sha256::digest(body));
+    let mut msg = Vec::new();
+    msg.extend_from_slice(DEVICE_REQUEST_DOMAIN_PREFIX);
+    msg.extend_from_slice(method.to_ascii_uppercase().as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(path.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(timestamp.to_string().as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(body_hash.as_bytes());
+    msg
+}
+
+fn build_server_time_message(
+    device_id: &str,
+    server_unix_ts: u64,
+    latest_policy_version: u64,
+) -> Vec<u8> {
+    let mut msg = Vec::new();
+    msg.extend_from_slice(SERVER_TIME_DOMAIN_PREFIX);
+    msg.extend_from_slice(device_id.as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(server_unix_ts.to_string().as_bytes());
+    msg.push(b'\n');
+    msg.extend_from_slice(latest_policy_version.to_string().as_bytes());
+    msg
+}
+
+fn hex_encode(bytes: &[u8]) -> String {
+    let mut out = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn device_heartbeat_and_request_and_server_time_signatures_round_trip() {
+        let dev_kp = DeviceKeypair::generate();
+        let srv_kp = ServerKeypair::generate();
+
+        let payload = HeartbeatPayload {
+            device_id: "dev_01TEST".to_owned(),
+            seq: 1,
+            device_unix_ts: 1_797_533_700,
+            monotonic_uptime_sec: 120,
+            active_policy_version: 1,
+            active_policy_sha256: "abc".to_owned(),
+            platform: "linux".to_owned(),
+            os_version: "6.12".to_owned(),
+            client_version: "0.1.0".to_owned(),
+            protection_tier: ProtectionTier::Tier2Hardened,
+            health_flags: HealthFlags::default(),
+            counters_since_last: TelemetryCounters::default(),
+            events: Vec::new(),
+        };
+
+        let mut signed = sign_heartbeat(payload, &dev_kp).expect("sign heartbeat");
+        verify_heartbeat(&signed, dev_kp.public_key()).expect("verify heartbeat");
+
+        // Mutating seq breaks signature.
+        signed.payload.seq = 2;
+        assert!(verify_heartbeat(&signed, dev_kp.public_key()).is_err());
+
+        // HTTP request signature round-trip.
+        let sig = sign_device_request(&dev_kp, "POST", "/api/v1/heartbeat", 1_797_533_700, b"{}");
+        verify_device_request(
+            dev_kp.public_key(),
+            "POST",
+            "/api/v1/heartbeat",
+            1_797_533_700,
+            b"{}",
+            &sig,
+        )
+        .expect("verify device request");
+        assert!(
+            verify_device_request(
+                dev_kp.public_key(),
+                "POST",
+                "/api/v1/heartbeat",
+                1_797_533_701,
+                b"{}",
+                &sig,
+            )
+            .is_err()
+        );
+
+        // Server time anchor round-trip.
+        let time_sig = sign_server_time(&srv_kp, "dev_01TEST", 1_797_533_701, 42);
+        verify_server_time(
+            srv_kp.public_key(),
+            "dev_01TEST",
+            1_797_533_701,
+            42,
+            &time_sig,
+        )
+        .expect("verify server time");
+        assert!(
+            verify_server_time(
+                srv_kp.public_key(),
+                "dev_01TEST",
+                1_797_533_702,
+                42,
+                &time_sig
+            )
+            .is_err()
+        );
+    }
+}

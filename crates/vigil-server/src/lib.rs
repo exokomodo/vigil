@@ -1,0 +1,99 @@
+//! Single-binary self-hosted Vigil control plane (`vigil-server`).
+//!
+//! Provides `SQLite` WAL persistence, Moderator & Device REST APIs,
+//! dead-man's-switch scheduling, pluggable alert dispatchers (Webhook, `ntfy`, SMTP, Memory),
+//! and an embedded Moderator + Transparent User web portal.
+
+pub mod api;
+pub mod clock;
+pub mod db;
+pub mod deadman;
+pub mod notify;
+pub mod web;
+
+use std::net::SocketAddr;
+use std::sync::Arc;
+
+use axum::Router;
+use rand_core::{OsRng, RngCore};
+use tokio::net::TcpListener;
+use vigil_core::ServerKeypair;
+
+use crate::clock::{ServerClock, SystemServerClock};
+use crate::db::Database;
+use crate::notify::AlertDispatcher;
+
+/// Shared application state injected into Axum handlers and background schedulers.
+pub struct AppState {
+    /// `SQLite` WAL database handle.
+    pub db: Database,
+    /// Server Ed25519 keypair used to sign authoritative timestamp anchors.
+    pub server_keypair: ServerKeypair,
+    /// Injectable clock (system wall clock in production, manual clock in tests).
+    pub clock: Arc<dyn ServerClock>,
+    /// Pluggable alert fan-out dispatcher.
+    pub dispatcher: AlertDispatcher,
+}
+
+impl AppState {
+    /// Construct a new [`AppState`] using the system clock and fresh server keypair.
+    #[must_use]
+    pub fn new(db: Database) -> Self {
+        Self {
+            db,
+            server_keypair: ServerKeypair::generate(),
+            clock: Arc::new(SystemServerClock),
+            dispatcher: AlertDispatcher::new(),
+        }
+    }
+
+    /// Construct a new [`AppState`] with custom clock, keypair, and alert dispatcher.
+    #[must_use]
+    pub fn with_components(
+        db: Database,
+        server_keypair: ServerKeypair,
+        clock: Arc<dyn ServerClock>,
+        dispatcher: AlertDispatcher,
+    ) -> Self {
+        Self {
+            db,
+            server_keypair,
+            clock,
+            dispatcher,
+        }
+    }
+}
+
+/// Generate a fresh 32-byte random master key for encrypting secrets at rest.
+#[must_use]
+pub fn generate_master_key() -> [u8; 32] {
+    let mut key = [0u8; 32];
+    OsRng.fill_bytes(&mut key);
+    key
+}
+
+/// Build the Axum [`Router`] backed by `state`.
+pub fn build_app(state: Arc<AppState>) -> Router {
+    api::build_router(state)
+}
+
+/// Bind an HTTP listener on `addr` and spawn `vigil-server` in the background,
+/// returning its actual bound [`SocketAddr`] (handy for ephemeral `127.0.0.1:0` tests).
+///
+/// # Errors
+///
+/// Returns [`std::io::Error`] if binding the TCP listener fails.
+pub async fn spawn_http_server(
+    state: Arc<AppState>,
+    addr: SocketAddr,
+) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), std::io::Error> {
+    let listener = TcpListener::bind(addr).await?;
+    let bound = listener.local_addr()?;
+    let app = build_app(state);
+    let handle = tokio::spawn(async move {
+        if let Err(err) = axum::serve(listener, app).await {
+            tracing::error!(error = %err, "vigil-server HTTP serve error");
+        }
+    });
+    Ok((bound, handle))
+}

@@ -1,0 +1,13 @@
+{
+  "name": "vigil-web",
+  "version": "0.1.0",
+  "private": true,
+  "license": "MIT-0",
+  "description": "Vigil Moderator Admin Portal and Transparent User View",
+  "scripts": {
+    "build": "tsc -p tsconfig.json"
+  },
+  "devDependencies": {
+    "typescript": "^5.7.0"
+  }
+}

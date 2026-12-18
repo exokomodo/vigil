@@ -3,6 +3,8 @@ resolver = "3"
 members = [
     "crates/vigil-core",
     "crates/vigil-cli",
+    "crates/vigil-server",
+    "crates/vigil-daemon",
 ]
 
 [workspace.package]
@@ -20,17 +22,28 @@ all = { level = "warn", priority = -1 }
 pedantic = { level = "warn", priority = -1 }
 
 [workspace.dependencies]
+argon2 = "0.5"
+async-trait = "0.1"
+axum = "0.8"
 base64 = "0.22"
 clap = { version = "4.5", features = ["derive"] }
 ed25519-dalek = { version = "2.1", features = ["rand_core"] }
 hkdf = "0.12"
 hmac = "0.12"
+lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
+reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 sha2 = "0.10"
+tempfile = "3.14"
 thiserror = "2.0"
+tokio = { version = "1.43", features = ["full"] }
 toml = "0.8"
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+uuid = { version = "1.11", features = ["v4"] }
 
 [profile.release]
 lto = true

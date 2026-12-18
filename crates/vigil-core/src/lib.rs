@@ -1,17 +1,34 @@
-//! Core cryptographic, policy evaluation, offline challenge-response, and
-//! clock-tamper verification primitives for Vigil.
+//! Core cryptographic, policy evaluation, DNS/SNI/ECH packet inspection,
+//! anti-bypass, offline challenge-response, wire-protocol, and clock-tamper
+//! verification primitives for Vigil.
 
+pub mod antibypass;
 pub mod clock;
 pub mod crypto;
+pub mod dns;
 pub mod jcs;
 pub mod offline;
 pub mod policy;
+pub mod protocol;
+pub mod sni;
 
+pub use antibypass::{
+    AntiBypassDetector, BypassFinding, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_DOH_DOMAINS,
+    KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS, TamperEventKind,
+    TelemetrySeverity, is_known_doh_ip,
+};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,
     PolicyRollbackError, PolicyVersionGuard, SignedEnvelope, VerifiedGrant, VerifiedPolicy,
     sign_grant, sign_policy, verify_grant, verify_policy,
+};
+pub use dns::{
+    CLASS_IN, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
+    RCODE_NOERROR, RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchMap, SafeSearchProvider, TYPE_A,
+    TYPE_AAAA, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB, build_nxdomain_response, build_query,
+    build_safesearch_cname_response, build_zero_ip_response, extract_cname_targets, parse_query,
+    strip_ech_from_response,
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
@@ -26,4 +43,14 @@ pub use policy::{
     DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, LocalTimeContext,
     PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
     UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
+};
+pub use protocol::{
+    DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey, HEARTBEAT_DOMAIN_PREFIX,
+    HealthFlags, HeartbeatPayload, HeartbeatResponse, SERVER_TIME_DOMAIN_PREFIX, ServerKeypair,
+    ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent, sign_device_request,
+    sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat, verify_server_time,
+};
+pub use sni::{
+    SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,
+    wrap_tls_records,
 };

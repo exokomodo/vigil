@@ -1,0 +1,1807 @@
+//! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::sync::Mutex;
+
+use argon2::password_hash::SaltString;
+use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
+use hmac::{Hmac, Mac};
+use rand_core::{OsRng, RngCore};
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use vigil_core::{OfflineSecret, SignedEnvelope};
+
+type HmacSha256 = Hmac<Sha256>;
+
+/// Database and persistence errors.
+#[derive(Debug, thiserror::Error)]
+pub enum DbError {
+    /// Underlying `SQLite` error.
+    #[error("database error: {0}")]
+    Sqlite(#[from] rusqlite::Error),
+
+    /// Requested record does not exist.
+    #[error("not found: {0}")]
+    NotFound(String),
+
+    /// Business rule or uniqueness conflict.
+    #[error("conflict: {0}")]
+    Conflict(String),
+
+    /// Password hashing or verification failure.
+    #[error("password hash error: {0}")]
+    PasswordHash(String),
+
+    /// Secret envelope encryption/decryption failure.
+    #[error("secret decryption failed")]
+    SecretDecryptionFailed,
+
+    /// JSON serialization error.
+    #[error("json error: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// Stored moderator account record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModeratorRecord {
+    /// Unique moderator ID (`mod_...`).
+    pub id: String,
+    /// Unique moderator email.
+    pub email: String,
+    /// Display name.
+    pub display_name: String,
+    /// Argon2id PHC password hash.
+    #[serde(skip_serializing)]
+    pub password_hash: String,
+    /// Base64url Ed25519 public key pinned on user devices.
+    pub signing_pk_b64: String,
+    /// Deterministic key identifier (`modkey_...`).
+    pub signing_key_id: String,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+}
+
+/// Stored protected user record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UserRecord {
+    /// Unique user ID (`usr_...`).
+    pub id: String,
+    /// Display name.
+    pub display_name: String,
+    /// Optional email.
+    pub email: Option<String>,
+    /// Account status (`active | paused | archived`).
+    pub status: String,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+}
+
+/// Stored moderator-to-user assignment row (`moderator_assignments`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ModeratorAssignment {
+    /// Moderator identifier.
+    pub moderator_id: String,
+    /// Protected user identifier.
+    pub user_id: String,
+    /// Role (`primary | backup | viewer`).
+    pub role: String,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+}
+
+/// Stored single-use enrollment token metadata.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct EnrollmentTokenRecord {
+    /// Lowercase hex SHA-256 hash of raw token.
+    pub token_hash: String,
+    /// Target protected user ID.
+    pub user_id: String,
+    /// Issuing moderator ID.
+    pub moderator_id: String,
+    /// Expected OS protection tier string.
+    pub expected_tier: String,
+    /// Expiration Unix timestamp.
+    pub expires_at: u64,
+    /// Consumption timestamp (`None` if unused).
+    pub consumed_at: Option<u64>,
+}
+
+/// Stored enrolled device record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct DeviceRecord {
+    /// Unique device ID (`dev_...`).
+    pub id: String,
+    /// Owning protected user ID.
+    pub user_id: String,
+    /// Human-friendly device name.
+    pub name: String,
+    /// Platform (`linux | macos | windows | ios | android`).
+    pub platform: String,
+    /// Base64url Ed25519 device identity public key.
+    pub device_pk_b64: String,
+    /// Encrypted `K_offline` bytes (`nonce || ciphertext || hmac`).
+    #[serde(skip_serializing)]
+    pub offline_secret_enc: Vec<u8>,
+    /// Verified/reported protection tier (`TIER_2_HARDENED`, etc.).
+    pub protection_tier: String,
+    /// Last received heartbeat Unix timestamp.
+    pub last_heartbeat_at: Option<u64>,
+    /// Highest verified monotonic heartbeat sequence number.
+    pub last_heartbeat_seq: u64,
+    /// Dead-man's-switch grace window in seconds.
+    pub heartbeat_grace_sec: u64,
+    /// Dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    pub deadman_state: String,
+    /// Highest policy version reported by the device.
+    pub active_policy_version: u64,
+    /// Enrollment Unix timestamp.
+    pub enrolled_at: u64,
+    /// Clean unenrollment Unix timestamp, if unenrolled.
+    pub unenrolled_at: Option<u64>,
+}
+
+/// Stored signed policy bundle record.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct PolicyRecord {
+    /// Unique policy ID.
+    pub id: String,
+    /// Target protected user ID.
+    pub user_id: String,
+    /// Optional target device ID (`None` = applies to all user devices).
+    pub device_id: Option<String>,
+    /// Monotonic policy version number.
+    pub version: u64,
+    /// Canonical JCS JSON payload string.
+    pub payload_jcs: String,
+    /// Lowercase hex SHA-256 digest of `payload_jcs`.
+    pub payload_sha256: String,
+    /// Moderator signing key ID.
+    pub moderator_key_id: String,
+    /// Base64url Ed25519 signature.
+    pub signature_b64: String,
+    /// Creation timestamp.
+    pub created_at: u64,
+}
+
+impl PolicyRecord {
+    /// Convert back into a wire [`SignedEnvelope`].
+    #[must_use]
+    pub fn to_envelope(&self) -> SignedEnvelope {
+        SignedEnvelope {
+            payload_jcs: self.payload_jcs.clone(),
+            moderator_key_id: self.moderator_key_id.clone(),
+            signature_ed25519: self.signature_b64.clone(),
+        }
+    }
+}
+
+/// Stored Moderator-signed [`vigil_core::UnlockGrant`].
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct UnlockGrantRecord {
+    /// Grant identifier (`grt_...`).
+    pub id: String,
+    /// Target device identifier.
+    pub device_id: String,
+    /// Issuing moderator identifier.
+    pub moderator_id: String,
+    /// Serialized `GrantScope` JSON.
+    pub scope_json: String,
+    /// Human-readable audit reason.
+    pub reason: String,
+    /// Start of validity window (Unix seconds).
+    pub not_before: u64,
+    /// End of validity window (Unix seconds).
+    pub expires_at: u64,
+    /// Canonical JCS JSON payload of the grant.
+    pub payload_jcs: String,
+    /// Moderator key ID.
+    pub moderator_key_id: String,
+    /// Base64url Ed25519 signature.
+    pub signature_b64: String,
+    /// Revocation timestamp, if revoked.
+    pub revoked_at: Option<u64>,
+    /// Creation timestamp.
+    pub created_at: u64,
+}
+
+impl UnlockGrantRecord {
+    /// Convert into a wire [`SignedEnvelope`].
+    #[must_use]
+    pub fn to_envelope(&self) -> SignedEnvelope {
+        SignedEnvelope {
+            payload_jcs: self.payload_jcs.clone(),
+            moderator_key_id: self.moderator_key_id.clone(),
+            signature_ed25519: self.signature_b64.clone(),
+        }
+    }
+}
+
+/// Stored user exception / access request.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AccessRequestRecord {
+    /// Unique request ID (`req_...`).
+    pub id: String,
+    /// Requesting device ID.
+    pub device_id: String,
+    /// Requesting user ID.
+    pub user_id: String,
+    /// Requested scope description or JSON.
+    pub requested_scope: String,
+    /// Requested TTL in seconds.
+    pub requested_ttl_s: u64,
+    /// User-provided reason.
+    pub user_reason: String,
+    /// Resolution status (`pending | approved | denied | expired`).
+    pub status: String,
+    /// Resolving moderator ID, if resolved.
+    pub resolved_by: Option<String>,
+    /// Linked unlock grant ID, if approved.
+    pub grant_id: Option<String>,
+    /// Creation timestamp.
+    pub created_at: u64,
+    /// Resolution timestamp.
+    pub resolved_at: Option<u64>,
+}
+
+/// Stored tamper / telemetry event row (`tamper_events`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct TamperEventRecord {
+    /// Unique event ID.
+    pub id: String,
+    /// Source device ID.
+    pub device_id: String,
+    /// Associated heartbeat sequence number.
+    pub seq: u64,
+    /// Event timestamp reported by device/system.
+    pub event_ts: u64,
+    /// Authoritative server receipt timestamp.
+    pub received_at: u64,
+    /// Severity string (`INFO | WARN | HIGH_TAMPER | CRITICAL_DEADMAN`).
+    pub severity: String,
+    /// Event kind string.
+    pub kind: String,
+    /// Structured metadata JSON string.
+    pub metadata_json: String,
+}
+
+/// Stored alert channel configuration row (`alert_channels`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AlertChannelRecord {
+    /// Channel identifier.
+    pub id: String,
+    /// Owning moderator ID.
+    pub moderator_id: String,
+    /// Channel kind (`email | webhook | ntfy`).
+    pub kind: String,
+    /// Decrypted JSON config string.
+    pub config_json: String,
+    /// Minimum severity threshold.
+    pub min_severity: String,
+    /// Digest mode (`instant | daily | weekly`).
+    pub digest_mode: String,
+    /// Whether this channel is enabled.
+    pub enabled: bool,
+}
+
+/// Stored immutable audit log entry (`audit_log`).
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AuditLogRecord {
+    /// Auto-incrementing log ID.
+    pub id: i64,
+    /// Actor type (`moderator | user | device | system`).
+    pub actor_type: String,
+    /// Actor identifier.
+    pub actor_id: String,
+    /// Action name.
+    pub action: String,
+    /// Optional target entity ID.
+    pub target_id: Option<String>,
+    /// JSON details payload.
+    pub details_json: String,
+    /// Authoritative timestamp.
+    pub created_at: u64,
+}
+
+/// Input parameters for registering a new enrolled device.
+pub struct NewDevice<'a> {
+    /// Device ID.
+    pub id: &'a str,
+    /// User ID.
+    pub user_id: &'a str,
+    /// Human-readable name.
+    pub name: &'a str,
+    /// Platform identifier.
+    pub platform: &'a str,
+    /// Base64url Ed25519 device public key.
+    pub device_pk_b64: &'a str,
+    /// Derived 256-bit `K_offline` secret (encrypted before storage).
+    pub offline_secret: &'a OfflineSecret,
+    /// Reported protection tier.
+    pub protection_tier: &'a str,
+    /// Initial dead-man's-switch grace window in seconds.
+    pub heartbeat_grace_sec: u64,
+    /// Enrollment Unix timestamp.
+    pub enrolled_at: u64,
+}
+
+/// Input parameters for recording a heartbeat row.
+pub struct NewHeartbeat<'a> {
+    /// Device ID.
+    pub device_id: &'a str,
+    /// Monotonic sequence counter.
+    pub seq: u64,
+    /// Device-reported wall timestamp.
+    pub device_unix_ts: u64,
+    /// Authoritative server receipt timestamp.
+    pub received_at: u64,
+    /// Monotonic uptime seconds.
+    pub monotonic_uptime_sec: u64,
+    /// Active policy version on device.
+    pub active_policy_version: u64,
+    /// Reported protection tier.
+    pub protection_tier: &'a str,
+    /// Serialized health flags JSON.
+    pub health_flags_json: &'a str,
+    /// Serialized telemetry counters JSON.
+    pub counters_json: &'a str,
+    /// Resulting dead-man's-switch state (`healthy | degraded`).
+    pub deadman_state: &'a str,
+    /// Updated heartbeat grace window from active policy, if any.
+    pub heartbeat_grace_sec: Option<u64>,
+}
+
+/// Thread-safe `SQLite` WAL control-plane store.
+pub struct Database {
+    conn: Mutex<Connection>,
+    master_key: [u8; 32],
+}
+
+impl Database {
+    /// Open (or create) a `SQLite` WAL database at `path` and run idempotent schema migrations.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] if opening or migrating fails.
+    pub fn open(path: &Path, master_key: [u8; 32]) -> Result<Self, DbError> {
+        let conn = Connection::open(path)?;
+        Self::init_connection(conn, master_key)
+    }
+
+    /// Open an ephemeral in-memory `SQLite` database (useful for unit tests).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] if initialization fails.
+    pub fn open_in_memory(master_key: [u8; 32]) -> Result<Self, DbError> {
+        let conn = Connection::open_in_memory()?;
+        Self::init_connection(conn, master_key)
+    }
+
+    #[allow(clippy::too_many_lines)]
+    fn init_connection(conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
+        conn.execute_batch(
+            "
+            PRAGMA journal_mode = WAL;
+            PRAGMA foreign_keys = ON;
+            PRAGMA synchronous = NORMAL;
+
+            CREATE TABLE IF NOT EXISTS moderators (
+                id              TEXT PRIMARY KEY,
+                email           TEXT UNIQUE NOT NULL,
+                display_name    TEXT NOT NULL,
+                password_hash   TEXT NOT NULL,
+                signing_pk_b64  TEXT NOT NULL,
+                signing_key_id  TEXT UNIQUE NOT NULL,
+                created_at      INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS moderator_sessions (
+                token_hash      TEXT PRIMARY KEY,
+                moderator_id    TEXT NOT NULL REFERENCES moderators(id),
+                created_at      INTEGER NOT NULL,
+                expires_at      INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS users (
+                id              TEXT PRIMARY KEY,
+                display_name    TEXT NOT NULL,
+                email           TEXT UNIQUE,
+                status          TEXT NOT NULL DEFAULT 'active',
+                created_at      INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS moderator_assignments (
+                moderator_id    TEXT NOT NULL REFERENCES moderators(id),
+                user_id         TEXT NOT NULL REFERENCES users(id),
+                role            TEXT NOT NULL DEFAULT 'primary',
+                created_at      INTEGER NOT NULL,
+                PRIMARY KEY (moderator_id, user_id)
+            );
+
+            CREATE TABLE IF NOT EXISTS enrollment_tokens (
+                token_hash      TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL REFERENCES users(id),
+                moderator_id    TEXT NOT NULL REFERENCES moderators(id),
+                expected_tier   TEXT NOT NULL,
+                expires_at      INTEGER NOT NULL,
+                consumed_at     INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS devices (
+                id                      TEXT PRIMARY KEY,
+                user_id                 TEXT NOT NULL REFERENCES users(id),
+                name                    TEXT NOT NULL,
+                platform                TEXT NOT NULL,
+                device_pk_b64           TEXT NOT NULL,
+                offline_secret_enc      BLOB NOT NULL,
+                protection_tier         TEXT NOT NULL,
+                last_heartbeat_at       INTEGER,
+                last_heartbeat_seq      INTEGER NOT NULL DEFAULT 0,
+                heartbeat_grace_sec     INTEGER NOT NULL DEFAULT 14400,
+                deadman_state           TEXT NOT NULL DEFAULT 'healthy',
+                active_policy_version   INTEGER NOT NULL DEFAULT 0,
+                enrolled_at             INTEGER NOT NULL,
+                unenrolled_at           INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS policies (
+                id               TEXT PRIMARY KEY,
+                user_id          TEXT NOT NULL REFERENCES users(id),
+                device_id        TEXT REFERENCES devices(id),
+                version          INTEGER NOT NULL,
+                payload_jcs      TEXT NOT NULL,
+                payload_sha256   TEXT NOT NULL,
+                moderator_key_id TEXT NOT NULL,
+                signature_b64    TEXT NOT NULL,
+                created_at       INTEGER NOT NULL
+            );
+
+            CREATE UNIQUE INDEX IF NOT EXISTS idx_policies_unique_version
+                ON policies (user_id, COALESCE(device_id, ''), version);
+
+            CREATE TABLE IF NOT EXISTS unlock_grants (
+                id               TEXT PRIMARY KEY,
+                device_id        TEXT NOT NULL REFERENCES devices(id),
+                moderator_id     TEXT NOT NULL REFERENCES moderators(id),
+                scope_json       TEXT NOT NULL,
+                reason           TEXT NOT NULL,
+                not_before       INTEGER NOT NULL,
+                expires_at       INTEGER NOT NULL,
+                payload_jcs      TEXT NOT NULL,
+                moderator_key_id TEXT NOT NULL,
+                signature_b64    TEXT NOT NULL,
+                revoked_at       INTEGER,
+                created_at       INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS access_requests (
+                id              TEXT PRIMARY KEY,
+                device_id       TEXT NOT NULL REFERENCES devices(id),
+                user_id         TEXT NOT NULL REFERENCES users(id),
+                requested_scope TEXT NOT NULL,
+                requested_ttl_s INTEGER NOT NULL,
+                user_reason     TEXT NOT NULL,
+                status          TEXT NOT NULL DEFAULT 'pending',
+                resolved_by     TEXT REFERENCES moderators(id),
+                grant_id        TEXT REFERENCES unlock_grants(id),
+                created_at      INTEGER NOT NULL,
+                resolved_at     INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS heartbeats (
+                id                    INTEGER PRIMARY KEY AUTOINCREMENT,
+                device_id             TEXT NOT NULL REFERENCES devices(id),
+                seq                   INTEGER NOT NULL,
+                device_unix_ts        INTEGER NOT NULL,
+                received_at           INTEGER NOT NULL,
+                monotonic_uptime_sec  INTEGER NOT NULL,
+                active_policy_version INTEGER NOT NULL,
+                protection_tier       TEXT NOT NULL,
+                health_flags_json     TEXT NOT NULL,
+                counters_json         TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS tamper_events (
+                id              TEXT PRIMARY KEY,
+                device_id       TEXT NOT NULL REFERENCES devices(id),
+                seq             INTEGER NOT NULL,
+                event_ts        INTEGER NOT NULL,
+                received_at     INTEGER NOT NULL,
+                severity        TEXT NOT NULL,
+                kind            TEXT NOT NULL,
+                metadata_json   TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS alert_channels (
+                id              TEXT PRIMARY KEY,
+                moderator_id    TEXT NOT NULL REFERENCES moderators(id),
+                kind            TEXT NOT NULL,
+                config_enc      BLOB NOT NULL,
+                min_severity    TEXT NOT NULL DEFAULT 'WARN',
+                digest_mode     TEXT NOT NULL DEFAULT 'instant',
+                enabled         INTEGER NOT NULL DEFAULT 1
+            );
+
+            CREATE TABLE IF NOT EXISTS audit_log (
+                id              INTEGER PRIMARY KEY AUTOINCREMENT,
+                actor_type      TEXT NOT NULL,
+                actor_id        TEXT NOT NULL,
+                action          TEXT NOT NULL,
+                target_id       TEXT,
+                details_json    TEXT NOT NULL,
+                created_at      INTEGER NOT NULL
+            );
+            ",
+        )?;
+
+        Ok(Self {
+            conn: Mutex::new(conn),
+            master_key,
+        })
+    }
+
+    /// Count registered moderators (used to detect bootstrap state).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn count_moderators(&self) -> Result<u64, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let count: i64 = conn.query_row("SELECT COUNT(*) FROM moderators", [], |r| r.get(0))?;
+        Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// Insert a new moderator account with an Argon2id password hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on duplicate email/key ID or `SQLite` error.
+    #[allow(clippy::missing_panics_doc, clippy::too_many_arguments)]
+    pub fn create_moderator(
+        &self,
+        id: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        signing_pk_b64: &str,
+        signing_key_id: &str,
+        created_at: u64,
+    ) -> Result<ModeratorRecord, DbError> {
+        let password_hash = hash_password(password)?;
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                id,
+                email.trim().to_ascii_lowercase(),
+                display_name,
+                password_hash,
+                signing_pk_b64,
+                signing_key_id,
+                to_i64(created_at)
+            ],
+        )?;
+        Ok(ModeratorRecord {
+            id: id.to_owned(),
+            email: email.trim().to_ascii_lowercase(),
+            display_name: display_name.to_owned(),
+            password_hash,
+            signing_pk_b64: signing_pk_b64.to_owned(),
+            signing_key_id: signing_key_id.to_owned(),
+            created_at,
+        })
+    }
+
+    /// Fetch a moderator by email.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_moderator_by_email(&self, email: &str) -> Result<Option<ModeratorRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at
+             FROM moderators WHERE email = ?1",
+            params![email.trim().to_ascii_lowercase()],
+            map_moderator,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Fetch a moderator by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_moderator_by_id(&self, id: &str) -> Result<Option<ModeratorRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at
+             FROM moderators WHERE id = ?1",
+            params![id],
+            map_moderator,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Store a moderator session token hash.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_moderator_session(
+        &self,
+        raw_token: &str,
+        moderator_id: &str,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<(), DbError> {
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO moderator_sessions (token_hash, moderator_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                token_hash,
+                moderator_id,
+                to_i64(created_at),
+                to_i64(expires_at)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Validate a moderator bearer/cookie session token at `now_ts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn authenticate_session(
+        &self,
+        raw_token: &str,
+        now_ts: u64,
+    ) -> Result<Option<ModeratorRecord>, DbError> {
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT m.id, m.email, m.display_name, m.password_hash, m.signing_pk_b64, m.signing_key_id, m.created_at
+             FROM moderator_sessions s
+             JOIN moderators m ON m.id = s.moderator_id
+             WHERE s.token_hash = ?1 AND s.expires_at >= ?2",
+            params![token_hash, to_i64(now_ts)],
+            map_moderator,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Create a protected user record.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_user(
+        &self,
+        id: &str,
+        display_name: &str,
+        email: Option<&str>,
+        created_at: u64,
+    ) -> Result<UserRecord, DbError> {
+        let norm_email = email.map(|e| e.trim().to_ascii_lowercase());
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO users (id, display_name, email, status, created_at)
+             VALUES (?1, ?2, ?3, 'active', ?4)",
+            params![id, display_name, norm_email, to_i64(created_at)],
+        )?;
+        Ok(UserRecord {
+            id: id.to_owned(),
+            display_name: display_name.to_owned(),
+            email: norm_email,
+            status: "active".to_owned(),
+            created_at,
+        })
+    }
+
+    /// Fetch a protected user by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_user(&self, user_id: &str) -> Result<Option<UserRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT id, display_name, email, status, created_at FROM users WHERE id = ?1",
+            params![user_id],
+            |r| {
+                Ok(UserRecord {
+                    id: r.get(0)?,
+                    display_name: r.get(1)?,
+                    email: r.get(2)?,
+                    status: r.get(3)?,
+                    created_at: from_i64(r.get(4)?),
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// List all protected users.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_users(&self) -> Result<Vec<UserRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, display_name, email, status, created_at FROM users ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok(UserRecord {
+                id: r.get(0)?,
+                display_name: r.get(1)?,
+                email: r.get(2)?,
+                status: r.get(3)?,
+                created_at: from_i64(r.get(4)?),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Assign a moderator to a protected user (`moderator_assignments`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn assign_moderator(
+        &self,
+        moderator_id: &str,
+        user_id: &str,
+        role: &str,
+        created_at: u64,
+    ) -> Result<ModeratorAssignment, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO moderator_assignments (moderator_id, user_id, role, created_at)
+             VALUES (?1, ?2, ?3, ?4)
+             ON CONFLICT(moderator_id, user_id) DO UPDATE SET role = excluded.role",
+            params![moderator_id, user_id, role, to_i64(created_at)],
+        )?;
+        Ok(ModeratorAssignment {
+            moderator_id: moderator_id.to_owned(),
+            user_id: user_id.to_owned(),
+            role: role.to_owned(),
+            created_at,
+        })
+    }
+
+    /// Check whether `moderator_id` is assigned to `user_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn is_moderator_assigned(
+        &self,
+        moderator_id: &str,
+        user_id: &str,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let exists: Option<i64> = conn
+            .query_row(
+                "SELECT 1 FROM moderator_assignments WHERE moderator_id = ?1 AND user_id = ?2",
+                params![moderator_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(exists.is_some())
+    }
+
+    /// Store a single-use enrollment token (storing only its SHA-256 hash).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_enrollment_token(
+        &self,
+        raw_token: &str,
+        user_id: &str,
+        moderator_id: &str,
+        expected_tier: &str,
+        expires_at: u64,
+    ) -> Result<EnrollmentTokenRecord, DbError> {
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO enrollment_tokens (token_hash, user_id, moderator_id, expected_tier, expires_at, consumed_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, NULL)",
+            params![token_hash, user_id, moderator_id, expected_tier, to_i64(expires_at)],
+        )?;
+        Ok(EnrollmentTokenRecord {
+            token_hash,
+            user_id: user_id.to_owned(),
+            moderator_id: moderator_id.to_owned(),
+            expected_tier: expected_tier.to_owned(),
+            expires_at,
+            consumed_at: None,
+        })
+    }
+
+    /// Atomically validate and consume a single-use enrollment token at `now_ts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::NotFound`] if the token does not exist, or [`DbError::Conflict`] if
+    /// already consumed or expired.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn consume_enrollment_token(
+        &self,
+        raw_token: &str,
+        now_ts: u64,
+    ) -> Result<EnrollmentTokenRecord, DbError> {
+        let token_hash = sha256_hex(raw_token.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        let rec: Option<EnrollmentTokenRecord> = conn
+            .query_row(
+                "SELECT token_hash, user_id, moderator_id, expected_tier, expires_at, consumed_at
+                 FROM enrollment_tokens WHERE token_hash = ?1",
+                params![token_hash],
+                |r| {
+                    Ok(EnrollmentTokenRecord {
+                        token_hash: r.get(0)?,
+                        user_id: r.get(1)?,
+                        moderator_id: r.get(2)?,
+                        expected_tier: r.get(3)?,
+                        expires_at: from_i64(r.get(4)?),
+                        consumed_at: r.get::<_, Option<i64>>(5)?.map(from_i64),
+                    })
+                },
+            )
+            .optional()?;
+
+        let mut rec =
+            rec.ok_or_else(|| DbError::NotFound("invalid enrollment token".to_owned()))?;
+        if rec.consumed_at.is_some() {
+            return Err(DbError::Conflict(
+                "enrollment token already consumed".to_owned(),
+            ));
+        }
+        if now_ts > rec.expires_at {
+            return Err(DbError::Conflict("enrollment token expired".to_owned()));
+        }
+
+        let updated = conn.execute(
+            "UPDATE enrollment_tokens SET consumed_at = ?1 WHERE token_hash = ?2 AND consumed_at IS NULL",
+            params![to_i64(now_ts), rec.token_hash],
+        )?;
+        if updated != 1 {
+            return Err(DbError::Conflict(
+                "enrollment token already consumed".to_owned(),
+            ));
+        }
+        rec.consumed_at = Some(now_ts);
+        Ok(rec)
+    }
+
+    /// Persist a newly enrolled device, encrypting `K_offline` under the server master key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_device(&self, dev: &NewDevice<'_>) -> Result<DeviceRecord, DbError> {
+        let offline_secret_enc = encrypt_secret(&self.master_key, dev.offline_secret.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO devices (
+                id, user_id, name, platform, device_pk_b64, offline_secret_enc,
+                protection_tier, last_heartbeat_at, last_heartbeat_seq,
+                heartbeat_grace_sec, deadman_state, active_policy_version,
+                enrolled_at, unenrolled_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'healthy', 0, ?9, NULL)",
+            params![
+                dev.id,
+                dev.user_id,
+                dev.name,
+                dev.platform,
+                dev.device_pk_b64,
+                offline_secret_enc,
+                dev.protection_tier,
+                to_i64(dev.heartbeat_grace_sec),
+                to_i64(dev.enrolled_at),
+            ],
+        )?;
+
+        Ok(DeviceRecord {
+            id: dev.id.to_owned(),
+            user_id: dev.user_id.to_owned(),
+            name: dev.name.to_owned(),
+            platform: dev.platform.to_owned(),
+            device_pk_b64: dev.device_pk_b64.to_owned(),
+            offline_secret_enc,
+            protection_tier: dev.protection_tier.to_owned(),
+            last_heartbeat_at: None,
+            last_heartbeat_seq: 0,
+            heartbeat_grace_sec: dev.heartbeat_grace_sec,
+            deadman_state: "healthy".to_owned(),
+            active_policy_version: 0,
+            enrolled_at: dev.enrolled_at,
+            unenrolled_at: None,
+        })
+    }
+
+    /// Decrypt a device's stored `K_offline` secret.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::SecretDecryptionFailed`] if MAC verification or length fails.
+    pub fn decrypt_device_offline_secret(
+        &self,
+        device: &DeviceRecord,
+    ) -> Result<OfflineSecret, DbError> {
+        let plain = decrypt_secret(&self.master_key, &device.offline_secret_enc)?;
+        let bytes: [u8; 32] = plain
+            .try_into()
+            .map_err(|_| DbError::SecretDecryptionFailed)?;
+        Ok(OfflineSecret::from_bytes(bytes))
+    }
+
+    /// Fetch a device by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_device(&self, device_id: &str) -> Result<Option<DeviceRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
+                    protection_tier, last_heartbeat_at, last_heartbeat_seq,
+                    heartbeat_grace_sec, deadman_state, active_policy_version,
+                    enrolled_at, unenrolled_at
+             FROM devices WHERE id = ?1",
+            params![device_id],
+            map_device,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// List devices assigned to `moderator_id` (or all devices if `moderator_id` is `None`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_devices(&self, moderator_id: Option<&str>) -> Result<Vec<DeviceRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        if let Some(mod_id) = moderator_id {
+            let mut stmt = conn.prepare(
+                "SELECT d.id, d.user_id, d.name, d.platform, d.device_pk_b64, d.offline_secret_enc,
+                        d.protection_tier, d.last_heartbeat_at, d.last_heartbeat_seq,
+                        d.heartbeat_grace_sec, d.deadman_state, d.active_policy_version,
+                        d.enrolled_at, d.unenrolled_at
+                 FROM devices d
+                 JOIN moderator_assignments ma ON ma.user_id = d.user_id
+                 WHERE ma.moderator_id = ?1
+                 ORDER BY d.enrolled_at DESC",
+            )?;
+            let rows = stmt.query_map(params![mod_id], map_device)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        } else {
+            let mut stmt = conn.prepare(
+                "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
+                        protection_tier, last_heartbeat_at, last_heartbeat_seq,
+                        heartbeat_grace_sec, deadman_state, active_policy_version,
+                        enrolled_at, unenrolled_at
+                 FROM devices
+                 ORDER BY enrolled_at DESC",
+            )?;
+            let rows = stmt.query_map([], map_device)?;
+            rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        }
+    }
+
+    /// List all devices belonging to `user_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_devices_for_user(&self, user_id: &str) -> Result<Vec<DeviceRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
+                    protection_tier, last_heartbeat_at, last_heartbeat_seq,
+                    heartbeat_grace_sec, deadman_state, active_policy_version,
+                    enrolled_at, unenrolled_at
+             FROM devices WHERE user_id = ?1 ORDER BY enrolled_at DESC",
+        )?;
+        let rows = stmt.query_map(params![user_id], map_device)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Record a verified heartbeat and update the device's live state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn record_heartbeat(&self, hb: &NewHeartbeat<'_>) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO heartbeats (
+                device_id, seq, device_unix_ts, received_at, monotonic_uptime_sec,
+                active_policy_version, protection_tier, health_flags_json, counters_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                hb.device_id,
+                to_i64(hb.seq),
+                to_i64(hb.device_unix_ts),
+                to_i64(hb.received_at),
+                to_i64(hb.monotonic_uptime_sec),
+                to_i64(hb.active_policy_version),
+                hb.protection_tier,
+                hb.health_flags_json,
+                hb.counters_json,
+            ],
+        )?;
+
+        if let Some(grace) = hb.heartbeat_grace_sec {
+            conn.execute(
+                "UPDATE devices
+                 SET last_heartbeat_at = ?1,
+                     last_heartbeat_seq = ?2,
+                     active_policy_version = ?3,
+                     protection_tier = ?4,
+                     deadman_state = ?5,
+                     heartbeat_grace_sec = ?6
+                 WHERE id = ?7",
+                params![
+                    to_i64(hb.received_at),
+                    to_i64(hb.seq),
+                    to_i64(hb.active_policy_version),
+                    hb.protection_tier,
+                    hb.deadman_state,
+                    to_i64(grace),
+                    hb.device_id,
+                ],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE devices
+                 SET last_heartbeat_at = ?1,
+                     last_heartbeat_seq = ?2,
+                     active_policy_version = ?3,
+                     protection_tier = ?4,
+                     deadman_state = ?5
+                 WHERE id = ?6",
+                params![
+                    to_i64(hb.received_at),
+                    to_i64(hb.seq),
+                    to_i64(hb.active_policy_version),
+                    hb.protection_tier,
+                    hb.deadman_state,
+                    hb.device_id,
+                ],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Update a device's dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn set_device_deadman_state(
+        &self,
+        device_id: &str,
+        state: &str,
+        unenrolled_at: Option<u64>,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        if let Some(ts) = unenrolled_at {
+            conn.execute(
+                "UPDATE devices SET deadman_state = ?1, unenrolled_at = ?2 WHERE id = ?3",
+                params![state, to_i64(ts), device_id],
+            )?;
+        } else {
+            conn.execute(
+                "UPDATE devices SET deadman_state = ?1 WHERE id = ?2",
+                params![state, device_id],
+            )?;
+        }
+        Ok(())
+    }
+
+    /// Publish a verified, Moderator-signed policy version (enforcing strictly monotonic version).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if `version <= latest_version` for the same scope.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn insert_policy(&self, policy: &PolicyRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let max_ver: Option<i64> = if let Some(ref dev_id) = policy.device_id {
+            conn.query_row(
+                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id = ?2",
+                params![policy.user_id, dev_id],
+                |r| r.get(0),
+            )?
+        } else {
+            conn.query_row(
+                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id IS NULL",
+                params![policy.user_id],
+                |r| r.get(0),
+            )?
+        };
+
+        if let Some(prev) = max_ver {
+            let prev_u64 = from_i64(prev);
+            if policy.version <= prev_u64 {
+                return Err(DbError::Conflict(format!(
+                    "policy version {} must be strictly greater than existing version {prev_u64}",
+                    policy.version
+                )));
+            }
+        }
+
+        conn.execute(
+            "INSERT INTO policies (
+                id, user_id, device_id, version, payload_jcs, payload_sha256,
+                moderator_key_id, signature_b64, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                policy.id,
+                policy.user_id,
+                policy.device_id,
+                to_i64(policy.version),
+                policy.payload_jcs,
+                policy.payload_sha256,
+                policy.moderator_key_id,
+                policy.signature_b64,
+                to_i64(policy.created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Retrieve the latest signed policy applicable to `(user_id, device_id)`.
+    ///
+    /// Selects the highest `version` among device-specific policies and user-wide policies.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_latest_policy(
+        &self,
+        user_id: &str,
+        device_id: Option<&str>,
+    ) -> Result<Option<PolicyRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let query = if device_id.is_some() {
+            "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
+                    moderator_key_id, signature_b64, created_at
+             FROM policies
+             WHERE user_id = ?1 AND (device_id = ?2 OR device_id IS NULL)
+             ORDER BY version DESC, (device_id IS NOT NULL) DESC
+             LIMIT 1"
+        } else {
+            "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
+                    moderator_key_id, signature_b64, created_at
+             FROM policies
+             WHERE user_id = ?1 AND device_id IS NULL
+             ORDER BY version DESC
+             LIMIT 1"
+        };
+
+        let row = if let Some(dev_id) = device_id {
+            conn.query_row(query, params![user_id, dev_id], map_policy)
+                .optional()?
+        } else {
+            conn.query_row(query, params![user_id], map_policy)
+                .optional()?
+        };
+        Ok(row)
+    }
+
+    /// Persist a Moderator-signed [`UnlockGrantRecord`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO unlock_grants (
+                id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
+                payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+            params![
+                grant.id,
+                grant.device_id,
+                grant.moderator_id,
+                grant.scope_json,
+                grant.reason,
+                to_i64(grant.not_before),
+                to_i64(grant.expires_at),
+                grant.payload_jcs,
+                grant.moderator_key_id,
+                grant.signature_b64,
+                to_i64(grant.created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List all non-revoked active unlock grants for `device_id` at `now_ts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_active_grants(
+        &self,
+        device_id: &str,
+        now_ts: u64,
+    ) -> Result<Vec<UnlockGrantRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
+                    payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
+             FROM unlock_grants
+             WHERE device_id = ?1
+               AND revoked_at IS NULL
+               AND not_before <= ?2
+               AND expires_at >= ?2
+             ORDER BY created_at ASC",
+        )?;
+        let rows = stmt.query_map(params![device_id, to_i64(now_ts)], map_grant)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Check whether `device_id` has an active non-revoked `travel_window` grant at `now_ts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn has_active_travel_window(&self, device_id: &str, now_ts: u64) -> Result<bool, DbError> {
+        let grants = self.list_active_grants(device_id, now_ts)?;
+        Ok(grants
+            .iter()
+            .any(|g| g.scope_json.contains("travel_window")))
+    }
+
+    /// Create a user access/exception request.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_access_request(&self, req: &AccessRequestRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO access_requests (
+                id, device_id, user_id, requested_scope, requested_ttl_s,
+                user_reason, status, resolved_by, grant_id, created_at, resolved_at
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, NULL, ?8, NULL)",
+            params![
+                req.id,
+                req.device_id,
+                req.user_id,
+                req.requested_scope,
+                to_i64(req.requested_ttl_s),
+                req.user_reason,
+                req.status,
+                to_i64(req.created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetch an access request by ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_access_request(
+        &self,
+        request_id: &str,
+    ) -> Result<Option<AccessRequestRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT id, device_id, user_id, requested_scope, requested_ttl_s,
+                    user_reason, status, resolved_by, grant_id, created_at, resolved_at
+             FROM access_requests WHERE id = ?1",
+            params![request_id],
+            map_access_request,
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Resolve a pending access request as `approved` or `denied`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::NotFound`] or [`DbError::Conflict`] if already resolved.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn resolve_access_request(
+        &self,
+        request_id: &str,
+        status: &str,
+        moderator_id: &str,
+        grant_id: Option<&str>,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let updated = conn.execute(
+            "UPDATE access_requests
+             SET status = ?1, resolved_by = ?2, grant_id = ?3, resolved_at = ?4
+             WHERE id = ?5 AND status = 'pending'",
+            params![
+                status,
+                moderator_id,
+                grant_id,
+                to_i64(resolved_at),
+                request_id
+            ],
+        )?;
+        if updated != 1 {
+            return Err(DbError::Conflict(format!(
+                "access request {request_id} is not pending or does not exist"
+            )));
+        }
+        Ok(())
+    }
+
+    /// List pending access requests assigned to `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_pending_requests(
+        &self,
+        moderator_id: &str,
+    ) -> Result<Vec<AccessRequestRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
+                    ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at, ar.resolved_at
+             FROM access_requests ar
+             JOIN moderator_assignments ma ON ma.user_id = ar.user_id
+             WHERE ma.moderator_id = ?1 AND ar.status = 'pending'
+             ORDER BY ar.created_at DESC",
+        )?;
+        let rows = stmt.query_map(params![moderator_id], map_access_request)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// List recent access requests submitted by `user_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_requests_for_user(
+        &self,
+        user_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AccessRequestRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, device_id, user_id, requested_scope, requested_ttl_s,
+                    user_reason, status, resolved_by, grant_id, created_at, resolved_at
+             FROM access_requests WHERE user_id = ?1
+             ORDER BY created_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, to_i64(limit as u64)], map_access_request)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Record a tamper or telemetry event in `tamper_events`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn insert_tamper_event(&self, evt: &TamperEventRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT OR IGNORE INTO tamper_events (
+                id, device_id, seq, event_ts, received_at, severity, kind, metadata_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                evt.id,
+                evt.device_id,
+                to_i64(evt.seq),
+                to_i64(evt.event_ts),
+                to_i64(evt.received_at),
+                evt.severity,
+                evt.kind,
+                evt.metadata_json,
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List recent tamper events visible to `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_tamper_events(
+        &self,
+        moderator_id: &str,
+        limit: usize,
+    ) -> Result<Vec<TamperEventRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT te.id, te.device_id, te.seq, te.event_ts, te.received_at,
+                    te.severity, te.kind, te.metadata_json
+             FROM tamper_events te
+             JOIN devices d ON d.id = te.device_id
+             JOIN moderator_assignments ma ON ma.user_id = d.user_id
+             WHERE ma.moderator_id = ?1
+             ORDER BY te.received_at DESC, te.event_ts DESC
+             LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![moderator_id, to_i64(limit as u64)], |r| {
+            Ok(TamperEventRecord {
+                id: r.get(0)?,
+                device_id: r.get(1)?,
+                seq: from_i64(r.get(2)?),
+                event_ts: from_i64(r.get(3)?),
+                received_at: from_i64(r.get(4)?),
+                severity: r.get(5)?,
+                kind: r.get(6)?,
+                metadata_json: r.get(7)?,
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// Upsert an alert channel configuration (encrypted at rest).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn upsert_alert_channel(&self, channel: &AlertChannelRecord) -> Result<(), DbError> {
+        let config_enc = encrypt_secret(&self.master_key, channel.config_json.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO alert_channels (id, moderator_id, kind, config_enc, min_severity, digest_mode, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(id) DO UPDATE SET
+               kind = excluded.kind,
+               config_enc = excluded.config_enc,
+               min_severity = excluded.min_severity,
+               digest_mode = excluded.digest_mode,
+               enabled = excluded.enabled",
+            params![
+                channel.id,
+                channel.moderator_id,
+                channel.kind,
+                config_enc,
+                channel.min_severity,
+                channel.digest_mode,
+                i64::from(channel.enabled),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List configured alert channels for `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_alert_channels(
+        &self,
+        moderator_id: &str,
+    ) -> Result<Vec<AlertChannelRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, moderator_id, kind, config_enc, min_severity, digest_mode, enabled
+             FROM alert_channels WHERE moderator_id = ?1",
+        )?;
+        let raw_rows = stmt.query_map(params![moderator_id], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, String>(2)?,
+                r.get::<_, Vec<u8>>(3)?,
+                r.get::<_, String>(4)?,
+                r.get::<_, String>(5)?,
+                r.get::<_, i64>(6)? != 0,
+            ))
+        })?;
+
+        let mut out = Vec::new();
+        for row in raw_rows {
+            let (id, mod_id, kind, enc, min_severity, digest_mode, enabled) = row?;
+            let plain = decrypt_secret(&self.master_key, &enc)?;
+            let config_json =
+                String::from_utf8(plain).map_err(|_| DbError::SecretDecryptionFailed)?;
+            out.push(AlertChannelRecord {
+                id,
+                moderator_id: mod_id,
+                kind,
+                config_json,
+                min_severity,
+                digest_mode,
+                enabled,
+            });
+        }
+        Ok(out)
+    }
+
+    /// Append an immutable record to `audit_log`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn append_audit_log(
+        &self,
+        actor_type: &str,
+        actor_id: &str,
+        action: &str,
+        target_id: Option<&str>,
+        details: &serde_json::Value,
+        created_at: u64,
+    ) -> Result<(), DbError> {
+        let details_json = serde_json::to_string(details)?;
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO audit_log (actor_type, actor_id, action, target_id, details_json, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+            params![
+                actor_type,
+                actor_id,
+                action,
+                target_id,
+                details_json,
+                to_i64(created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// List recent entries from `audit_log`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_audit_log(&self, limit: usize) -> Result<Vec<AuditLogRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
+             FROM audit_log ORDER BY id DESC LIMIT ?1",
+        )?;
+        let rows = stmt.query_map(params![to_i64(limit as u64)], |r| {
+            Ok(AuditLogRecord {
+                id: r.get(0)?,
+                actor_type: r.get(1)?,
+                actor_id: r.get(2)?,
+                action: r.get(3)?,
+                target_id: r.get(4)?,
+                details_json: r.get(5)?,
+                created_at: from_i64(r.get(6)?),
+            })
+        })?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+}
+
+/// Hash a password with Argon2id and a CSPRNG salt.
+///
+/// # Errors
+///
+/// Returns [`DbError::PasswordHash`] if Argon2id hashing fails.
+pub fn hash_password(password: &str) -> Result<String, DbError> {
+    let salt = SaltString::generate(&mut OsRng);
+    Argon2::default()
+        .hash_password(password.as_bytes(), &salt)
+        .map(|h| h.to_string())
+        .map_err(|e| DbError::PasswordHash(e.to_string()))
+}
+
+/// Verify a plaintext password against a stored Argon2id PHC hash.
+#[must_use]
+pub fn verify_password(password: &str, stored_hash: &str) -> bool {
+    let Ok(parsed) = PasswordHash::new(stored_hash) else {
+        return false;
+    };
+    Argon2::default()
+        .verify_password(password.as_bytes(), &parsed)
+        .is_ok()
+}
+
+/// Lowercase hex SHA-256 helper.
+#[must_use]
+pub fn sha256_hex(data: &[u8]) -> String {
+    let digest = Sha256::digest(data);
+    let mut out = String::with_capacity(64);
+    for b in digest {
+        let _ = write!(out, "{b:02x}");
+    }
+    out
+}
+
+/// Encrypt secret bytes using SHA-256 CTR keystream + HMAC-SHA256 encrypt-then-MAC (`nonce[16] || ct || tag[32]`).
+#[allow(clippy::missing_panics_doc)]
+fn encrypt_secret(master_key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
+    let mut nonce = [0u8; 16];
+    OsRng.fill_bytes(&mut nonce);
+
+    let ciphertext = xor_keystream(master_key, &nonce, plaintext);
+
+    let mut mac = HmacSha256::new_from_slice(master_key).expect("HMAC accepts 32-byte key");
+    mac.update(b"exokomodo-vigil:enc-v1:");
+    mac.update(&nonce);
+    mac.update(&ciphertext);
+    let tag = mac.finalize().into_bytes();
+
+    let mut out = Vec::with_capacity(16 + ciphertext.len() + 32);
+    out.extend_from_slice(&nonce);
+    out.extend_from_slice(&ciphertext);
+    out.extend_from_slice(&tag);
+    out
+}
+
+/// Verify HMAC-SHA256 tag and decrypt secret bytes.
+#[allow(clippy::missing_panics_doc)]
+fn decrypt_secret(master_key: &[u8; 32], blob: &[u8]) -> Result<Vec<u8>, DbError> {
+    if blob.len() < 48 {
+        return Err(DbError::SecretDecryptionFailed);
+    }
+    let nonce = &blob[0..16];
+    let tag_start = blob.len() - 32;
+    let ciphertext = &blob[16..tag_start];
+    let provided_tag = &blob[tag_start..];
+
+    let mut mac = HmacSha256::new_from_slice(master_key).expect("HMAC accepts 32-byte key");
+    mac.update(b"exokomodo-vigil:enc-v1:");
+    mac.update(nonce);
+    mac.update(ciphertext);
+    let expected_tag = mac.finalize().into_bytes();
+
+    let mut diff = 0u8;
+    for (a, b) in expected_tag.iter().zip(provided_tag.iter()) {
+        diff |= a ^ b;
+    }
+    if diff != 0 {
+        return Err(DbError::SecretDecryptionFailed);
+    }
+
+    Ok(xor_keystream(master_key, nonce, ciphertext))
+}
+
+fn xor_keystream(master_key: &[u8; 32], nonce: &[u8], data: &[u8]) -> Vec<u8> {
+    let mut out = Vec::with_capacity(data.len());
+    for (block_idx, chunk) in data.chunks(32).enumerate() {
+        let mut hasher = Sha256::new();
+        hasher.update(b"exokomodo-vigil:stream-v1:");
+        hasher.update(master_key);
+        hasher.update(nonce);
+        hasher.update((block_idx as u64).to_be_bytes());
+        let pad = hasher.finalize();
+        for (b, k) in chunk.iter().zip(pad.iter()) {
+            out.push(b ^ k);
+        }
+    }
+    out
+}
+
+fn map_moderator(r: &rusqlite::Row<'_>) -> rusqlite::Result<ModeratorRecord> {
+    Ok(ModeratorRecord {
+        id: r.get(0)?,
+        email: r.get(1)?,
+        display_name: r.get(2)?,
+        password_hash: r.get(3)?,
+        signing_pk_b64: r.get(4)?,
+        signing_key_id: r.get(5)?,
+        created_at: from_i64(r.get(6)?),
+    })
+}
+
+fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
+    Ok(DeviceRecord {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        name: r.get(2)?,
+        platform: r.get(3)?,
+        device_pk_b64: r.get(4)?,
+        offline_secret_enc: r.get(5)?,
+        protection_tier: r.get(6)?,
+        last_heartbeat_at: r.get::<_, Option<i64>>(7)?.map(from_i64),
+        last_heartbeat_seq: from_i64(r.get(8)?),
+        heartbeat_grace_sec: from_i64(r.get(9)?),
+        deadman_state: r.get(10)?,
+        active_policy_version: from_i64(r.get(11)?),
+        enrolled_at: from_i64(r.get(12)?),
+        unenrolled_at: r.get::<_, Option<i64>>(13)?.map(from_i64),
+    })
+}
+
+fn map_policy(r: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyRecord> {
+    Ok(PolicyRecord {
+        id: r.get(0)?,
+        user_id: r.get(1)?,
+        device_id: r.get(2)?,
+        version: from_i64(r.get(3)?),
+        payload_jcs: r.get(4)?,
+        payload_sha256: r.get(5)?,
+        moderator_key_id: r.get(6)?,
+        signature_b64: r.get(7)?,
+        created_at: from_i64(r.get(8)?),
+    })
+}
+
+fn map_grant(r: &rusqlite::Row<'_>) -> rusqlite::Result<UnlockGrantRecord> {
+    Ok(UnlockGrantRecord {
+        id: r.get(0)?,
+        device_id: r.get(1)?,
+        moderator_id: r.get(2)?,
+        scope_json: r.get(3)?,
+        reason: r.get(4)?,
+        not_before: from_i64(r.get(5)?),
+        expires_at: from_i64(r.get(6)?),
+        payload_jcs: r.get(7)?,
+        moderator_key_id: r.get(8)?,
+        signature_b64: r.get(9)?,
+        revoked_at: r.get::<_, Option<i64>>(10)?.map(from_i64),
+        created_at: from_i64(r.get(11)?),
+    })
+}
+
+fn map_access_request(r: &rusqlite::Row<'_>) -> rusqlite::Result<AccessRequestRecord> {
+    Ok(AccessRequestRecord {
+        id: r.get(0)?,
+        device_id: r.get(1)?,
+        user_id: r.get(2)?,
+        requested_scope: r.get(3)?,
+        requested_ttl_s: from_i64(r.get(4)?),
+        user_reason: r.get(5)?,
+        status: r.get(6)?,
+        resolved_by: r.get(7)?,
+        grant_id: r.get(8)?,
+        created_at: from_i64(r.get(9)?),
+        resolved_at: r.get::<_, Option<i64>>(10)?.map(from_i64),
+    })
+}
+
+fn to_i64(v: u64) -> i64 {
+    i64::try_from(v).unwrap_or(i64::MAX)
+}
+
+fn from_i64(v: i64) -> u64 {
+    u64::try_from(v).unwrap_or(0)
+}
