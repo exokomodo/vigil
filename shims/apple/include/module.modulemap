@@ -1,0 +1,5 @@
+module CVigilFFI {
+    header "vigil_ffi.h"
+    link "vigil_ffi"
+    export *
+}

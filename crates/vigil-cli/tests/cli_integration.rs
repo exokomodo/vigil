@@ -196,3 +196,41 @@ fn cli_offline_code_matches_vigil_core_verifier() {
         .expect("verifier accepts CLI-generated response code");
     assert_eq!(action, OfflineAction::Pause1h);
 }
+
+#[test]
+fn cli_mobileconfig_generates_locked_apple_profile() {
+    let dir = unique_temp_dir("mobileconfig");
+    let out_path = dir.join("vigil-mac.mobileconfig");
+
+    let output = Command::new(vigilctl_bin())
+        .args([
+            "mobileconfig",
+            "--device-id",
+            "dev_01MAC",
+            "--device-name",
+            "Alice MacBook",
+            "--team-id",
+            "TEAM987654",
+            "--server-url",
+            "https://vigil.example.test",
+            "--out",
+            out_path.to_str().expect("utf8 out path"),
+        ])
+        .output()
+        .expect("run vigilctl mobileconfig");
+    assert!(
+        output.status.success(),
+        "mobileconfig failed: {}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+
+    let xml = fs::read_to_string(&out_path).expect("read generated mobileconfig");
+    assert!(xml.contains("<string>com.apple.system-extension-policy</string>"));
+    assert!(xml.contains("<key>AllowUserOverrides</key>\n\t\t\t<false/>"));
+    assert!(xml.contains("<key>PayloadRemovalDisallowed</key>\n\t<true/>"));
+    assert!(xml.contains("<key>allowCloudPrivateRelay</key>\n\t\t\t<false/>"));
+    assert!(xml.contains("<key>forceAutomaticDateAndTime</key>\n\t\t\t<true/>"));
+    assert!(xml.contains("TEAM987654"));
+
+    let _ = fs::remove_dir_all(&dir);
+}

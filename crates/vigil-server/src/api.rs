@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -14,10 +14,11 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, ModeratorPublicKey, OfflineAction,
-    ProtectionTier, SignedEnvelope, SignedHeartbeat, TamperEventKind, TelemetryEvent,
-    TelemetrySeverity, compute_response_code, derive_offline_secret, sign_server_time,
-    verify_device_request, verify_grant, verify_heartbeat, verify_policy,
+    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, SignedHeartbeat,
+    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
+    derive_offline_secret, render_mobileconfig, sign_server_time, verify_device_request,
+    verify_grant, verify_heartbeat, verify_policy,
 };
 
 use crate::AppState;
@@ -136,6 +137,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             "/api/v1/mod/alerts/channels",
             get(mod_list_alert_channels).put(mod_upsert_alert_channel),
         )
+        // Optional Apple MDM .mobileconfig profile generator (authenticated to assigned Moderator)
+        .route("/api/v1/mdm/profile/{device_id}", get(mod_mdm_profile))
         // Transparent User Portal
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
         // Device endpoints (Prompt canonical paths + Design 0001 /device/* aliases)
@@ -524,6 +527,79 @@ async fn mod_get_device(
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
     ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
     Ok(Json(device))
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct MdmProfileQuery {
+    team_id: Option<String>,
+    organization: Option<String>,
+    server_url: Option<String>,
+}
+
+async fn mod_mdm_profile(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(device_id): Path<String>,
+    Query(query): Query<MdmProfileQuery>,
+) -> Result<Response, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let device = state
+        .db
+        .get_device(&device_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
+    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+
+    let team_id = query
+        .team_id
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "EXOKOMODO0".to_owned());
+    let server_url = query
+        .server_url
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or_else(|| "https://vigil.local".to_owned());
+
+    let mut opts =
+        MobileConfigOptions::hardened_defaults(&device.id, &device.name, team_id, server_url);
+    if let Some(org) = query.organization.filter(|s| !s.trim().is_empty()) {
+        opts.organization = org;
+    }
+
+    let xml = render_mobileconfig(&opts);
+    let now = state.clock.now_unix_ts();
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "MDM_PROFILE_GENERATED",
+        Some(&device.id),
+        &serde_json::json!({
+            "team_identifier": opts.team_identifier,
+            "payload_removal_disallowed": opts.payload_removal_disallowed,
+        }),
+        now,
+    )?;
+
+    let safe_filename: String = device
+        .id
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '_' || c == '-' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .collect();
+    let disposition = format!("attachment; filename=\"vigil-{safe_filename}.mobileconfig\"");
+
+    let mut resp = (StatusCode::OK, xml).into_response();
+    resp.headers_mut().insert(
+        header::CONTENT_TYPE,
+        HeaderValue::from_static("application/x-apple-aspen-config; charset=utf-8"),
+    );
+    if let Ok(val) = HeaderValue::from_str(&disposition) {
+        resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
+    }
+    Ok(resp)
 }
 
 async fn mod_list_requests(

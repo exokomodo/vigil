@@ -1,0 +1,80 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Blocked by Vigil</title>
+  <style>
+    :root {
+      --bg: #0f172a;
+      --card: #1e293b;
+      --border: #334155;
+      --text: #e2e8f0;
+      --muted: #94a3b8;
+      --accent: #f59e0b;
+    }
+    * { box-sizing: border-box; }
+    body {
+      margin: 0;
+      min-height: 100vh;
+      display: grid;
+      place-items: center;
+      padding: 1.5rem;
+      font-family: system-ui, -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
+      background: var(--bg);
+      color: var(--text);
+    }
+    main {
+      width: 100%;
+      max-width: 34rem;
+      background: var(--card);
+      border: 1px solid var(--border);
+      border-radius: 12px;
+      padding: 1.75rem;
+    }
+    h1 { margin: 0 0 0.5rem; font-size: 1.4rem; color: var(--accent); }
+    p { margin: 0.5rem 0; color: var(--muted); line-height: 1.5; }
+    dl {
+      margin: 1rem 0;
+      padding: 0.75rem 1rem;
+      background: #0b1220;
+      border: 1px solid var(--border);
+      border-radius: 8px;
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+      font-size: 0.875rem;
+    }
+    dt { color: var(--muted); font-size: 0.75rem; text-transform: uppercase; margin-top: 0.5rem; }
+    dt:first-child { margin-top: 0; }
+    dd { margin: 0.15rem 0 0; color: var(--text); word-break: break-all; }
+    .actions { margin-top: 1.25rem; display: flex; gap: 0.75rem; }
+    button {
+      background: #38bdf8;
+      color: #082f49;
+      border: 0;
+      border-radius: 6px;
+      padding: 0.55rem 1rem;
+      font-weight: 600;
+      cursor: pointer;
+    }
+  </style>
+</head>
+<body>
+  <main>
+    <h1>Page Blocked by Vigil</h1>
+    <p>This navigation matched your Moderator-signed Layer 3 content policy. No page contents or screenshots were captured or uploaded.</p>
+    <dl>
+      <dt>Host</dt>
+      <dd id="blocked-host">—</dd>
+      <dt>Reason</dt>
+      <dd id="blocked-reason">—</dd>
+      <dt>Matched Rule</dt>
+      <dd id="blocked-detail">—</dd>
+    </dl>
+    <p>If this block is a false positive or needed for work, submit a temporary exception request through your Vigil portal or offline challenge flow.</p>
+    <div class="actions">
+      <button id="go-back" type="button">Go Back</button>
+    </div>
+  </main>
+  <script type="module" src="dist/blocked.js"></script>
+</body>
+</html>

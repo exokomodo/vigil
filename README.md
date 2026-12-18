@@ -11,24 +11,27 @@ Vigil replaces proprietary accountability SaaS products (such as Covenant Eyes /
 
 Per [ExoKomodo ADR 0002](https://github.com/exokomodo/workspace/blob/main/planning/decisions/0002-approved-workspace-languages.md), core logic, cryptography, policy evaluation, daemons, CLI, and the single-binary control plane are written in approved workspace languages (**Rust**, **TypeScript**, **Python**, and optional **C**), keeping OS-mandated Apple/Android shims (Swift/Kotlin) razor-thin.
 
-### Current Workspace Layout (Phase 1 MVP)
+### Current Workspace Layout (Phase 2 Desktop Parity)
 
 ```text
 vigil/
-├── Cargo.toml                 # Rust 2024 workspace (unsafe_code = "forbid", clippy pedantic)
+├── Cargo.toml                 # Rust 2024 workspace (unsafe_code = "forbid" except vigil-ffi, clippy pedantic)
 ├── crates/
 │   ├── vigil-core/            # RFC 8785 JCS, Ed25519 signing/verification & anti-rollback,
 │   │                          # layered policy AST/evaluator, DNS/SafeSearch/ECH parser & rewriter,
-│   │                          # TLS ClientHello SNI extractor, Layer 4 anti-bypass detector,
-│   │                          # offline HKDF/HMAC break-glass, wire protocol & clock-tamper state machine
+│   │                          # TLS ClientHello SNI & RFC 9001 QUIC Initial SNI extractors, Layer 3 URL/keyword filter,
+│   │                          # Apple .mobileconfig generator, Layer 4 anti-bypass, offline break-glass & clock-tamper guard
+│   ├── vigil-ffi/             # Minimal JSON-envelope C ABI bridge for Apple Swift & mobile shims
 │   ├── vigil-server/          # Single-binary self-hosted control plane (SQLite WAL, Axum REST API,
-│   │                          # dead-man's-switch scheduler, Webhook/ntfy/SMTP notifiers, embedded web UI)
-│   ├── vigil-daemon/          # Linux enforcement daemon (local DNS proxy, declarative nftables
-│   │                          # watchdog, signed heartbeats, clock/offline/unenroll, systemd/Polkit/browser templates)
-│   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI
+│   │                          # Apple MDM .mobileconfig endpoint, dead-man's-switch scheduler, notifiers, embedded web UI)
+│   ├── vigil-daemon/          # Cross-platform desktop daemon (Linux nftables, macOS LaunchDaemon watchdog,
+│   │                          # Windows WFP sublayer/filter compiler & DACL/GPO templates, DNS proxy, signed heartbeats)
+│   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, offline-code, mobileconfig)
+├── shims/apple/               # Razor-thin Swift Network System Extension shims (NEFilterDataProvider, NEDNSProxyProvider, XPC)
+├── browser-ext/               # Optional TypeScript MV3 WebExtension for Layer 3 URL-path/keyword & DOM safe-mode (MIT-0)
 ├── web/                       # TypeScript Moderator Console & Transparent User View (MIT-0, prebuilt dist/)
-├── data/                      # CC0-1.0 SafeSearch rewrite maps & curated taxonomies
-├── docs/                      # CC0-1.0 guides & Linux Tier-2 hardening runbook
+├── data/                      # CC0-1.0 SafeSearch rewrite maps & keyword taxonomies
+├── docs/                      # CC0-1.0 Linux, macOS, and Windows Tier-2 hardening runbooks
 ├── LICENSE                    # MIT-0 ("MIT No Attribution", Copyright 2026 ExoKomodo)
 └── .github/CODEOWNERS         # * @exokomodo/admins
 ```
@@ -37,7 +40,7 @@ vigil/
 
 - **Phase 0 (Implemented):** Rust workspace foundation, `vigil-core` crypto/policy/offline/clock primitives, `vigilctl` CLI, CI, and `CC0-1.0` `data/` + `docs/` scaffolding.
 - **Phase 1 (Implemented):** `vigil-core` DNS/SNI/ECH/SafeSearch/anti-bypass extensions, self-hosted `vigil-server` control plane (SQLite WAL, REST API, dead-man's-switch scheduler, HMAC webhook/`ntfy`/SMTP alerts), embedded TypeScript Web Portal + Transparent User View, and Linux `nftables`/systemd `vigil-daemon` + Tier-2 hardening guide (`docs/linux-hardening.md`).
-- **Phase 2:** Desktop parity for macOS (thin Swift Network System Extension + Rust `LaunchDaemon` watchdog + `.mobileconfig`) and Windows (Rust WFP service + DACL & browser DoH policies).
+- **Phase 2 (Implemented):** Desktop parity for macOS (thin Swift Network System Extension + `vigil-ffi` C ABI bridge + Rust `LaunchDaemon` watchdog + `.mobileconfig` server endpoint & CLI + `docs/macos-hardening.md`), Windows (declarative boot-time WFP filter compiler & tamper watchdog + Service DACL SDDL + Chrome/Edge/Firefox GPO templates + `docs/windows-hardening.md`), and optional MV3 TypeScript `browser-ext/`.
 - **Phase 3:** Mobile clients for Android (thin Kotlin Device Owner + Always-On Lockdown `VpnService`) and iOS/iPadOS (Tier 1 `FamilyControls` + Tier 2 Supervised MDM built into `vigil-server`).
 - **Phase 4:** Optional self-hosted DoH/DoT/WireGuard DNS gateway, optional metadata-only on-device local AI (`vigil-ai`), Matrix/Signal alert adapters, and multi-moderator quorum workflows.
 

@@ -1977,7 +1977,18 @@ dependencies = [
  "tracing-subscriber",
  "uuid",
  "vigil-core",
+ "vigil-ffi",
  "vigil-server",
+]
+
+[[package]]
+name = "vigil-ffi"
+version = "0.1.0"
+dependencies = [
+ "base64 0.22.1",
+ "serde",
+ "serde_json",
+ "vigil-core",
 ]
 
 [[package]]

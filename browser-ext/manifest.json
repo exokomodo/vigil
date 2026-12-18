@@ -1,0 +1,42 @@
+{
+  "manifest_version": 3,
+  "name": "Vigil Layer 3 Web Filter",
+  "version": "0.1.0",
+  "description": "Public-domain (MIT-0) optional WebExtension enforcing Vigil URL-path, search-query keyword, and DOM safe-mode rules without TLS MITM.",
+  "permissions": [
+    "storage",
+    "declarativeNetRequest",
+    "tabs",
+    "webNavigation"
+  ],
+  "host_permissions": [
+    "<all_urls>"
+  ],
+  "storage": {
+    "managed_schema": "managed_schema.json"
+  },
+  "background": {
+    "service_worker": "dist/background.js",
+    "scripts": ["dist/background.js"],
+    "type": "module"
+  },
+  "content_scripts": [
+    {
+      "matches": ["http://*/*", "https://*/*"],
+      "js": ["dist/content.js"],
+      "run_at": "document_idle"
+    }
+  ],
+  "web_accessible_resources": [
+    {
+      "resources": ["blocked.html", "dist/blocked.js"],
+      "matches": ["<all_urls>"]
+    }
+  ],
+  "browser_specific_settings": {
+    "gecko": {
+      "id": "vigil@exokomodo.org",
+      "strict_min_version": "121.0"
+    }
+  }
+}

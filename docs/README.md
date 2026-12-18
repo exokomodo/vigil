@@ -2,6 +2,12 @@
 
 This directory houses ExoKomodo-authored architecture guides, deployment runbooks, OS hardening checklists, and threat-model documentation for Vigil.
 
+## Hardening & Deployment Guides
+
+- [Linux Tier-2 Hardening & Non-`sudo` Deployment Guide](./linux-hardening.md)
+- [macOS Tier-2 Hardening, MDM & Personal Self-Signing Guide](./macos-hardening.md)
+- [Windows Tier-2 Hardening, WFP Service & GPO Deployment Guide](./windows-hardening.md)
+
 ## Planning & Design References
 
 - [Proposal 0001: Vigil — Public-Domain, Self-Hostable Accountability & Content Blocker](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)

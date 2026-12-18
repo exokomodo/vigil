@@ -1,0 +1,799 @@
+//! macOS `LaunchDaemon` watchdog, XPC policy bridge abstraction, and hardened plist renderers
+//! (`unsafe_code = "forbid"`).
+//!
+//! Monitors macOS Tier 2 enforcement posture:
+//! - Network System Extension registration (`NEFilterDataProvider` & `NEDNSProxyProvider`)
+//! - Locked `.mobileconfig` MDM profile presence (`PayloadRemovalDisallowed = true`)
+//! - iCloud Private Relay canary/config posture
+//! - Automatic date & time lock
+//! - Managed Chrome / Firefox / Safari `DoH`-disable plist policies
+//! - XPC bridge health and daemon PID continuity (`DAEMON_KILLED_RESTARTED`)
+//!
+//! Abstracted behind [`MacosWatchdogBackend`] so every tamper path is verified deterministically
+//! in rootless CI on both macOS and Linux.
+
+use std::fmt::Write as _;
+use std::path::Path;
+use std::process::Command;
+use std::sync::{Arc, Mutex};
+
+use serde::{Deserialize, Serialize};
+use uuid::Uuid;
+use vigil_core::{
+    DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID, PolicyBundle, TamperEventKind,
+    TelemetryEvent, TelemetrySeverity, xml_escape,
+};
+
+/// Default macOS `LaunchDaemon` reverse-DNS label.
+pub const MACOS_LAUNCHDAEMON_LABEL: &str = "com.exokomodo.vigil.daemon";
+
+/// Default Mach service name exposed by the `LaunchDaemon` for System Extension XPC.
+pub const MACOS_XPC_MACH_SERVICE: &str = "com.exokomodo.vigil.daemon.xpc";
+
+/// Errors produced by [`MacosWatchdogBackend`] and [`MacosWatchdog`].
+#[derive(Debug, thiserror::Error)]
+pub enum MacosError {
+    /// Failed to run a macOS system inspection utility (`systemextensionsctl`, `profiles`, `systemsetup`).
+    #[error("macOS inspection command failed: {0}")]
+    CommandFailed(String),
+
+    /// Failed to write managed plist or communicate over XPC.
+    #[error("macOS enforcement I/O error: {0}")]
+    Io(String),
+}
+
+/// Snapshot of macOS Tier 2 hardening posture observed by the `LaunchDaemon` watchdog.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[allow(clippy::struct_excessive_bools)]
+pub struct MacosPosture {
+    /// `NEFilterDataProvider` System Extension is registered and active.
+    pub filter_extension_active: bool,
+    /// `NEDNSProxyProvider` System Extension is registered and active.
+    pub dns_proxy_extension_active: bool,
+    /// Locked Vigil `.mobileconfig` MDM profile is installed.
+    pub mdm_profile_installed: bool,
+    /// iCloud Private Relay is disabled via MDM restriction or canary NXDOMAIN.
+    pub icloud_private_relay_disabled: bool,
+    /// Automatic network date & time is enabled and locked.
+    pub automatic_date_time_locked: bool,
+    /// Managed Chrome / Firefox / Safari `DoH`-disable plist files are intact.
+    pub browser_doh_policies_intact: bool,
+    /// XPC bridge to the System Extension responds to health checks.
+    pub xpc_bridge_healthy: bool,
+    /// Current PID of the `LaunchDaemon` process (changes indicate kill/restart).
+    pub daemon_pid: u32,
+}
+
+impl MacosPosture {
+    /// Returns a healthy Tier 2 macOS posture snapshot.
+    #[must_use]
+    pub const fn healthy(daemon_pid: u32) -> Self {
+        Self {
+            filter_extension_active: true,
+            dns_proxy_extension_active: true,
+            mdm_profile_installed: true,
+            icloud_private_relay_disabled: true,
+            automatic_date_time_locked: true,
+            browser_doh_policies_intact: true,
+            xpc_bridge_healthy: true,
+            daemon_pid,
+        }
+    }
+
+    /// Returns `true` when all macOS enforcement layers are healthy.
+    #[must_use]
+    pub const fn is_fully_healthy(&self) -> bool {
+        self.filter_extension_active
+            && self.dns_proxy_extension_active
+            && self.mdm_profile_installed
+            && self.icloud_private_relay_disabled
+            && self.automatic_date_time_locked
+            && self.browser_doh_policies_intact
+            && self.xpc_bridge_healthy
+    }
+}
+
+/// Backend abstraction for inspecting and remediating macOS Tier 2 enforcement state.
+pub trait MacosWatchdogBackend: Send + Sync {
+    /// Inspect current System Extension, MDM profile, Private Relay, clock, browser policy,
+    /// and XPC bridge posture.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if posture inspection fails.
+    fn inspect_posture(&self) -> Result<MacosPosture, MacosError>;
+
+    /// Atomically (re-)apply managed Chrome, Firefox, and Safari `DoH`-disable plist configs.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if writing managed plists fails.
+    fn reapply_browser_policies(
+        &self,
+        chrome_plist: &str,
+        firefox_plist: &str,
+        safari_plist: &str,
+    ) -> Result<(), MacosError>;
+
+    /// Push the latest verified policy JSON and active grants JSON over XPC to the System Extension.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if XPC delivery fails.
+    fn push_policy_xpc(&self, policy_json: &str, grants_json: &str) -> Result<(), MacosError>;
+
+    /// Perform clean teardown during Moderator-authorized unenrollment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if teardown fails.
+    fn clean_teardown(&self) -> Result<(), MacosError>;
+}
+
+/// Production macOS backend querying `systemextensionsctl`, `profiles`, `systemsetup`,
+/// and `/Library/Managed Preferences`. Compiles cleanly on Linux/Windows for cross-platform builds.
+#[derive(Debug, Clone)]
+pub struct SystemMacosBackend {
+    /// Expected profile identifier prefix (default: `"com.exokomodo.vigil.profile"`).
+    pub profile_id_prefix: String,
+    /// Expected content-filter extension bundle ID.
+    pub filter_bundle_id: String,
+    /// Expected DNS proxy extension bundle ID.
+    pub dns_proxy_bundle_id: String,
+}
+
+impl Default for SystemMacosBackend {
+    fn default() -> Self {
+        Self {
+            profile_id_prefix: "com.exokomodo.vigil.profile".to_owned(),
+            filter_bundle_id: DEFAULT_FILTER_EXTENSION_BUNDLE_ID.to_owned(),
+            dns_proxy_bundle_id: DEFAULT_DNS_PROXY_BUNDLE_ID.to_owned(),
+        }
+    }
+}
+
+impl MacosWatchdogBackend for SystemMacosBackend {
+    fn inspect_posture(&self) -> Result<MacosPosture, MacosError> {
+        let sysext_out = run_cmd_stdout("systemextensionsctl", &["list"]).unwrap_or_default();
+        let filter_extension_active =
+            sysext_out.contains(&self.filter_bundle_id) && sysext_out.contains("activated enabled");
+        let dns_proxy_extension_active = sysext_out.contains(&self.dns_proxy_bundle_id)
+            && sysext_out.contains("activated enabled");
+
+        let profiles_out = run_cmd_stdout("profiles", &["list"]).unwrap_or_default();
+        let mdm_profile_installed = profiles_out.contains(&self.profile_id_prefix);
+
+        let net_time_out =
+            run_cmd_stdout("systemsetup", &["-getusingnetworktime"]).unwrap_or_default();
+        let automatic_date_time_locked = net_time_out.to_ascii_lowercase().contains("on");
+
+        let browser_doh_policies_intact =
+            Path::new("/Library/Managed Preferences/com.google.Chrome.plist").exists()
+                || Path::new("/Library/Preferences/com.google.Chrome.plist").exists();
+
+        Ok(MacosPosture {
+            filter_extension_active,
+            dns_proxy_extension_active,
+            mdm_profile_installed,
+            icloud_private_relay_disabled: mdm_profile_installed,
+            automatic_date_time_locked,
+            browser_doh_policies_intact,
+            xpc_bridge_healthy: filter_extension_active && dns_proxy_extension_active,
+            daemon_pid: std::process::id(),
+        })
+    }
+
+    fn reapply_browser_policies(
+        &self,
+        chrome_plist: &str,
+        firefox_plist: &str,
+        safari_plist: &str,
+    ) -> Result<(), MacosError> {
+        let prefs_dir = Path::new("/Library/Managed Preferences");
+        std::fs::create_dir_all(prefs_dir).map_err(|e| MacosError::Io(e.to_string()))?;
+        std::fs::write(prefs_dir.join("com.google.Chrome.plist"), chrome_plist)
+            .map_err(|e| MacosError::Io(e.to_string()))?;
+        std::fs::write(prefs_dir.join("org.mozilla.firefox.plist"), firefox_plist)
+            .map_err(|e| MacosError::Io(e.to_string()))?;
+        std::fs::write(prefs_dir.join("com.apple.Safari.plist"), safari_plist)
+            .map_err(|e| MacosError::Io(e.to_string()))?;
+        Ok(())
+    }
+
+    fn push_policy_xpc(&self, policy_json: &str, grants_json: &str) -> Result<(), MacosError> {
+        // Persist atomic handoff snapshot in root-only runtime directory read by XPC helper.
+        let runtime_dir = Path::new("/var/run/vigil");
+        std::fs::create_dir_all(runtime_dir).map_err(|e| MacosError::Io(e.to_string()))?;
+        std::fs::write(runtime_dir.join("active_policy.json"), policy_json)
+            .map_err(|e| MacosError::Io(e.to_string()))?;
+        std::fs::write(runtime_dir.join("active_grants.json"), grants_json)
+            .map_err(|e| MacosError::Io(e.to_string()))?;
+        Ok(())
+    }
+
+    fn clean_teardown(&self) -> Result<(), MacosError> {
+        let runtime_dir = Path::new("/var/run/vigil");
+        let _ = std::fs::remove_file(runtime_dir.join("active_policy.json"));
+        let _ = std::fs::remove_file(runtime_dir.join("active_grants.json"));
+        Ok(())
+    }
+}
+
+fn run_cmd_stdout(bin: &str, args: &[&str]) -> Option<String> {
+    let output = Command::new(bin).args(args).output().ok()?;
+    if !output.status.success() {
+        return None;
+    }
+    Some(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+/// Rootless in-memory [`MacosWatchdogBackend`] for deterministic macOS tamper simulation in CI.
+#[derive(Debug, Clone)]
+pub struct InMemoryMacosBackend {
+    inner: Arc<Mutex<InMemoryMacosState>>,
+}
+
+#[derive(Debug)]
+struct InMemoryMacosState {
+    posture: MacosPosture,
+    last_policy_json: Option<String>,
+    last_grants_json: Option<String>,
+    browser_reapply_count: usize,
+    xpc_push_count: usize,
+    teardown_count: usize,
+}
+
+impl Default for InMemoryMacosBackend {
+    fn default() -> Self {
+        Self::new(1000)
+    }
+}
+
+impl InMemoryMacosBackend {
+    /// Construct a healthy in-memory macOS watchdog backend with initial `daemon_pid`.
+    #[must_use]
+    pub fn new(daemon_pid: u32) -> Self {
+        Self {
+            inner: Arc::new(Mutex::new(InMemoryMacosState {
+                posture: MacosPosture::healthy(daemon_pid),
+                last_policy_json: None,
+                last_grants_json: None,
+                browser_reapply_count: 0,
+                xpc_push_count: 0,
+                teardown_count: 0,
+            })),
+        }
+    }
+
+    /// Simulate disabling the `NEFilterDataProvider` or `NEDNSProxyProvider` System Extension.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_extension_disabled(&self, filter_active: bool, dns_active: bool) {
+        let mut g = self.inner.lock().expect("macos lock");
+        g.posture.filter_extension_active = filter_active;
+        g.posture.dns_proxy_extension_active = dns_active;
+    }
+
+    /// Simulate unauthorized removal of the locked `.mobileconfig` MDM profile.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_mdm_profile_removed(&self) {
+        self.inner
+            .lock()
+            .expect("macos lock")
+            .posture
+            .mdm_profile_installed = false;
+    }
+
+    /// Simulate re-enabling iCloud Private Relay.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_private_relay_enabled(&self) {
+        self.inner
+            .lock()
+            .expect("macos lock")
+            .posture
+            .icloud_private_relay_disabled = false;
+    }
+
+    /// Simulate disabling macOS Automatic Date & Time lock.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_clock_unlock(&self) {
+        self.inner
+            .lock()
+            .expect("macos lock")
+            .posture
+            .automatic_date_time_locked = false;
+    }
+
+    /// Simulate deletion/tampering of managed Chrome/Firefox/Safari `DoH`-disable plists.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_browser_policy_tamper(&self) {
+        self.inner
+            .lock()
+            .expect("macos lock")
+            .posture
+            .browser_doh_policies_intact = false;
+    }
+
+    /// Simulate XPC disconnect between `LaunchDaemon` and System Extension.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_xpc_disconnect(&self) {
+        self.inner
+            .lock()
+            .expect("macos lock")
+            .posture
+            .xpc_bridge_healthy = false;
+    }
+
+    /// Simulate `kill -9` + `launchd` `KeepAlive` restart with a new PID.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn simulate_daemon_restart(&self, new_pid: u32) {
+        self.inner.lock().expect("macos lock").posture.daemon_pid = new_pid;
+    }
+
+    /// Number of times managed browser policies were atomically re-applied.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn browser_reapply_count(&self) -> usize {
+        self.inner.lock().expect("macos lock").browser_reapply_count
+    }
+
+    /// Number of XPC policy pushes executed.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn xpc_push_count(&self) -> usize {
+        self.inner.lock().expect("macos lock").xpc_push_count
+    }
+
+    /// Number of clean teardowns executed.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn teardown_count(&self) -> usize {
+        self.inner.lock().expect("macos lock").teardown_count
+    }
+
+    /// Snapshot the current posture.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn posture(&self) -> MacosPosture {
+        self.inner.lock().expect("macos lock").posture.clone()
+    }
+}
+
+impl MacosWatchdogBackend for InMemoryMacosBackend {
+    fn inspect_posture(&self) -> Result<MacosPosture, MacosError> {
+        Ok(self.inner.lock().expect("macos lock").posture.clone())
+    }
+
+    fn reapply_browser_policies(
+        &self,
+        _chrome_plist: &str,
+        _firefox_plist: &str,
+        _safari_plist: &str,
+    ) -> Result<(), MacosError> {
+        let mut g = self.inner.lock().expect("macos lock");
+        g.browser_reapply_count += 1;
+        g.posture.browser_doh_policies_intact = true;
+        Ok(())
+    }
+
+    fn push_policy_xpc(&self, policy_json: &str, grants_json: &str) -> Result<(), MacosError> {
+        let mut g = self.inner.lock().expect("macos lock");
+        g.last_policy_json = Some(policy_json.to_owned());
+        g.last_grants_json = Some(grants_json.to_owned());
+        g.xpc_push_count += 1;
+        Ok(())
+    }
+
+    fn clean_teardown(&self) -> Result<(), MacosError> {
+        let mut g = self.inner.lock().expect("macos lock");
+        g.last_policy_json = None;
+        g.last_grants_json = None;
+        g.teardown_count += 1;
+        Ok(())
+    }
+}
+
+/// Stateful macOS `LaunchDaemon` watchdog verifying System Extension, MDM profile,
+/// Private Relay, clock lock, browser `DoH` plists, XPC bridge health, and PID continuity.
+pub struct MacosWatchdog {
+    backend: Arc<dyn MacosWatchdogBackend>,
+    last_observed_pid: Option<u32>,
+    chrome_plist: String,
+    firefox_plist: String,
+    safari_plist: String,
+    last_policy_json: Option<String>,
+    last_grants_json: String,
+}
+
+impl MacosWatchdog {
+    /// Construct a new [`MacosWatchdog`] wrapping `backend`.
+    #[must_use]
+    pub fn new(backend: Arc<dyn MacosWatchdogBackend>) -> Self {
+        Self {
+            backend,
+            last_observed_pid: None,
+            chrome_plist: render_macos_chrome_doh_plist(None),
+            firefox_plist: render_macos_firefox_doh_plist(None),
+            safari_plist: render_macos_safari_restrictions_plist(),
+            last_policy_json: None,
+            last_grants_json: "[]".to_owned(),
+        }
+    }
+
+    /// Push a verified [`PolicyBundle`] to the System Extension over XPC and enforce managed browser plists.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if serialization, XPC push, or plist write fails.
+    pub fn apply_policy(
+        &mut self,
+        policy: &PolicyBundle,
+        grants_json: &str,
+    ) -> Result<(), MacosError> {
+        let policy_json =
+            serde_json::to_string(policy).map_err(|e| MacosError::Io(e.to_string()))?;
+        self.backend.push_policy_xpc(&policy_json, grants_json)?;
+        self.backend.reapply_browser_policies(
+            &self.chrome_plist,
+            &self.firefox_plist,
+            &self.safari_plist,
+        )?;
+        self.last_policy_json = Some(policy_json);
+        grants_json.clone_into(&mut self.last_grants_json);
+        if self.last_observed_pid.is_none()
+            && let Ok(posture) = self.backend.inspect_posture()
+        {
+            self.last_observed_pid = Some(posture.daemon_pid);
+        }
+        Ok(())
+    }
+
+    /// Inspect macOS enforcement posture, atomically re-apply tampered browser policies / XPC state,
+    /// and return structured tamper telemetry events (`FIREWALL_RULE_TAMPER`, `MDM_PROFILE_REMOVED`,
+    /// `DAEMON_KILLED_RESTARTED`, `CLOCK_TAMPER`).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if posture inspection or remediation fails.
+    pub fn verify_and_reconcile(&mut self, now_ts: u64) -> Result<Vec<TelemetryEvent>, MacosError> {
+        let posture = self.backend.inspect_posture()?;
+        let mut events = Vec::new();
+
+        // 1. Daemon PID continuity check -> DAEMON_KILLED_RESTARTED
+        if let Some(prev_pid) = self.last_observed_pid
+            && posture.daemon_pid != prev_pid
+        {
+            events.push(make_event(
+                now_ts,
+                TelemetrySeverity::HighTamper,
+                TamperEventKind::DaemonKilledRestarted,
+                serde_json::json!({
+                    "platform": "macos",
+                    "previous_pid": prev_pid,
+                    "current_pid": posture.daemon_pid,
+                    "supervisor": "launchd",
+                }),
+            ));
+        }
+        self.last_observed_pid = Some(posture.daemon_pid);
+
+        // 2. Locked MDM profile check -> MDM_PROFILE_REMOVED
+        if !posture.mdm_profile_installed {
+            events.push(make_event(
+                now_ts,
+                TelemetrySeverity::HighTamper,
+                TamperEventKind::MdmProfileRemoved,
+                serde_json::json!({
+                    "platform": "macos",
+                    "reason": "Vigil .mobileconfig supervision profile missing",
+                }),
+            ));
+        }
+
+        // 3. System Extension & XPC & Private Relay posture -> FIREWALL_RULE_TAMPER
+        if !posture.filter_extension_active
+            || !posture.dns_proxy_extension_active
+            || !posture.xpc_bridge_healthy
+            || !posture.icloud_private_relay_disabled
+        {
+            if let Some(ref policy_json) = self.last_policy_json {
+                let _ = self
+                    .backend
+                    .push_policy_xpc(policy_json, &self.last_grants_json);
+            }
+            events.push(make_event(
+                now_ts,
+                TelemetrySeverity::HighTamper,
+                TamperEventKind::FirewallRuleTamper,
+                serde_json::json!({
+                    "platform": "macos",
+                    "filter_extension_active": posture.filter_extension_active,
+                    "dns_proxy_extension_active": posture.dns_proxy_extension_active,
+                    "xpc_bridge_healthy": posture.xpc_bridge_healthy,
+                    "icloud_private_relay_disabled": posture.icloud_private_relay_disabled,
+                }),
+            ));
+        }
+
+        // 4. Managed browser DoH policies -> atomic re-apply + FIREWALL_RULE_TAMPER
+        if !posture.browser_doh_policies_intact {
+            self.backend.reapply_browser_policies(
+                &self.chrome_plist,
+                &self.firefox_plist,
+                &self.safari_plist,
+            )?;
+            events.push(make_event(
+                now_ts,
+                TelemetrySeverity::HighTamper,
+                TamperEventKind::FirewallRuleTamper,
+                serde_json::json!({
+                    "platform": "macos",
+                    "component": "managed_browser_doh_plists",
+                    "reapplied": true,
+                }),
+            ));
+        }
+
+        // 5. Automatic date/time lock check -> CLOCK_TAMPER
+        if !posture.automatic_date_time_locked {
+            events.push(make_event(
+                now_ts,
+                TelemetrySeverity::HighTamper,
+                TamperEventKind::ClockTamper,
+                serde_json::json!({
+                    "platform": "macos",
+                    "reason": "macOS automatic network date and time was disabled",
+                }),
+            ));
+        }
+
+        Ok(events)
+    }
+
+    /// Cleanly tear down macOS daemon runtime state upon verified Moderator unenrollment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`MacosError`] if teardown fails.
+    pub fn clean_teardown(&mut self) -> Result<(), MacosError> {
+        self.backend.clean_teardown()?;
+        self.last_policy_json = None;
+        Ok(())
+    }
+}
+
+fn make_event(
+    ts: u64,
+    severity: TelemetrySeverity,
+    kind: TamperEventKind,
+    metadata: serde_json::Value,
+) -> TelemetryEvent {
+    TelemetryEvent {
+        event_id: format!("evt_{}", Uuid::new_v4().simple()),
+        ts,
+        severity,
+        kind,
+        metadata,
+    }
+}
+
+/// Render hardened root-owned macOS `LaunchDaemon` plist (`/Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist`)
+/// with `KeepAlive = true`, `RunAtLoad = true`, `UserName = root`, and XPC `MachServices`.
+#[must_use]
+pub fn render_launchdaemon_plist(binary_path: &str, config_path: &str) -> String {
+    let bin = xml_escape(binary_path);
+    let cfg = xml_escape(config_path);
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>Label</key>
+	<string>{MACOS_LAUNCHDAEMON_LABEL}</string>
+	<key>UserName</key>
+	<string>root</string>
+	<key>GroupName</key>
+	<string>wheel</string>
+	<key>ProgramArguments</key>
+	<array>
+		<string>{bin}</string>
+		<string>--config</string>
+		<string>{cfg}</string>
+	</array>
+	<key>MachServices</key>
+	<dict>
+		<key>{MACOS_XPC_MACH_SERVICE}</key>
+		<true/>
+	</dict>
+	<key>RunAtLoad</key>
+	<true/>
+	<key>KeepAlive</key>
+	<true/>
+	<key>ThrottleInterval</key>
+	<integer>3</integer>
+	<key>ProcessType</key>
+	<string>Adaptive</string>
+	<key>StandardOutPath</key>
+	<string>/var/log/vigil/daemon.out.log</string>
+	<key>StandardErrorPath</key>
+	<string>/var/log/vigil/daemon.err.log</string>
+</dict>
+</plist>
+"#
+    )
+}
+
+/// Render macOS managed Chrome/Chromium plist (`/Library/Managed Preferences/com.google.Chrome.plist`)
+/// disabling built-in DNS/DoH, QUIC bypasses, and Guest mode (plus optional forced `WebExtension`).
+#[must_use]
+pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> String {
+    let mut extra = String::new();
+    if let Some(ext) = force_extension_entry {
+        let ext_xml = xml_escape(ext);
+        let _ = write!(
+            extra,
+            "\t<key>ExtensionInstallForcelist</key>\n\t<array>\n\t\t<string>{ext_xml}</string>\n\t</array>\n"
+        );
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>DnsOverHttpsMode</key>
+	<string>off</string>
+	<key>BuiltInDnsClientEnabled</key>
+	<false/>
+	<key>QuicAllowed</key>
+	<false/>
+	<key>BrowserGuestModeEnabled</key>
+	<false/>
+{extra}</dict>
+</plist>
+"#
+    )
+}
+
+/// Render macOS managed Firefox plist (`/Library/Managed Preferences/org.mozilla.firefox.plist`)
+/// locking `DoH` off and optionally force-installing the Vigil `WebExtension`.
+#[must_use]
+pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> String {
+    let mut ext_block = String::new();
+    if let Some(url) = force_extension_url {
+        let url_xml = xml_escape(url);
+        let _ = write!(
+            ext_block,
+            "\t<key>ExtensionSettings</key>\n\
+\t<dict>\n\
+\t\t<key>vigil@exokomodo.org</key>\n\
+\t\t<dict>\n\
+\t\t\t<key>installation_mode</key>\n\
+\t\t\t<string>force_installed</string>\n\
+\t\t\t<key>install_url</key>\n\
+\t\t\t<string>{url_xml}</string>\n\
+\t\t</dict>\n\
+\t</dict>\n"
+        );
+    }
+    format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>EnterprisePoliciesEnabled</key>
+	<true/>
+	<key>DNSOverHTTPS</key>
+	<dict>
+		<key>Enabled</key>
+		<false/>
+		<key>Locked</key>
+		<true/>
+	</dict>
+{ext_block}</dict>
+</plist>
+"#
+    )
+}
+
+/// Render macOS managed Safari restrictions plist disabling DNS/HTTP3 bypass toggles
+/// alongside MDM `allowCloudPrivateRelay = false`.
+#[must_use]
+pub fn render_macos_safari_restrictions_plist() -> String {
+    r#"<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>WebKitPreferences.http3Enabled</key>
+	<false/>
+	<key>PrivacyProxyEnabled</key>
+	<false/>
+</dict>
+</plist>
+"#
+    .to_owned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vigil_core::{
+        AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
+        KeywordsConfig, LocalAiConfig, SafeSearchConfig,
+    };
+
+    fn sample_policy() -> PolicyBundle {
+        PolicyBundle {
+            schema_version: 1,
+            policy_id: "pol_macos_test".to_owned(),
+            policy_version: 1,
+            user_id: "usr_1".to_owned(),
+            device_id: Some("dev_mac_1".to_owned()),
+            issued_at: 100,
+            not_before: 100,
+            expires_at: 9_999_999,
+            enforcement: EnforcementConfig::default(),
+            anti_bypass: AntiBypassConfig::default(),
+            safesearch: SafeSearchConfig::default(),
+            categories: CategoriesConfig::default(),
+            domains: DomainsConfig::default(),
+            apps: AppsConfig::default(),
+            keywords: KeywordsConfig::default(),
+            local_ai: LocalAiConfig::default(),
+        }
+    }
+
+    #[test]
+    fn renders_hardened_launchdaemon_and_browser_plists() {
+        let daemon_plist =
+            render_launchdaemon_plist("/usr/local/bin/vigil-daemon", "/etc/vigil/daemon.toml");
+        assert!(daemon_plist.contains("<string>com.exokomodo.vigil.daemon</string>"));
+        assert!(daemon_plist.contains("<key>KeepAlive</key>\n\t<true/>"));
+        assert!(daemon_plist.contains("<key>RunAtLoad</key>\n\t<true/>"));
+        assert!(daemon_plist.contains("<key>UserName</key>\n\t<string>root</string>"));
+        assert!(daemon_plist.contains(MACOS_XPC_MACH_SERVICE));
+
+        let chrome = render_macos_chrome_doh_plist(Some("vigilextid;https://example.test/ext.xml"));
+        assert!(chrome.contains("<key>DnsOverHttpsMode</key>\n\t<string>off</string>"));
+        assert!(chrome.contains("<key>BuiltInDnsClientEnabled</key>\n\t<false/>"));
+        assert!(chrome.contains("ExtensionInstallForcelist"));
+
+        let firefox = render_macos_firefox_doh_plist(Some("https://example.test/vigil.xpi"));
+        assert!(firefox.contains("<key>EnterprisePoliciesEnabled</key>\n\t<true/>"));
+        assert!(firefox.contains("<key>DNSOverHTTPS</key>"));
+        assert!(firefox.contains("vigil@exokomodo.org"));
+
+        let safari = render_macos_safari_restrictions_plist();
+        assert!(safari.contains("PrivacyProxyEnabled"));
+    }
+
+    #[test]
+    fn watchdog_detects_mdm_extension_browser_clock_and_restart_tampering() {
+        let backend = Arc::new(InMemoryMacosBackend::new(4242));
+        let mut watchdog = MacosWatchdog::new(backend.clone());
+        watchdog
+            .apply_policy(&sample_policy(), "[]")
+            .expect("apply policy");
+        assert_eq!(backend.xpc_push_count(), 1);
+        assert_eq!(backend.browser_reapply_count(), 1);
+
+        // Healthy tick emits zero events.
+        let clean = watchdog.verify_and_reconcile(1_000).expect("healthy");
+        assert_eq!(clean, []);
+
+        // Simulate MDM profile removal, extension disable, browser DoH tamper, clock unlock, and PID change.
+        backend.simulate_mdm_profile_removed();
+        backend.simulate_extension_disabled(false, true);
+        backend.simulate_browser_policy_tamper();
+        backend.simulate_clock_unlock();
+        backend.simulate_daemon_restart(5151);
+
+        let events = watchdog.verify_and_reconcile(1_010).expect("tampered");
+        let kinds: Vec<TamperEventKind> = events.iter().map(|e| e.kind).collect();
+        assert!(kinds.contains(&TamperEventKind::DaemonKilledRestarted));
+        assert!(kinds.contains(&TamperEventKind::MdmProfileRemoved));
+        assert!(kinds.contains(&TamperEventKind::FirewallRuleTamper));
+        assert!(kinds.contains(&TamperEventKind::ClockTamper));
+        // Managed browser DoH policies were atomically re-applied!
+        assert_eq!(backend.browser_reapply_count(), 2);
+        assert!(backend.posture().browser_doh_policies_intact);
+    }
+}

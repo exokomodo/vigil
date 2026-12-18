@@ -603,7 +603,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
     let post_unenroll_sweep = sweep_deadman_switch(&state)
         .await
         .expect("post-unenroll sweep");
-    assert!(post_unenroll_sweep.is_empty());
+    assert_eq!(post_unenroll_sweep, []);
 
     // Clean shutdown of background tasks.
     dns_handle.abort();

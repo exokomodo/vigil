@@ -1,0 +1,1115 @@
+//! Thin C ABI JSON-envelope FFI bridge delegating 100% of Vigil policy, cryptography,
+//! DNS/SNI/QUIC inspection, URL keyword filtering, anti-bypass detection, and offline
+//! challenge-response verification to [`vigil_core`].
+//!
+//! All `extern "C"` functions accept UTF-8 NUL-terminated C strings (`const char*`),
+//! catch unwinds before crossing the FFI boundary, and return a newly allocated
+//! NUL-terminated UTF-8 JSON envelope (`char*`) that callers must release via
+//! [`vigil_ffi_string_free`].
+//!
+//! Response envelope format:
+//! - Success: `{"ok":true,"data":{...}}`
+//! - Failure: `{"ok":false,"error":"<message>"}`
+
+use std::ffi::{CStr, CString, c_char};
+use std::net::IpAddr;
+use std::panic::{AssertUnwindSafe, catch_unwind};
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use serde::{Deserialize, Serialize};
+use vigil_core::{
+    AntiBypassDetector, Challenge, ClockHealth, ClockTamperReason, Decision, DecisionReason,
+    DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
+    PolicyVersionGuard, QuicInspectResult, SafeSearchMap, SignedEnvelope, SniParseResult,
+    TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
+    build_safesearch_cname_response, extract_client_hello_sni, extract_cname_targets,
+    inspect_quic_initial, parse_query, strip_ech_from_response,
+};
+
+#[derive(Debug, Serialize)]
+struct FfiOkEnvelope<T: Serialize> {
+    ok: bool,
+    data: T,
+}
+
+#[derive(Debug, Serialize)]
+struct FfiErrEnvelope {
+    ok: bool,
+    error: String,
+}
+
+/// JSON request payload for `vigil_ffi_verify_policy`.
+#[derive(Debug, Deserialize)]
+struct VerifyPolicyRequest {
+    envelope: SignedEnvelope,
+    moderator_pk_b64: String,
+    #[serde(default)]
+    last_applied_version: u64,
+    #[serde(default)]
+    last_applied_sha256: Option<String>,
+    #[serde(default)]
+    trusted_now: Option<u64>,
+}
+
+/// JSON response data for `vigil_ffi_verify_policy`.
+#[derive(Debug, Serialize)]
+struct VerifyPolicyResponse {
+    policy: PolicyBundle,
+    payload_sha256_hex: String,
+    moderator_key_id: String,
+}
+
+/// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
+#[derive(Debug, Deserialize)]
+struct EvaluateDnsRequest {
+    policy: PolicyBundle,
+    #[serde(default)]
+    grants: Vec<UnlockGrant>,
+    /// Raw DNS wire-format query or response packet encoded as standard base64.
+    packet_b64: String,
+    #[serde(default)]
+    domain_categories: Vec<String>,
+    trusted_now: u64,
+    #[serde(default)]
+    clock_tampered: bool,
+}
+
+/// JSON response data for `vigil_ffi_evaluate_dns_packet`.
+#[derive(Debug, Serialize)]
+struct EvaluateDnsResponse {
+    /// `"allow"`, `"block"`, `"rewrite_safesearch"`, or `"strip_ech"`.
+    action: String,
+    /// Normalized queried domain name (if parsed).
+    queried_domain: Option<String>,
+    /// Reason string explaining the decision.
+    reason: String,
+    /// Optional synthetic or rewritten DNS wire-format response packet (standard base64).
+    response_packet_b64: Option<String>,
+    /// Whether ECH parameters were stripped from an `HTTPS`/`SVCB` DNS response.
+    ech_stripped: bool,
+    /// Optional tamper/bypass event kind if an anti-bypass rule fired.
+    tamper_kind: Option<TamperEventKind>,
+    /// Optional telemetry severity if `tamper_kind` is present.
+    tamper_severity: Option<TelemetrySeverity>,
+}
+
+/// JSON request payload for `vigil_ffi_evaluate_sni`.
+#[derive(Debug, Deserialize)]
+struct EvaluateSniRequest {
+    policy: PolicyBundle,
+    #[serde(default)]
+    grants: Vec<UnlockGrant>,
+    /// Optional raw TLS `ClientHello` records (TCP) or QUIC Initial datagram (UDP), standard base64.
+    #[serde(default)]
+    payload_b64: Option<String>,
+    /// Optional pre-parsed SNI / hostname provided by the OS filter (e.g., `NEFilterSocketFlow`).
+    #[serde(default)]
+    hostname: Option<String>,
+    #[serde(default)]
+    dst_ip: Option<String>,
+    #[serde(default = "default_https_port")]
+    dst_port: u16,
+    #[serde(default)]
+    is_udp: bool,
+    #[serde(default)]
+    domain_categories: Vec<String>,
+    trusted_now: u64,
+    #[serde(default)]
+    clock_tampered: bool,
+}
+
+const fn default_https_port() -> u16 {
+    443
+}
+
+/// JSON response data for `vigil_ffi_evaluate_sni`.
+#[derive(Debug, Serialize)]
+struct EvaluateSniResponse {
+    /// `"allow"`, `"block"`, or `"need_more_data"`.
+    action: String,
+    /// Extracted or supplied normalized SNI hostname, if available.
+    sni: Option<String>,
+    /// Whether the inspected UDP payload was identified as a QUIC Initial packet.
+    is_quic_initial: bool,
+    /// Human-readable reason explaining the decision.
+    reason: String,
+    /// Optional tamper/bypass event kind.
+    tamper_kind: Option<TamperEventKind>,
+    /// Optional telemetry severity.
+    tamper_severity: Option<TelemetrySeverity>,
+}
+
+/// JSON request payload for `vigil_ffi_evaluate_url`.
+#[derive(Debug, Deserialize)]
+struct EvaluateUrlRequest {
+    policy: PolicyBundle,
+    #[serde(default)]
+    grants: Vec<UnlockGrant>,
+    url: String,
+    #[serde(default)]
+    domain_categories: Vec<String>,
+    trusted_now: u64,
+    #[serde(default)]
+    clock_tampered: bool,
+}
+
+/// JSON response data for `vigil_ffi_evaluate_url`.
+#[derive(Debug, Serialize)]
+struct EvaluateUrlResponse {
+    allowed: bool,
+    host: String,
+    normalized_path: String,
+    reason: String,
+}
+
+/// JSON request payload for `vigil_ffi_check_antibypass`.
+#[derive(Debug, Deserialize)]
+struct CheckAntiBypassRequest {
+    policy: PolicyBundle,
+    #[serde(default)]
+    dst_ip: Option<String>,
+    #[serde(default)]
+    dst_host: Option<String>,
+    dst_port: u16,
+    #[serde(default)]
+    is_udp: bool,
+}
+
+/// JSON response data for `vigil_ffi_check_antibypass`.
+#[derive(Debug, Serialize)]
+struct CheckAntiBypassResponse {
+    blocked: bool,
+    finding: Option<vigil_core::BypassFinding>,
+}
+
+/// JSON request payload for `vigil_ffi_verify_offline_response`.
+#[derive(Debug, Deserialize)]
+struct VerifyOfflineRequest {
+    device_id: String,
+    /// 4-byte device short ID encoded as 8 hex chars (e.g., `"AABBCCDD"`).
+    device_short_id_hex: String,
+    /// 256-bit offline secret encoded as 64-char hex or base64/base64url.
+    offline_secret_encoded: String,
+    /// Crockford Base32 challenge string.
+    challenge: String,
+    /// Crockford Base32 response code (`<action>-XXXX-XXXX`).
+    response_code: String,
+    /// Highest previously consumed challenge counter (replay floor).
+    #[serde(default)]
+    last_consumed_counter: u32,
+    /// Current Unix timestamp in seconds.
+    now_secs: u64,
+}
+
+/// JSON response data for `vigil_ffi_verify_offline_response`.
+#[derive(Debug, Serialize)]
+struct VerifyOfflineResponse {
+    valid: bool,
+    action_code: u8,
+    action_name: String,
+    consumed_counter: u32,
+}
+
+fn make_clock_health(trusted_now: u64, clock_tampered: bool) -> ClockHealth {
+    if clock_tampered {
+        ClockHealth::Tampered {
+            reason: ClockTamperReason::WallDriftExceeded { drift_secs: 3_600 },
+            trusted_now,
+            detected_wall_ts: trusted_now.saturating_add(3_600),
+        }
+    } else {
+        ClockHealth::Verified { trusted_now }
+    }
+}
+
+fn serialize_ok<T: Serialize>(data: T) -> *mut c_char {
+    let envelope = FfiOkEnvelope { ok: true, data };
+    let json = serde_json::to_string(&envelope)
+        .unwrap_or_else(|e| format!("{{\"ok\":false,\"error\":\"serialization error: {e}\"}}"));
+    string_into_raw(&json)
+}
+
+fn serialize_err(msg: impl Into<String>) -> *mut c_char {
+    let envelope = FfiErrEnvelope {
+        ok: false,
+        error: msg.into(),
+    };
+    let json = serde_json::to_string(&envelope)
+        .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"internal serialization error\"}".to_owned());
+    string_into_raw(&json)
+}
+
+fn string_into_raw(s: &str) -> *mut c_char {
+    let sanitized = s.replace('\0', "");
+    CString::new(sanitized)
+        .unwrap_or_else(|_| CString::new("{\"ok\":false,\"error\":\"nul byte\"}").expect("valid"))
+        .into_raw()
+}
+
+/// Read a NUL-terminated UTF-8 C string safely.
+///
+/// # Safety
+///
+/// `ptr` must either be null (returns an error) or point to a valid NUL-terminated C string
+/// readable for the duration of this call.
+#[allow(unsafe_code)]
+unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
+    if ptr.is_null() {
+        return Err("null input pointer".to_owned());
+    }
+    // SAFETY: Caller guarantees `ptr` is non-null and points to a valid NUL-terminated buffer.
+    let cstr = unsafe { CStr::from_ptr(ptr) };
+    cstr.to_str()
+        .map(ToOwned::to_owned)
+        .map_err(|e| format!("invalid UTF-8 input: {e}"))
+}
+
+fn run_ffi_json<Req, Resp, F>(request_json: *const c_char, handler: F) -> *mut c_char
+where
+    Req: for<'de> Deserialize<'de>,
+    Resp: Serialize,
+    F: FnOnce(Req) -> Result<Resp, String>,
+{
+    let result = catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: `request_json` is checked for null inside `read_c_str` and must be a valid
+        // NUL-terminated UTF-8 string supplied by the FFI caller.
+        #[allow(unsafe_code)]
+        let raw = unsafe { read_c_str(request_json)? };
+        let req: Req =
+            serde_json::from_str(&raw).map_err(|e| format!("invalid JSON request: {e}"))?;
+        handler(req)
+    }));
+
+    match result {
+        Ok(Ok(resp)) => serialize_ok(resp),
+        Ok(Err(err)) => serialize_err(err),
+        Err(_) => serialize_err("internal panic across FFI boundary"),
+    }
+}
+
+fn decision_reason_label(reason: &DecisionReason) -> String {
+    match reason {
+        DecisionReason::ActiveGrant { grant_id } => format!("active_grant:{grant_id}"),
+        DecisionReason::ExplicitDeny => "explicit_deny".to_owned(),
+        DecisionReason::ExplicitAllow => "explicit_allow".to_owned(),
+        DecisionReason::CategoryDeny { category } => format!("category_deny:{category}"),
+        DecisionReason::ScheduleCurfew { schedule_id } => format!("schedule_curfew:{schedule_id}"),
+        DecisionReason::ClockTamperFailClosed => "clock_tamper_fail_closed".to_owned(),
+        DecisionReason::DefaultAllow => "default_allow".to_owned(),
+    }
+}
+
+fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse, String> {
+    let mod_pk = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)
+        .map_err(|e| format!("invalid moderator public key: {e}"))?;
+    let mut guard = PolicyVersionGuard::new(req.last_applied_version, req.last_applied_sha256);
+    let verified = guard
+        .verify_and_apply(&req.envelope, &mod_pk, req.trusted_now)
+        .map_err(|e| e.to_string())?;
+    Ok(VerifyPolicyResponse {
+        policy: verified.policy,
+        payload_sha256_hex: verified.payload_sha256_hex,
+        moderator_key_id: verified.moderator_key_id,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
+    let raw_packet = BASE64_STANDARD
+        .decode(req.packet_b64.trim())
+        .map_err(|e| format!("invalid base64 DNS packet: {e}"))?;
+    let msg = DnsMessage::parse(&raw_packet).map_err(|e| format!("malformed DNS packet: {e}"))?;
+    let clock = make_clock_health(req.trusted_now, req.clock_tampered);
+    let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
+    let evaluator = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants);
+    let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
+
+    if msg.header.is_response() {
+        let queried = msg.questions.first().map(|q| q.name.clone());
+        // 1. CNAME cloaking check on response answers.
+        for target in extract_cname_targets(&msg) {
+            if let Some(finding) = antibypass.check_domain(&target) {
+                let blocked = build_nxdomain_response(&raw_packet).ok();
+                return Ok(EvaluateDnsResponse {
+                    action: "block".to_owned(),
+                    queried_domain: queried,
+                    reason: format!("cname_cloaking_antibypass:{target}"),
+                    response_packet_b64: blocked.map(|b| BASE64_STANDARD.encode(b)),
+                    ech_stripped: false,
+                    tamper_kind: Some(finding.kind),
+                    tamper_severity: Some(finding.severity),
+                });
+            }
+            if let Decision::Deny(reason) = evaluator.evaluate_domain(&target, &cat_refs, clock) {
+                let blocked = build_nxdomain_response(&raw_packet).ok();
+                return Ok(EvaluateDnsResponse {
+                    action: "block".to_owned(),
+                    queried_domain: queried,
+                    reason: format!("cname_cloaking:{target}:{}", decision_reason_label(&reason)),
+                    response_packet_b64: blocked.map(|b| BASE64_STANDARD.encode(b)),
+                    ech_stripped: false,
+                    tamper_kind: None,
+                    tamper_severity: None,
+                });
+            }
+        }
+
+        // 2. Strip ECH from HTTPS/SVCB responses when enabled.
+        if req.policy.enforcement.strip_ech_records {
+            let (rewritten, stripped) = strip_ech_from_response(&raw_packet)
+                .map_err(|e| format!("failed to strip ECH: {e}"))?;
+            if stripped {
+                return Ok(EvaluateDnsResponse {
+                    action: "strip_ech".to_owned(),
+                    queried_domain: queried,
+                    reason: "ech_stripped_from_https_svcb".to_owned(),
+                    response_packet_b64: Some(BASE64_STANDARD.encode(rewritten)),
+                    ech_stripped: true,
+                    tamper_kind: None,
+                    tamper_severity: None,
+                });
+            }
+        }
+
+        return Ok(EvaluateDnsResponse {
+            action: "allow".to_owned(),
+            queried_domain: queried,
+            reason: "dns_response_clean".to_owned(),
+            response_packet_b64: None,
+            ech_stripped: false,
+            tamper_kind: None,
+            tamper_severity: None,
+        });
+    }
+
+    // DNS Query evaluation
+    let question = parse_query(&raw_packet).map_err(|e| format!("invalid DNS query: {e}"))?;
+    let domain = question.name;
+
+    // 1. Anti-bypass check (public DoH domains, iCloud Private Relay canaries)
+    if let Some(finding) = antibypass.check_domain(&domain) {
+        let nx = build_nxdomain_response(&raw_packet)
+            .map_err(|e| format!("failed to build NXDOMAIN: {e}"))?;
+        return Ok(EvaluateDnsResponse {
+            action: "block".to_owned(),
+            queried_domain: Some(domain),
+            reason: finding.reason,
+            response_packet_b64: Some(BASE64_STANDARD.encode(nx)),
+            ech_stripped: false,
+            tamper_kind: Some(finding.kind),
+            tamper_severity: Some(finding.severity),
+        });
+    }
+
+    // 2. Policy domain evaluation (active grants -> explicit deny -> explicit allow -> categories)
+    match evaluator.evaluate_domain(&domain, &cat_refs, clock) {
+        Decision::Deny(reason) => {
+            let nx = build_nxdomain_response(&raw_packet)
+                .map_err(|e| format!("failed to build NXDOMAIN: {e}"))?;
+            return Ok(EvaluateDnsResponse {
+                action: "block".to_owned(),
+                queried_domain: Some(domain),
+                reason: decision_reason_label(&reason),
+                response_packet_b64: Some(BASE64_STANDARD.encode(nx)),
+                ech_stripped: false,
+                tamper_kind: None,
+                tamper_severity: None,
+            });
+        }
+        Decision::Allow(DecisionReason::ActiveGrant { grant_id }) => {
+            return Ok(EvaluateDnsResponse {
+                action: "allow".to_owned(),
+                queried_domain: Some(domain),
+                reason: format!("active_grant:{grant_id}"),
+                response_packet_b64: None,
+                ech_stripped: false,
+                tamper_kind: None,
+                tamper_severity: None,
+            });
+        }
+        Decision::Allow(_) => {}
+    }
+
+    // 3. SafeSearch / Restricted Mode CNAME rewrite
+    let safesearch = SafeSearchMap::bundled();
+    if let Some(target_cname) = safesearch.lookup_rewrite(&domain, &req.policy.safesearch) {
+        let rewritten = build_safesearch_cname_response(&raw_packet, target_cname, 60)
+            .map_err(|e| format!("failed to build SafeSearch CNAME: {e}"))?;
+        return Ok(EvaluateDnsResponse {
+            action: "rewrite_safesearch".to_owned(),
+            queried_domain: Some(domain),
+            reason: format!("safesearch_cname:{target_cname}"),
+            response_packet_b64: Some(BASE64_STANDARD.encode(rewritten)),
+            ech_stripped: false,
+            tamper_kind: None,
+            tamper_severity: None,
+        });
+    }
+
+    Ok(EvaluateDnsResponse {
+        action: "allow".to_owned(),
+        queried_domain: Some(domain),
+        reason: "default_allow".to_owned(),
+        response_packet_b64: None,
+        ech_stripped: false,
+        tamper_kind: None,
+        tamper_severity: None,
+    })
+}
+
+#[allow(clippy::too_many_lines)]
+fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, String> {
+    let dst_ip: Option<IpAddr> = match req.dst_ip.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            raw.trim()
+                .parse()
+                .map_err(|e| format!("invalid dst_ip: {e}"))?,
+        ),
+        _ => None,
+    };
+
+    let mut extracted_sni = req
+        .hostname
+        .as_deref()
+        .map(vigil_core::normalize_domain)
+        .filter(|s| !s.is_empty());
+    let mut is_quic_initial = false;
+
+    if let Some(ref b64) = req.payload_b64
+        && !b64.trim().is_empty()
+    {
+        let payload = BASE64_STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("invalid base64 payload: {e}"))?;
+        if req.is_udp {
+            match inspect_quic_initial(&payload) {
+                QuicInspectResult::InitialWithSni { sni, .. } => {
+                    is_quic_initial = true;
+                    extracted_sni = Some(sni);
+                }
+                QuicInspectResult::InitialWithoutSni { .. } => {
+                    is_quic_initial = true;
+                }
+                QuicInspectResult::NotQuicInitial => {}
+            }
+        } else {
+            match extract_client_hello_sni(&payload) {
+                Ok(SniParseResult::Found(sni)) => extracted_sni = Some(sni),
+                Ok(SniParseResult::Incomplete) if extracted_sni.is_none() => {
+                    return Ok(EvaluateSniResponse {
+                        action: "need_more_data".to_owned(),
+                        sni: None,
+                        is_quic_initial: false,
+                        reason: "incomplete_tls_client_hello".to_owned(),
+                        tamper_kind: None,
+                        tamper_severity: None,
+                    });
+                }
+                Ok(SniParseResult::NoSni | SniParseResult::Incomplete) | Err(_) => {}
+            }
+        }
+    }
+
+    let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
+    let block_quic = req.policy.enforcement.block_quic_for_monitored
+        && (is_quic_initial || (req.is_udp && req.dst_port == 443));
+
+    // Check Layer 4 anti-bypass first (DoH IPs/SNIs, direct DNS/DoT, unauthorized VPN, QUIC).
+    if let Some(finding) = antibypass.check_connection(
+        dst_ip,
+        extracted_sni.as_deref(),
+        req.dst_port,
+        req.is_udp,
+        block_quic,
+    ) {
+        return Ok(EvaluateSniResponse {
+            action: "block".to_owned(),
+            sni: extracted_sni,
+            is_quic_initial,
+            reason: finding.reason,
+            tamper_kind: Some(finding.kind),
+            tamper_severity: Some(finding.severity),
+        });
+    }
+
+    // Evaluate SNI hostname against Layer 2 domain policy + UnlockGrants.
+    if let Some(ref sni) = extracted_sni {
+        let clock = make_clock_health(req.trusted_now, req.clock_tampered);
+        let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
+        let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
+        match evaluator.evaluate_domain(sni, &cat_refs, clock) {
+            Decision::Deny(reason) => {
+                return Ok(EvaluateSniResponse {
+                    action: "block".to_owned(),
+                    sni: extracted_sni,
+                    is_quic_initial,
+                    reason: decision_reason_label(&reason),
+                    tamper_kind: None,
+                    tamper_severity: None,
+                });
+            }
+            Decision::Allow(reason) => {
+                return Ok(EvaluateSniResponse {
+                    action: "allow".to_owned(),
+                    sni: extracted_sni,
+                    is_quic_initial,
+                    reason: decision_reason_label(&reason),
+                    tamper_kind: None,
+                    tamper_severity: None,
+                });
+            }
+        }
+    }
+
+    Ok(EvaluateSniResponse {
+        action: "allow".to_owned(),
+        sni: None,
+        is_quic_initial,
+        reason: "no_sni_default_allow".to_owned(),
+        tamper_kind: None,
+        tamper_severity: None,
+    })
+}
+
+fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, String> {
+    let parsed = vigil_core::parse_url(&req.url);
+    let clock = make_clock_health(req.trusted_now, req.clock_tampered);
+    let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
+
+    // 1. Check domain policy first (so blocked domains are also blocked at URL layer).
+    let domain_eval = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants.clone());
+    if !parsed.host.is_empty()
+        && let Decision::Deny(reason) = domain_eval.evaluate_domain(&parsed.host, &cat_refs, clock)
+    {
+        return Ok(EvaluateUrlResponse {
+            allowed: false,
+            host: parsed.host,
+            normalized_path: parsed.normalized_path,
+            reason: decision_reason_label(&reason),
+        });
+    }
+
+    // 2. Check Layer 3 URL-path & search-query keyword rules.
+    let url_eval = UrlFilterEvaluator::new(req.policy).with_grants(req.grants);
+    let decision = url_eval.evaluate_url(&req.url, clock);
+    let allowed = decision.is_allowed();
+    let reason = serde_json::to_string(&decision).map_err(|e| e.to_string())?;
+
+    Ok(EvaluateUrlResponse {
+        allowed,
+        host: parsed.host,
+        normalized_path: parsed.normalized_path,
+        reason,
+    })
+}
+
+fn handle_check_antibypass(req: CheckAntiBypassRequest) -> Result<CheckAntiBypassResponse, String> {
+    let dst_ip: Option<IpAddr> = match req.dst_ip.as_deref() {
+        Some(raw) if !raw.trim().is_empty() => Some(
+            raw.trim()
+                .parse()
+                .map_err(|e| format!("invalid dst_ip: {e}"))?,
+        ),
+        _ => None,
+    };
+    let detector = AntiBypassDetector::new(req.policy.anti_bypass);
+    let finding = detector.check_connection(
+        dst_ip,
+        req.dst_host.as_deref(),
+        req.dst_port,
+        req.is_udp,
+        req.policy.enforcement.block_quic_for_monitored,
+    );
+    Ok(CheckAntiBypassResponse {
+        blocked: finding.is_some(),
+        finding,
+    })
+}
+
+fn handle_verify_offline(req: VerifyOfflineRequest) -> Result<VerifyOfflineResponse, String> {
+    let short_id = parse_hex_4(&req.device_short_id_hex)?;
+    let secret = OfflineSecret::parse_encoded(&req.offline_secret_encoded)
+        .map_err(|e| format!("invalid offline secret: {e}"))?;
+    let challenge =
+        Challenge::parse(&req.challenge).map_err(|e| format!("invalid offline challenge: {e}"))?;
+
+    if challenge.counter <= req.last_consumed_counter {
+        return Err(format!(
+            "offline challenge replay rejected: counter {} <= last consumed {}",
+            challenge.counter, req.last_consumed_counter
+        ));
+    }
+
+    let mut verifier = OfflineVerifier::new(req.device_id, short_id, secret);
+    let action = verifier
+        .verify_response(&challenge, &req.response_code, req.now_secs)
+        .map_err(|e| e.to_string())?;
+
+    Ok(VerifyOfflineResponse {
+        valid: true,
+        action_code: action.code(),
+        action_name: action.name().to_owned(),
+        consumed_counter: challenge.counter,
+    })
+}
+
+fn parse_hex_4(hex: &str) -> Result<[u8; 4], String> {
+    let trimmed = hex.trim();
+    if trimmed.len() != 8 {
+        return Err(format!(
+            "device_short_id_hex must be 8 hex chars, got {}",
+            trimmed.len()
+        ));
+    }
+    let mut out = [0u8; 4];
+    for (i, slot) in out.iter_mut().enumerate() {
+        *slot = u8::from_str_radix(&trimmed[i * 2..i * 2 + 2], 16)
+            .map_err(|e| format!("invalid hex in device_short_id_hex: {e}"))?;
+    }
+    Ok(out)
+}
+
+// ---------------------------------------------------------------------------
+// Exported C ABI Surface
+// ---------------------------------------------------------------------------
+
+/// Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `VerifyPolicyRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_verify_policy(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, handle_verify_policy)
+}
+
+/// Evaluate a DNS query or response wire packet against policy, anti-bypass, `SafeSearch`,
+/// CNAME-cloaking defense, and `HTTPS`/`SVCB` ECH stripping.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `EvaluateDnsRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_evaluate_dns_packet(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, handle_evaluate_dns)
+}
+
+/// Evaluate a TLS `ClientHello` (TCP) or QUIC Initial (UDP) connection flow and SNI hostname.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `EvaluateSniRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_evaluate_sni(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, handle_evaluate_sni)
+}
+
+/// Evaluate a Layer 3 URL against domain policy, `keywords.url_path_deny`,
+/// `keywords.search_query_deny_lists`, and active `UnlockGrant`s.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `EvaluateUrlRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_evaluate_url(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, handle_evaluate_url)
+}
+
+/// Evaluate an outbound connection tuple against Layer 4 anti-bypass rules.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `CheckAntiBypassRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_check_antibypass(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, handle_check_antibypass)
+}
+
+/// Verify an offline break-glass challenge-response code against `K_offline`.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `VerifyOfflineRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_verify_offline_response(
+    request_json: *const c_char,
+) -> *mut c_char {
+    run_ffi_json(request_json, handle_verify_offline)
+}
+
+/// Free a UTF-8 JSON string previously returned by any `vigil_ffi_*` function.
+///
+/// Passing a null pointer is a safe no-op.
+///
+/// # Safety
+///
+/// `ptr` must either be null or a pointer previously returned by a `vigil_ffi_*` function
+/// that has not yet been freed.
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_string_free(ptr: *mut c_char) {
+    if ptr.is_null() {
+        return;
+    }
+    // SAFETY: Caller guarantees `ptr` originated from `CString::into_raw` inside this library
+    // and is freed at most once.
+    unsafe {
+        drop(CString::from_raw(ptr));
+    }
+}
+
+/// Safe Rust wrappers that invoke the exact `extern "C"` C ABI functions and release
+/// the returned heap string via [`vigil_ffi_string_free`], enabling `unsafe_code = "forbid"`
+/// integration tests in sibling crates to verify full C ABI round-trips.
+pub mod c_abi_bridge {
+    use super::{
+        CStr, CString, c_char, vigil_ffi_check_antibypass, vigil_ffi_evaluate_dns_packet,
+        vigil_ffi_evaluate_sni, vigil_ffi_evaluate_url, vigil_ffi_string_free,
+        vigil_ffi_verify_offline_response, vigil_ffi_verify_policy,
+    };
+
+    #[allow(unsafe_code)]
+    fn round_trip(
+        func: unsafe extern "C" fn(*const c_char) -> *mut c_char,
+        request_json: &str,
+    ) -> serde_json::Value {
+        let input = CString::new(request_json).expect("valid CString JSON");
+        // SAFETY: `input` is a valid NUL-terminated UTF-8 C string for the duration of the call,
+        // and the returned pointer is immediately read and freed with `vigil_ffi_string_free`.
+        let out_ptr = unsafe { func(input.as_ptr()) };
+        assert!(!out_ptr.is_null(), "vigil_ffi_* must never return null");
+        let output = unsafe {
+            let s = CStr::from_ptr(out_ptr)
+                .to_str()
+                .expect("vigil_ffi_* returns valid UTF-8")
+                .to_owned();
+            vigil_ffi_string_free(out_ptr);
+            s
+        };
+        serde_json::from_str(&output).expect("vigil_ffi_* returns valid JSON envelope")
+    }
+
+    /// Invoke `vigil_ffi_verify_policy` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn verify_policy(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_verify_policy, request_json)
+    }
+
+    /// Invoke `vigil_ffi_evaluate_dns_packet` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn evaluate_dns_packet(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_evaluate_dns_packet, request_json)
+    }
+
+    /// Invoke `vigil_ffi_evaluate_sni` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn evaluate_sni(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_evaluate_sni, request_json)
+    }
+
+    /// Invoke `vigil_ffi_evaluate_url` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn evaluate_url(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_evaluate_url, request_json)
+    }
+
+    /// Invoke `vigil_ffi_check_antibypass` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn check_antibypass(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_check_antibypass, request_json)
+    }
+
+    /// Invoke `vigil_ffi_verify_offline_response` through the C ABI.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn verify_offline_response(request_json: &str) -> serde_json::Value {
+        round_trip(vigil_ffi_verify_offline_response, request_json)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vigil_core::{
+        AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
+        GrantScope, KeywordsConfig, LocalAiConfig, ModeratorKeypair, OfflineAction,
+        SafeSearchConfig, TYPE_A, build_query, build_test_client_hello_handshake,
+        build_test_quic_initial_packet, compute_response_code, derive_offline_secret, sign_policy,
+        wrap_tls_records,
+    };
+
+    #[allow(unsafe_code)]
+    fn call_ffi(
+        func: unsafe extern "C" fn(*const c_char) -> *mut c_char,
+        payload: &serde_json::Value,
+    ) -> serde_json::Value {
+        let input = CString::new(payload.to_string()).expect("cstring");
+        // SAFETY: `input` is a valid NUL-terminated UTF-8 string; returned pointer is freed
+        // immediately after reading into a Rust `String`.
+        let out_ptr = unsafe { func(input.as_ptr()) };
+        assert!(!out_ptr.is_null());
+        let parsed = unsafe {
+            let s = CStr::from_ptr(out_ptr)
+                .to_str()
+                .expect("valid UTF-8 FFI output")
+                .to_owned();
+            vigil_ffi_string_free(out_ptr);
+            s
+        };
+        serde_json::from_str(&parsed).expect("valid JSON FFI output")
+    }
+
+    fn sample_policy() -> PolicyBundle {
+        PolicyBundle {
+            schema_version: 1,
+            policy_id: "pol_ffi_test".to_owned(),
+            policy_version: 5,
+            user_id: "usr_1".to_owned(),
+            device_id: Some("dev_ffi_1".to_owned()),
+            issued_at: 1_000,
+            not_before: 1_000,
+            expires_at: 9_999_999,
+            enforcement: EnforcementConfig::default(),
+            anti_bypass: AntiBypassConfig {
+                allowed_vpn_endpoints: vec!["vpn.company.example:51820".to_owned()],
+                ..AntiBypassConfig::default()
+            },
+            safesearch: SafeSearchConfig::default(),
+            categories: CategoriesConfig {
+                deny: vec!["adult".to_owned()],
+                list_bundle_sha256: None,
+            },
+            domains: DomainsConfig {
+                allow: vec!["docs.rs".to_owned()],
+                deny: vec!["blocked.example.test".to_owned()],
+            },
+            apps: AppsConfig::default(),
+            keywords: KeywordsConfig {
+                url_path_deny: vec!["/r/nsfw".to_owned()],
+                search_query_deny_lists: vec!["cc0-explicit-terms-v1".to_owned()],
+            },
+            local_ai: LocalAiConfig::default(),
+        }
+    }
+
+    #[test]
+    fn ffi_verify_policy_round_trip_and_rollback_rejection() {
+        let mod_kp = ModeratorKeypair::generate();
+        let policy = sample_policy();
+        let env = sign_policy(&policy, &mod_kp).expect("sign policy");
+
+        let ok = call_ffi(
+            vigil_ffi_verify_policy,
+            &serde_json::json!({
+                "envelope": env,
+                "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                "last_applied_version": 4,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["data"]["policy"]["policy_version"], 5);
+
+        // Downgrade rollback rejected cleanly.
+        let rollback = call_ffi(
+            vigil_ffi_verify_policy,
+            &serde_json::json!({
+                "envelope": env,
+                "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                "last_applied_version": 6,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(rollback["ok"], false);
+        assert!(
+            rollback["error"]
+                .as_str()
+                .expect("err")
+                .contains("rollback")
+        );
+    }
+
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn ffi_dns_sni_quic_url_antibypass_and_offline_round_trips() {
+        let policy = sample_policy();
+
+        // 1. DNS query blocked & SafeSearch rewritten
+        let blocked_q = build_query(0x1234, "blocked.example.test", TYPE_A).expect("query");
+        let dns_block = call_ffi(
+            vigil_ffi_evaluate_dns_packet,
+            &serde_json::json!({
+                "policy": policy,
+                "packet_b64": BASE64_STANDARD.encode(&blocked_q),
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(dns_block["ok"], true);
+        assert_eq!(dns_block["data"]["action"], "block");
+        assert!(dns_block["data"]["response_packet_b64"].is_string());
+
+        let google_q = build_query(0x2345, "www.google.com", TYPE_A).expect("google query");
+        let dns_ss = call_ffi(
+            vigil_ffi_evaluate_dns_packet,
+            &serde_json::json!({
+                "policy": policy,
+                "packet_b64": BASE64_STANDARD.encode(&google_q),
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(dns_ss["ok"], true);
+        assert_eq!(dns_ss["data"]["action"], "rewrite_safesearch");
+
+        // 2. TLS SNI & QUIC Initial detection via vigil_ffi_evaluate_sni
+        let tls_pkt = wrap_tls_records(
+            &build_test_client_hello_handshake(Some("blocked.example.test")),
+            512,
+        );
+        let sni_block = call_ffi(
+            vigil_ffi_evaluate_sni,
+            &serde_json::json!({
+                "policy": policy,
+                "payload_b64": BASE64_STANDARD.encode(&tls_pkt),
+                "dst_port": 443,
+                "is_udp": false,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(sni_block["ok"], true);
+        assert_eq!(sni_block["data"]["action"], "block");
+        assert_eq!(sni_block["data"]["sni"], "blocked.example.test");
+
+        let quic_pkt = build_test_quic_initial_packet(
+            Some("blocked.example.test"),
+            &[0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08],
+        );
+        let quic_res = call_ffi(
+            vigil_ffi_evaluate_sni,
+            &serde_json::json!({
+                "policy": policy,
+                "payload_b64": BASE64_STANDARD.encode(&quic_pkt),
+                "dst_port": 443,
+                "is_udp": true,
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(quic_res["ok"], true);
+        assert_eq!(quic_res["data"]["action"], "block");
+        assert_eq!(quic_res["data"]["is_quic_initial"], true);
+        assert_eq!(quic_res["data"]["sni"], "blocked.example.test");
+
+        // 3. URL evaluation with percent-encoding and UnlockGrant
+        let url_block = call_ffi(
+            vigil_ffi_evaluate_url,
+            &serde_json::json!({
+                "policy": policy,
+                "url": "https://www.reddit.com/r/%4E%53%46%57/top",
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(url_block["ok"], true);
+        assert_eq!(url_block["data"]["allowed"], false);
+
+        let grant = UnlockGrant {
+            grant_id: "grt_1".to_owned(),
+            device_id: "dev_ffi_1".to_owned(),
+            issued_by_moderator_id: "mod_1".to_owned(),
+            scope: GrantScope::AllowDomain("*.reddit.com".to_owned()),
+            reason: "Work".to_owned(),
+            not_before: 1_500,
+            expires_at: 2_500,
+            single_use: false,
+        };
+        let url_allowed = call_ffi(
+            vigil_ffi_evaluate_url,
+            &serde_json::json!({
+                "policy": policy,
+                "grants": [grant],
+                "url": "https://www.reddit.com/r/nsfw",
+                "trusted_now": 2_000,
+            }),
+        );
+        assert_eq!(url_allowed["ok"], true);
+        assert_eq!(url_allowed["data"]["allowed"], true);
+
+        // 4. Anti-bypass check (allowlisted VPN passes, unauthorized blocked)
+        let vpn_ok = call_ffi(
+            vigil_ffi_check_antibypass,
+            &serde_json::json!({
+                "policy": policy,
+                "dst_host": "vpn.company.example",
+                "dst_port": 51_820,
+                "is_udp": true,
+            }),
+        );
+        assert_eq!(vpn_ok["ok"], true);
+        assert_eq!(vpn_ok["data"]["blocked"], false);
+
+        let vpn_block = call_ffi(
+            vigil_ffi_check_antibypass,
+            &serde_json::json!({
+                "policy": policy,
+                "dst_host": "wg.mullvad.net",
+                "dst_port": 51_820,
+                "is_udp": true,
+            }),
+        );
+        assert_eq!(vpn_block["ok"], true);
+        assert_eq!(vpn_block["data"]["blocked"], true);
+        assert_eq!(vpn_block["data"]["finding"]["kind"], "BYPASS_VPN_ATTEMPT");
+
+        // 5. Offline challenge-response verification
+        let secret = derive_offline_secret(b"shared", b"salt", "dev_ffi_1").expect("secret");
+        let chal = Challenge::new([0xAA, 0xBB, 0xCC, 0xDD], 3, [1, 2, 3, 4]);
+        let code = compute_response_code(&secret, "dev_ffi_1", &chal, OfflineAction::Pause1h);
+        let offline_ok = call_ffi(
+            vigil_ffi_verify_offline_response,
+            &serde_json::json!({
+                "device_id": "dev_ffi_1",
+                "device_short_id_hex": "AABBCCDD",
+                "offline_secret_encoded": secret.to_base64url(),
+                "challenge": chal.encode(),
+                "response_code": code,
+                "last_consumed_counter": 2,
+                "now_secs": 2_000,
+            }),
+        );
+        assert_eq!(offline_ok["ok"], true);
+        assert_eq!(offline_ok["data"]["valid"], true);
+        assert_eq!(offline_ok["data"]["action_code"], 2);
+        assert_eq!(offline_ok["data"]["action_name"], "pause_1h");
+    }
+
+    #[test]
+    #[allow(unsafe_code)]
+    fn ffi_handles_null_pointers_safely() {
+        // SAFETY: Passing null is explicitly handled and tested by the C ABI contract.
+        unsafe {
+            vigil_ffi_string_free(std::ptr::null_mut());
+            let ptr = vigil_ffi_check_antibypass(std::ptr::null());
+            assert!(!ptr.is_null());
+            let txt = CStr::from_ptr(ptr).to_str().expect("utf8").to_owned();
+            vigil_ffi_string_free(ptr);
+            let parsed: serde_json::Value = serde_json::from_str(&txt).expect("json");
+            assert_eq!(parsed["ok"], false);
+        }
+    }
+}

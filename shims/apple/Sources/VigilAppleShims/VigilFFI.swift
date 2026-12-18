@@ -1,0 +1,206 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// Minimal Swift FFI wrapper calling `vigil_ffi_*` in Rust (`crates/vigil-ffi`).
+// Contains zero duplicated policy, cryptography, DNS, SNI, or QUIC logic.
+
+import CVigilFFI
+import Foundation
+
+public enum VigilFFIError: Error, LocalizedError {
+    case encodingFailed
+    case nullResponse
+    case decodingFailed(String)
+    case coreRejected(String)
+
+    public var errorDescription: String? {
+        switch self {
+        case .encodingFailed:
+            return "Failed to encode JSON request for vigil-ffi"
+        case .nullResponse:
+            return "vigil-ffi returned a null response pointer"
+        case .decodingFailed(let detail):
+            return "Failed to decode vigil-ffi response JSON: \(detail)"
+        case .coreRejected(let message):
+            return message
+        }
+    }
+}
+
+public struct VigilDNSDecision: Decodable, Sendable {
+    public let action: String
+    public let queriedDomain: String?
+    public let reason: String
+    public let responsePacketB64: String?
+    public let echStripped: Bool
+    public let tamperKind: String?
+    public let tamperSeverity: String?
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case queriedDomain = "queried_domain"
+        case reason
+        case responsePacketB64 = "response_packet_b64"
+        case echStripped = "ech_stripped"
+        case tamperKind = "tamper_kind"
+        case tamperSeverity = "tamper_severity"
+    }
+}
+
+public struct VigilSNIDecision: Decodable, Sendable {
+    public let action: String
+    public let sni: String?
+    public let isQuicInitial: Bool
+    public let reason: String
+    public let tamperKind: String?
+    public let tamperSeverity: String?
+
+    enum CodingKeys: String, CodingKey {
+        case action
+        case sni
+        case isQuicInitial = "is_quic_initial"
+        case reason
+        case tamperKind = "tamper_kind"
+        case tamperSeverity = "tamper_severity"
+    }
+}
+
+public struct VigilURLDecision: Decodable, Sendable {
+    public let allowed: Bool
+    public let host: String
+    public let normalizedPath: String
+    public let reason: String
+
+    enum CodingKeys: String, CodingKey {
+        case allowed
+        case host
+        case normalizedPath = "normalized_path"
+        case reason
+    }
+}
+
+private struct FFIEnvelope<T: Decodable>: Decodable {
+    let ok: Bool
+    let data: T?
+    let error: String?
+}
+
+/// Thread-safe, stateless C ABI marshaler delegating every decision to `vigil-core`.
+public final class VigilFFI: Sendable {
+    public static let shared = VigilFFI()
+
+    private init() {}
+
+    public func verifyPolicy(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_policy)
+    }
+
+    public func evaluateDNSPacket(
+        policyJSON: String,
+        grantsJSON: String = "[]",
+        packet: Data,
+        trustedNow: UInt64,
+        clockTampered: Bool = false
+    ) throws -> VigilDNSDecision {
+        let req = """
+        {"policy":\(policyJSON),"grants":\(grantsJSON),"packet_b64":"\(packet.base64EncodedString())","trusted_now":\(trustedNow),"clock_tampered":\(clockTampered)}
+        """
+        return try invokeDecoded(req, fn: vigil_ffi_evaluate_dns_packet)
+    }
+
+    public func evaluateSNI(
+        policyJSON: String,
+        grantsJSON: String = "[]",
+        payload: Data? = nil,
+        hostname: String? = nil,
+        dstIP: String? = nil,
+        dstPort: UInt16 = 443,
+        isUDP: Bool = false,
+        trustedNow: UInt64,
+        clockTampered: Bool = false
+    ) throws -> VigilSNIDecision {
+        var fields: [String] = [
+            "\"policy\":\(policyJSON)",
+            "\"grants\":\(grantsJSON)",
+            "\"dst_port\":\(dstPort)",
+            "\"is_udp\":\(isUDP)",
+            "\"trusted_now\":\(trustedNow)",
+            "\"clock_tampered\":\(clockTampered)",
+        ]
+        if let payload {
+            fields.append("\"payload_b64\":\"\(payload.base64EncodedString())\"")
+        }
+        if let hostname {
+            fields.append("\"hostname\":\(Self.jsonStringLiteral(hostname))")
+        }
+        if let dstIP {
+            fields.append("\"dst_ip\":\(Self.jsonStringLiteral(dstIP))")
+        }
+        let req = "{\(fields.joined(separator: ","))}"
+        return try invokeDecoded(req, fn: vigil_ffi_evaluate_sni)
+    }
+
+    public func evaluateURL(
+        policyJSON: String,
+        grantsJSON: String = "[]",
+        url: String,
+        trustedNow: UInt64,
+        clockTampered: Bool = false
+    ) throws -> VigilURLDecision {
+        let req = """
+        {"policy":\(policyJSON),"grants":\(grantsJSON),"url":\(Self.jsonStringLiteral(url)),"trusted_now":\(trustedNow),"clock_tampered":\(clockTampered)}
+        """
+        return try invokeDecoded(req, fn: vigil_ffi_evaluate_url)
+    }
+
+    public func checkAntiBypass(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_check_antibypass)
+    }
+
+    public func verifyOfflineResponse(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_offline_response)
+    }
+
+    private func invokeRaw(
+        _ requestJSON: String,
+        fn: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    ) throws -> String {
+        let rawPtr: UnsafeMutablePointer<CChar>? = requestJSON.withCString { cStr in
+            fn(cStr)
+        }
+        guard let ptr = rawPtr else {
+            throw VigilFFIError.nullResponse
+        }
+        defer { vigil_ffi_string_free(ptr) }
+        return String(cString: ptr)
+    }
+
+    private func invokeDecoded<T: Decodable>(
+        _ requestJSON: String,
+        fn: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
+    ) throws -> T {
+        let raw = try invokeRaw(requestJSON, fn: fn)
+        guard let data = raw.data(using: .utf8) else {
+            throw VigilFFIError.decodingFailed("non-UTF-8 response")
+        }
+        let env: FFIEnvelope<T>
+        do {
+            env = try JSONDecoder().decode(FFIEnvelope<T>.self, from: data)
+        } catch {
+            throw VigilFFIError.decodingFailed(error.localizedDescription)
+        }
+        if env.ok, let decoded = env.data {
+            return decoded
+        }
+        throw VigilFFIError.coreRejected(env.error ?? "unknown vigil-ffi error")
+    }
+
+    private static func jsonStringLiteral(_ value: String) -> String {
+        if let encoded = try? JSONSerialization.data(withJSONObject: [value]),
+           let arrayStr = String(data: encoded, encoding: .utf8),
+           arrayStr.count >= 2
+        {
+            return String(arrayStr.dropFirst().dropLast())
+        }
+        return "\"\""
+    }
+}

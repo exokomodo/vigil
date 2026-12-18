@@ -7,8 +7,9 @@ use std::process::ExitCode;
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    Challenge, ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
-    PolicyVersionGuard, SignedEnvelope, compute_response_code, sign_policy,
+    Challenge, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
+    OfflineSecret, PolicyBundle, PolicyVersionGuard, SignedEnvelope, compute_response_code,
+    render_mobileconfig, sign_policy,
 };
 
 #[derive(Debug, Parser)]
@@ -94,6 +95,33 @@ enum Commands {
         #[arg(long)]
         action: String,
     },
+
+    /// Generate a locked Apple `.mobileconfig` XML MDM profile for macOS/iOS devices.
+    Mobileconfig {
+        /// Enrolled device identifier (e.g., `dev_01JXYZ...`).
+        #[arg(long)]
+        device_id: String,
+
+        /// Human-readable device name shown in Apple Profiles / System Settings.
+        #[arg(long)]
+        device_name: String,
+
+        /// Apple Developer Team Identifier (10-char OU, e.g., `ABCDE12345`).
+        #[arg(long)]
+        team_id: String,
+
+        /// Self-hosted `vigil-server` URL embedded in extension configuration.
+        #[arg(long, default_value = "https://vigil.local")]
+        server_url: String,
+
+        /// Organization display name embedded in the profile.
+        #[arg(long, default_value = "ExoKomodo Vigil")]
+        organization: String,
+
+        /// Write the `.mobileconfig` XML to this path instead of stdout.
+        #[arg(long)]
+        out: Option<PathBuf>,
+    },
 }
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -151,6 +179,21 @@ fn run(cli: Cli) -> Result<(), String> {
             &device_id,
             &challenge,
             &action,
+        ),
+        Commands::Mobileconfig {
+            device_id,
+            device_name,
+            team_id,
+            server_url,
+            organization,
+            out,
+        } => cmd_mobileconfig(
+            &device_id,
+            &device_name,
+            &team_id,
+            &server_url,
+            &organization,
+            out.as_deref(),
         ),
     }
 }
@@ -268,6 +311,32 @@ fn cmd_offline_code(
 
     let code = compute_response_code(&secret, device_id, &challenge, action);
     println!("{code}");
+    Ok(())
+}
+
+fn cmd_mobileconfig(
+    device_id: &str,
+    device_name: &str,
+    team_id: &str,
+    server_url: &str,
+    organization: &str,
+    out: Option<&Path>,
+) -> Result<(), String> {
+    let mut opts =
+        MobileConfigOptions::hardened_defaults(device_id, device_name, team_id, server_url);
+    organization.clone_into(&mut opts.organization);
+    let xml = render_mobileconfig(&opts);
+
+    if let Some(out_path) = out {
+        fs::write(out_path, &xml).map_err(|e| {
+            format!(
+                "failed to write mobileconfig to {}: {e}",
+                out_path.display()
+            )
+        })?;
+    } else {
+        print!("{xml}");
+    }
     Ok(())
 }
 

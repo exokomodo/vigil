@@ -1,0 +1,172 @@
+# Vigil macOS Tier-2 Hardening, MDM & Personal Self-Signing Guide
+
+> **License (`CC0-1.0`):** This guide is dedicated to the public domain by **ExoKomodo (2026)** under [CC0 1.0 Universal](../data/LICENSE).
+
+This guide walks a **Moderator** and **Protected User** through deploying Vigil on macOS (macOS 13+ Ventura / Sonoma / Sequoia) at **Tier 2 (`TIER_2_HARDENED`)**:
+
+- **Protected User** runs a **Standard (non-admin)** macOS account;
+- **Moderator** holds the macOS Administrator password, FileVault recovery key, and Apple Silicon Recovery Lock password;
+- **Thin Swift Network System Extension** (`NEFilterDataProvider` + `NEDNSProxyProvider` in [`shims/apple/`](../shims/apple/)) delegates 100% of DNS, SNI, QUIC, URL, and anti-bypass decisions to Rust (`vigil-core` via `libvigil_ffi.a`);
+- **Root-owned Rust `LaunchDaemon` watchdog** (`com.exokomodo.vigil.daemon`) verifies System Extension registration, `.mobileconfig` MDM profile presence, iCloud Private Relay posture, automatic Date & Time lock, managed browser DoH policies, and XPC bridge health.
+
+---
+
+## 1. Threat Posture & Standard-User Account Separation (Mandatory for Tier 2)
+
+If the Protected User has local macOS Administrator (`sudo`) privileges, they can unload `LaunchDaemon`s, disable System Extensions, or remove non-MDM configuration profiles. For genuine **Tier 2** protection:
+
+1. **Create a Moderator-only Admin account** (e.g., `vigil-admin`) and demote the Protected User's daily account to **Standard** in *System Settings → Users & Groups* (or via `sudo dseditgroup -o edit -d <daily_user> -t user admin`).
+2. **Enable FileVault** and store the FileVault Recovery Key exclusively with the Moderator.
+3. **Set Recovery Lock (Apple Silicon) or Firmware Password (Intel):**
+   - On Apple Silicon Macs enrolled in MDM, enable `SetRecoveryLock` (or hold the admin credentials required to enter macOS Recovery) so booting into Recovery/Terminal requires Moderator authorization.
+4. **Verify standard-user isolation:** Confirm `groups <daily_user>` does **not** include `admin` or `wheel`.
+
+---
+
+## 2. Reproducible Build & Personal Apple Developer Self-Signing
+
+macOS requires Network System Extensions (`NEFilterDataProvider` and `NEDNSProxyProvider`) to be embedded inside a signed `.app` bundle with matching `com.apple.developer.networking.networkextension` and `com.apple.developer.system-extension.install` entitlements. Community-notarized binary distribution is deferred until later releases; self-hosted deployments build and sign cleanly using a **personal Apple Developer Program account**.
+
+### 2.1 Build the Rust Static Library (`libvigil_ffi.a`) and Daemon
+
+Build universal (`arm64` + `x86_64`) or native release artifacts from the repository root:
+
+```sh
+# Build the C ABI static library linked by the Swift System Extension
+cargo build --release -p vigil-ffi
+
+# Build the root LaunchDaemon watchdog and Moderator CLI
+cargo build --release -p vigil-daemon -p vigil-cli
+```
+
+Confirm the generated artifacts:
+- `target/release/libvigil_ffi.a`
+- `shims/apple/include/vigil_ffi.h` and `shims/apple/include/module.modulemap`
+- `target/release/vigil-daemon` and `target/release/vigilctl`
+
+### 2.2 Configure Xcode / Personal Apple Developer Entitlements
+
+1. In the [Apple Developer Portal](https://developer.apple.com/account/resources/identifiers/list), register three App IDs under your **Team ID** (10-char `OU`, e.g., `TEAM123456`):
+   - Container app: `com.exokomodo.vigil` (enable **System Extension** and **Network Extensions**)
+   - Content Filter extension: `com.exokomodo.vigil.netext` (enable **Network Extensions: Content Filter**)
+   - DNS Proxy extension: `com.exokomodo.vigil.dnsproxy` (enable **Network Extensions: DNS Proxy**)
+2. Create macOS Development or Developer ID provisioning profiles for each App ID and link the `VigilAppleShims` Swift Package (`shims/apple/Package.swift`) + `target/release/libvigil_ffi.a` into the container app and extension targets.
+3. Sign extensions first, then the container app, with your Developer ID Application (or Apple Development) certificate:
+
+```sh
+TEAM_ID="TEAM123456"
+SIGN_ID="Developer ID Application: Your Name (${TEAM_ID})"
+
+codesign --force --options runtime --timestamp \
+  --entitlements VigilNetExt.entitlements \
+  --sign "${SIGN_ID}" \
+  Vigil.app/Contents/Library/SystemExtensions/com.exokomodo.vigil.netext.systemextension
+
+codesign --force --options runtime --timestamp \
+  --entitlements VigilDNSProxy.entitlements \
+  --sign "${SIGN_ID}" \
+  Vigil.app/Contents/Library/SystemExtensions/com.exokomodo.vigil.dnsproxy.systemextension
+
+codesign --force --options runtime --timestamp \
+  --entitlements VigilApp.entitlements \
+  --sign "${SIGN_ID}" \
+  Vigil.app
+
+# Verify designated requirements match the .mobileconfig payload
+codesign --verify --deep --strict --verbose=2 Vigil.app
+codesign -dr - Vigil.app/Contents/Library/SystemExtensions/com.exokomodo.vigil.netext.systemextension
+```
+
+*(Note: For local testing without notarization on a personal Mac, enable `systemextensionsctl developer on` from the Moderator admin account during initial validation; disable developer mode before finalizing Tier 2 handoff.)*
+
+---
+
+## 3. Generate, Sign & Install the Locked `.mobileconfig` MDM Profile
+
+Generate a deterministic, device-scoped `.mobileconfig` either from `vigil-server` (authenticated as the assigned Moderator) or offline via `vigilctl`:
+
+```sh
+# Option A: Download from self-hosted vigil-server
+curl -fsSL \
+  -H "Authorization: Bearer ${MODERATOR_TOKEN}" \
+  "https://vigil.example.test/api/v1/mdm/profile/${DEVICE_ID}?team_id=${TEAM_ID}&server_url=https://vigil.example.test" \
+  -o vigil-${DEVICE_ID}.mobileconfig
+
+# Option B: Generate locally via vigilctl
+vigilctl mobileconfig \
+  --device-id "${DEVICE_ID}" \
+  --device-name "Alice MacBook" \
+  --team-id "${TEAM_ID}" \
+  --server-url "https://vigil.example.test" \
+  --out vigil-${DEVICE_ID}.mobileconfig
+```
+
+Optionally CMS-sign the `.mobileconfig` with your Apple Developer certificate so macOS displays a verified signature:
+
+```sh
+security cms -S -N "Developer ID Installer: Your Name (${TEAM_ID})" \
+  -i vigil-${DEVICE_ID}.mobileconfig \
+  -o vigil-${DEVICE_ID}.signed.mobileconfig
+```
+
+### Enforced Payloads inside the `.mobileconfig`
+
+1. **`com.apple.system-extension-policy`**: Pre-approves `com.exokomodo.vigil.netext` and `com.exokomodo.vigil.dnsproxy` for your `TEAM_ID` with **`AllowUserOverrides = false`**.
+2. **`com.apple.webcontent-filter`**: Locks `VigilFilterDataProvider` (`FilterType = Plugin`, `FilterSockets = true`) with designated requirement pinned to your `TEAM_ID`.
+3. **`com.apple.dnsProxy.managed`**: Locks `VigilDNSProxyProvider` so all system DNS routes through `vigil-core` (`SafeSearch`, CNAME-cloaking defense, ECH stripping).
+4. **`com.apple.applicationaccess`**: Sets **`allowCloudPrivateRelay = false`** and **`forceAutomaticDateAndTime = true`**.
+5. **Top-level lock**: Sets **`PayloadRemovalDisallowed = true`** (`PayloadScope = System`), preventing the Standard User from removing the profile.
+
+Deploy the profile through your self-hosted MDM (e.g., NanoMDM / MicroMDM or Phase 3 built-in MDM) — note that macOS requires MDM enrollment (Supervision) to enforce `PayloadRemovalDisallowed = true` and silently approve System Extensions without interactive prompts.
+
+Verify installed payloads as Moderator:
+
+```sh
+sudo profiles list
+systemextensionsctl list
+sudo systemsetup -getusingnetworktime
+```
+
+---
+
+## 4. Install the Root `LaunchDaemon` Watchdog & Managed Browser Policies
+
+As Moderator (`sudo`), install `vigil-daemon`, the hardened `LaunchDaemon` plist (`KeepAlive = true`, `RunAtLoad = true`, root-owned `0644`), and managed Chrome/Firefox/Safari `DoH`-disable plists:
+
+```sh
+sudo install -d -m 0700 -o root -g wheel /var/lib/vigil /var/log/vigil /etc/vigil
+sudo install -m 0755 target/release/vigil-daemon /usr/local/bin/vigil-daemon
+
+# Render and install /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+# (generated by vigil_daemon::macos::render_launchdaemon_plist)
+sudo chown root:wheel /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+sudo chmod 0644 /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+sudo launchctl bootstrap system /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+```
+
+Install the managed browser policies into `/Library/Managed Preferences/` (root-owned `0644`) so browsers cannot bypass system DNS via built-in DoH or HTTP/3 QUIC:
+
+- `/Library/Managed Preferences/com.google.Chrome.plist` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`, `QuicAllowed = false`, `BrowserGuestModeEnabled = false`)
+- `/Library/Managed Preferences/org.mozilla.firefox.plist` (`EnterprisePoliciesEnabled = true`, `DNSOverHTTPS.Enabled = false`, `Locked = true`)
+- `/Library/Managed Preferences/com.apple.Safari.plist` (`PrivacyProxyEnabled = false`, `WebKitPreferences.http3Enabled = false`)
+
+Optionally force-install the Vigil WebExtension (`browser-ext/`) via Chrome's `ExtensionInstallForcelist` or Firefox's `ExtensionSettings` for Layer 3 URL-path and search-query keyword filtering without TLS MITM.
+
+---
+
+## 5. Clean Unenrollment
+
+When the Moderator authorizes unenrollment (via online `UnenrollGrant` or offline break-glass action code `9`):
+
+1. `vigil-daemon` verifies the Moderator signature / HMAC code, logs `CLEAN_UNENROLL`, and tears down runtime state.
+2. Moderator removes the `.mobileconfig` profile via MDM (or admin unlock) and unloads the `LaunchDaemon`:
+
+```sh
+sudo launchctl bootout system /Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist
+```
+
+---
+
+## License
+
+Dedicated to the public domain by **ExoKomodo (2026)** under **[CC0 1.0 Universal](../data/LICENSE)** (`CC0-1.0`).

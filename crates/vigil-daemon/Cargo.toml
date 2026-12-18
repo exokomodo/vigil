@@ -27,6 +27,7 @@ vigil-core = { path = "../vigil-core" }
 [dev-dependencies]
 axum.workspace = true
 tempfile.workspace = true
+vigil-ffi = { path = "../vigil-ffi" }
 vigil-server = { path = "../vigil-server" }
 
 [lints]

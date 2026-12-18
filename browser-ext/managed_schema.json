@@ -1,0 +1,44 @@
+{
+  "type": "object",
+  "title": "Vigil Managed Browser Policy Schema",
+  "properties": {
+    "device_id": {
+      "type": "string",
+      "description": "Enrolled Vigil device identifier used to scope UnlockGrants."
+    },
+    "fail_closed_on_clock_tamper": {
+      "type": "boolean",
+      "description": "Ignore active UnlockGrants when clock tampering is flagged."
+    },
+    "domains_allow": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Explicitly allowed domains."
+    },
+    "domains_deny": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Explicitly denied domains (exact or *.wildcard)."
+    },
+    "url_path_deny": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Denied URL path prefixes or substrings (e.g., /r/nsfw, /adult/)."
+    },
+    "search_query_deny_lists": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Named CC0 keyword deny lists (e.g., cc0-explicit-terms-v1)."
+    },
+    "custom_search_terms": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Additional Moderator-configured search query deny terms."
+    },
+    "dom_safe_mode_selectors": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "CSS selectors hidden locally in DOM safe mode (zero content upload)."
+    }
+  }
+}

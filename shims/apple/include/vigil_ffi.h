@@ -1,0 +1,74 @@
+/*
+ * Vigil C ABI Bridge Header (`vigil_ffi.h`)
+ * Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+ *
+ * Thin JSON-envelope C ABI delegating 100% of policy, cryptography, DNS/SNI/QUIC
+ * inspection, URL keyword evaluation, anti-bypass detection, and offline unlock
+ * verification to `vigil-core`.
+ *
+ * Ownership contract:
+ * - All input `request_json` parameters are borrowed NUL-terminated UTF-8 strings.
+ * - Every function returns a heap-allocated NUL-terminated UTF-8 JSON envelope:
+ *       {"ok":true,"data":{...}}  or  {"ok":false,"error":"..."}
+ * - Callers MUST release every non-NULL returned string with `vigil_ffi_string_free`.
+ */
+
+#ifndef EXOKOMODO_VIGIL_FFI_H
+#define EXOKOMODO_VIGIL_FFI_H
+
+#include <stdbool.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/**
+ * Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback.
+ * Request JSON: { envelope, moderator_pk_b64, last_applied_version?, last_applied_sha256?, trusted_now? }
+ */
+char *vigil_ffi_verify_policy(const char *request_json);
+
+/**
+ * Evaluate a DNS wire-format query or response packet (base64) for anti-bypass,
+ * domain policy, CNAME cloaking, SafeSearch rewrite, and HTTPS/SVCB ECH stripping.
+ * Request JSON: { policy, grants?, packet_b64, domain_categories?, trusted_now, clock_tampered? }
+ */
+char *vigil_ffi_evaluate_dns_packet(const char *request_json);
+
+/**
+ * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
+ * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, trusted_now, clock_tampered? }
+ */
+char *vigil_ffi_evaluate_sni(const char *request_json);
+
+/**
+ * Evaluate a Layer 3 URL against domain policy, url_path_deny, search_query_deny_lists,
+ * and active UnlockGrants.
+ * Request JSON: { policy, grants?, url, domain_categories?, trusted_now, clock_tampered? }
+ */
+char *vigil_ffi_evaluate_url(const char *request_json);
+
+/**
+ * Check an outbound network connection tuple against Layer 4 anti-bypass rules.
+ * Request JSON: { policy, dst_ip?, dst_host?, dst_port, is_udp? }
+ */
+char *vigil_ffi_check_antibypass(const char *request_json);
+
+/**
+ * Verify an offline break-glass challenge-response code against K_offline.
+ * Request JSON: { device_id, device_short_id_hex, offline_secret_encoded, challenge, response_code, last_consumed_counter?, now_secs }
+ */
+char *vigil_ffi_verify_offline_response(const char *request_json);
+
+/**
+ * Release a UTF-8 JSON string returned by any `vigil_ffi_*` function.
+ * Passing NULL is a safe no-op.
+ */
+void vigil_ffi_string_free(char *ptr);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* EXOKOMODO_VIGIL_FFI_H */

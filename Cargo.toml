@@ -2,6 +2,7 @@
 resolver = "3"
 members = [
     "crates/vigil-core",
+    "crates/vigil-ffi",
     "crates/vigil-cli",
     "crates/vigil-server",
     "crates/vigil-daemon",

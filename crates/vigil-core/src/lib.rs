@@ -7,10 +7,13 @@ pub mod clock;
 pub mod crypto;
 pub mod dns;
 pub mod jcs;
+pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
 pub mod protocol;
+pub mod quic;
 pub mod sni;
+pub mod url_filter;
 
 pub use antibypass::{
     AntiBypassDetector, BypassFinding, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_DOH_DOMAINS,
@@ -33,6 +36,10 @@ pub use dns::{
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
 };
+pub use mobileconfig::{
+    DEFAULT_APP_BUNDLE_ID, DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID,
+    MobileConfigOptions, deterministic_profile_uuid, render_mobileconfig, xml_escape,
+};
 pub use offline::{
     Challenge, DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR, OFFLINE_DOMAIN, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, RATE_LIMIT_WINDOW_SECS, compute_response_code,
@@ -50,7 +57,17 @@ pub use protocol::{
     ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent, sign_device_request,
     sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat, verify_server_time,
 };
+pub use quic::{
+    QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,
+    build_test_quic_initial_packet, inspect_quic_initial, is_quic_initial_packet,
+    parse_quic_initial_header,
+};
 pub use sni::{
     SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,
-    wrap_tls_records,
+    extract_handshake_sni, wrap_tls_records,
+};
+pub use url_filter::{
+    KeywordList, KeywordListRegistry, ParsedUrl, SEARCH_QUERY_PARAMS, UrlDecisionReason,
+    UrlFilterDecision, UrlFilterError, UrlFilterEvaluator, contains_whole_term,
+    normalize_search_text, parse_url, percent_decode_repeated,
 };

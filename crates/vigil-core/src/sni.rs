@@ -141,6 +141,32 @@ pub fn extract_client_hello_sni(data: &[u8]) -> Result<SniParseResult, SniError>
     Ok(SniParseResult::Incomplete)
 }
 
+/// Extract the SNI `host_name` from a raw TLS `ClientHello` handshake message
+/// (without 5-byte TLS record framing — used by QUIC `CRYPTO` frames per RFC 9001).
+///
+/// # Errors
+///
+/// Returns [`SniError`] if the handshake message is not a valid `ClientHello`.
+pub fn extract_handshake_sni(handshake: &[u8]) -> Result<SniParseResult, SniError> {
+    if handshake.len() < 4 {
+        return Ok(SniParseResult::Incomplete);
+    }
+    if handshake[0] != TLS_HANDSHAKE_CLIENT_HELLO {
+        return Err(SniError::NotClientHello(handshake[0]));
+    }
+    let body_len = ((usize::from(handshake[1])) << 16)
+        | ((usize::from(handshake[2])) << 8)
+        | usize::from(handshake[3]);
+    let total = body_len + 4;
+    if total > MAX_CLIENT_HELLO_LEN {
+        return Err(SniError::LengthExceeded);
+    }
+    if handshake.len() < total {
+        return Ok(SniParseResult::Incomplete);
+    }
+    parse_client_hello_body(&handshake[4..total])
+}
+
 fn parse_client_hello_body(body: &[u8]) -> Result<SniParseResult, SniError> {
     // Minimum fixed header: client_version(2) + random(32) + session_id_len(1)
     if body.len() < 35 {
