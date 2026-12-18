@@ -101,7 +101,7 @@ mod tests {
         // 2. Explicit Zeroize call wipes pixels immediately.
         let mut frame2 = VolatileFrame::new(2, 2, 4, vec![0xFF; 16]).expect("valid frame2");
         frame2.zeroize();
-        assert!(frame2.pixels().is_empty());
+        assert_eq!(frame2.pixels(), &[] as &[u8]);
         assert_eq!(frame2.width(), 0);
         assert_eq!(frame2.height(), 0);
 

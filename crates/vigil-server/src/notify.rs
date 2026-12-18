@@ -810,7 +810,7 @@ mod tests {
             metadata: serde_json::json!({}),
         };
         dispatcher.dispatch(&info_alert).await;
-        assert!(high_only.snapshot().is_empty());
+        assert_eq!(high_only.snapshot(), []);
         assert_eq!(all_events.snapshot().len(), 1);
 
         let crit_alert = AlertMessage {

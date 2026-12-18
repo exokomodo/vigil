@@ -562,7 +562,7 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
 
     // Second sweep without new query does not spam duplicate alerts.
     let repeat_findings = GatewayWitness::sweep(&state).await.expect("repeat sweep");
-    assert!(repeat_findings.is_empty());
+    assert_eq!(repeat_findings, []);
 
     server_handle.abort();
 }
