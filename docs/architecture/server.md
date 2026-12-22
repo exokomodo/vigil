@@ -122,7 +122,9 @@ daemon are mostly constants today (#22).
 `unenrolled` or already `missing`:
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
-2. If a `travel_window` grant is active, it sets `travel` and stops there.
+2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only when its
+   stored scope parses as `travel_window`. A scope that does not parse does not count, and is logged as a
+   warning.
 3. If the silence is longer than the device's grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
 
