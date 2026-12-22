@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::Parser;
 use tokio::net::TcpListener;
+use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -29,6 +30,12 @@ struct Args {
     /// Interval in seconds between dead-man's-switch sweeps.
     #[arg(long, default_value_t = 60)]
     sweep_interval_sec: u64,
+
+    /// File holding the token that registers the first moderator. The `VIGIL_BOOTSTRAP_TOKEN`
+    /// environment variable can hold it instead. With neither, the server creates and prints one.
+    /// Ignored once a moderator exists.
+    #[arg(long, value_name = "PATH")]
+    bootstrap_token_file: Option<PathBuf>,
 }
 
 #[tokio::main]
@@ -43,7 +50,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let master_key = generate_master_key();
     let db = Database::open(&args.db, master_key)?;
-    let state = Arc::new(AppState::new(db));
+    let mut state = AppState::new(db);
+    let mut generated_token = None;
+    if state.db.count_moderators()? == 0 {
+        let supplied = BootstrapToken::from_operator(
+            std::env::var_os(BOOTSTRAP_TOKEN_ENV),
+            args.bootstrap_token_file.as_deref(),
+        )
+        .map_err(|err| err.to_string())?;
+        let token = supplied.unwrap_or_else(|| {
+            let (token, text) = BootstrapToken::generate();
+            generated_token = Some(text);
+            token
+        });
+        state = state.with_bootstrap_token(token);
+    }
+    let state = Arc::new(state);
 
     let _scheduler = spawn_deadman_scheduler(
         Arc::clone(&state),
@@ -56,6 +78,16 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         db = %args.db.display(),
         "vigil-server listening"
     );
+
+    if let Some(token) = generated_token {
+        // Not a log event: `RUST_LOG` could hide it, and nothing could register without it.
+        eprintln!(
+            "\nNo moderator exists yet. Registering the first one needs this bootstrap token:\n\n  \
+             {token}\n\n\
+             Send it in the {BOOTSTRAP_TOKEN_HEADER} header of POST /api/v1/mod/register.\n\
+             It stops working once a moderator is registered, and a restart before then replaces it.\n"
+        );
+    }
 
     axum::serve(listener, build_app(state)).await?;
     Ok(())

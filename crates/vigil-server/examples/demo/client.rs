@@ -13,6 +13,7 @@ use vigil_core::{
     TelemetryEvent, TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant,
     sign_heartbeat, sign_policy, verify_policy,
 };
+use vigil_server::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use vigil_server::db::{AccessRequestRecord, UserRecord};
 
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
@@ -111,9 +112,10 @@ impl Api {
         }
     }
 
-    pub async fn register_moderator(&self) -> Result<()> {
+    pub async fn register_moderator(&self, bootstrap_token: &str) -> Result<()> {
         let request = self
             .request(Method::POST, "/api/v1/mod/register")
+            .header(BOOTSTRAP_TOKEN_HEADER, bootstrap_token)
             .json(&json!({
                 "email": MODERATOR_EMAIL,
                 "display_name": "Morgan (demo moderator)",
@@ -122,10 +124,12 @@ impl Api {
             }));
         let response = request.send().await?;
         if response.status() == StatusCode::UNAUTHORIZED {
-            return Err(
+            let reason = if response.text().await?.contains("bootstrap token") {
+                "this server expects another bootstrap token; restart it with `make serve/server`"
+            } else {
                 "this server already has a moderator; the demo needs a fresh one, so restart it"
-                    .into(),
-            );
+            };
+            return Err(reason.into());
         }
         decode::<Value>(response).await.map(drop)
     }

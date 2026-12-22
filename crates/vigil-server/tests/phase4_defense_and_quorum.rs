@@ -32,6 +32,7 @@ use vigil_core::{
     TelemetryCounters, TelemetrySeverity, UnlockGrant, build_query, extract_cname_targets,
     parse_query, sign_device_request, sign_grant, sign_heartbeat,
 };
+use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::deadman::sweep_deadman_switch;
@@ -230,9 +231,11 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Warn, mem_notifier.clone());
 
+    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
     let state = Arc::new(
         AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
-            .with_gateway(Arc::clone(&gateway)),
+            .with_gateway(Arc::clone(&gateway))
+            .with_bootstrap_token(bootstrap),
     );
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
@@ -386,6 +389,7 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
     let mod_kp = ModeratorKeypair::generate();
     assert_eq!(
         http.post(format!("{base_url}/api/v1/mod/register"))
+            .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
             .json(&serde_json::json!({
                 "email": "gwmod@exokomodo.test",
                 "display_name": "Gateway Mod",
@@ -640,12 +644,16 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     let db = Database::open_in_memory(generate_master_key()).expect("in-memory sqlite");
     let t0 = 1_798_300_000;
     let clock = Arc::new(ManualServerClock::new(t0));
-    let state = Arc::new(AppState::with_components(
-        db,
-        ServerKeypair::generate(),
-        clock.clone(),
-        AlertDispatcher::new(),
-    ));
+    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
+    let state = Arc::new(
+        AppState::with_components(
+            db,
+            ServerKeypair::generate(),
+            clock.clone(),
+            AlertDispatcher::new(),
+        )
+        .with_bootstrap_token(bootstrap),
+    );
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
             .await
@@ -660,6 +668,7 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
 
     let reg1: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/register"))
+        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
         .json(&serde_json::json!({
             "email": "primary@exokomodo.test",
             "display_name": "Primary Mod",

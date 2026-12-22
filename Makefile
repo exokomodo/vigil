@@ -310,6 +310,8 @@ check/licenses: ## Check crate licences, banned crates and sources
 
 SERVER_PORT ?= 8080
 DEMO_URL = http://127.0.0.1:$(SERVER_PORT)
+# Written by serve/server and read by demo/seed.
+DEMO_TOKEN_FILE = target/bootstrap-token-$(SERVER_PORT)
 DEMO = $(CARGO) run --quiet --package vigil-server --example demo --
 
 .PHONY: demo
@@ -318,7 +320,7 @@ demo: ## Run a seeded server and print how to sign in (SERVER_PORT=8080)
 
 .PHONY: demo/seed
 demo/seed: ## Seed the server started by serve/server (SERVER_PORT=8080)
-	$(DEMO) seed --url $(DEMO_URL)
+	$(DEMO) seed --url $(DEMO_URL) --bootstrap-token-file $(DEMO_TOKEN_FILE)
 
 .PHONY: demo/device
 demo/device: ## Send heartbeats from a simulated device until stopped (TAMPER=1 reports tampering)
@@ -327,8 +329,11 @@ demo/device: ## Send heartbeats from a simulated device until stopped (TAMPER=1 
 .PHONY: serve/server
 serve/server: ## Run vigil-server on localhost with a new temporary database (SERVER_PORT=8080)
 	db="$$(mktemp -d)/vigil.db"
+	mkdir -p target
+	(umask 077 && openssl rand -hex 32 > $(DEMO_TOKEN_FILE))
 	exec $(CARGO) run --quiet --package vigil-server -- \
-		--listen 127.0.0.1:$(SERVER_PORT) --db "$$db" --sweep-interval-sec 5
+		--listen 127.0.0.1:$(SERVER_PORT) --db "$$db" --sweep-interval-sec 5 \
+		--bootstrap-token-file $(DEMO_TOKEN_FILE)
 
 ##@ Site deployment (run on the web server, see docs/site-deployment.md)
 

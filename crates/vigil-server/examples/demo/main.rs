@@ -7,10 +7,12 @@ mod client;
 mod seed;
 
 use std::net::{Ipv4Addr, SocketAddr};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
 use clap::{Args, Parser, Subcommand};
+use vigil_server::bootstrap::BootstrapToken;
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
@@ -33,7 +35,7 @@ enum Command {
         port: u16,
     },
     /// Seed a freshly started server.
-    Seed(Target),
+    Seed(SeedArgs),
     /// Send signed heartbeats until stopped.
     Device(DeviceArgs),
 }
@@ -43,6 +45,15 @@ struct Target {
     /// Base URL of a server on this machine.
     #[arg(long, default_value = "http://127.0.0.1:8080")]
     url: String,
+}
+
+#[derive(Debug, Args)]
+struct SeedArgs {
+    #[command(flatten)]
+    target: Target,
+    /// File holding the token that the server was started with.
+    #[arg(long, value_name = "PATH")]
+    bootstrap_token_file: PathBuf,
 }
 
 #[derive(Debug, Args)]
@@ -64,8 +75,12 @@ struct DeviceArgs {
 async fn main() -> Result<()> {
     match Cli::parse().command {
         Command::Up { port } => up(port).await,
-        Command::Seed(target) => {
-            println!("{}", seed::seed(&Api::new(&target.url)?).await?);
+        Command::Seed(args) => {
+            let path = &args.bootstrap_token_file;
+            let token = std::fs::read_to_string(path)
+                .map_err(|err| format!("cannot read {}: {err}", path.display()))?;
+            let api = Api::new(&args.target.url)?;
+            println!("{}", seed::seed(&api, token.trim()).await?);
             Ok(())
         }
         Command::Device(args) => run_device(&args).await,
@@ -73,17 +88,18 @@ async fn main() -> Result<()> {
 }
 
 async fn up(port: u16) -> Result<()> {
-    let state = Arc::new(AppState::new(Database::open_in_memory(
-        generate_master_key(),
-    )?));
+    let db = Database::open_in_memory(generate_master_key())?;
+    let (token, token_text) = BootstrapToken::generate();
+    let state = Arc::new(AppState::new(db).with_bootstrap_token(token));
     let addr = SocketAddr::from((Ipv4Addr::LOCALHOST, port));
     let (bound, server) = spawn_http_server(Arc::clone(&state), addr)
         .await
         .map_err(|err| format!("cannot listen on {addr}: {err}"))?;
     let _scheduler = spawn_deadman_scheduler(state, Duration::from_secs(5));
 
+    println!("Bootstrap token, used up by the seed: {token_text}");
     println!("Seeding http://{bound}, which takes a few seconds...");
-    let seeded = seed::seed(&Api::new(&format!("http://{bound}"))?).await?;
+    let seeded = seed::seed(&Api::new(&format!("http://{bound}"))?, &token_text).await?;
     println!("\n{seeded}\nPress Ctrl-C to stop the server; its data goes with it.");
     server.await?;
     Ok(())

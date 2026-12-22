@@ -888,11 +888,65 @@ impl Database {
         signing_key_id: &str,
         created_at: u64,
     ) -> Result<ModeratorRecord, DbError> {
+        self.insert_moderator(
+            id,
+            email,
+            display_name,
+            password,
+            signing_pk_b64,
+            signing_key_id,
+            created_at,
+            false,
+        )
+    }
+
+    /// Insert a moderator only if none exists, so that concurrent requests holding the same
+    /// bootstrap token cannot both succeed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if a moderator exists, or [`DbError`] on `SQLite` error.
+    #[allow(clippy::too_many_arguments)]
+    pub fn create_first_moderator(
+        &self,
+        id: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        signing_pk_b64: &str,
+        signing_key_id: &str,
+        created_at: u64,
+    ) -> Result<ModeratorRecord, DbError> {
+        self.insert_moderator(
+            id,
+            email,
+            display_name,
+            password,
+            signing_pk_b64,
+            signing_key_id,
+            created_at,
+            true,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn insert_moderator(
+        &self,
+        id: &str,
+        email: &str,
+        display_name: &str,
+        password: &str,
+        signing_pk_b64: &str,
+        signing_key_id: &str,
+        created_at: u64,
+        only_if_first: bool,
+    ) -> Result<ModeratorRecord, DbError> {
         let password_hash = hash_password(password)?;
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
+        let inserted = conn.execute(
             "INSERT INTO moderators (id, email, display_name, password_hash, signing_pk_b64, signing_key_id, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             SELECT ?1, ?2, ?3, ?4, ?5, ?6, ?7
+             WHERE NOT ?8 OR NOT EXISTS (SELECT 1 FROM moderators)",
             params![
                 id,
                 email.trim().to_ascii_lowercase(),
@@ -900,9 +954,15 @@ impl Database {
                 password_hash,
                 signing_pk_b64,
                 signing_key_id,
-                to_i64(created_at)
+                to_i64(created_at),
+                only_if_first
             ],
         )?;
+        if inserted == 0 {
+            return Err(DbError::Conflict(
+                "a moderator is already registered".to_owned(),
+            ));
+        }
         Ok(ModeratorRecord {
             id: id.to_owned(),
             email: email.trim().to_ascii_lowercase(),

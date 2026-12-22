@@ -27,6 +27,7 @@ use vigil_daemon::{
     DaemonAgent, DnsProxyError, EnrollOptions, InMemoryFirewallBackend, NftablesConfig,
     UpstreamResolver,
 };
+use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::deadman::sweep_deadman_switch;
@@ -217,12 +218,11 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         )),
     );
 
-    let state = Arc::new(AppState::with_components(
-        db,
-        ServerKeypair::generate(),
-        clock.clone(),
-        dispatcher,
-    ));
+    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
+    let state = Arc::new(
+        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
+            .with_bootstrap_token(bootstrap),
+    );
     let (addr, server_handle) = spawn_http_server(
         Arc::clone(&state),
         "127.0.0.1:0".parse().expect("valid addr"),
@@ -257,6 +257,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
     let mod_kp = ModeratorKeypair::generate();
     let reg_resp = http
         .post(format!("{base_url}/api/v1/mod/register"))
+        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
         .json(&serde_json::json!({
             "email": "mod@exokomodo.test",
             "display_name": "Primary Moderator",

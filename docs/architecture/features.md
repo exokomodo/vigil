@@ -66,7 +66,7 @@ the crate named in the section heading.
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
 | F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs` |
-| F-061 | Safe first-moderator bootstrap | Planned | #45 |
+| F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
 | F-063 | Separate operator role | Planned | #39 |
 | F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`) |
