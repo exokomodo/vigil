@@ -34,7 +34,8 @@ impl Drop for Harness {
 }
 
 fn seed(db: &Database) {
-    db.create_moderator("mod_ally", "ally", "ally", "pw", "pk", "key", T0)
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    db.create_moderator("mod_ally", "ally", "ally", &password, "pk", "key", T0)
         .expect("moderator");
     db.create_moderator_session("mod_ally", "mod_ally", T0, T0 + 86_400)
         .expect("session");
