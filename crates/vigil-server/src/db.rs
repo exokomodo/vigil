@@ -599,7 +599,7 @@ pub struct NewHeartbeat<'a> {
     pub health_flags_json: &'a str,
     /// Serialized telemetry counters JSON.
     pub counters_json: &'a str,
-    /// Resulting dead-man's-switch state (`healthy | degraded`).
+    /// Resulting dead-man's-switch state (`healthy | degraded | travel`).
     pub deadman_state: &'a str,
     /// Updated heartbeat grace window from active policy, if any.
     pub heartbeat_grace_sec: Option<u64>,
@@ -2053,6 +2053,28 @@ impl Database {
     ) -> Result<bool, DbError> {
         let conn = self.conn.lock().expect("db lock");
         set_deadman_state(&conn, device_id, state, unenrolled_at)
+    }
+
+    /// Change a device's dead-man's-switch state only if it is still `from`.
+    /// Nothing changes the state of a device that was released. Returns whether the state changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn replace_device_deadman_state(
+        &self,
+        device_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let changed = conn.execute(
+            "UPDATE devices SET deadman_state = ?1
+             WHERE id = ?2 AND deadman_state = ?3 AND unenrolled_at IS NULL",
+            params![to, device_id, from],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Publish a verified, Moderator-signed policy version (enforcing strictly monotonic version).

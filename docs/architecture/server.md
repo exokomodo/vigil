@@ -291,15 +291,21 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 
 | State | Set when |
 | --- | --- |
-| `healthy` | At enrollment, or a heartbeat reports the core health flags as true |
+| `healthy` | At enrollment, or a heartbeat reports the core health flags as true and no travel window is active |
 | `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
-| `travel` | A sweep finds an active `travel_window` grant |
+| `travel` | The device would be `healthy`, and a heartbeat or sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
 
-Any accepted heartbeat sets the state to `healthy` or `degraded` again. What the health flags mean is described
-in [protocol.md](./protocol.md#health-flags).
+During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
+the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
+`tamper_suspected` stay visible while a device travels.
+
+Any accepted heartbeat sets the state to `healthy`, `travel` or `degraded` again, unless an event in it sets
+`tamper_suspected` or `unenrolled`. After a window ends, `travel` remains until the next heartbeat, or until a
+sweep finds the device overdue. What the health flags mean is described in
+[protocol.md](./protocol.md#health-flags).
 
 **`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
 exact repeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`
@@ -344,9 +350,9 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 `unenrolled` or already `missing`:
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
-2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only while the
-   moderator who issued it has an acting role, for 7 days at most, and only when its stored scope parses as
-   `travel_window`.
+2. If a `travel_window` grant is active, it changes `healthy` to `travel`, keeps any other state, and stops
+   there. A grant counts only while the moderator who issued it has an acting role, for 7 days at most, and
+   only when its stored scope parses as `travel_window`.
    A scope that does not parse does not count, and is logged as a warning.
 3. If the silence is longer than the device's grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.

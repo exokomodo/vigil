@@ -69,7 +69,7 @@ the crate named in the section heading.
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
 | F-063 | Separate operator role | Planned | #39 |
-| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`). A released device is refused |
+| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused |
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
 | F-066 | Permanent record of silent periods | Planned | #24 |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
