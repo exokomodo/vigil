@@ -1,0 +1,37 @@
+# cargo-deny policy, run by `make check/vuln/rust` and `make check/licenses`.
+
+[graph]
+all-features = true
+
+[advisories]
+yanked = "deny"
+# Each entry names the issue that removes it. Do not add one without an issue.
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.x AVX-512 backend needs a nightly compiler; this workspace pins stable. Upgrade tracked in #88." },
+    { id = "RUSTSEC-2026-0459", reason = "Needs a database file written by a less trusted party; the server opens only its own. Upgrade tracked in #89." },
+]
+
+[licenses]
+# The project is MIT-0. Only permissive licences that the dependency tree needs
+# are listed; copyleft is denied by omission. Add to this list only when a new
+# dependency requires it.
+allow = [
+    "0BSD",
+    "Apache-2.0",
+    "BSD-3-Clause",
+    "CDLA-Permissive-2.0",
+    "ISC",
+    "MIT",
+    "MIT-0",
+    "Unicode-3.0",
+]
+
+[bans]
+multiple-versions = "warn"
+# Not "deny": the workspace's own path dependencies carry no version requirement.
+wildcards = "warn"
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
