@@ -1,5 +1,6 @@
 //! Axum HTTP REST API for `vigil-server` (Design 0001 Section 4.5).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -1659,14 +1660,7 @@ async fn device_heartbeat(
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
         .map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let has_clean_unenroll = signed_hb
-        .payload
-        .events
-        .iter()
-        .any(|e| e.kind == TamperEventKind::CleanUnenroll);
-    let new_state = if has_clean_unenroll {
-        "unenrolled"
-    } else if signed_hb.payload.health_flags.is_healthy() {
+    let new_state = if signed_hb.payload.health_flags.is_healthy() {
         "healthy"
     } else {
         "degraded"
@@ -1690,12 +1684,6 @@ async fn device_heartbeat(
         deadman_state: new_state,
         heartbeat_grace_sec: policy_grace_sec,
     })?;
-
-    if has_clean_unenroll {
-        state
-            .db
-            .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
-    }
 
     ingest_device_events(
         &state,
@@ -1853,6 +1841,41 @@ async fn device_active_grants(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+fn has_valid_release_grant(
+    state: &AppState,
+    device_id: &str,
+    event: &TelemetryEvent,
+    now: u64,
+) -> Result<bool, ApiError> {
+    let Some(grant_id) = event.metadata.get("grant_id").and_then(|v| v.as_str()) else {
+        return Ok(false);
+    };
+    Ok(state
+        .db
+        .list_active_grants(device_id, now)?
+        .iter()
+        .any(|grant| {
+            grant.id == grant_id
+                && serde_json::from_str::<GrantScope>(&grant.scope_json)
+                    .is_ok_and(|scope| scope == GrantScope::Unenroll)
+        }))
+}
+
+fn rejected_unenroll_event(event: &TelemetryEvent, now: u64) -> TelemetryEvent {
+    TelemetryEvent {
+        event_id: format!("evt_{}", Uuid::new_v4().simple()),
+        ts: now,
+        severity: TelemetrySeverity::HighTamper,
+        kind: TamperEventKind::UninstallAttempt,
+        metadata: serde_json::json!({
+            "reason": "clean_unenroll_without_valid_release_grant",
+            "reported_event_id": event.event_id,
+            "reported_ts": event.ts,
+            "reported_metadata": event.metadata,
+        }),
+    }
+}
+
 async fn ingest_device_events(
     state: &AppState,
     device: &DeviceRecord,
@@ -1860,7 +1883,16 @@ async fn ingest_device_events(
     events: &[TelemetryEvent],
     now: u64,
 ) -> Result<(), ApiError> {
-    for event in events {
+    for reported in events {
+        let released = reported.kind == TamperEventKind::CleanUnenroll
+            && has_valid_release_grant(state, &device.id, reported, now)?;
+        let rejected = reported.kind == TamperEventKind::CleanUnenroll && !released;
+        let event = if rejected {
+            Cow::Owned(rejected_unenroll_event(reported, now))
+        } else {
+            Cow::Borrowed(reported)
+        };
+
         let metadata_json =
             serde_json::to_string(&event.metadata).unwrap_or_else(|_| "{}".to_owned());
         state.db.insert_tamper_event(&TamperEventRecord {
@@ -1874,7 +1906,21 @@ async fn ingest_device_events(
             metadata_json,
         })?;
 
-        if event.kind == TamperEventKind::CleanUnenroll {
+        if rejected {
+            state
+                .db
+                .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
+            state.db.append_audit_log(
+                "device",
+                &device.id,
+                "CLEAN_UNENROLL_REJECTED",
+                Some(&device.id),
+                &event.metadata,
+                now,
+            )?;
+        }
+
+        if released {
             state
                 .db
                 .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
@@ -1888,8 +1934,7 @@ async fn ingest_device_events(
             )?;
         }
 
-        if event.severity >= TelemetrySeverity::Warn || event.kind == TamperEventKind::CleanUnenroll
-        {
+        if event.severity >= TelemetrySeverity::Warn || released {
             let _ = state
                 .dispatcher
                 .dispatch_for_user(
