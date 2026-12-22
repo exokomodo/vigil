@@ -4,8 +4,7 @@
 // Enforces Always-On Lockdown VPN, Private DNS lock, uninstall block, Safe Mode block,
 // ADB debugging lock, date/time lock, and secondary-user lock per Design 0001 Section 2.4.
 //
-// Clean teardown (`clearDeviceOwnerApp`) is gated strictly on cryptographic verification
-// in Rust (`VigilNative`) of a Moderator `UnenrollGrant` or offline break-glass action code `9`.
+// This shim only applies locks. It cannot release the device (issue #28).
 
 package com.exokomodo.vigil
 
@@ -51,8 +50,6 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
     }
 
     companion object {
-        const val OFFLINE_ACTION_CLEAN_UNENROLL = 9
-
         /** Hardened Tier 2 Device Owner user restrictions (Design 0001 Section 2.4). */
         val TIER2_USER_RESTRICTIONS: List<String> = listOf(
             UserManager.DISALLOW_CONFIG_PRIVATE_DNS,
@@ -96,73 +93,8 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             return true
         }
 
-        /**
-         * Cleanly release all Tier 2 Device Owner locks and call `clearDeviceOwnerApp`
-         * ONLY after `VigilNative.verifyOfflineResponse` confirms action code `9` (`clean_unenroll`).
-         */
-        fun performVerifiedOfflineUnenroll(
-            context: Context,
-            deviceId: String,
-            deviceShortIdHex: String,
-            offlineSecretEncoded: String,
-            challenge: String,
-            responseCode: String,
-            lastConsumedCounter: Long,
-            nowSecs: Long,
-        ): Boolean {
-            val result = VigilNative.verifyOfflineResponse(
-                deviceId = deviceId,
-                deviceShortIdHex = deviceShortIdHex,
-                offlineSecretEncoded = offlineSecretEncoded,
-                challenge = challenge,
-                responseCode = responseCode,
-                lastConsumedCounter = lastConsumedCounter,
-                nowSecs = nowSecs,
-            )
-            if (!result.optBoolean("ok", false)) {
-                return false
-            }
-            val data = result.optJSONObject("data") ?: return false
-            if (!data.optBoolean("valid", false) ||
-                data.optInt("action_code", -1) != OFFLINE_ACTION_CLEAN_UNENROLL
-            ) {
-                return false
-            }
-            return clearAllLocksAndDeviceOwner(context, reason = "offline_action_9_clean_unenroll")
-        }
-
-        /**
-         * Cleanly release all Tier 2 Device Owner locks and call `clearDeviceOwnerApp`
-         * after a Moderator-signed online `UnenrollGrant` has been verified by Rust.
-         */
-        fun performVerifiedOnlineGrantUnenroll(context: Context, grantId: String): Boolean {
-            require(grantId.isNotBlank()) { "verified UnenrollGrant ID is required" }
-            return clearAllLocksAndDeviceOwner(context, reason = "online_unenroll_grant:$grantId")
-        }
-
-        @Suppress("DEPRECATION")
-        private fun clearAllLocksAndDeviceOwner(context: Context, reason: String): Boolean {
-            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
-            val admin = componentName(context)
-            if (!dpm.isDeviceOwnerApp(context.packageName)) {
-                return false
-            }
-
-            // Emit final CLEAN_UNENROLL audit event prior to clearing Device Owner privileges.
-            VigilTelemetryBridge.emit(
-                context = context,
-                kind = "CLEAN_UNENROLL",
-                severity = "INFO",
-                detail = reason,
-            )
-
-            dpm.setAlwaysOnVpnPackage(admin, null, false)
-            dpm.setUninstallBlocked(admin, context.packageName, false)
-            for (restriction in TIER2_USER_RESTRICTIONS) {
-                dpm.clearUserRestriction(admin, restriction)
-            }
-            dpm.clearDeviceOwnerApp(context.packageName)
-            return true
-        }
+        // There is no release function here. Releasing the device or dropping a lock requires an FFI
+        // function that verifies a moderator-signed release grant for this device against the pinned
+        // moderator key. `vigil-ffi` has none yet (issue #28).
     }
 }
