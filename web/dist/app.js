@@ -90,10 +90,7 @@ async function loadProfiles() {
         grid.innerHTML = profiles
             .map((p) => `
         <article class="profile-card">
-          <div class="triage-head">
-            <h3>${escapeHtml(p.name)}</h3>
-            <span class="${tierBadgeClass(p.recommended_tier)}">${escapeHtml(p.recommended_tier)}</span>
-          </div>
+          <h3>${escapeHtml(p.name)}</h3>
           <p class="muted">${escapeHtml(p.tagline)}</p>
           <p>${escapeHtml(p.summary)}</p>
           <p class="muted">SafeSearch: ${escapeHtml(p.safesearch_summary)} · Grace ${p.heartbeat_grace_sec}s</p>
@@ -269,8 +266,8 @@ function renderEvents(data) {
         <td>${formatTs(ev.received_at)}</td>
         <td><span class="badge ${ev.severity === "INFO" ? "badge-ok" : "badge-bad"}">${escapeHtml(ev.severity)}</span></td>
         <td>${escapeHtml(ev.kind)}</td>
-        <td><code>${escapeHtml(ev.device_id)}</code></td>
-        <td><code>${escapeHtml(ev.metadata_json)}</code></td>
+        <td class="cell-wrap"><code>${escapeHtml(ev.device_id)}</code></td>
+        <td class="cell-wrap"><code>${escapeHtml(ev.metadata_json)}</code></td>
       </tr>`)
         .join("");
     if (data.events_not_shown > 0) {
