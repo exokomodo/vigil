@@ -370,12 +370,6 @@ async fn mod_create_user(
         .db
         .create_user(&user_id, &req.display_name, req.email.as_deref(), now)?;
 
-    if req.auto_assign_primary {
-        state
-            .db
-            .assign_moderator(&moderator.id, &user.id, "primary", now)?;
-    }
-
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
@@ -384,6 +378,20 @@ async fn mod_create_user(
         &serde_json::json!({ "display_name": user.display_name }),
         now,
     )?;
+
+    if req.auto_assign_primary {
+        state
+            .db
+            .assign_moderator(&moderator.id, &user.id, "primary", now)?;
+        state.db.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "MODERATOR_ASSIGNED",
+            Some(&user.id),
+            &serde_json::json!({ "moderator_id": moderator.id, "role": "primary" }),
+            now,
+        )?;
+    }
 
     Ok((StatusCode::CREATED, Json(user)))
 }
@@ -414,6 +422,7 @@ async fn mod_assign_user(
     Json(req): Json<AssignModeratorReq>,
 ) -> Result<(StatusCode, Json<ModeratorAssignment>), ApiError> {
     let caller = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_signing_role(&state, &caller.id, &req.user_id)?;
     if !matches!(
         req.role.as_str(),
         "primary" | "backup" | "quorum_cosigner" | "viewer"
@@ -463,7 +472,7 @@ async fn mod_create_enrollment_token(
     Json(req): Json<CreateEnrollmentTokenReq>,
 ) -> Result<(StatusCode, Json<CreateEnrollmentTokenResp>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    ensure_moderator_assigned(&state, &moderator.id, &req.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &req.user_id)?;
 
     let now = state.clock.now_unix_ts();
     let expires_at = now.saturating_add(req.ttl_secs.unwrap_or(DEFAULT_ENROLL_TTL_SECS));
@@ -519,7 +528,7 @@ async fn mod_publish_policy(
     let verified = verify_policy(&envelope, &mod_pk)
         .map_err(|e| ApiError::BadRequest(format!("invalid signed policy envelope: {e}")))?;
 
-    ensure_moderator_assigned(&state, &moderator.id, &verified.policy.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &verified.policy.user_id)?;
 
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
@@ -681,7 +690,7 @@ async fn mod_create_check_in(
     Json(req): Json<CreateCheckInReq>,
 ) -> Result<(StatusCode, Json<CheckInRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &user_id)?;
     let _user = state
         .db
         .get_user(&user_id)?
@@ -740,7 +749,7 @@ async fn mod_mdm_profile(
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
-    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let team_id = query
         .team_id
@@ -828,7 +837,7 @@ async fn mod_resolve_request(
         .db
         .get_access_request(&request_id)?
         .ok_or_else(|| ApiError::NotFound(format!("access request {request_id} not found")))?;
-    ensure_moderator_assigned(&state, &moderator.id, &access_req.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &access_req.user_id)?;
 
     let now = state.clock.now_unix_ts();
 
@@ -893,7 +902,7 @@ async fn mod_issue_grant(
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
-    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let now = state.clock.now_unix_ts();
     let record = verify_and_store_grant(&state, &moderator, &device_id, envelope, now)?;
@@ -919,7 +928,7 @@ async fn mod_unenroll_device(
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
-    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1053,7 +1062,6 @@ async fn mod_approve_quorum(
         .get_quorum_request(&quorum_id)?
         .ok_or_else(|| ApiError::NotFound(format!("quorum request {quorum_id} not found")))?;
 
-    // Must be assigned to the target user with a non-viewer role (`primary | backup | quorum_cosigner`).
     ensure_moderator_signing_role(&state, &moderator.id, &quorum.user_id)?;
 
     let now = state.clock.now_unix_ts();
@@ -1209,31 +1217,6 @@ fn verify_unenroll_grant_envelope(
     Ok(())
 }
 
-fn ensure_moderator_signing_role(
-    state: &AppState,
-    moderator_id: &str,
-    user_id: &str,
-) -> Result<(), ApiError> {
-    let assignment = state
-        .db
-        .get_moderator_assignment(moderator_id, user_id)?
-        .ok_or_else(|| {
-            ApiError::Forbidden(format!(
-                "moderator {moderator_id} is not assigned to user {user_id}"
-            ))
-        })?;
-    if !matches!(
-        assignment.role.as_str(),
-        "primary" | "backup" | "quorum_cosigner"
-    ) {
-        return Err(ApiError::Forbidden(format!(
-            "moderator role '{}' cannot approve unenroll quorum requests",
-            assignment.role
-        )));
-    }
-    Ok(())
-}
-
 #[derive(Debug, Deserialize)]
 struct OfflineCodeReq {
     challenge: String,
@@ -1259,7 +1242,7 @@ async fn mod_offline_code(
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
-    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let challenge = Challenge::parse(&req.challenge)
         .map_err(|e| ApiError::BadRequest(format!("invalid offline challenge: {e}")))?;
@@ -1397,7 +1380,7 @@ async fn mod_create_user_login_code(
     Path(user_id): Path<String>,
 ) -> Result<(StatusCode, Json<UserLoginCodeResp>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &user_id)?;
 
     let now = state.clock.now_unix_ts();
     let expires_at = now.saturating_add(USER_LOGIN_CODE_TTL_SECS);
@@ -2251,6 +2234,8 @@ fn extract_moderator_token(headers: &HeaderMap) -> Option<String> {
     None
 }
 
+/// Require any assignment to `user_id`. This permits reading that user's data and nothing else: a
+/// route that acts for the user calls [`ensure_moderator_signing_role`].
 pub(crate) fn ensure_moderator_assigned(
     state: &AppState,
     moderator_id: &str,
@@ -2259,6 +2244,34 @@ pub(crate) fn ensure_moderator_assigned(
     if !state.db.is_moderator_assigned(moderator_id, user_id)? {
         return Err(ApiError::Forbidden(format!(
             "moderator {moderator_id} is not assigned to user {user_id}"
+        )));
+    }
+    Ok(())
+}
+
+/// Require an assignment to `user_id` whose role may act for that user. This is the one place that
+/// says which roles may change policy, grants, release, requests, devices or assignments. Any role
+/// not listed here, such as `viewer`, may only read.
+pub(crate) fn ensure_moderator_signing_role(
+    state: &AppState,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let assignment = state
+        .db
+        .get_moderator_assignment(moderator_id, user_id)?
+        .ok_or_else(|| {
+            ApiError::Forbidden(format!(
+                "moderator {moderator_id} is not assigned to user {user_id}"
+            ))
+        })?;
+    if !matches!(
+        assignment.role.as_str(),
+        "primary" | "backup" | "quorum_cosigner"
+    ) {
+        return Err(ApiError::Forbidden(format!(
+            "moderator role '{}' may only read data for user {user_id}",
+            assignment.role
         )));
     }
     Ok(())

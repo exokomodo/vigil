@@ -106,7 +106,7 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 
 - **Starter Profiles (`standard`, `strict`, `focus`):** Zero-friction policy generation via `vigilctl init-policy --profile strict --user-id usr_...` and signed human grant issuance via `vigilctl sign-grant` (plus `CC0-1.0` templates in `data/profiles/`).
 - **Daily Accountability & Mutual Check-Ins:** Clean-day streak tracking, `0–100` protection score, plain-English triage diagnostics (`GET /api/v1/mod/users/{id}/digest`), shared check-ins (`POST /api/v1/user/{id}/check-ins`, `POST /api/v1/mod/users/{id}/check-ins`), and upgraded Moderator & Transparent User web portal (`web/src/app.ts` -> `web/dist/app.js`).
-- **User Portal Sign-In:** `GET /api/v1/user/{id}/summary` and `POST /api/v1/user/{id}/check-ins` require a user session or a device-signed request for that user. An assigned moderator creates a single-use code with `POST /api/v1/mod/users/{id}/login-code`, and the user exchanges it at `POST /api/v1/user/login` for a 30-day session.
+- **User Portal Sign-In:** `GET /api/v1/user/{id}/summary` and `POST /api/v1/user/{id}/check-ins` require a user session or a device-signed request for that user. An assigned moderator who is not a `viewer` creates a single-use code with `POST /api/v1/mod/users/{id}/login-code`, and the user exchanges it at `POST /api/v1/user/login` for a 30-day session.
 - **macOS Companion (`vigil-daemon` + `vigil-menubar`):** Self-service posture inspection (`vigil-daemon status`), turnkey hardening bundle generation (`vigil-daemon macos-bundle`), and thin Swift menu bar companion (`shims/apple/Sources/VigilMenuBar`).
 
 ## macOS Quickstart

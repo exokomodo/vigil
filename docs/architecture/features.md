@@ -87,6 +87,7 @@ the crate named in the section heading.
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
+| F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`). Not shown in the console |
 
 ## Release and key handling
 
