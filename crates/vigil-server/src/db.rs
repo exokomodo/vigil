@@ -11,7 +11,7 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vigil_core::{OfflineSecret, SignedEnvelope};
+use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -1730,14 +1730,28 @@ impl Database {
 
     /// Check whether `device_id` has an active non-revoked `travel_window` grant at `now_ts`.
     ///
+    /// A grant counts only when its stored scope parses as [`GrantScope::TravelWindow`]. A scope
+    /// that does not parse does not count, and is logged as a warning.
+    ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
     pub fn has_active_travel_window(&self, device_id: &str, now_ts: u64) -> Result<bool, DbError> {
         let grants = self.list_active_grants(device_id, now_ts)?;
-        Ok(grants
-            .iter()
-            .any(|g| g.scope_json.contains("travel_window")))
+        let mut active = false;
+        for grant in &grants {
+            if let Ok(scope) = serde_json::from_str::<GrantScope>(&grant.scope_json) {
+                active |= scope == GrantScope::TravelWindow;
+            } else {
+                // A parse error can quote the stored scope, so only identifiers are logged.
+                tracing::warn!(
+                    device_id,
+                    grant_id = %grant.id,
+                    "unparseable grant scope; not counted as a travel window"
+                );
+            }
+        }
+        Ok(active)
     }
 
     /// Create a user access/exception request.
