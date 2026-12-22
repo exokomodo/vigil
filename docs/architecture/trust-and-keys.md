@@ -1,0 +1,129 @@
+# Trust and Keys
+
+Vigil separates the person being protected from the person who can change the rules. Keys are how
+that separation is enforced. Message formats are in [protocol.md](./protocol.md).
+
+## Who holds what
+
+| Key | Generated | Stored today | Authorizes |
+| --- | --- | --- | --- |
+| Moderator signing key (Ed25519) | `vigilctl keygen` on the moderator's machine | A JSON file, mode 0600 on Unix. The server stores only the public key | Policies, grants and releases |
+| Device key (Ed25519) | On the device at enrollment | Daemon memory. The server stores the public key | That device's requests and heartbeats |
+| Server key (Ed25519) | At every server start | Server memory | Time anchors |
+| Master key (32 random bytes) | At every server start | Server memory | Encrypts secrets in the database |
+| Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in daemon memory | Offline codes for that device |
+
+Moderators also have a password for the console, stored as an Argon2id hash. The password and the
+signing key are separate: signing in does not let the server sign for the moderator.
+
+### Moderator signing key
+
+`cmd_keygen` in `crates/vigil-cli/src/main.rs` writes the secret and public key to a JSON file. The
+signing commands read it with `--key`. The server receives the public key when the moderator
+registers.
+
+Better storage for these keys is planned: a password-manager-friendly format (#66), reading keys from
+a password manager (#69), and rotation and recovery (#71). There is no rotation path today.
+
+### Device key
+
+`DaemonAgent::enroll` in `crates/vigil-daemon/src/agent.rs` generates it. The daemon accepts
+`--state-dir` but does not use it, so the key is lost when the process exits (#23). Running the daemon
+again needs a new enrollment token and creates a new device.
+
+### Server key and master key
+
+`crates/vigil-server/src/main.rs` generates a new master key on each start, and `AppState::new` in
+`crates/vigil-server/src/lib.rs` generates a new signing key. Neither is saved (#44). After a restart:
+
+- stored offline secrets and alert channel settings can no longer be decrypted,
+- devices enrolled earlier reject the server's time anchors.
+
+Secrets are encrypted by `encrypt_secret` in `crates/vigil-server/src/db.rs`, using a SHA-256 counter
+keystream with an HMAC-SHA256 tag. Only offline secrets and alert channel settings are encrypted.
+Events, check-ins and policies are stored in the clear. End-to-end encryption is planned in #38.
+
+### Offline secret
+
+The server derives it with HKDF-SHA256 from random input, a random salt and the device ID
+(`device_enroll` in `crates/vigil-server/src/api.rs`), and returns it once in the enrollment response.
+Because both sides hold it, the server can compute any offline code for that device.
+
+## What each party can do
+
+| Party | Can | Cannot |
+| --- | --- | --- |
+| Moderator | Sign policy, grants and releases for assigned users | Sign for a device that pinned another moderator's key |
+| Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy or grant |
+| Device | Report its own state | Change policy, or mark itself released without a stored release grant |
+| User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
+
+Assignment roles are `primary`, `backup`, `quorum_cosigner` and `viewer`. The quorum routes require a
+role other than `viewer`.
+
+## First moderator
+
+`POST /api/v1/mod/register` needs no sign-in while the `moderators` table is empty. After that, it
+needs an existing moderator's session. Issue #45 plans a bootstrap token. Until then, register the
+first moderator before the server is reachable by anyone else.
+
+## Enrollment and pinning
+
+1. A moderator assigned to the user creates an enrollment token
+   (`POST /api/v1/mod/enrollment-tokens`). It is single use and lasts 30 minutes by default.
+2. The moderator passes the token and their public key to the device by some other route, such as a
+   command line or a QR code.
+3. The device generates its key and posts the token and its public key to `/api/v1/enroll`.
+4. The server consumes the token, creates the device and returns the moderator's public key, its own
+   public key, the offline secret, the latest user-wide policy and a signed time.
+5. The device compares the returned moderator key with the one it was given in step 2. If they differ,
+   enrollment fails.
+
+After this the device has pinned **one** moderator key. It is the only key whose policies and grants
+it accepts. The server key is accepted as delivered in the response, not checked against a separate
+copy.
+
+The tier in the token (`expected_tier`) is stored but not compared with the tier the device reports.
+
+## Release today
+
+Release means a device stops enforcing and the server stops expecting heartbeats. There are three
+paths.
+
+### One moderator
+
+`POST /api/v1/mod/devices/{id}/unenroll` takes one signed grant with scope `unenroll` from an assigned
+moderator. The device receives it after its next heartbeat.
+
+### Two moderators
+
+1. A moderator opens a request with `POST /api/v1/mod/devices/{id}/unenroll-quorum`. This counts as
+   the first approval. The request expires after 24 hours by default.
+2. A different moderator with a signing role approves it with `POST /api/v1/mod/quorum/{id}/approve`.
+3. At least one of the two must attach a signed `unenroll` grant. The server prefers the final
+   approver's grant and otherwise uses an earlier one.
+4. The server stores that single grant, and the device picks it up as usual.
+
+The second approval is a server rule. The device sees one grant with one signature and verifies it
+against its one pinned key. It follows that:
+
+- the device cannot tell a two-person release from a one-person release,
+- the grant must be signed by the pinned moderator, or the device rejects it.
+
+Making the device require two signatures, and removing the single-key paths, is #28.
+
+### Offline code
+
+Action 9 releases the device locally without the server. See
+[protocol.md](./protocol.md#offline-codes).
+
+### What the server records
+
+When a device finishes releasing, it sends a `CLEAN_UNENROLL` event with the grant ID. The server
+accepts it only if that ID is an active `unenroll` grant stored for that device
+(`has_valid_release_grant` in `crates/vigil-server/src/api.rs`). Otherwise it stores an
+`UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps the dead-man's
+switch armed.
+
+A way for a user to leave on their own, slowly and with notice to their moderators, is planned in #29.
+It does not exist today.

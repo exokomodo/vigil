@@ -54,6 +54,10 @@ sc.exe sdset VigilDaemon "D:(D;;WPDTSDWD;;;WD)(D;;WPDTSDWD;;;BU)(D;;WPDTSDWD;;;B
 sc.exe start VigilDaemon
 ```
 
+> **Not working today:** `vigil-daemon` has no `--config` option and no service entry point that takes this
+> command line, so the service above does not start the client. See
+> [platforms.md](./architecture/platforms.md#windows).
+
 ### What the Service DACL SDDL Enforces
 
 - `(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)` — Full control exclusively for `LOCAL SYSTEM`.
@@ -123,6 +127,7 @@ For Mozilla Firefox, place the JSON rendered by `render_windows_firefox_policies
 To enable Layer 3 URL-path and search-query keyword filtering without TLS MITM, configure `ExtensionInstallForcelist` (Chrome/Edge) or `ExtensionSettings` (Firefox) to force-install the Vigil WebExtension from [`browser-ext/`](../browser-ext/).
 
 Verify inside browsers:
+
 - Chrome: `chrome://policy` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`)
 - Edge: `edge://policy` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`)
 - Firefox: `about:policies` (`DNSOverHTTPS.Enabled = false`, `Locked = true`)

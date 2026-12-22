@@ -4,8 +4,14 @@
 
 Vigil replaces proprietary accountability SaaS products (such as Covenant Eyes / Victory Shield, Canopy, Accountable2You, Qustodio, and Bark) with an open, self-hosted suite built around **cryptographic User vs. Moderator authority separation**, honest OS protection tiers, dead-man's-switch tamper telemetry, defense-in-depth DNS filtering, and **permanently zero cloud screenshot uploads**.
 
+- **Homepage & product overview:** <https://vigil.exokomodo.com> (source in [`site/`](./site/), [how it deploys](./docs/site-deployment.md))
+- **Architecture:** [ARCHITECTURE.md](./ARCHITECTURE.md), with per-topic pages in [`docs/architecture/`](./docs/architecture/README.md)
+- **What works today:** [feature inventory](./docs/architecture/features.md)
+- **Run it locally:** [developer onboarding](./docs/dev-onboarding.md)
 - **Proposal:** [Proposal 0001 — Vigil](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)
 - **Architecture & Protocol Design:** [Design 0001 — Vigil](https://github.com/exokomodo/workspace/blob/main/planning/designs/0001-vigil.md)
+
+The proposal and design links point to another repository, `exokomodo/workspace`, which you may not be able to open. The pages in this repository do not depend on them.
 
 ## Architecture & Approved-Language Stack
 
@@ -32,7 +38,7 @@ vigil/
 │   ├── vigil-daemon/          # Cross-platform desktop daemon (Linux nftables, macOS LaunchDaemon watchdog,
 │   │                          # Windows WFP sublayer/filter compiler & DACL/GPO templates, DNS proxy, heartbeats)
 │   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, compile-lists,
-│                              # offline-code, mobileconfig, mdm-enroll-profile)
+│                              # offline-code, mobileconfig, android-qr)
 ├── shims/
 │   ├── apple/                 # Razor-thin Swift shims: macOS NetExt + iOS Tier 1 FamilyControls / Tier 2 MDM
 │   └── android/               # Razor-thin Kotlin shims: DeviceAdminReceiver (DO), Always-On VpnService, Accessibility
@@ -45,6 +51,8 @@ vigil/
 ```
 
 ### Delivery Roadmap (Complete — Phases 0–4)
+
+The phases below record when code was added. For what each feature does today, including parts that are not connected yet, see the [feature inventory](./docs/architecture/features.md).
 
 - **Phase 0 (Implemented):** Rust workspace foundation, `vigil-core` crypto/policy/offline/clock primitives, `vigilctl` CLI, CI, and `CC0-1.0` `data/` + `docs/` scaffolding.
 - **Phase 1 (Implemented):** `vigil-core` DNS/SNI/ECH/SafeSearch/anti-bypass extensions, self-hosted `vigil-server` control plane (SQLite WAL, REST API, dead-man's-switch scheduler, HMAC webhook/`ntfy`/SMTP alerts), embedded TypeScript Web Portal + Transparent User View, and Linux `nftables`/systemd `vigil-daemon` + Tier-2 hardening guide ([docs/linux-hardening.md](./docs/linux-hardening.md)).
@@ -98,6 +106,7 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 
 - **Starter Profiles (`standard`, `strict`, `focus`):** Zero-friction policy generation via `vigilctl init-policy --profile strict --user-id usr_...` and signed human grant issuance via `vigilctl sign-grant` (plus `CC0-1.0` templates in `data/profiles/`).
 - **Daily Accountability & Mutual Check-Ins:** Clean-day streak tracking, `0–100` protection score, plain-English triage diagnostics (`GET /api/v1/mod/users/{id}/digest`), shared check-ins (`POST /api/v1/user/{id}/check-ins`, `POST /api/v1/mod/users/{id}/check-ins`), and upgraded Moderator & Transparent User web portal (`web/src/app.ts` -> `web/dist/app.js`).
+- **User Portal Sign-In:** `GET /api/v1/user/{id}/summary` and `POST /api/v1/user/{id}/check-ins` require a user session or a device-signed request for that user. An assigned moderator creates a single-use code with `POST /api/v1/mod/users/{id}/login-code`, and the user exchanges it at `POST /api/v1/user/login` for a 30-day session.
 - **macOS Companion (`vigil-daemon` + `vigil-menubar`):** Self-service posture inspection (`vigil-daemon status`), turnkey hardening bundle generation (`vigil-daemon macos-bundle`), and thin Swift menu bar companion (`shims/apple/Sources/VigilMenuBar`).
 
 ## macOS Quickstart
@@ -120,16 +129,19 @@ cargo build -p vigil-daemon
 
 ## Documentation Index
 
-See [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS gateway, and local AI privacy guides.
+See [docs/architecture/](./docs/architecture/README.md) for how Vigil works, and [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS gateway, and local AI privacy guides.
 
 ## Development Commands
 
 ```sh
-make build                                     # Build workspace (PROFILE=debug for debug builds)
-make test                                      # Run unit and integration tests across the workspace
-make check                                     # Run clippy (-D warnings) and rustfmt check
-make format                                    # Format all workspace crates
-node --test browser-ext/tests/*.test.mjs       # Run MV3 WebExtension Layer 3 filter tests
+make setup             # Set up the Rust toolchain, Node.js and git hooks
+make build             # Build the web console, browser extension and crates (PROFILE=debug for debug builds)
+make test              # Run every unit and integration test
+make check             # Run every format, lint and type check
+make check/fast        # Check staged files only
+make fix               # Apply safe lint fixes and format
+make generate          # Rebuild web/dist and browser-ext/dist after editing their TypeScript
+make help              # List every target
 ```
 
 ## License

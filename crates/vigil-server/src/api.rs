@@ -1,5 +1,6 @@
 //! Axum HTTP REST API for `vigil-server` (Design 0001 Section 4.5).
 
+use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -31,6 +32,7 @@ use crate::db::{
 use crate::dns_gateway;
 use crate::mdm;
 use crate::notify::{AlertMessage, build_notifier_from_channel};
+use crate::rate_limit::RateLimit;
 use crate::web;
 
 /// Default session lifetime (24 hours).
@@ -41,6 +43,20 @@ const DEFAULT_ENROLL_TTL_SECS: u64 = 1_800;
 
 /// Maximum permitted clock skew on authenticated device HTTP request headers (15 minutes).
 const MAX_DEVICE_HEADER_SKEW_SECS: u64 = 900;
+
+const USER_LOGIN_CODE_TTL_SECS: u64 = 900;
+
+const USER_SESSION_TTL_SECS: u64 = 30 * 86_400;
+
+const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
+    max_requests: 30,
+    window_secs: 60,
+};
+
+const USER_CHECK_IN_LIMIT: RateLimit = RateLimit {
+    max_requests: 10,
+    window_secs: 3_600,
+};
 
 /// API error mapped cleanly to JSON HTTP responses.
 #[derive(Debug, thiserror::Error)]
@@ -65,6 +81,10 @@ pub enum ApiError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// Request budget exhausted for the current window.
+    #[error("too many requests: {0}")]
+    TooManyRequests(String),
+
     /// Internal server or persistence error.
     #[error("internal error: {0}")]
     Internal(String),
@@ -88,6 +108,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
         };
         (status, Json(serde_json::json!({ "error": msg }))).into_response()
@@ -95,6 +116,7 @@ impl IntoResponse for ApiError {
 }
 
 /// Build the complete Axum router for `vigil-server`.
+#[allow(clippy::too_many_lines)]
 pub fn build_router(state: Arc<AppState>) -> Router {
     Router::new()
         // Embedded Web Portal
@@ -115,6 +137,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/users/{user_id}/check-ins",
             get(mod_list_user_check_ins).post(mod_create_check_in),
+        )
+        .route(
+            "/api/v1/mod/users/{user_id}/login-code",
+            post(mod_create_user_login_code),
         )
         .route("/api/v1/mod/assignments", post(mod_assign_user))
         .route("/api/v1/enroll/start", post(mod_create_enrollment_token))
@@ -178,6 +204,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(dns_gateway::doh_get_profile).post(dns_gateway::doh_post_profile),
         )
         // Transparent User Portal
+        .route("/api/v1/user/login", post(user_login))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
         .route(
             "/api/v1/user/{user_id}/check-ins",
@@ -1357,10 +1384,162 @@ struct UserSummaryResp {
     recent_check_ins: Vec<CheckInRecord>,
 }
 
+#[derive(Debug, Serialize)]
+struct UserLoginCodeResp {
+    login_code: String,
+    user_id: String,
+    expires_at: u64,
+}
+
+async fn mod_create_user_login_code(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+) -> Result<(StatusCode, Json<UserLoginCodeResp>), ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+
+    let now = state.clock.now_unix_ts();
+    let expires_at = now.saturating_add(USER_LOGIN_CODE_TTL_SECS);
+    let login_code = format!("ulc_{}", generate_random_token());
+    state
+        .db
+        .create_user_login_code(&login_code, &user_id, &moderator.id, now, expires_at)?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "USER_LOGIN_CODE_CREATED",
+        Some(&user_id),
+        &serde_json::json!({ "expires_at": expires_at }),
+        now,
+    )?;
+
+    Ok((
+        StatusCode::CREATED,
+        Json(UserLoginCodeResp {
+            login_code,
+            user_id,
+            expires_at,
+        }),
+    ))
+}
+
+#[derive(Debug, Deserialize)]
+struct UserLoginReq {
+    login_code: String,
+}
+
+#[derive(Debug, Serialize)]
+struct UserLoginResp {
+    token: String,
+    user_id: String,
+    expires_at: u64,
+}
+
+async fn user_login(
+    State(state): State<Arc<AppState>>,
+    Json(req): Json<UserLoginReq>,
+) -> Result<Json<UserLoginResp>, ApiError> {
+    let now = state.clock.now_unix_ts();
+    let user_id = state
+        .db
+        .consume_user_login_code(req.login_code.trim(), now)?
+        .ok_or_else(|| ApiError::Unauthorized("invalid or expired login code".to_owned()))?;
+    let expires_at = now.saturating_add(USER_SESSION_TTL_SECS);
+    let token = generate_random_token();
+    state
+        .db
+        .create_user_session(&token, &user_id, now, expires_at)?;
+    state.db.append_audit_log(
+        "user",
+        &user_id,
+        "USER_LOGIN",
+        Some(&user_id),
+        &serde_json::json!({ "expires_at": expires_at }),
+        now,
+    )?;
+    Ok(Json(UserLoginResp {
+        token,
+        user_id,
+        expires_at,
+    }))
+}
+
+struct UserActor {
+    actor_type: &'static str,
+    actor_id: String,
+}
+
+fn authenticate_user_access(
+    state: &AppState,
+    headers: &HeaderMap,
+    method: &str,
+    path: &str,
+    body: &[u8],
+    user_id: &str,
+) -> Result<UserActor, ApiError> {
+    let (authenticated_user_id, actor) = if headers.contains_key("x-device-id") {
+        let device = authenticate_device_request(state, headers, method, path, body)?;
+        if device.unenrolled_at.is_some() {
+            return Err(ApiError::Forbidden("device is unenrolled".to_owned()));
+        }
+        (
+            device.user_id,
+            UserActor {
+                actor_type: "device",
+                actor_id: device.id,
+            },
+        )
+    } else {
+        let token = extract_bearer_token(headers)
+            .ok_or_else(|| ApiError::Unauthorized("missing user session token".to_owned()))?;
+        let session_user_id = state
+            .db
+            .authenticate_user_session(&token, state.clock.now_unix_ts())?
+            .ok_or_else(|| ApiError::Unauthorized("invalid or expired user session".to_owned()))?;
+        (
+            session_user_id.clone(),
+            UserActor {
+                actor_type: "user",
+                actor_id: session_user_id,
+            },
+        )
+    };
+    if authenticated_user_id != user_id {
+        return Err(ApiError::Forbidden(
+            "not authorized for this user".to_owned(),
+        ));
+    }
+    Ok(actor)
+}
+
+fn enforce_user_rate_limit(
+    state: &AppState,
+    action: &'static str,
+    user_id: &str,
+    limit: RateLimit,
+) -> Result<(), ApiError> {
+    if state
+        .rate_limiter
+        .allow(action, user_id, limit, state.clock.now_unix_ts())
+    {
+        Ok(())
+    } else {
+        Err(ApiError::TooManyRequests(format!(
+            "limit is {} requests per {}s",
+            limit.max_requests, limit.window_secs
+        )))
+    }
+}
+
 async fn user_summary(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
     Path(user_id): Path<String>,
 ) -> Result<Json<UserSummaryResp>, ApiError> {
+    let actor = authenticate_user_access(&state, &headers, "GET", uri.path(), &[], &user_id)?;
+    enforce_user_rate_limit(&state, "summary", &user_id, USER_SUMMARY_LIMIT)?;
     let user = state
         .db
         .get_user(&user_id)?
@@ -1373,6 +1552,15 @@ async fn user_summary(
         .db
         .compute_user_accountability_digest(&user_id, now, 7)?
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+
+    state.db.append_audit_log(
+        actor.actor_type,
+        &actor.actor_id,
+        "USER_SUMMARY_VIEWED",
+        Some(&user_id),
+        &serde_json::json!({}),
+        now,
+    )?;
 
     let (active_policy_version, active_policy_summary) = if let Some(pol) = latest_policy {
         let parsed: serde_json::Value =
@@ -1400,9 +1588,15 @@ async fn user_summary(
 
 async fn user_create_check_in(
     State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    uri: axum::http::Uri,
     Path(user_id): Path<String>,
-    Json(req): Json<CreateCheckInReq>,
+    body: Bytes,
 ) -> Result<(StatusCode, Json<CheckInRecord>), ApiError> {
+    let actor = authenticate_user_access(&state, &headers, "POST", uri.path(), &body, &user_id)?;
+    enforce_user_rate_limit(&state, "check_in", &user_id, USER_CHECK_IN_LIMIT)?;
+    let req: CreateCheckInReq =
+        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let user = state
         .db
         .get_user(&user_id)?
@@ -1419,6 +1613,14 @@ async fn user_create_check_in(
         created_at: now,
     };
     state.db.insert_check_in(&record)?;
+    state.db.append_audit_log(
+        actor.actor_type,
+        &actor.actor_id,
+        "USER_CHECK_IN_CREATED",
+        Some(&user_id),
+        &serde_json::json!({ "check_in_id": record.id, "mood": record.mood }),
+        now,
+    )?;
 
     if mood == "tempted" || mood == "struggled" {
         let _ = state
@@ -1659,14 +1861,7 @@ async fn device_heartbeat(
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
         .map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let has_clean_unenroll = signed_hb
-        .payload
-        .events
-        .iter()
-        .any(|e| e.kind == TamperEventKind::CleanUnenroll);
-    let new_state = if has_clean_unenroll {
-        "unenrolled"
-    } else if signed_hb.payload.health_flags.is_healthy() {
+    let new_state = if signed_hb.payload.health_flags.is_healthy() {
         "healthy"
     } else {
         "degraded"
@@ -1690,12 +1885,6 @@ async fn device_heartbeat(
         deadman_state: new_state,
         heartbeat_grace_sec: policy_grace_sec,
     })?;
-
-    if has_clean_unenroll {
-        state
-            .db
-            .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
-    }
 
     ingest_device_events(
         &state,
@@ -1853,6 +2042,41 @@ async fn device_active_grants(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
+fn has_valid_release_grant(
+    state: &AppState,
+    device_id: &str,
+    event: &TelemetryEvent,
+    now: u64,
+) -> Result<bool, ApiError> {
+    let Some(grant_id) = event.metadata.get("grant_id").and_then(|v| v.as_str()) else {
+        return Ok(false);
+    };
+    Ok(state
+        .db
+        .list_active_grants(device_id, now)?
+        .iter()
+        .any(|grant| {
+            grant.id == grant_id
+                && serde_json::from_str::<GrantScope>(&grant.scope_json)
+                    .is_ok_and(|scope| scope == GrantScope::Unenroll)
+        }))
+}
+
+fn rejected_unenroll_event(event: &TelemetryEvent, now: u64) -> TelemetryEvent {
+    TelemetryEvent {
+        event_id: format!("evt_{}", Uuid::new_v4().simple()),
+        ts: now,
+        severity: TelemetrySeverity::HighTamper,
+        kind: TamperEventKind::UninstallAttempt,
+        metadata: serde_json::json!({
+            "reason": "clean_unenroll_without_valid_release_grant",
+            "reported_event_id": event.event_id,
+            "reported_ts": event.ts,
+            "reported_metadata": event.metadata,
+        }),
+    }
+}
+
 async fn ingest_device_events(
     state: &AppState,
     device: &DeviceRecord,
@@ -1860,7 +2084,16 @@ async fn ingest_device_events(
     events: &[TelemetryEvent],
     now: u64,
 ) -> Result<(), ApiError> {
-    for event in events {
+    for reported in events {
+        let released = reported.kind == TamperEventKind::CleanUnenroll
+            && has_valid_release_grant(state, &device.id, reported, now)?;
+        let rejected = reported.kind == TamperEventKind::CleanUnenroll && !released;
+        let event = if rejected {
+            Cow::Owned(rejected_unenroll_event(reported, now))
+        } else {
+            Cow::Borrowed(reported)
+        };
+
         let metadata_json =
             serde_json::to_string(&event.metadata).unwrap_or_else(|_| "{}".to_owned());
         state.db.insert_tamper_event(&TamperEventRecord {
@@ -1874,7 +2107,21 @@ async fn ingest_device_events(
             metadata_json,
         })?;
 
-        if event.kind == TamperEventKind::CleanUnenroll {
+        if rejected {
+            state
+                .db
+                .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
+            state.db.append_audit_log(
+                "device",
+                &device.id,
+                "CLEAN_UNENROLL_REJECTED",
+                Some(&device.id),
+                &event.metadata,
+                now,
+            )?;
+        }
+
+        if released {
             state
                 .db
                 .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
@@ -1888,8 +2135,7 @@ async fn ingest_device_events(
             )?;
         }
 
-        if event.severity >= TelemetrySeverity::Warn || event.kind == TamperEventKind::CleanUnenroll
-        {
+        if event.severity >= TelemetrySeverity::Warn || released {
             let _ = state
                 .dispatcher
                 .dispatch_for_user(
@@ -1976,13 +2222,17 @@ pub(crate) fn authenticate_moderator(
         .ok_or_else(|| ApiError::Unauthorized("invalid or expired moderator session".to_owned()))
 }
 
-fn extract_moderator_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(auth) = headers
+fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
+    headers
         .get(header::AUTHORIZATION)
         .and_then(|v| v.to_str().ok())
-        && let Some(bearer) = auth.strip_prefix("Bearer ")
-    {
-        return Some(bearer.trim().to_owned());
+        .and_then(|auth| auth.strip_prefix("Bearer "))
+        .map(|bearer| bearer.trim().to_owned())
+}
+
+fn extract_moderator_token(headers: &HeaderMap) -> Option<String> {
+    if let Some(bearer) = extract_bearer_token(headers) {
+        return Some(bearer);
     }
     if let Some(tok) = headers
         .get("x-moderator-token")

@@ -2,6 +2,7 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 let sessionToken = localStorage.getItem("vigil_mod_token");
+let userToken = localStorage.getItem("vigil_user_token");
 function byId(id) {
     const el = document.getElementById(id);
     if (!el) {
@@ -51,11 +52,11 @@ function moodBadgeClass(mood) {
         return "badge badge-bad";
     return "badge badge-info";
 }
-async function apiFetch(path, init = {}) {
+async function apiFetch(path, init = {}, token = sessionToken) {
     const headers = new Headers(init.headers);
     headers.set("Content-Type", "application/json");
-    if (sessionToken) {
-        headers.set("Authorization", `Bearer ${sessionToken}`);
+    if (token) {
+        headers.set("Authorization", `Bearer ${token}`);
     }
     const resp = await fetch(path, { ...init, headers });
     if (!resp.ok) {
@@ -332,9 +333,42 @@ async function handleOfflineCalc(ev) {
     }
 }
 async function fetchUserSummary(userId) {
-    const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`);
+    const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
     renderUserSummary(summary);
     setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+}
+async function handleUserLogin(ev) {
+    ev.preventDefault();
+    const codeEl = byId("user-login-code");
+    try {
+        const res = await apiFetch("/api/v1/user/login", {
+            method: "POST",
+            body: JSON.stringify({ login_code: codeEl.value.trim() }),
+        }, null);
+        userToken = res.token;
+        localStorage.setItem("vigil_user_token", userToken);
+        codeEl.value = "";
+        byId("user-portal-id").value = res.user_id;
+        await fetchUserSummary(res.user_id);
+    }
+    catch (err) {
+        setStatus(`Sign-in failed: ${String(err)}`, true);
+    }
+}
+async function handleCreateLoginCode() {
+    const userId = byId("mod-checkin-user").value.trim();
+    if (!userId) {
+        setStatus("Select a protected user before creating a sign-in code", true);
+        return;
+    }
+    try {
+        const res = await apiFetch(`/api/v1/mod/users/${encodeURIComponent(userId)}/login-code`, { method: "POST" });
+        byId("mod-login-code").textContent = res.login_code;
+        setStatus(`Sign-in code for ${userId} expires ${formatTs(res.expires_at)}`);
+    }
+    catch (err) {
+        setStatus(`Could not create sign-in code: ${String(err)}`, true);
+    }
 }
 async function handleUserSummary(ev) {
     ev.preventDefault();
@@ -384,7 +418,7 @@ async function handleUserCheckIn(ev) {
         await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
             method: "POST",
             body: JSON.stringify({ mood, note }),
-        });
+        }, userToken);
         noteEl.value = "";
         setStatus("Saved your daily accountability check-in");
         await fetchUserSummary(userId);
@@ -414,6 +448,8 @@ window.addEventListener("DOMContentLoaded", () => {
     setupTabs();
     byId("login-form").addEventListener("submit", (e) => void handleLogin(e));
     byId("offline-form").addEventListener("submit", (e) => void handleOfflineCalc(e));
+    byId("user-login-form").addEventListener("submit", (e) => void handleUserLogin(e));
+    byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     byId("user-portal-form").addEventListener("submit", (e) => void handleUserSummary(e));
     byId("mod-checkin-form").addEventListener("submit", (e) => void handleModCheckIn(e));
     byId("user-checkin-form").addEventListener("submit", (e) => void handleUserCheckIn(e));

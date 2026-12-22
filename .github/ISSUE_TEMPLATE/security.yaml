@@ -1,0 +1,61 @@
+name: Security Issue
+description: Hardening and non-exploitable security concerns. Report vulnerabilities privately instead.
+title: "security: "
+labels:
+  - security
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **This form is public. Is what you found a vulnerability?** If it can be exploited, for example to
+        silently disable, bypass or uninstall protection, forge a release, read another user's data or go
+        dark without a record,
+        [file a private security advisory](https://github.com/exokomodo/vigil/security/advisories/new)
+        instead. Do not post any details here.
+
+        Use this form only for hardening, improvements and concerns that cannot be exploited.
+  - type: dropdown
+    id: severity
+    attributes:
+      label: Severity
+      options:
+        - Low (hardening / defence in depth)
+        - Medium (weakness with no known way to exploit it)
+    validations:
+      required: true
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      multiple: true
+      options:
+        - Authentication / authorization
+        - Policy signing / cryptography
+        - Tamper resistance / bypass
+        - API / network
+        - Data privacy / storage
+        - Dependencies
+        - CI / supply chain
+        - Configuration
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: Description
+      description: What is the concern? What could go wrong, and under what conditions?
+    validations:
+      required: true
+  - type: textarea
+    id: suggested-fix
+    attributes:
+      label: Suggested fix or mitigation
+      description: If you have a fix in mind, describe it.
+  - type: input
+    id: version
+    attributes:
+      label: Vigil version
+      description: Which version of Vigil are you running? Run `vigilctl version`.
+      placeholder: "e.g. 0.2.0"

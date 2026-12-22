@@ -1,0 +1,67 @@
+# `shims/AGENTS.md`
+
+Rules for the Swift shims in `shims/apple/` and the Kotlin shims in `shims/android/`. The root
+[`AGENTS.md`](../AGENTS.md) applies here too. [`platforms.md`](../docs/architecture/platforms.md) says what each
+platform enforces today and what is missing. Much of this code has no app around it yet, so check there before you
+describe something as working.
+
+## What stays in Rust
+
+A shim receives something from the operating system, passes it to Rust, and does what the answer says. It exists
+only because Apple and Google require Swift and Kotlin for these interfaces.
+
+| In the shim | In `vigil-core`, through `vigil-ffi` |
+| --- | --- |
+| Network extension, VPN, Device Owner and Screen Time calls | Whether a domain, connection or URL is allowed |
+| Taking packet headers apart far enough to find the payload | Parsing DNS, TLS and QUIC |
+| Base64 and JSON for the FFI call | Signatures, policy versions, offline codes |
+| Storing the values that Rust hands back | Blocklists, SafeSearch and anti-bypass rules |
+
+If you are about to write a domain list, a regular expression, a comparison of versions or any cryptography here,
+stop. Add it to Rust, where it is tested and where every platform gets it. This is also a memory limit: an iOS
+network extension is killed if it grows too large, so `VigilPacketTunnelProvider.swift` keeps no domain sets in
+Swift.
+
+## Rules for both
+
+- **Call Rust through the one bridge file**: `VigilFFI.swift` or `VigilNative.kt`. They free every returned string,
+  on the error path too. A new function changes the header and both bridges, as
+  [`crates/vigil-ffi/AGENTS.md`](../crates/vigil-ffi/AGENTS.md) lists.
+- **Block when Rust cannot answer.** An error envelope or a failed decode means dropping the traffic, as the
+  existing error paths do.
+- **Release needs proof that Rust has checked.** Never clear Device Owner, remove a shield or disable the VPN on
+  the strength of a string or a flag passed in by other code.
+- **Report lost protection.** When the system revokes a permission, stops the VPN or unbinds a service, emit a
+  tamper event with a kind that `TamperEventKind` in `vigil-core` knows.
+- **Do not read or keep screen content.** `VigilAccessibilityGuard.kt` looks at package and class names only.
+  Reading more is a product decision (#57), and the image and label invariants in the root guide apply to it.
+
+## Apple
+
+```sh
+cargo build --release -p vigil-ffi   # the package links libvigil_ffi from target/
+make build/shims/apple               # macOS only
+```
+
+`make check` compiles the package on macOS and skips it elsewhere. The "Swift Package Build" job compiles it on
+every pull request to `main` that touches `shims/apple/`. That proves that it compiles, not that a network
+extension runs: the repository has no Xcode project, extension target or entitlements. `vigil-menubar` shows what
+`vigil-daemon status` prints and must not work out a status of its own.
+
+`include/vigil_ffi.h` is written by hand. A change in `crates/vigil-ffi` alone does not start the Swift job, so
+change the header with it.
+
+## Android
+
+```sh
+make build/shims/android   # needs Gradle, JDK 17 and ANDROID_HOME; there is no Gradle wrapper
+```
+
+- **No CI job builds this module**, and neither does `make check`. If you cannot build it, say in the pull request
+  that the change has not been compiled.
+- An app that runs also needs `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. The [Android
+  guide](../docs/android-hardening.md) has the command.
+- Never commit those libraries or Gradle's output. `.gitignore` does not list them, so look at `git status` before
+  you stage anything.
+- The bridge calls C symbols by name through JNA. A misspelled function compiles, and fails when it is first
+  called.

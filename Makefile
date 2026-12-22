@@ -15,44 +15,139 @@ ifneq (,$(wildcard ./.env))
 endif
 
 CARGO ?= cargo
+SITE_CERT := /etc/letsencrypt/live/vigil.exokomodo.com/fullchain.pem
 
 # release (default) or debug
 PROFILE ?= release
 CARGO_FLAGS = $(if $(filter release,$(PROFILE)),--release,)
 EXE ?= ./target/$(PROFILE)/vigilctl
 
+GRADLE ?= gradle
+SITE_PORT ?= 8000
+UNAME_S := $(shell uname -s)
+
 ##@ Setup
 
 .PHONY: setup
-setup: ## Install rustup (if missing) and the pinned toolchain
+setup: setup/rust setup/hooks setup/node ## Set up the development environment
+
+.PHONY: setup/rust
+setup/rust: ## Install rustup (if missing) and the pinned toolchain
 	if ! command -v rustup >/dev/null; then \
 		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none; \
 		. "$$HOME/.cargo/env"; \
 	fi
 	rustup show active-toolchain || rustup toolchain install
 
+.PHONY: setup/hooks
+setup/hooks: ## Install the git hooks in git/hooks
+	# Relative, so every worktree runs the hooks of its own checkout.
+	git config core.hooksPath git/hooks
+	echo "Git hooks installed."
+
+.PHONY: setup/node
+setup/node: ## Install the Node.js version from .nvmrc via nvm (unless it is active)
+	wanted="$$(<.nvmrc)"
+	if [[ "$$(node --version 2>/dev/null)" == "v$$wanted."* ]]; then
+		echo "Node.js $$(node --version) is active."
+		exit 0
+	fi
+	nvm_script="$${NVM_DIR:-$$HOME/.nvm}/nvm.sh"
+	if [[ ! -s "$$nvm_script" ]]; then
+		echo "Error: Node.js $$wanted is not active and nvm is not installed. See https://github.com/nvm-sh/nvm#installing-and-updating" >&2
+		exit 1
+	fi
+	. "$$nvm_script" --no-use
+	nvm install
+	echo "Run 'nvm use' to activate it in this shell."
+
 ##@ Build
 
+# The server embeds web/dist, so the console is built before the crates.
 .PHONY: build
-build: ## Build workspace crates
+build: build/web build/browser-ext build/rust ## Build the web console, browser extension and workspace crates
+
+.PHONY: build/rust
+build/rust: ## Build workspace crates (PROFILE=debug for debug builds)
 	$(CARGO) build --workspace $(CARGO_FLAGS)
+
+.PHONY: build/web
+build/web: web/node_modules/.package-lock.json ## Compile web/src into web/dist
+	npm --prefix web run --silent build
+
+.PHONY: build/browser-ext
+build/browser-ext: browser-ext/node_modules/.package-lock.json ## Compile browser-ext/src into browser-ext/dist
+	npm --prefix browser-ext run --silent build
+
+.PHONY: build/shims/apple
+build/shims/apple: ## Build the Swift package (macOS only)
+ifeq ($(UNAME_S),Darwin)
+	swift build --package-path shims/apple
+else
+	echo "Error: the Swift package builds only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
+
+.PHONY: build/shims/android
+build/shims/android: ## Build the Android shim (needs Gradle and an Android SDK)
+	if ! command -v "$(GRADLE)" >/dev/null; then
+		echo "Error: Gradle is not installed, and the project has no Gradle wrapper." >&2
+		exit 1
+	fi
+	if [[ -z "$${ANDROID_HOME:-}" && ! -f shims/android/local.properties ]]; then
+		echo "Error: set ANDROID_HOME to an Android SDK." >&2
+		exit 1
+	fi
+	"$(GRADLE)" -p shims/android :app:assembleDebug
+
+.PHONY: generate
+generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
+
+node_modules/.package-lock.json: package.json package-lock.json
+	npm ci --no-audit --no-fund
+	touch $@
+
+%/node_modules/.package-lock.json: %/package.json %/package-lock.json
+	npm --prefix $* ci --no-audit --no-fund
+	touch $@
 
 .PHONY: clean
 clean: ## Clean build artifacts
 	$(CARGO) clean
 
 .PHONY: run
-run: build ## Build and run vigilctl
+run: build/rust ## Build and run vigilctl
 	$(EXE) --help
 
+.PHONY: serve/site
+serve/site: ## Serve the homepage on localhost (SITE_PORT=8000)
+	python3 -m http.server --bind 127.0.0.1 --directory site $(SITE_PORT)
+
+##@ Test
+
 .PHONY: test
-test: ## Run workspace unit and integration tests
-	$(CARGO) test --workspace
+test: test/unit test/integration ## Run every unit and integration test
+
+.PHONY: test/unit
+test/unit: test/unit/rust test/unit/browser-ext ## Run unit tests
+
+.PHONY: test/unit/rust
+test/unit/rust: ## Run workspace unit and documentation tests
+	$(CARGO) test --workspace --lib --bins
+	$(CARGO) test --workspace --doc
+
+.PHONY: test/unit/browser-ext
+test/unit/browser-ext: ## Run browser extension filter tests
+	node --test browser-ext/tests/*.test.mjs
+
+.PHONY: test/integration
+test/integration: ## Run workspace integration tests
+	$(CARGO) test --workspace --test '*'
 
 ##@ Dependencies
 
 .PHONY: deps
-deps: ## Download workspace dependencies
+deps: node_modules/.package-lock.json web/node_modules/.package-lock.json browser-ext/node_modules/.package-lock.json ## Download workspace and npm dependencies
 	$(CARGO) fetch --locked
 
 .PHONY: upgrade
@@ -62,23 +157,212 @@ upgrade: ## Upgrade dependencies
 ##@ Code Quality
 
 .PHONY: check
-check: ## Run clippy (warnings denied) and rustfmt check across workspace
-	$(CARGO) clippy --workspace --all-targets -- -D warnings
+check: check/rust check/web check/browser-ext check/shims check/spelling check/markdown ## Run every check
+
+.PHONY: check/rust
+check/rust: check/format check/lint ## Run the Rust format and lint checks
+
+.PHONY: check/format
+check/format: ## Check formatting across all workspace crates
 	$(CARGO) fmt --all -- --check
+
+.PHONY: check/lint
+check/lint: ## Run clippy across the workspace (warnings denied)
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+.PHONY: check/web
+check/web: web/node_modules/.package-lock.json ## Type-check the web console
+	npm --prefix web run --silent build -- --noEmit
+
+.PHONY: check/browser-ext
+check/browser-ext: browser-ext/node_modules/.package-lock.json ## Type-check the browser extension
+	npm --prefix browser-ext run --silent build -- --noEmit
+
+.PHONY: check/spelling
+check/spelling: node_modules/.package-lock.json ## Check spelling in Markdown and TypeScript sources
+	npm run --silent check:spelling
+
+.PHONY: check/markdown
+check/markdown: node_modules/.package-lock.json ## Lint the Markdown files
+	npm run --silent check:markdown
+
+.PHONY: fix/markdown
+fix/markdown: node_modules/.package-lock.json ## Apply safe Markdown lint fixes
+	npm run --silent fix:markdown
+
+.PHONY: check/shims
+check/shims: ## Compile the Swift package (skipped off macOS)
+ifeq ($(UNAME_S),Darwin)
+	$(MAKE) build/shims/apple
+else
+	echo "Skipping the Swift package, which builds only on macOS."
+endif
+
+.PHONY: check/fast
+check/fast: ## Check staged files only: rustfmt, and types when TypeScript is staged
+	failed=0
+	while IFS= read -r -d '' file; do
+		# The staged blob, not the working copy. On stdin rustfmt ignores submodules, and
+		# its --check exits 0 there even when the formatting differs, hence the diff.
+		if ! git show ":$$file" | rustfmt | diff -u --label "$$file" --label "$$file (formatted)" <(git show ":$$file") -; then
+			echo "Not formatted: $$file" >&2
+			failed=1
+		fi
+	done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
+	for package in web browser-ext; do
+		if ! git diff --cached --quiet -- "$$package/*.ts" "$$package/*.json"; then
+			$(MAKE) "check/$$package" || failed=1
+		fi
+	done
+	exit $$failed
+
+.PHONY: fix
+fix: ## Apply safe clippy fixes, then format
+	$(CARGO) clippy --fix --workspace --all-targets --allow-dirty --allow-staged
+	$(MAKE) format
 
 .PHONY: format
 format: ## Format all workspace crates
 	$(CARGO) fmt --all
 
 .PHONY: format-check
-format-check: ## Check formatting across all workspace crates
-	$(CARGO) fmt --all -- --check
+format-check: check/format ## Alias of check/format
+
+.PHONY: check/attribution
+check/attribution: ## Check a pull request carries no Claude attribution (PR=number)
+	./scripts/check-attribution.bash "$(PR)"
+
+##@ Security
+
+# These need network access and, for Rust, cargo-deny, so `check` leaves them out.
+CARGO_DENY_VERSION := 0.22.3
+NPM_AUDIT_LEVEL ?= moderate
+
+.PHONY: setup/cargo-deny
+setup/cargo-deny: ## Install the pinned cargo-deny version
+	if [[ "$$($(CARGO) deny --version 2>/dev/null)" == "cargo-deny $(CARGO_DENY_VERSION)" ]]; then
+		echo "cargo-deny $(CARGO_DENY_VERSION) is installed."
+		exit 0
+	fi
+	$(CARGO) install cargo-deny --version $(CARGO_DENY_VERSION) --locked
+
+.PHONY: check/vuln
+check/vuln: check/vuln/rust check/vuln/npm ## Check dependencies for known vulnerabilities
+
+.PHONY: check/vuln/rust
+check/vuln/rust: ## Check crates against the RustSec advisory database
+	$(CARGO) deny check advisories
+
+.PHONY: check/vuln/npm
+check/vuln/npm: ## Run npm audit for web/ and browser-ext/
+	failed=0
+	for package in web browser-ext; do
+		npm --prefix "$$package" audit --package-lock-only --audit-level=$(NPM_AUDIT_LEVEL) || failed=1
+	done
+	exit $$failed
+
+.PHONY: check/licenses
+check/licenses: ## Check crate licences, banned crates and sources
+	$(CARGO) deny check licenses bans sources
+
+##@ Demo
+
+SERVER_PORT ?= 8080
+DEMO_URL = http://127.0.0.1:$(SERVER_PORT)
+DEMO = $(CARGO) run --quiet --package vigil-server --example demo --
+
+.PHONY: demo
+demo: ## Run a seeded server and print how to sign in (SERVER_PORT=8080)
+	$(DEMO) up --port $(SERVER_PORT)
+
+.PHONY: demo/seed
+demo/seed: ## Seed the server started by serve/server (SERVER_PORT=8080)
+	$(DEMO) seed --url $(DEMO_URL)
+
+.PHONY: demo/device
+demo/device: ## Send heartbeats from a simulated device until stopped (TAMPER=1 reports tampering)
+	$(DEMO) device --url $(DEMO_URL) $(if $(TAMPER),--tamper)
+
+.PHONY: serve/server
+serve/server: ## Run vigil-server on localhost with a new temporary database (SERVER_PORT=8080)
+	db="$$(mktemp -d)/vigil.db"
+	exec $(CARGO) run --quiet --package vigil-server -- \
+		--listen 127.0.0.1:$(SERVER_PORT) --db "$$db" --sweep-interval-sec 5
+
+##@ Site deployment (run on the web server, see docs/site-deployment.md)
+
+.PHONY: deploy
+deploy: ## Update this checkout to main, then publish the homepage
+	git fetch --depth 1 origin main
+	git reset --hard FETCH_HEAD
+	# Re-invoked so the freshly pulled Makefile runs the rest.
+	$(MAKE) deploy/doctor
+	$(MAKE) deploy/publish
+	$(MAKE) deploy/nginx
+
+.PHONY: deploy/publish
+deploy/publish: ## Copy site/ to the web root
+	test -s site/index.html || { echo "Error: site/index.html is missing; refusing to publish." >&2; exit 1; }
+	sudo install -d -m 0755 /var/www/vigil
+	sudo rsync -a --delete --delay-updates --chown=root:root --chmod=D755,F644 site/ /var/www/vigil/
+
+.PHONY: deploy/nginx
+deploy/nginx: ## Install the nginx site (HTTPS once a certificate exists) and reload nginx
+	conf=/etc/nginx/sites-available/vigil.conf
+	enabled=/etc/nginx/sites-enabled/vigil.conf
+	source=etc/nginx/vigil.conf
+	if sudo test -f $(SITE_CERT); then
+		source=etc/nginx/vigil-tls.conf
+	else
+		echo "No certificate yet, serving HTTP only. Run 'make deploy/tls' to issue one."
+	fi
+	backup="$$(mktemp)"
+	trap 'rm -f "$$backup"' EXIT
+	if [[ -f "$$conf" ]]; then cp "$$conf" "$$backup"; fi
+	sudo install -d -m 0755 /var/www/certbot
+	sudo install -m 0644 "$$source" "$$conf"
+	sudo ln -sfn "$$conf" "$$enabled"
+	# A rejected config must not stay behind, or the next reload of any site fails.
+	if ! sudo nginx -t; then
+		echo "Error: nginx rejected $$source; restoring the previous config." >&2
+		if [[ -s "$$backup" ]]; then
+			sudo install -m 0644 "$$backup" "$$conf"
+		else
+			sudo rm -f "$$conf" "$$enabled"
+		fi
+		exit 1
+	fi
+	sudo systemctl reload nginx
+
+.PHONY: deploy/tls
+deploy/tls: ## Issue the Let's Encrypt certificate (once; it renews itself), then switch to HTTPS
+	$(MAKE) deploy/nginx
+	sudo certbot certonly --webroot --webroot-path /var/www/certbot \
+		--domain vigil.exokomodo.com \
+		--agree-tos --register-unsafely-without-email --non-interactive \
+		--keep-until-expiring --deploy-hook 'systemctl reload nginx'
+	$(MAKE) deploy/nginx
+
+.PHONY: deploy/doctor
+deploy/doctor: ## Check this server has what a deploy needs
+	failed=0
+	for package in git rsync nginx certbot; do
+		if ! dpkg -s "$$package" >/dev/null 2>&1; then
+			echo "Missing $$package. Run: sudo apt-get install -y $$package" >&2
+			failed=1
+		fi
+	done
+	if ! sudo -n true 2>/dev/null; then
+		echo "$$USER needs passwordless sudo to deploy." >&2
+		failed=1
+	fi
+	exit $$failed
 
 ##@ Helpers
 
 .PHONY: help
 help: ## Display this help
-	awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_-]+:.*?##/ { printf "  \033[36m%-15s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
+	awk 'BEGIN {FS = ":.*##"; printf "\nUsage:\n  make \033[36m<target>\033[0m\n"} /^[a-zA-Z_\/-]+:.*?##/ { printf "  \033[36m%-20s\033[0m %s\n", $$1, $$2 } /^##@/ { printf "\n\033[1m%s\033[0m\n", substr($$0, 5) } ' $(MAKEFILE_LIST)
 
 env-%: ## Check if env var is defined
 	if [ -z "$($*)" ]; then \

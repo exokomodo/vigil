@@ -113,6 +113,33 @@ async fn udp_dns_round_trip(dns_addr: SocketAddr, query: &[u8]) -> DnsMessage {
     DnsMessage::parse(&buf[..n]).expect("parse dns response")
 }
 
+async fn user_session_token(
+    http: &Client,
+    base_url: &str,
+    mod_token: &str,
+    user_id: &str,
+) -> String {
+    let code: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/mod/users/{user_id}/login-code"))
+        .bearer_auth(mod_token)
+        .send()
+        .await
+        .expect("login code")
+        .json()
+        .await
+        .expect("login code json");
+    let session: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/user/login"))
+        .json(&serde_json::json!({ "login_code": code["login_code"] }))
+        .send()
+        .await
+        .expect("user login")
+        .json()
+        .await
+        .expect("user login json");
+    session["token"].as_str().expect("user token").to_owned()
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn full_phase1_control_plane_and_daemon_lifecycle() {
@@ -451,8 +478,10 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
     assert_eq!(allowed_r.answers.len(), 1);
 
     // 8. Verify Transparent User View exposes active policy & requests cleanly.
+    let user_token = user_session_token(&http, &base_url, &mod_token, &user_id).await;
     let summary_resp = http
         .get(format!("{base_url}/api/v1/user/{user_id}/summary"))
+        .bearer_auth(&user_token)
         .send()
         .await
         .expect("get user summary");

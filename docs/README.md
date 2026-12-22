@@ -2,6 +2,13 @@
 
 This directory houses ExoKomodo-authored architecture guides, deployment runbooks, OS hardening checklists, and threat-model documentation for Vigil.
 
+## Architecture & Development
+
+- [Architecture overview](../ARCHITECTURE.md)
+- [Architecture pages](./architecture/README.md): [protocol](./architecture/protocol.md), [trust and keys](./architecture/trust-and-keys.md), [server](./architecture/server.md), [platforms](./architecture/platforms.md)
+- [Feature inventory](./architecture/features.md)
+- [Developer onboarding](./dev-onboarding.md)
+
 ## Hardening & Deployment Guides
 
 - [Linux Tier-2 Hardening & Non-`sudo` Deployment Guide](./linux-hardening.md)
@@ -9,13 +16,20 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Windows Tier-2 Hardening, WFP Service & GPO Deployment Guide](./windows-hardening.md)
 - [iOS / iPadOS Tier-1 & Tier-2 Supervised MDM Hardening Guide](./ios-hardening.md)
 - [Android Device Owner (Tier-2) Hardening & Provisioning Guide](./android-hardening.md)
+- [Homepage Deployment (`vigil.exokomodo.com`)](./site-deployment.md)
 
 ## Defense-in-Depth & Privacy Guides
 
 - [Self-Hosted DNS Gateway (`DoH`/`DoT`/`WireGuard`) & `GatewayWitness` Guide](./dns-gateway.md)
 - [Optional On-Device Local AI (`vigil-ai`) Privacy & Architecture Specification](./local-ai-privacy.md)
 
+## Development
+
+- [Demo Server with Seeded Data](./demo.md)
+
 ## Planning & Design References
+
+These documents are in another repository, `exokomodo/workspace`, which you may not be able to open. They predate some current behaviour. The architecture pages above describe the code in this repository.
 
 - [Proposal 0001: Vigil — Public-Domain, Self-Hostable Accountability & Content Blocker](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)
 - [Design 0001: Vigil — Cross-Platform Architecture, Threat Model & Protocol Specification](https://github.com/exokomodo/workspace/blob/main/planning/designs/0001-vigil.md)

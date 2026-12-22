@@ -1,0 +1,27 @@
+#!/usr/bin/env bash
+# Runs make check/fast on the staged files. CI runs the full checks.
+# Install: make setup/hooks
+set -euo pipefail
+
+# Editors start hooks with a minimal PATH. Appended, so a shell's own choice wins.
+PATH="${PATH}:${HOME}/.cargo/bin:/opt/homebrew/bin:/usr/local/bin"
+for dir in "${NVM_DIR:-${HOME}/.nvm}/versions/node/v$(<.nvmrc)."*/bin; do
+  if [[ -d "${dir}" ]]; then
+    PATH="${PATH}:${dir}"
+  fi
+done
+export PATH
+
+# The make that ships with macOS is too old for the Makefile's .ONESHELL recipes.
+make="make"
+if command -v gmake >/dev/null; then
+  make="gmake"
+fi
+
+if ! "${make}" check/fast; then
+  echo >&2
+  echo "make check/fast failed, so nothing was committed." >&2
+  echo "Formatting: run 'make fix', stage the result and commit again." >&2
+  echo "Types: correct the errors named above." >&2
+  exit 1
+fi

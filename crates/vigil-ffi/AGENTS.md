@@ -1,0 +1,64 @@
+# `crates/vigil-ffi/AGENTS.md`
+
+The C ABI that the Swift and Kotlin shims call, and the only crate where `unsafe` is allowed. The root
+[`AGENTS.md`](../../AGENTS.md) applies here too. The functions are listed in
+[`platforms.md`](../../docs/architecture/platforms.md#shared-rust-thin-shims), and the callers are covered by
+[`shims/AGENTS.md`](../../shims/AGENTS.md).
+
+This crate translates and does not decide. A handler parses JSON, calls `vigil_core` and serializes the answer. If
+you are writing a rule here, it belongs in `vigil-core`.
+
+## The contract
+
+- **One shape.** Every function except `vigil_ffi_string_free` takes one NUL-terminated UTF-8 JSON string and
+  returns another: `{"ok":true,"data":{...}}` or `{"ok":false,"error":"..."}`. Binary values travel as standard
+  base64 inside the JSON.
+- **The caller frees every returned string**, once, with `vigil_ffi_string_free`. The input is borrowed for the
+  length of the call and never kept.
+- **Never return null and never unwind.** `run_ffi_json` turns a null pointer, invalid UTF-8, invalid JSON, a
+  handler error and a panic into an error envelope. Route every function through it. It depends on unwinding, so do
+  not set `panic = "abort"` in a Cargo profile.
+- **An error is not an "allow".** Callers treat `ok: false` as a refusal, so return an error when a decision could
+  not be made.
+- **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,
+  and have to store the values that come back.
+- **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
+  got the policy from `vigil_ffi_verify_policy`. No function verifies a grant yet. Add one before a shim starts
+  using grants.
+
+## `unsafe`
+
+The workspace forbids `unsafe`. This crate sets it to `warn`, and warnings fail the build, so each use needs its
+own `#[allow(unsafe_code)]`.
+
+- It exists for two things: exporting C symbols and handling the pointers that cross the boundary. Nothing else
+  qualifies, including speed.
+- Put `#[allow(unsafe_code)]` on the single function or statement, never on a module or the crate.
+- Every `unsafe` block has a `// SAFETY:` comment saying why it is sound, and every `unsafe fn` has a `# Safety`
+  section saying what the caller must guarantee.
+- Read input through `read_c_str`, by way of `run_ffi_json`. Do not write a second pointer-reading path.
+
+## Changing a function
+
+A shipped app may contain an older shim than the library, or the reverse.
+
+- **New request fields are optional**, with `#[serde(default)]` and a default that keeps the old behaviour. If
+  leaving a field out would be unsafe, make it required in a new function.
+- **Unknown request fields are ignored without an error**, so a misspelled key in a shim goes unnoticed. Check the
+  spelling on both sides.
+- **Do not rename, retype or remove** a field or a function. Add a new one.
+
+Every one of these changes together:
+
+1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`.
+2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing
+   checks that it matches the Rust.
+3. The Swift wrapper, `shims/apple/Sources/VigilAppleShims/VigilFFI.swift`.
+4. The Kotlin bridge, `shims/android/app/src/main/kotlin/com/exokomodo/vigil/VigilNative.kt`.
+5. The function table in `platforms.md`.
+
+## Testing
+
+Unit tests in `src/lib.rs` call the exported functions through real C strings and free the results. Cover the
+success case, a refusal, and invalid input for each function. `cargo test -p vigil-ffi` runs them. `make check`
+compiles the Swift callers only on macOS, and nothing in CI compiles the Kotlin ones.

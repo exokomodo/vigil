@@ -611,6 +611,22 @@ impl Database {
                 created_at      INTEGER NOT NULL
             );
 
+            CREATE TABLE IF NOT EXISTS user_login_codes (
+                code_hash       TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL REFERENCES users(id),
+                moderator_id    TEXT NOT NULL REFERENCES moderators(id),
+                created_at      INTEGER NOT NULL,
+                expires_at      INTEGER NOT NULL,
+                consumed_at     INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS user_sessions (
+                token_hash      TEXT PRIMARY KEY,
+                user_id         TEXT NOT NULL REFERENCES users(id),
+                created_at      INTEGER NOT NULL,
+                expires_at      INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS moderator_assignments (
                 moderator_id    TEXT NOT NULL REFERENCES moderators(id),
                 user_id         TEXT NOT NULL REFERENCES users(id),
@@ -1008,6 +1024,106 @@ impl Database {
                     created_at: from_i64(r.get(4)?),
                 })
             },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Store a hashed single-use portal sign-in code for a protected user.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_user_login_code(
+        &self,
+        raw_code: &str,
+        user_id: &str,
+        moderator_id: &str,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO user_login_codes (code_hash, user_id, moderator_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                sha256_hex(raw_code.as_bytes()),
+                user_id,
+                moderator_id,
+                to_i64(created_at),
+                to_i64(expires_at)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Atomically consume a sign-in code at `now_ts`, returning its user ID if it was usable.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn consume_user_login_code(
+        &self,
+        raw_code: &str,
+        now_ts: u64,
+    ) -> Result<Option<String>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "UPDATE user_login_codes SET consumed_at = ?2
+             WHERE code_hash = ?1 AND consumed_at IS NULL AND expires_at >= ?2
+             RETURNING user_id",
+            params![sha256_hex(raw_code.as_bytes()), to_i64(now_ts)],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
+    /// Store a hashed protected-user session token.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_user_session(
+        &self,
+        raw_token: &str,
+        user_id: &str,
+        created_at: u64,
+        expires_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO user_sessions (token_hash, user_id, created_at, expires_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                sha256_hex(raw_token.as_bytes()),
+                user_id,
+                to_i64(created_at),
+                to_i64(expires_at)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Resolve an unexpired protected-user session token to its user ID.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn authenticate_user_session(
+        &self,
+        raw_token: &str,
+        now_ts: u64,
+    ) -> Result<Option<String>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT user_id FROM user_sessions WHERE token_hash = ?1 AND expires_at >= ?2",
+            params![sha256_hex(raw_token.as_bytes()), to_i64(now_ts)],
+            |r| r.get(0),
         )
         .optional()
         .map_err(DbError::from)

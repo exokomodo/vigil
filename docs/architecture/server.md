@@ -1,0 +1,209 @@
+# Server
+
+`crates/vigil-server` is one binary: HTTP API, SQLite database, dead-man's-switch scheduler, alert
+delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web console.
+
+| Flag | Default | Meaning |
+| --- | --- | --- |
+| `--listen` | `127.0.0.1:8080` | HTTP bind address |
+| `--db` | `vigil.db` | SQLite file |
+| `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
+
+It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
+keys: both server keys are regenerated on every start (#44). It is single-tenant (#46).
+
+| File in `crates/vigil-server/src/` | Role |
+| --- | --- |
+| `main.rs`, `lib.rs` | Startup and shared state |
+| `api.rs` | Router, handlers and authentication |
+| `db.rs` | Schema, queries, encryption at rest, digest calculation |
+| `deadman.rs` | Dead-man's-switch sweep |
+| `notify.rs` | Alert channels and delivery |
+| `dns_gateway.rs` | DNS over HTTPS and related helpers |
+| `mdm.rs` | Apple MDM check-in and commands |
+| `rate_limit.rs` | In-memory limits for user routes |
+| `web.rs` | Serves the files built into the binary from `web/dist/` |
+
+## Data model
+
+The schema is created in `Database::init_connection` in `db.rs` with `CREATE TABLE IF NOT EXISTS`.
+There is no migration framework. The database runs in WAL mode with foreign keys on.
+
+| Table | Holds |
+| --- | --- |
+| `moderators` | Accounts: email, Argon2id password hash, public signing key |
+| `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
+| `users` | Protected people |
+| `user_login_codes` | Hashes of single-use portal sign-in codes |
+| `user_sessions` | Hashes of user session tokens |
+| `moderator_assignments` | Which moderator is assigned to which user, and in what role |
+| `enrollment_tokens` | Hashes of single-use device enrollment tokens |
+| `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
+| `policies` | Every published signed policy version |
+| `unlock_grants` | Signed grants, including releases |
+| `access_requests` | Exceptions requested from a device, and their outcome |
+| `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
+| `tamper_events` | Events reported by devices or created by the server |
+| `alert_channels` | Per-moderator channels, with encrypted settings |
+| `audit_log` | Administrative and security actions |
+| `mdm_enrollments` | Apple devices known to the MDM endpoints |
+| `mdm_commands` | Queued MDM commands and their results |
+| `gateway_witness` | Last DNS gateway query per home device |
+| `quorum_requests` | Two-person release requests |
+| `quorum_approvals` | Approvals for those requests, with any attached grant |
+| `check_ins` | Notes and moods posted by the user or a moderator |
+
+No table has a column for images, page content or usage time.
+
+## Routes and authentication
+
+All routes are registered in `build_router` in `api.rs`.
+
+| Group | Routes | Authentication |
+| --- | --- | --- |
+| Console | `/`, `/assets/*` | None |
+| Public | `/api/v1/health`, `/api/v1/profiles` | None |
+| Moderator sign-up | `/api/v1/mod/register` | None for the first moderator (#45), then a moderator session |
+| Moderator sign-in | `/api/v1/mod/login` | Email and password |
+| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session |
+| Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session |
+| Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Apple MDM check-in protocol. Matched by device UDID |
+| DNS | `/dns-query`, `/dns-query/{profile_id}` | None |
+| User sign-in | `/api/v1/user/login` | Single-use login code |
+| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
+| Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
+
+Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
+that `/access-requests` becomes `/device/requests`.
+
+### Moderator sessions
+
+Sign-in returns a random token that lasts 24 hours. It is accepted as a bearer token, in
+`X-Moderator-Token`, or in the `vigil_session` cookie. Handlers for one user or device then check that
+the moderator is assigned to that user. The moderator, user and audit lists are not scoped per
+customer today (#46).
+
+### User sessions
+
+An assigned moderator creates a login code (`POST /api/v1/mod/users/{user_id}/login-code`), valid for
+15 minutes. The user exchanges it for a session that lasts 30 days.
+
+The summary and check-in routes accept either that session or a signed request from one of the user's
+own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
+limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
+log.
+
+A separate operator role is planned in #39.
+
+### Device requests
+
+Devices sign each request. See [protocol.md](./protocol.md#device-request-signing).
+
+## Device states
+
+`devices.deadman_state` takes one of these values:
+
+| State | Set when |
+| --- | --- |
+| `healthy` | At enrollment, or a heartbeat reports the core health flags as true |
+| `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
+| `travel` | A sweep finds an active `travel_window` grant |
+| `missing` | A sweep finds the grace window exceeded |
+| `tamper_suspected` | A heartbeat sequence did not increase, or a release claim had no valid grant |
+| `unenrolled` | The device reported a release that matches a stored grant |
+
+Any accepted heartbeat sets the state to `healthy` or `degraded` again. The health flags sent by the
+daemon are mostly constants today (#22).
+
+## Dead-man's switch
+
+`sweep_deadman_switch` in `deadman.rs` runs at each interval. For every device that is not
+`unenrolled` or already `missing`:
+
+1. It measures time since the last heartbeat, or since enrollment if there was none.
+2. If a `travel_window` grant is active, it sets `travel` and stops there.
+3. If the silence is longer than the device's grace window, it sets `missing`, stores a
+   `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
+
+The grace window comes from the user's policy and is refreshed on each heartbeat:
+
+| Source | Heartbeat interval | Grace |
+| --- | --- | --- |
+| Default, and `standard` profile | 15 minutes | 4 hours |
+| `focus` profile | 10 minutes | 2 hours |
+| `strict` profile | 5 minutes | 30 minutes |
+
+The daemon does not read the interval from policy today. It uses `--heartbeat-secs`, which defaults to
+900.
+
+A device that is already `missing` is skipped, so there is one alert per outage. When it returns, nothing
+records when the outage ended or how long it lasted. The gap ledger in #24 changes both.
+
+## Alerts
+
+`AlertDispatcher::dispatch_for_user` in `notify.rs` sends an alert to every enabled channel of every
+moderator assigned to the user, in any role, if the alert meets the channel's `min_severity`.
+
+| Channel | Delivery |
+| --- | --- |
+| `webhook` | JSON POST with an HMAC-SHA256 `X-Vigil-Signature` header |
+| `ntfy` | HTTP push, with priority based on severity |
+| `email` or `smtp` | Plain-text email, STARTTLS by default |
+| `matrix` | Room message through the client-server API |
+| `signal` | Message through a self-hosted `signal-cli-rest-api` |
+
+Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMAN`. Channels default
+to `WARN`.
+
+Alerts are sent for a missing device, a sequence problem, reported events at `WARN` or above, releases,
+access requests, MDM removal, and user check-ins with the mood `tempted` or `struggled`. Access
+requests and check-ins are `INFO`, so they reach only channels set to that level.
+
+Failures are logged and not retried. The `digest_mode` setting is stored but nothing reads it, so every
+alert is sent immediately.
+
+## Digest
+
+`compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
+last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
+check-ins. It is calculated on request and is not sent on a schedule. It contains no time-use data
+(#35).
+
+## DNS gateway
+
+`dns_gateway.rs` answers RFC 8484 DNS-over-HTTPS queries at `/dns-query`. It runs the same `vigil-core`
+checks as the daemon and can also use a compiled blocklist.
+
+In the shipped binary:
+
+- `/dns-query` uses a built-in profile: anti-bypass, SafeSearch and ECH stripping, forwarding to
+  `9.9.9.9:53`. That profile has no blocklist, denied domains or denied categories.
+- `/dns-query/{profile_id}` returns 404, because profiles can be registered only from Rust code
+  (`DnsGateway::register_profile`). There is no route, flag or file for them.
+- DNS over TLS is a stream handler (`handle_dot_stream`) with no listener.
+- The WireGuard client config is a render function with no command or route.
+- `GatewayWitness` compares gateway queries with heartbeats and raises `GATEWAY_WITNESS_MISSING`. The
+  check and its enrollment function work in tests, but the binary never calls them.
+
+## Apple MDM
+
+`mdm.rs` handles `Authenticate`, `TokenUpdate` and `CheckOut` check-ins, and hands queued commands to
+devices that connect. Supported commands are `InstallProfile`, `Restrictions`,
+`InstalledApplicationList`, `DeviceLock` and `RemoveProfile`.
+
+A `CheckOut` stores an `MDM_PROFILE_REMOVED` event, marks the linked device `degraded` and alerts.
+
+The server stores push tokens but does not send Apple push notifications, so a queued command waits
+until the device next connects.
+
+## Audit log
+
+`append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
+actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
+quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts and releases.
+
+Sign-ins by moderators, check-ins they post and alert channel changes are not logged.
+
+The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
+checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.
