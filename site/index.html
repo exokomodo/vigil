@@ -4,7 +4,7 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vigil: open, self-hosted accountability software</title>
-<meta name="description" content="Vigil keeps an honest record of how your devices get used and shares it with someone you trust. When the record goes quiet, that gets reported too. Open source and self-hosted.">
+<meta name="description" content="Vigil understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. Open source and self-hosted.">
 <meta property="og:title" content="Vigil: silence is a signal">
 <meta property="og:description" content="Open, self-hosted accountability software with no dark periods and two keys to turn it off.">
 <meta name="theme-color" content="#0f1114">
@@ -233,14 +233,63 @@ section { padding-block: clamp(3.5rem, 9vw, 6.5rem); border-top: 1px solid var(-
 
 .intro { max-width: 40rem; margin: 1.2rem 0 0; color: var(--muted); text-wrap: pretty; }
 
-.commitments {
+.ideas {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
-  gap: clamp(1.5rem, 4vw, 3rem);
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: clamp(2rem, 5vw, 3.5rem);
   margin-top: clamp(2rem, 5vw, 3.2rem);
 }
-.commitments article { border-top: 2px solid var(--flame); padding-top: 1.1rem; }
-.commitments p { margin: 0.7rem 0 0; color: var(--muted); }
+.ideas article { border-top: 2px solid var(--flame); padding-top: 1.1rem; }
+.ideas article > p { margin: 0.8rem 0 0; color: var(--muted); }
+
+.mock {
+  margin-top: 1.3rem;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.1rem;
+}
+.searchbar {
+  display: flex;
+  align-items: center;
+  gap: 0.45rem;
+  padding: 0.6rem 0.9rem;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  background: var(--ink-3);
+  font-size: 0.85rem;
+  color: var(--dim);
+}
+.searchbar span { margin-right: 0.3rem; }
+.searchbar b { height: 0.6rem; border-radius: 2px; background: var(--other); }
+.searchbar b:nth-of-type(1) { width: 3.2rem; }
+.searchbar b:nth-of-type(2) { width: 1.8rem; }
+.searchbar b:nth-of-type(3) { width: 2.6rem; }
+.searchbar i { width: 1px; height: 1rem; background: var(--paper); }
+.interrupt {
+  display: grid;
+  gap: 0.35rem;
+  margin-top: 0.8rem;
+  padding: 0.9rem 1rem;
+  border: 1px solid var(--flame);
+  border-radius: 8px;
+  background: rgba(242, 180, 65, 0.07);
+  font-size: 0.93rem;
+  color: var(--muted);
+}
+.interrupt strong { color: var(--paper); font-weight: 550; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.4rem; }
+.chips span { padding: 0.3rem 0.75rem; border: 1px solid var(--line); border-radius: 99px; font-size: 0.82rem; color: var(--paper); }
+.chips span:first-child { background: var(--flame); border-color: var(--flame); color: #1a1405; }
+.wire { margin: 0.9rem 0 0; font-family: var(--mono); font-size: 0.76rem; color: var(--dim); }
+.wire em { font-style: normal; color: var(--social); }
+
+.evidence { margin: 0; font-family: var(--mono); font-size: 0.84rem; }
+.evidence div { display: flex; justify-content: space-between; gap: 1rem; padding-block: 0.5rem; border-bottom: 1px solid var(--line); }
+.evidence dt { color: var(--muted); }
+.evidence dd { margin: 0; color: var(--paper); }
+.finding { margin: 0.9rem 0 0; padding-left: 0.85rem; border-left: 2px solid var(--alarm); font-size: 0.93rem; color: var(--muted); }
+.finding em { font-style: normal; color: var(--alarm); }
 
 .split {
   display: grid;
@@ -385,7 +434,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <header class="top wrap">
   <a class="mark" href="#top" id="top"><i aria-hidden="true"></i>Vigil</a>
   <nav class="links" aria-label="Sections">
-    <a href="#record">The record</a>
+    <a href="#ideas">How it works</a>
     <a href="#two-keys">Two keys</a>
     <a href="#self-host">Self-host</a>
     <a href="#status">Status</a>
@@ -397,7 +446,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   <div class="hero wrap">
     <p class="eyebrow">Open source · self-hosted · v0.2.0</p>
     <h1>Silence is a&nbsp;signal.</h1>
-    <p class="lede">Vigil is accountability software that keeps an honest record of how your devices get used and shares it with someone you trust. <strong>When the record goes quiet, that gets reported too.</strong></p>
+    <p class="lede">Vigil is accountability software that understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. <strong>When the record goes quiet, that gets reported too.</strong></p>
     <div class="actions">
       <a class="btn primary" href="#self-host">Host it yourself</a>
       <a class="btn" href="https://github.com/exokomodo/vigil">Read the source</a>
@@ -440,23 +489,41 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
     </figure>
   </div>
 
-  <section id="record">
+  <section id="ideas">
     <div class="wrap">
-      <p class="kicker">What Vigil commits to</p>
-      <h2>Most tools assume that no data means no problem.</h2>
-      <p class="intro">That assumption is the loophole. Force-quit the app, boot an old laptop, switch the phone off for an hour, and the report still looks clean. Vigil starts from the other end.</p>
-      <div class="commitments">
+      <p class="kicker">What makes it different</p>
+      <h2>It understands what’s on the screen, and it notices what’s missing.</h2>
+      <p class="intro">Most accountability tools watch one thing, usually a list of web addresses, and assume that no data means no problem. Vigil is built on two ideas that close those gaps.</p>
+      <div class="ideas">
         <article>
-          <h3>A record, not only a wall</h3>
-          <p>Blocking alone tells nobody anything. Vigil blocks what you ask it to and reports the rest: what was blocked, what was attempted, and what was switched off.</p>
+          <h3>Seen on the device, interrupted in the moment</h3>
+          <p>A model running on your own device reads what is on screen: the search being typed, the page, the image. When it recognises trouble it steps in right then, before the habit finishes the sentence.</p>
+          <div class="mock" aria-hidden="true">
+            <div class="searchbar"><span>Search</span><b></b><b></b><b></b><i></i></div>
+            <div class="interrupt">
+              <strong>Hold on a second.</strong>
+              <span>Want to message your ally before you search this?</span>
+              <div class="chips"><span>Message ally</span><span>Close tab</span></div>
+            </div>
+            <p class="wire">leaves the device: <em>22:14 · search · sexual intent · high confidence</em></p>
+          </div>
+          <p>Only that label leaves the device. The screenshot and the words you typed never do.</p>
+          <span class="tag">In development</span>
         </article>
         <article>
-          <h3>No dark periods</h3>
-          <p>Every enrolled device checks in on a schedule. A missed check-in is an event with a start, an end, and a notification to your ally.</p>
-        </article>
-        <article>
-          <h3>Two keys to turn it off</h3>
-          <p>Releasing a device can require sign-off from two people. Nobody removes it quietly at 1&nbsp;a.m., and that includes you.</p>
+          <h3>Several witnesses, compared</h3>
+          <p>No single signal is trusted alone. Vigil lines up what each one says about the same stretch of time and reports where they disagree, with the evidence side by side.</p>
+          <div class="mock" aria-hidden="true">
+            <dl class="evidence">
+              <div><dt>Phone unlocked</dt><dd>2h 04m</dd></div>
+              <div><dt>Sites looked up</dt><dd>3</dd></div>
+              <div><dt>Battery</dt><dd>−31%</dd></div>
+              <div><dt>App activity reported</dt><dd>none</dd></div>
+            </dl>
+            <p class="finding"><em>These don’t add up.</em> Two hours of use the filter never saw. Flagged for your ally.</p>
+          </div>
+          <p>A switched-off filter, a deleted app, or a second route to the internet shows up as a contradiction instead of a clean report.</p>
+          <span class="tag">Missed check-ins work today · cross-checking in development</span>
         </article>
       </div>
     </div>
@@ -584,6 +651,8 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
         <div class="next">
           <h3><i aria-hidden="true"></i>In development</h3>
           <ul>
+            <li>On-device understanding of screen content, with interruptions in the moment</li>
+            <li>Cross-checking signals against each other and showing the evidence</li>
             <li>Time-use reporting by app and category</li>
             <li>A permanent ledger of every silent period, with its length and cause</li>
             <li>Reports that catch up after a device has been offline</li>
