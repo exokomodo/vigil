@@ -120,7 +120,14 @@ fn seed_device(db: &Database) {
         enrolled_at: T0,
     })
     .expect("device");
-    db.upsert_mdm_authenticate(UDID, Some(DEVICE), "topic", T0)
+    let enrollment_secret = random();
+    db.create_mdm_enrollment_secret(&enrollment_secret, DEVICE, ACTING[0].0, T0)
+        .expect("enrollment secret");
+    let secret_record = db
+        .find_mdm_enrollment_secret(&enrollment_secret, DEVICE)
+        .expect("find secret")
+        .expect("secret exists");
+    db.authenticate_mdm_enrollment(&secret_record, UDID, "topic", T0)
         .expect("mdm enrollment");
     db.create_access_request(&AccessRequestRecord {
         id: REQUEST.to_owned(),
