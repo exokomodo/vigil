@@ -3,14 +3,17 @@
 use std::path::Path;
 use std::sync::Arc;
 
-use reqwest::{Client, StatusCode};
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use tower::ServiceExt;
 use vigil_core::{
     DeviceKeypair, OfflineSecret, ServerKeypair, TamperEventKind, TelemetrySeverity, xml_unescape,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
-use vigil_server::{AppState, generate_master_key, spawn_http_server};
+use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
 const SAM_PHONE: &str = "dev_sam_phone";
@@ -23,13 +26,13 @@ struct Harness {
     state: Arc<AppState>,
     notifier: Arc<MemoryNotifier>,
     base_url: String,
-    http: Client,
-    server: tokio::task::JoinHandle<()>,
+    app: Router,
 }
 
-impl Drop for Harness {
-    fn drop(&mut self) {
-        self.server.abort();
+impl Harness {
+    /// Requests go straight to the router, so nothing is sent over a socket.
+    async fn send(&self, request: Request<Body>) -> axum::response::Response {
+        self.app.clone().oneshot(request).await.expect("response")
     }
 }
 
@@ -58,7 +61,7 @@ fn seed(db: &Database) {
     }
 }
 
-async fn serve(db: Database) -> Harness {
+fn serve(db: Database) -> Harness {
     let notifier = Arc::new(MemoryNotifier::new());
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Info, notifier.clone());
@@ -68,23 +71,19 @@ async fn serve(db: Database) -> Harness {
         Arc::new(ManualServerClock::new(T0)),
         dispatcher,
     ));
-    let (addr, server) =
-        spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
-            .await
-            .expect("spawn server");
+    let app = build_app(Arc::clone(&state));
     Harness {
         state,
         notifier,
-        base_url: format!("http://{addr}"),
-        http: Client::new(),
-        server,
+        base_url: String::new(),
+        app,
     }
 }
 
-async fn harness() -> Harness {
+fn harness() -> Harness {
     let db = Database::open_in_memory(generate_master_key()).expect("db");
     seed(&db);
-    serve(db).await
+    serve(db)
 }
 
 /// The check-in and connect URLs that an Apple device would read from the profile.
@@ -101,19 +100,21 @@ impl Profile {
 
 impl Harness {
     async fn download_profile(&self, device_id: &str) -> Profile {
-        let response = self
-            .http
-            .get(format!(
+        let request = Request::builder()
+            .uri(format!(
                 "{}/api/v1/mdm/enroll-profile/{device_id}?server_url={PUBLIC_URL}",
                 self.base_url
             ))
-            .bearer_auth("mod_ally")
-            .send()
-            .await
-            .expect("profile");
+            .header(header::AUTHORIZATION, "Bearer mod_ally")
+            .body(Body::empty())
+            .expect("request");
+        let response = self.send(request).await;
         assert_eq!(response.status(), StatusCode::OK);
         assert_eq!(response.headers()["cache-control"], "no-store");
-        let xml = response.text().await.expect("profile body");
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("profile body");
+        let xml = String::from_utf8(bytes.to_vec()).expect("utf8");
         let url = |key: &str| {
             let (_, rest) = xml
                 .split_once(&format!("<key>{key}</key>\n\t\t\t<string>"))
@@ -137,8 +138,17 @@ impl Harness {
             body.push_str("</string>");
         }
         body.push_str("</dict></plist>");
-        let response = self.http.put(url).body(body).send().await.expect("put");
-        (response.status(), response.text().await.expect("text"))
+        let request = Request::builder()
+            .method("PUT")
+            .uri(url)
+            .body(Body::from(body))
+            .expect("request");
+        let response = self.send(request).await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, String::from_utf8(bytes.to_vec()).expect("utf8"))
     }
 
     async fn checkin(&self, url: &str, message_type: &str, udid: &str) -> StatusCode {
@@ -219,7 +229,7 @@ impl Harness {
 
 #[tokio::test]
 async fn enrolled_device_receives_commands_and_reports_checkout() {
-    let h = harness().await;
+    let h = harness();
     let profile = h.enroll(SAM_PHONE, SAM_UDID).await;
     h.queue_command(SAM_UDID);
 
@@ -257,7 +267,7 @@ async fn enrolled_device_receives_commands_and_reports_checkout() {
 
 #[tokio::test]
 async fn requests_without_the_right_secret_are_refused() {
-    let h = harness().await;
+    let h = harness();
     let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
     let alex = h.download_profile(ALEX_PHONE).await;
     h.queue_command(SAM_UDID);
@@ -286,7 +296,7 @@ async fn requests_without_the_right_secret_are_refused() {
 
 #[tokio::test]
 async fn secret_is_bound_to_the_udid_that_authenticated() {
-    let h = harness().await;
+    let h = harness();
     let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
     h.queue_command(SAM_UDID);
 
@@ -311,7 +321,7 @@ async fn secret_is_bound_to_the_udid_that_authenticated() {
 
 #[tokio::test]
 async fn authenticate_must_come_first() {
-    let h = harness().await;
+    let h = harness();
     let sam = h.download_profile(SAM_PHONE).await;
     for message_type in ["TokenUpdate", "CheckOut"] {
         assert_eq!(
@@ -327,7 +337,7 @@ async fn authenticate_must_come_first() {
 
 #[tokio::test]
 async fn secret_stops_working_after_checkout() {
-    let h = harness().await;
+    let h = harness();
     let first = h.enroll(SAM_PHONE, SAM_UDID).await;
     assert_eq!(
         h.checkin(&first.checkin_url, "CheckOut", SAM_UDID).await,
@@ -349,7 +359,7 @@ async fn secret_stops_working_after_checkout() {
 
 #[tokio::test]
 async fn new_profile_replaces_unused_secrets_and_keeps_the_enrolled_one() {
-    let h = harness().await;
+    let h = harness();
     let unused = h.download_profile(SAM_PHONE).await;
     let current = h.enroll(SAM_PHONE, SAM_UDID).await;
     assert_eq!(
@@ -377,7 +387,7 @@ async fn secret_is_stored_as_a_hash_and_never_audited() {
     let path = dir.path().join("vigil.db");
     let db = Database::open(&path, generate_master_key()).expect("db");
     seed(&db);
-    let h = serve(db).await;
+    let h = serve(db);
     let profile = h.enroll(SAM_PHONE, SAM_UDID).await;
     h.checkin(&profile.checkin_url, "Authenticate", OTHER_UDID)
         .await;
@@ -424,7 +434,7 @@ async fn existing_database_requires_reenrollment_and_keeps_its_records() {
     let path = dir.path().join("vigil.db");
     seed(&Database::open(&path, generate_master_key()).expect("create"));
     rewrite_as_old_database(&path);
-    let h = serve(Database::open(&path, generate_master_key()).expect("upgrade")).await;
+    let h = serve(Database::open(&path, generate_master_key()).expect("upgrade"));
 
     // The URLs in a profile generated before the upgrade.
     let checkin_url = format!("{}/api/v1/mdm/checkin?device_id={SAM_PHONE}", h.base_url);
