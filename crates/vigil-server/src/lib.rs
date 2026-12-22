@@ -11,6 +11,7 @@ pub mod deadman;
 pub mod dns_gateway;
 pub mod mdm;
 pub mod notify;
+pub mod rate_limit;
 pub mod web;
 
 use std::net::SocketAddr;
@@ -25,6 +26,7 @@ use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::DnsGateway;
 use crate::notify::AlertDispatcher;
+use crate::rate_limit::RateLimiter;
 
 /// Shared application state injected into Axum handlers and background schedulers.
 pub struct AppState {
@@ -38,6 +40,8 @@ pub struct AppState {
     pub dispatcher: AlertDispatcher,
     /// Optional self-hosted `DoH`/`DoT` enforcing DNS gateway.
     pub gateway: Arc<DnsGateway>,
+    /// Request counters for authenticated user routes.
+    pub rate_limiter: RateLimiter,
 }
 
 impl AppState {
@@ -50,6 +54,7 @@ impl AppState {
             clock: Arc::new(SystemServerClock),
             dispatcher: AlertDispatcher::new(),
             gateway: Arc::new(DnsGateway::default_gateway()),
+            rate_limiter: RateLimiter::default(),
         }
     }
 
@@ -67,6 +72,7 @@ impl AppState {
             clock,
             dispatcher,
             gateway: Arc::new(DnsGateway::default_gateway()),
+            rate_limiter: RateLimiter::default(),
         }
     }
 

@@ -118,6 +118,7 @@ interface StarterProfileMeta {
 }
 
 let sessionToken: string | null = localStorage.getItem("vigil_mod_token");
+let userToken: string | null = localStorage.getItem("vigil_user_token");
 
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
@@ -165,11 +166,15 @@ function moodBadgeClass(mood: string): string {
   return "badge badge-info";
 }
 
-async function apiFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+async function apiFetch<T>(
+  path: string,
+  init: RequestInit = {},
+  token: string | null = sessionToken
+): Promise<T> {
   const headers = new Headers(init.headers);
   headers.set("Content-Type", "application/json");
-  if (sessionToken) {
-    headers.set("Authorization", `Bearer ${sessionToken}`);
+  if (token) {
+    headers.set("Authorization", `Bearer ${token}`);
   }
   const resp = await fetch(path, { ...init, headers });
   if (!resp.ok) {
@@ -488,10 +493,52 @@ async function handleOfflineCalc(ev: Event): Promise<void> {
 
 async function fetchUserSummary(userId: string): Promise<void> {
   const summary = await apiFetch<UserPortalSummary>(
-    `/api/v1/user/${encodeURIComponent(userId)}/summary`
+    `/api/v1/user/${encodeURIComponent(userId)}/summary`,
+    {},
+    userToken
   );
   renderUserSummary(summary);
   setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+}
+
+async function handleUserLogin(ev: Event): Promise<void> {
+  ev.preventDefault();
+  const codeEl = byId<HTMLInputElement>("user-login-code");
+  try {
+    const res = await apiFetch<{ token: string; user_id: string }>(
+      "/api/v1/user/login",
+      {
+        method: "POST",
+        body: JSON.stringify({ login_code: codeEl.value.trim() }),
+      },
+      null
+    );
+    userToken = res.token;
+    localStorage.setItem("vigil_user_token", userToken);
+    codeEl.value = "";
+    byId<HTMLInputElement>("user-portal-id").value = res.user_id;
+    await fetchUserSummary(res.user_id);
+  } catch (err) {
+    setStatus(`Sign-in failed: ${String(err)}`, true);
+  }
+}
+
+async function handleCreateLoginCode(): Promise<void> {
+  const userId = byId<HTMLSelectElement>("mod-checkin-user").value.trim();
+  if (!userId) {
+    setStatus("Select a protected user before creating a sign-in code", true);
+    return;
+  }
+  try {
+    const res = await apiFetch<{ login_code: string; expires_at: number }>(
+      `/api/v1/mod/users/${encodeURIComponent(userId)}/login-code`,
+      { method: "POST" }
+    );
+    byId<HTMLElement>("mod-login-code").textContent = res.login_code;
+    setStatus(`Sign-in code for ${userId} expires ${formatTs(res.expires_at)}`);
+  } catch (err) {
+    setStatus(`Could not create sign-in code: ${String(err)}`, true);
+  }
 }
 
 async function handleUserSummary(ev: Event): Promise<void> {
@@ -539,10 +586,14 @@ async function handleUserCheckIn(ev: Event): Promise<void> {
     return;
   }
   try {
-    await apiFetch<CheckInItem>(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
-      method: "POST",
-      body: JSON.stringify({ mood, note }),
-    });
+    await apiFetch<CheckInItem>(
+      `/api/v1/user/${encodeURIComponent(userId)}/check-ins`,
+      {
+        method: "POST",
+        body: JSON.stringify({ mood, note }),
+      },
+      userToken
+    );
     noteEl.value = "";
     setStatus("Saved your daily accountability check-in");
     await fetchUserSummary(userId);
@@ -574,6 +625,14 @@ window.addEventListener("DOMContentLoaded", () => {
   setupTabs();
   byId<HTMLFormElement>("login-form").addEventListener("submit", (e) => void handleLogin(e));
   byId<HTMLFormElement>("offline-form").addEventListener("submit", (e) => void handleOfflineCalc(e));
+  byId<HTMLFormElement>("user-login-form").addEventListener(
+    "submit",
+    (e) => void handleUserLogin(e)
+  );
+  byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
+    "click",
+    () => void handleCreateLoginCode()
+  );
   byId<HTMLFormElement>("user-portal-form").addEventListener(
     "submit",
     (e) => void handleUserSummary(e)

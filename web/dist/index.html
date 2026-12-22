@@ -101,6 +101,9 @@
             </label>
             <button type="submit" class="btn btn-primary">Send Ally Note</button>
           </form>
+          <p class="muted">Portal access: create a single-use sign-in code for the selected user. It expires after 15 minutes.</p>
+          <button id="mod-login-code-btn" type="button" class="btn">Create Sign-In Code</button>
+          <p class="code-result">Code: <code id="mod-login-code">—</code></p>
         </div>
 
         <div class="card">
@@ -163,6 +166,10 @@
       <div class="card">
         <h2>Transparent User Accountability View</h2>
         <p class="muted">No secret surveillance: you and your ally see the exact same rules, device health, streak, and check-ins.</p>
+        <form id="user-login-form" class="form-inline">
+          <input id="user-login-code" type="text" required autocomplete="off" placeholder="Sign-in code from your ally (ulc_...)" />
+          <button type="submit" class="btn btn-primary">Sign In</button>
+        </form>
         <form id="user-portal-form" class="form-inline">
           <input id="user-portal-id" type="text" required placeholder="usr_..." />
           <button type="submit" class="btn btn-primary">Load My Summary</button>
