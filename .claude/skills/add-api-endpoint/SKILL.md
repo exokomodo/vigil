@@ -16,8 +16,8 @@ Read `docs/architecture/server.md` and one handler that resembles yours before e
 
    | Caller | In the handler |
    | --- | --- |
-   | Moderator | `authenticate_moderator`, then `ensure_moderator_assigned` for the user the resource belongs to. Look that user up from the stored record, not from the request |
-   | Moderator changing release or protection | Also `ensure_moderator_signing_role` |
+   | Moderator reading data | `authenticate_moderator`, then `ensure_moderator_assigned` for the user the resource belongs to. Look that user up from the stored record, not from the request |
+   | Moderator changing anything for a user | `ensure_moderator_signing_role` in place of `ensure_moderator_assigned`. It also refuses a `viewer` |
    | User or their device | `authenticate_user_access`, then `enforce_user_rate_limit` |
    | Device only | `authenticate_device_request`. Take the body as `Bytes` and pass `uri.path()`, because the signature covers both. It does not reject unenrolled devices, so check `unenrolled_at` if that matters |
 

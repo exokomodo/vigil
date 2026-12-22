@@ -64,13 +64,17 @@ reverse proxy that logs full URLs therefore logs the secret.
 
 | Party | Can | Cannot |
 | --- | --- | --- |
-| Moderator | Sign policy, grants and releases for assigned users | Sign for a device that pinned another moderator's key |
+| Moderator | Sign policy, grants and releases for assigned users, and assign other moderators to them | Sign for a device that pinned another moderator's key, or act for a user they are not assigned to |
+| Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, or get an offline code or login code |
 | Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy or grant |
 | Device | Report its own state | Change policy, or mark itself released without a stored release grant |
 | User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
 
-Assignment roles are `primary`, `backup`, `quorum_cosigner` and `viewer`. The quorum routes require a
-role other than `viewer`.
+Assignment roles are `primary`, `backup`, `quorum_cosigner` and `viewer`. The first three have the same
+authority on the server, and a `viewer` only reads. Only a moderator who holds one of the first three
+for a user may add or change that user's assignments. The routes for each role are listed in
+[server.md](./server.md#moderator-sessions). These are server rules: a device does not know about
+roles, and accepts only what its pinned key signed.
 
 ## First moderator
 
@@ -80,7 +84,7 @@ first moderator before the server is reachable by anyone else.
 
 ## Enrollment and pinning
 
-1. A moderator assigned to the user creates an enrollment token
+1. A moderator assigned to the user, other than as `viewer`, creates an enrollment token
    (`POST /api/v1/mod/enrollment-tokens`). It is single use and lasts 30 minutes by default.
 2. The moderator passes the token and their public key to the device by some other route, such as a
    command line or a QR code.
@@ -104,13 +108,14 @@ paths.
 ### One moderator
 
 `POST /api/v1/mod/devices/{id}/unenroll` takes one signed grant with scope `unenroll` from an assigned
-moderator. The device receives it after its next heartbeat.
+moderator other than a `viewer`. The device receives it after its next heartbeat.
 
 ### Two moderators
 
-1. A moderator opens a request with `POST /api/v1/mod/devices/{id}/unenroll-quorum`. This counts as
-   the first approval. The request expires after 24 hours by default.
-2. A different moderator with a signing role approves it with `POST /api/v1/mod/quorum/{id}/approve`.
+1. A moderator with a role other than `viewer` opens a request with
+   `POST /api/v1/mod/devices/{id}/unenroll-quorum`. This counts as the first approval. The request
+   expires after 24 hours by default.
+2. A different moderator with such a role approves it with `POST /api/v1/mod/quorum/{id}/approve`.
 3. At least one of the two must attach a signed `unenroll` grant. The server prefers the final
    approver's grant and otherwise uses an earlier one.
 4. The server stores that single grant, and the device picks it up as usual.

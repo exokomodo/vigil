@@ -25,7 +25,8 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::api::{
-    ApiError, authenticate_moderator, ensure_moderator_assigned, generate_random_token,
+    ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
+    generate_random_token,
 };
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
@@ -436,7 +437,7 @@ pub async fn mod_enqueue_mdm_command(
     if let Some(ref dev_id) = enrollment.device_id
         && let Some(device) = state.db.get_device(dev_id)?
     {
-        ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+        ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
     }
 
     let command_uuid = req
@@ -522,7 +523,7 @@ pub async fn mod_mdm_enroll_profile(
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
-    ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
 
     let server_url = query
         .server_url

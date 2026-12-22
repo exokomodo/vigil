@@ -81,14 +81,27 @@ that `/access-requests` becomes `/device/requests`.
 ### Moderator sessions
 
 Sign-in returns a random token that lasts 24 hours. It is accepted as a bearer token, in
-`X-Moderator-Token`, or in the `vigil_session` cookie. Handlers for one user or device then check that
-the moderator is assigned to that user. The moderator, user and audit lists are not scoped per
-customer today (#46).
+`X-Moderator-Token`, or in the `vigil_session` cookie. The moderator, user and audit lists are not
+scoped per customer today (#46).
+
+Handlers for one user or device then check the moderator's assignment to that user. What each role may
+do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
+
+| Assignment | Routes |
+| --- | --- |
+| Any role, including `viewer` | Read the digest, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands |
+| None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
+
+`POST /api/v1/mod/assignments` adds an assignment or changes the role of an existing one. The
+moderator who creates a user becomes its `primary`, unless the request sets `auto_assign_primary` to
+false. No route can assign a moderator to a user who has no moderator with one of the acting roles.
 
 ### User sessions
 
-An assigned moderator creates a login code (`POST /api/v1/mod/users/{user_id}/login-code`), valid for
-15 minutes. The user exchanges it for a session that lasts 30 days.
+An assigned moderator other than a `viewer` creates a login code
+(`POST /api/v1/mod/users/{user_id}/login-code`), valid for 15 minutes. The user exchanges it for a
+session that lasts 30 days.
 
 The summary and check-in routes accept either that session or a signed request from one of the user's
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
