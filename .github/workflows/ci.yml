@@ -213,6 +213,10 @@ jobs:
       - name: Build Swift package
         run: make build/shims/apple
 
+      - name: Build shim library for iOS
+        if: ${{ !cancelled() }}
+        run: make build/shims/apple/ios
+
   android-shim:
     name: Android Shim Build
     needs: changes

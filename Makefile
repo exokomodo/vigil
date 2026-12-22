@@ -87,6 +87,17 @@ else
 	exit 1
 endif
 
+# Only the library: the package's other product, the menu bar app, is for macOS. Needs Xcode,
+# not just its command line tools.
+.PHONY: build/shims/apple/ios
+build/shims/apple/ios: ## Build the shim library for iOS (macOS with Xcode only)
+ifeq ($(UNAME_S),Darwin)
+	cd shims/apple && xcodebuild build -scheme VigilAppleShims -destination 'generic/platform=iOS' -derivedDataPath .build/ios
+else
+	echo "Error: the Swift package builds only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
+
 .PHONY: build/shims/android
 build/shims/android: ## Build the Android shim (needs JDK 17 and an Android SDK)
 	if [[ -z "$${ANDROID_HOME:-}" && ! -f shims/android/local.properties ]]; then

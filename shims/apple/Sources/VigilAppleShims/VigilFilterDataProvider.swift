@@ -12,6 +12,7 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
     private let store = VigilPolicyStore.shared
 
     public override func startFilter(completionHandler: @escaping (Error?) -> Void) {
+        #if os(macOS)
         // Filter all outbound TCP/UDP sockets so Layer 2 SNI/QUIC and Layer 4 anti-bypass apply.
         let rule = NENetworkRule(
             remoteNetwork: nil,
@@ -24,6 +25,10 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
         let filterRule = NEFilterRule(networkRule: rule, action: .filterData)
         let settings = NEFilterSettings(rules: [filterRule], defaultAction: .allow)
         apply(settings, completionHandler: completionHandler)
+        #else
+        // iOS has no filter settings: it passes every flow to handleNewFlow.
+        completionHandler(nil)
+        #endif
     }
 
     public override func stopFilter(with reason: NEProviderStopReason, completionHandler: @escaping () -> Void) {
