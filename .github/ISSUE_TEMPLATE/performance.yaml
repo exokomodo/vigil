@@ -1,0 +1,71 @@
+name: Performance Issue
+description: 'Something is slow, uses too much memory or has unacceptable resource usage.'
+title: "perf: "
+labels:
+  - performance
+assignees: []
+body:
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which components are affected?
+      multiple: true
+      options:
+        - Core
+        - Server
+        - Daemon
+        - CLI
+        - FFI
+        - AI
+        - Apple shims
+        - Android shims
+        - Browser extension
+        - Web console
+        - Site
+        - Docs
+        - Infrastructure
+        - N/A
+      default: 13
+    validations:
+      required: true
+  - type: dropdown
+    id: perf-type
+    attributes:
+      label: Type of issue
+      multiple: true
+      options:
+        - Slow load / response time
+        - High memory usage
+        - High CPU usage
+        - High battery drain
+        - Large network payload
+        - Slow DNS resolution or browsing
+        - Laggy UI
+    validations:
+      required: true
+  - type: textarea
+    id: description
+    attributes:
+      label: What is slow or heavy?
+      description: Describe what you are doing when you notice the problem and what the impact is.
+    validations:
+      required: true
+  - type: textarea
+    id: measurements
+    attributes:
+      label: Measurements
+      description: Numbers if you have them, such as response times, memory readings or browser developer tools data.
+  - type: input
+    id: version
+    attributes:
+      label: Vigil version
+      description: Which version of Vigil are you running? Run `vigilctl version`.
+      placeholder: "e.g. 0.2.0"
+    validations:
+      required: true
+  - type: textarea
+    id: environment
+    attributes:
+      label: Environment
+      description: Operating system and hardware, number of devices, network setup and anything else that might affect the numbers.

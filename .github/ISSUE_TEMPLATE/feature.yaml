@@ -1,5 +1,5 @@
 name: Feature Request
-description: Request a new feature
+description: Request a new feature.
 title: "[Feature] "
 labels:
   - enhancement
@@ -8,9 +8,39 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for shoveling more work onto us!
+        Describe the change you would like. Requests to remove something are welcome too.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which components would this apply to?
+      multiple: true
+      options:
+        - Core
+        - Server
+        - Daemon
+        - CLI
+        - FFI
+        - AI
+        - Apple shims
+        - Android shims
+        - Browser extension
+        - Web console
+        - Site
+        - Docs
+        - Infrastructure
+        - N/A
+    validations:
+      required: true
+  - type: textarea
+    id: feature
+    attributes:
+      label: What feature do you want?
+      description: What should Vigil do, and what problem would that solve?
+    validations:
+      required: true
   - type: textarea
     id: attachments
     attributes:
       label: Extra info
-      description: Tell us whatever
+      description: Anything else that helps, such as mockups, links or screenshots.

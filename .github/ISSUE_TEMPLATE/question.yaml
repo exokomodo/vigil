@@ -1,0 +1,40 @@
+name: Question / Discussion
+description: Ask whether something is intended, or discuss an approach before building it.
+title: "question: "
+labels:
+  - question
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For open-ended questions, design discussions and "is this intentional?" checks. If you already know
+        what you want built, use the feature or epic form instead.
+  - type: dropdown
+    id: kind
+    attributes:
+      label: Kind of question
+      options:
+        - Design / architecture decision
+        - "Is this a bug or intentional?"
+        - How do I do X?
+        - Should we do X at all?
+        - Other
+    validations:
+      required: true
+  - type: textarea
+    id: question
+    attributes:
+      label: What is the question?
+    validations:
+      required: true
+  - type: textarea
+    id: context
+    attributes:
+      label: Context
+      description: What led you here? What have you already tried or considered?
+  - type: textarea
+    id: options
+    attributes:
+      label: Options you are weighing
+      description: For a design decision, list the approaches and their tradeoffs.
