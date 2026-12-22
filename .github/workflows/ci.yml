@@ -33,6 +33,7 @@ jobs:
       browser_ext: ${{ steps.filter.outputs.browser_ext }}
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
+      android: ${{ steps.filter.outputs.android }}
       text: ${{ steps.filter.outputs.text }}
 
     steps:
@@ -85,6 +86,44 @@ jobs:
       - name: Run integration tests
         if: needs.changes.outputs.rust != 'false'
         run: make test/integration
+
+  # The ci job above covers Linux.
+  platform-tests:
+    name: Rust Tests (${{ matrix.platform }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            os: macos-15
+          - platform: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          rustflags: ""
+
+      - name: Run tests
+        if: runner.os != 'Windows'
+        run: make test/unit/rust test/integration
+
+      # The commands behind those two targets. They are not called through make because the
+      # Makefile's bash recipes are not supported on the Windows runner.
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --workspace --lib --bins
+          cargo test --workspace --doc
+          cargo test --workspace --test '*'
 
   browser-ext:
     name: Browser WebExtension Tests
@@ -139,6 +178,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check the extension package
+        run: make check/browser-ext/package
+
   text:
     name: Spelling & Markdown
     needs: changes
@@ -173,6 +215,34 @@ jobs:
 
       - name: Build Swift package
         run: make build/shims/apple
+
+      - name: Build shim library for iOS
+        if: ${{ !cancelled() }}
+        run: make build/shims/apple/ios
+
+  android-shim:
+    name: Android Shim Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The runner image comes with sdkmanager, but not always with these versions: compileSdk
+      # in app/build.gradle.kts, and the build tools that the Android Gradle plugin asks for.
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;34.0.0"'
+
+      - name: Build Android shim
+        run: make build/shims/android
 
   release-targets:
     name: Release Build (${{ matrix.target }})

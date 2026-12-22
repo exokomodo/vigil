@@ -61,4 +61,5 @@ Every one of these changes together:
 
 Unit tests in `src/lib.rs` call the exported functions through real C strings and free the results. Cover the
 success case, a refusal, and invalid input for each function. `cargo test -p vigil-ffi` runs them. `make check`
-compiles the Swift callers only on macOS, and nothing in CI compiles the Kotlin ones.
+compiles the Swift callers only on macOS and never the Kotlin ones. CI compiles both, but neither build checks the
+names and types against this crate.

@@ -22,9 +22,9 @@ PROFILE ?= release
 CARGO_FLAGS = $(if $(filter release,$(PROFILE)),--release,)
 EXE ?= ./target/$(PROFILE)/vigilctl
 
-GRADLE ?= gradle
 SITE_PORT ?= 8000
 UNAME_S := $(shell uname -s)
+CHROME ?= google-chrome
 
 ##@ Setup
 
@@ -88,17 +88,24 @@ else
 	exit 1
 endif
 
+# Only the library: the package's other product, the menu bar app, is for macOS. Needs Xcode,
+# not just its command line tools.
+.PHONY: build/shims/apple/ios
+build/shims/apple/ios: ## Build the shim library for iOS (macOS with Xcode only)
+ifeq ($(UNAME_S),Darwin)
+	cd shims/apple && xcodebuild build -scheme VigilAppleShims -destination 'generic/platform=iOS' -derivedDataPath .build/ios
+else
+	echo "Error: the Swift package builds only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
+
 .PHONY: build/shims/android
-build/shims/android: ## Build the Android shim (needs Gradle and an Android SDK)
-	if ! command -v "$(GRADLE)" >/dev/null; then
-		echo "Error: Gradle is not installed, and the project has no Gradle wrapper." >&2
-		exit 1
-	fi
+build/shims/android: ## Build the Android shim (needs JDK 17 and an Android SDK)
 	if [[ -z "$${ANDROID_HOME:-}" && ! -f shims/android/local.properties ]]; then
 		echo "Error: set ANDROID_HOME to an Android SDK." >&2
 		exit 1
 	fi
-	"$(GRADLE)" -p shims/android :app:assembleDebug
+	./shims/android/gradlew -p shims/android :app:assembleDebug
 
 .PHONY: generate
 generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
@@ -177,6 +184,40 @@ check/web: web/node_modules/.package-lock.json ## Type-check the web console
 .PHONY: check/browser-ext
 check/browser-ext: browser-ext/node_modules/.package-lock.json ## Type-check the browser extension
 	npm --prefix browser-ext run --silent build -- --noEmit
+
+# Needs Chrome, so `check` leaves it out.
+.PHONY: check/browser-ext/package
+check/browser-ext/package: node_modules/.package-lock.json build/browser-ext ## Check that Firefox and Chrome accept the extension (CHROME=path)
+	# Neither browser's check follows every reference, so look for each file the manifest names.
+	files="$$(node -p '
+		const files = new Set();
+		JSON.parse(fs.readFileSync("browser-ext/manifest.json", "utf8"), (_, value) => {
+			if (typeof value === "string" && /^[\w./-]+\.(js|json|html|css|png|svg)$$/.test(value)) files.add(value);
+			return value;
+		});
+		[...files].join("\n");
+	')"
+	missing=0
+	while IFS= read -r file; do
+		if [[ ! -f "browser-ext/$$file" ]]; then
+			echo "Error: manifest.json names '$$file', which does not exist." >&2
+			missing=1
+		fi
+	done <<<"$$files"
+	if (( missing )); then exit 1; fi
+	npm run --silent check:extension
+	if ! command -v "$(CHROME)" >/dev/null; then
+		echo "Error: Chrome is not installed. Set CHROME to a Chrome or Chromium binary." >&2
+		exit 1
+	fi
+	# Packing makes Chrome validate the manifest, the policy schema and the scripts. It writes
+	# the package and a new signing key beside the directory, hence the copy.
+	copy="$$(mktemp -d)"
+	mkdir "$$copy/browser-ext"
+	cp -R browser-ext/manifest.json browser-ext/managed_schema.json browser-ext/blocked.html browser-ext/dist "$$copy/browser-ext/"
+	"$(CHROME)" --headless --user-data-dir="$$copy/profile" --pack-extension="$$copy/browser-ext"
+	test -s "$$copy/browser-ext.crx"
+	echo "Chrome accepts the extension."
 
 .PHONY: check/spelling
 check/spelling: node_modules/.package-lock.json ## Check spelling in Markdown and TypeScript sources

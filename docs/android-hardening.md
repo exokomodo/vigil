@@ -31,12 +31,11 @@ cargo ndk \
   -o shims/android/app/src/main/jniLibs \
   build --release -p vigil-ffi
 
-cd shims/android && gradle :app:assembleRelease
+cd shims/android && ./gradlew :app:assembleRelease
 ```
 
-The repository does not commit a Gradle wrapper, so install Gradle yourself, along with JDK 17 and an
-Android SDK (`ANDROID_HOME`, or `sdk.dir` in `shims/android/local.properties`). `make build/shims/android`
-builds the debug APK with the same tools. The release build type has no signing configuration, so Gradle
+This needs JDK 17 and an Android SDK (`ANDROID_HOME`, or `sdk.dir` in `shims/android/local.properties`).
+The Gradle wrapper downloads Gradle. `make build/shims/android` builds the debug APK with the same tools. The release build type has no signing configuration, so Gradle
 writes `app-release-unsigned.apk`. Sign it before the steps below, which expect the signed file at
 `app/build/outputs/apk/release/app-release.apk`.
 

@@ -41,27 +41,34 @@ Swift.
 ```sh
 cargo build --release -p vigil-ffi   # the package links libvigil_ffi from target/
 make build/shims/apple               # macOS only
+make build/shims/apple/ios           # the library for iOS; needs Xcode
 ```
 
-`make check` compiles the package on macOS and skips it elsewhere. The "Swift Package Build" job compiles it on
-every pull request to `main` that touches `shims/apple/`. That proves that it compiles, not that a network
+`make check` compiles the package for macOS on a Mac and skips it elsewhere. It never builds for iOS. The "Swift
+Package Build" job builds for both on every pull request to `main` that touches `shims/apple/` or
+`crates/vigil-ffi/`. That proves that it compiles, not that a network
 extension runs: the repository has no Xcode project, extension target or entitlements. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own.
 
-`include/vigil_ffi.h` is written by hand. A change in `crates/vigil-ffi` alone does not start the Swift job, so
-change the header with it.
+Put an API that exists on one platform only behind `#if os(...)`, and give the other platform a branch that still
+blocks what it should.
+
+`include/vigil_ffi.h` is written by hand, and neither build notices when it no longer matches `crates/vigil-ffi`.
+Change them together.
 
 ## Android
 
 ```sh
-make build/shims/android   # needs Gradle, JDK 17 and ANDROID_HOME; there is no Gradle wrapper
+make build/shims/android   # needs JDK 17 and ANDROID_HOME; the wrapper downloads Gradle
 ```
 
-- **No CI job builds this module**, and neither does `make check`. If you cannot build it, say in the pull request
-  that the change has not been compiled.
+- **`make check` does not build this module.** The "Android Shim Build" job assembles the debug app on every pull
+  request to `main` that touches `shims/android/` or `crates/vigil-ffi/`. If you cannot build it yourself, say in the
+  pull request that only CI has compiled the change.
+- **To change the Gradle version**, run the wrapper task with `--gradle-version` and `--gradle-distribution-sha256-sum`,
+  and commit everything it rewrites. Never edit the wrapper files by hand.
 - An app that runs also needs `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. The [Android
   guide](../docs/android-hardening.md) has the command.
-- Never commit those libraries or Gradle's output. `.gitignore` does not list them, so look at `git status` before
-  you stage anything.
+- Never commit those libraries or Gradle's output. `.gitignore` lists both.
 - The bridge calls C symbols by name through JNA. A misspelled function compiles, and fails when it is first
   called.
