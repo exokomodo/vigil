@@ -47,6 +47,7 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `alert_channels` | Per-moderator channels, with encrypted settings |
 | `audit_log` | Administrative and security actions |
 | `mdm_enrollments` | Apple devices known to the MDM endpoints |
+| `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_commands` | Queued MDM commands and their results |
 | `gateway_witness` | Last DNS gateway query per home device |
 | `quorum_requests` | Two-person release requests |
@@ -67,7 +68,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session |
-| Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Apple MDM check-in protocol. Matched by device UDID |
+| Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None |
 | User sign-in | `/api/v1/user/login` | Single-use login code |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
@@ -193,6 +194,29 @@ In the shipped binary:
 `mdm.rs` handles `Authenticate`, `TokenUpdate` and `CheckOut` check-ins, and hands queued commands to
 devices that connect. Supported commands are `InstallProfile`, `Restrictions`,
 `InstalledApplicationList`, `DeviceLock` and `RemoveProfile`.
+
+**Authentication.** Each download of `/api/v1/mdm/enroll-profile/{device_id}` creates a random 256-bit
+secret for that device and puts it, with the device ID, in the profile's `CheckInURL` and `ServerURL`.
+The server keeps only a hash. Check-in and connect requests need both values, and:
+
+- The first `Authenticate` binds the secret to the UDID it names. Every other message needs a bound
+  secret and the same UDID.
+- A UDID enrolled for one device cannot be enrolled for another. To enroll the hardware again, generate
+  the profile for the original device record.
+- A secret stops working at `CheckOut`, when the same UDID authenticates with a newer one, or, if it was
+  never used, when another profile is generated for the device. Unused secrets do not expire otherwise.
+- Refusals are `403`, never `401`, because an Apple device removes its MDM profile when it receives a
+  `401`. A refusal that involves a known secret is written to the audit log as `MDM_REQUEST_REFUSED`.
+  Other refusals only produce a warning in the server log.
+
+The server does not verify the device's identity certificate or the `Mdm-Signature` header, so anyone who
+holds the profile and knows the UDID can act as the device.
+
+**Enrollments from before enrollment secrets existed.** Their records are kept, but their profiles carry
+no secret, so the server refuses the device's requests. That includes the `CheckOut` sent when the profile
+is removed, so **removal is not reported until the device is enrolled again** with a newly generated
+profile. A device enrolled again under the same device record keeps its history and queued commands. An old
+enrollment that had no device record is linked to the new one, and its undelivered commands are cancelled.
 
 A `CheckOut` stores an `MDM_PROFILE_REMOVED` event, marks the linked device `degraded` and alerts.
 

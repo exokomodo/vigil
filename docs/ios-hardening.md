@@ -89,9 +89,21 @@ curl -fsSL \
   -o vigil-mdm-enroll-${DEVICE_ID}.mobileconfig
 ```
 
+The profile's `CheckInURL` and `ServerURL` contain a secret that only this enrollment uses:
+
+```text
+https://vigil.example.test/api/v1/mdm/checkin?device_id=<device_id>&secret=<secret>
+https://vigil.example.test/api/v1/mdm/connect?device_id=<device_id>&secret=<secret>
+```
+
+- Treat the file as a password. Delete it once it is installed, and do not send it over a channel others can read.
+- Install the most recent download. Downloading again cancels an earlier profile that was not installed yet.
+- If a reverse proxy sits in front of `vigil-server`, keep query strings for `/api/v1/mdm/` out of its access log.
+- A device enrolled before profiles carried a secret has to be enrolled again with a new profile. Until then the server refuses its requests, and removal of its MDM profile is not reported.
+
 Install `vigil-mdm-enroll-${DEVICE_ID}.mobileconfig` via Apple Configurator 2 (or Safari + Settings). The device automatically completes:
 
-1. `PUT /api/v1/mdm/checkin` (`MessageType = Authenticate`) -> binds Apple `UDID` to Vigil `device_id`.
+1. `PUT /api/v1/mdm/checkin` (`MessageType = Authenticate`) -> binds the secret and the Apple `UDID` to the Vigil `device_id`.
 2. `PUT /api/v1/mdm/checkin` (`MessageType = TokenUpdate`) -> stores `PushMagic`, APNs `Token`, and `UnlockToken`.
 
 ### 4.3 Push the Hardened Tier 2 Profile via Built-In MDM
@@ -120,6 +132,8 @@ Because `CheckOutWhenRemoved = true` is set in the MDM enrollment profile, any u
 - Marks `mdm_enrollments.status = 'checked_out'`;
 - Inserts a `HIGH_TAMPER` `MDM_PROFILE_REMOVED` row into `tamper_events` and transitions the device to `degraded`;
 - Dispatches an instant Moderator alert across configured Webhook, `ntfy`, and SMTP channels.
+
+`CheckOut` also cancels the enrollment secret. To enroll the device again, generate a new profile.
 
 ---
 

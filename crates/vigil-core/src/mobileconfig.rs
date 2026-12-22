@@ -124,9 +124,11 @@ pub struct MdmEnrollmentProfileOptions {
     pub device_name: String,
     /// Organization name shown in Apple Profiles / MDM enrollment UI.
     pub organization: String,
-    /// Apple MDM Check-In URL (e.g., `https://vigil.example.test/api/v1/mdm/checkin?device_id=dev_1`).
+    /// Apple MDM Check-In URL (e.g.,
+    /// `https://vigil.example.test/api/v1/mdm/checkin?device_id=dev_1&secret=...`). Contains the enrollment secret.
     pub checkin_url: String,
-    /// Apple MDM Server Command URL (e.g., `https://vigil.example.test/api/v1/mdm/connect`).
+    /// Apple MDM Server Command URL (e.g.,
+    /// `https://vigil.example.test/api/v1/mdm/connect?device_id=dev_1&secret=...`). Contains the enrollment secret.
     pub server_url: String,
     /// APNs MDM Push Certificate topic (e.g., `com.apple.mgmt.External.<uuid>`).
     pub topic: String,
@@ -142,17 +144,22 @@ pub struct MdmEnrollmentProfileOptions {
 
 impl MdmEnrollmentProfileOptions {
     /// Construct hardened Supervised Tier 2 MDM enrollment profile defaults pointing at `base_server_url`.
+    ///
+    /// `enrollment_secret` must be URL-safe (base64url). It goes into both URLs, because a URL is the only
+    /// thing in the profile that the device repeats on every request.
     #[must_use]
     pub fn supervised_defaults(
         device_id: impl Into<String>,
         device_name: impl Into<String>,
         base_server_url: &str,
+        enrollment_secret: &str,
         topic: impl Into<String>,
     ) -> Self {
         let device_id = device_id.into();
         let base = base_server_url.trim_end_matches('/');
-        let checkin_url = format!("{base}/api/v1/mdm/checkin?device_id={device_id}");
-        let server_url = format!("{base}/api/v1/mdm/connect");
+        let credentials = format!("device_id={device_id}&secret={enrollment_secret}");
+        let checkin_url = format!("{base}/api/v1/mdm/checkin?{credentials}");
+        let server_url = format!("{base}/api/v1/mdm/connect?{credentials}");
         Self {
             device_id,
             device_name: device_name.into(),
@@ -1003,15 +1010,16 @@ mod tests {
             "dev_01IPHONE",
             "Alice iPhone",
             "https://vigil.example.test",
+            "s3cret-value_1",
             "com.apple.mgmt.External.11111111-2222-3333-4444-555555555555",
         );
         let enroll_xml = render_mdm_enrollment_mobileconfig(&enroll_opts);
         assert!(enroll_xml.contains("<string>com.apple.mdm</string>"));
         assert!(enroll_xml.contains(
-            "<key>CheckInURL</key>\n\t\t\t<string>https://vigil.example.test/api/v1/mdm/checkin?device_id=dev_01IPHONE</string>"
+            "<key>CheckInURL</key>\n\t\t\t<string>https://vigil.example.test/api/v1/mdm/checkin?device_id=dev_01IPHONE&amp;secret=s3cret-value_1</string>"
         ));
         assert!(enroll_xml.contains(
-            "<key>ServerURL</key>\n\t\t\t<string>https://vigil.example.test/api/v1/mdm/connect</string>"
+            "<key>ServerURL</key>\n\t\t\t<string>https://vigil.example.test/api/v1/mdm/connect?device_id=dev_01IPHONE&amp;secret=s3cret-value_1</string>"
         ));
         assert!(enroll_xml.contains("<key>AccessRights</key>\n\t\t\t<integer>8191</integer>"));
         assert!(enroll_xml.contains("<key>SignMessage</key>\n\t\t\t<true/>"));

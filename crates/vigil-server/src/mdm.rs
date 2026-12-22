@@ -24,8 +24,12 @@ use vigil_core::{
 };
 
 use crate::AppState;
-use crate::api::{ApiError, authenticate_moderator, ensure_moderator_assigned};
-use crate::db::{MdmCommandRecord, MdmEnrollmentRecord, TamperEventRecord};
+use crate::api::{
+    ApiError, authenticate_moderator, ensure_moderator_assigned, generate_random_token,
+};
+use crate::db::{
+    DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
+};
 use crate::notify::AlertMessage;
 
 const EMPTY_PLIST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
@@ -35,11 +39,15 @@ const EMPTY_PLIST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 </plist>
 "#;
 
-/// Optional query parameters passed on `PUT /api/v1/mdm/checkin`.
-#[derive(Debug, Default, Deserialize)]
-pub struct MdmCheckinQuery {
-    /// Optional Vigil enrolled `devices.id` embedded in the enrollment profile `CheckInURL`.
+/// Query parameters that the enrollment profile puts in `CheckInURL` and `ServerURL`.
+///
+/// Not `Debug`, so that the secret cannot be printed.
+#[derive(Deserialize)]
+pub struct MdmCredentialQuery {
+    /// Vigil enrolled `devices.id` that the profile was generated for.
     pub device_id: Option<String>,
+    /// Enrollment secret minted with the profile.
+    pub secret: Option<String>,
 }
 
 /// Optional query parameters passed on `GET /api/v1/mdm/enroll-profile/{device_id}`.
@@ -81,20 +89,84 @@ pub struct MdmDeviceStatusResp {
     pub commands: Vec<MdmCommandRecord>,
 }
 
-/// Handle Apple MDM Check-In requests (`PUT /api/v1/mdm/checkin`):
-/// - `Authenticate`: register UDID + Topic (optionally binding `device_id`)
+/// Find the enrollment secret presented by an MDM request.
+///
+/// Refusals are `403`. A device removes its own MDM profile when the server answers `401`, so a `401` here
+/// would let a refusal end management.
+fn authenticate_mdm_request(
+    state: &AppState,
+    query: &MdmCredentialQuery,
+    now: u64,
+) -> Result<MdmEnrollmentSecretRecord, ApiError> {
+    let found = match (query.device_id.as_deref(), query.secret.as_deref()) {
+        (Some(device_id), Some(secret)) => {
+            state.db.find_mdm_enrollment_secret(secret, device_id)?
+        }
+        _ => None,
+    };
+    let Some(secret) = found else {
+        tracing::warn!("refused an MDM request without a valid enrollment secret");
+        return Err(ApiError::Forbidden(
+            "missing or invalid MDM enrollment secret".to_owned(),
+        ));
+    };
+    if secret.revoked_at.is_some() {
+        return Err(refuse_mdm_request(state, &secret, "secret_revoked", now)?);
+    }
+    Ok(secret)
+}
+
+/// Require that `secret` was bound to `udid` by an earlier `Authenticate`.
+fn ensure_mdm_udid(
+    state: &AppState,
+    secret: &MdmEnrollmentSecretRecord,
+    udid: &str,
+    now: u64,
+) -> Result<(), ApiError> {
+    if secret.udid.as_deref() == Some(udid) {
+        return Ok(());
+    }
+    Err(refuse_mdm_request(state, secret, "udid_mismatch", now)?)
+}
+
+/// Record that a request with a known enrollment secret was refused, and build the response.
+fn refuse_mdm_request(
+    state: &AppState,
+    secret: &MdmEnrollmentSecretRecord,
+    reason: &str,
+    now: u64,
+) -> Result<ApiError, ApiError> {
+    state.db.append_audit_log(
+        "device",
+        &secret.device_id,
+        "MDM_REQUEST_REFUSED",
+        Some(&secret.device_id),
+        &serde_json::json!({ "reason": reason }),
+        now,
+    )?;
+    Ok(ApiError::Forbidden(
+        "MDM enrollment secret is not valid for this request".to_owned(),
+    ))
+}
+
+/// Handle Apple MDM Check-In requests (`PUT /api/v1/mdm/checkin`), authenticated by the enrollment secret:
+/// - `Authenticate`: bind the secret to the UDID and register UDID + Topic for the secret's device
 /// - `TokenUpdate`: persist `PushMagic`, `Token`, and optional `UnlockToken`
 /// - `CheckOut`: immediately emit `MDM_PROFILE_REMOVED` (`HIGH_TAMPER`) + dispatch Moderator alert!
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if the XML plist is malformed, missing required keys, or DB operations fail.
+/// Returns [`ApiError`] if the enrollment secret is missing, invalid or bound to another UDID, the XML plist is
+/// malformed or missing required keys, or DB operations fail.
 #[allow(clippy::too_many_lines)]
 pub async fn mdm_checkin(
     State(state): State<Arc<AppState>>,
-    Query(query): Query<MdmCheckinQuery>,
+    Query(query): Query<MdmCredentialQuery>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    let now = state.clock.now_unix_ts();
+    let secret = authenticate_mdm_request(&state, &query, now)?;
+
     let xml = std::str::from_utf8(&body).map_err(|_| {
         ApiError::BadRequest("MDM check-in body must be valid UTF-8 XML".to_owned())
     })?;
@@ -120,26 +192,17 @@ pub async fn mdm_checkin(
         .and_then(vigil_core::PlistValue::as_str)
         .map_or("", str::trim);
 
-    // Validate linked Vigil device_id if supplied via CheckInURL query string.
-    let linked_device_id = if let Some(ref dev_id) = query.device_id {
-        let trimmed = dev_id.trim();
-        if !trimmed.is_empty() && state.db.get_device(trimmed)?.is_some() {
-            Some(trimmed.to_owned())
-        } else {
-            None
-        }
-    } else {
-        None
-    };
-
-    let now = state.clock.now_unix_ts();
-
     match message_type {
         "Authenticate" => {
-            let enrollment =
-                state
-                    .db
-                    .upsert_mdm_authenticate(udid, linked_device_id.as_deref(), topic, now)?;
+            let enrollment = match state
+                .db
+                .authenticate_mdm_enrollment(&secret, udid, topic, now)
+            {
+                Err(DbError::Conflict(_)) => {
+                    return Err(refuse_mdm_request(&state, &secret, "udid_mismatch", now)?);
+                }
+                other => other?,
+            };
             state.db.append_audit_log(
                 "device",
                 enrollment.device_id.as_deref().unwrap_or(udid),
@@ -155,6 +218,7 @@ pub async fn mdm_checkin(
             Ok(xml_plist_response(EMPTY_PLIST_XML))
         }
         "TokenUpdate" => {
+            ensure_mdm_udid(&state, &secret, udid, now)?;
             let push_magic = dict
                 .get("PushMagic")
                 .and_then(|v| v.as_str())
@@ -179,7 +243,6 @@ pub async fn mdm_checkin(
 
             let enrollment = state.db.update_mdm_token(
                 udid,
-                linked_device_id.as_deref(),
                 topic,
                 push_magic,
                 push_token_b64,
@@ -202,16 +265,11 @@ pub async fn mdm_checkin(
             Ok(xml_plist_response(EMPTY_PLIST_XML))
         }
         "CheckOut" => {
-            let enrollment = state.db.mark_mdm_checkout(udid, now)?;
-            let effective_device_id = enrollment
-                .as_ref()
-                .and_then(|e| e.device_id.clone())
-                .or(linked_device_id);
-
-            let linked_device = match effective_device_id.as_deref() {
-                Some(dev_id) => state.db.get_device(dev_id)?,
-                None => None,
-            };
+            ensure_mdm_udid(&state, &secret, udid, now)?;
+            let device = state.db.get_device(&secret.device_id)?.ok_or_else(|| {
+                ApiError::Internal("MDM enrollment secret has no device".to_owned())
+            })?;
+            state.db.mark_mdm_checkout(udid, now)?;
 
             let metadata = serde_json::json!({
                 "udid": udid,
@@ -219,53 +277,41 @@ pub async fn mdm_checkin(
                 "source": "apple_mdm_checkout",
             });
 
-            if let Some(ref dev) = linked_device {
-                let evt = TamperEventRecord {
-                    id: format!("evt_{}", Uuid::new_v4().simple()),
-                    device_id: dev.id.clone(),
-                    seq: dev.last_heartbeat_seq,
-                    event_ts: now,
-                    received_at: now,
-                    severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
-                    kind: TamperEventKind::MdmProfileRemoved.as_str().to_owned(),
-                    metadata_json: serde_json::to_string(&metadata).unwrap_or_default(),
-                };
-                state.db.insert_tamper_event(&evt)?;
-                state
-                    .db
-                    .set_device_deadman_state(&dev.id, "degraded", None)?;
-            }
+            let evt = TamperEventRecord {
+                id: format!("evt_{}", Uuid::new_v4().simple()),
+                device_id: device.id.clone(),
+                seq: device.last_heartbeat_seq,
+                event_ts: now,
+                received_at: now,
+                severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
+                kind: TamperEventKind::MdmProfileRemoved.as_str().to_owned(),
+                metadata_json: serde_json::to_string(&metadata).unwrap_or_default(),
+            };
+            state.db.insert_tamper_event(&evt)?;
+            state
+                .db
+                .set_device_deadman_state(&device.id, "degraded", None)?;
 
-            let actor_id = linked_device.as_ref().map_or(udid, |d| d.id.as_str());
             state.db.append_audit_log(
                 "device",
-                actor_id,
+                &device.id,
                 "MDM_PROFILE_REMOVED",
                 Some(udid),
                 &metadata,
                 now,
             )?;
 
-            let alert_device_id = linked_device
-                .as_ref()
-                .map_or_else(|| udid.to_owned(), |d| d.id.clone());
-            let alert_user_id = linked_device
-                .as_ref()
-                .map_or_else(|| "mdm_unlinked".to_owned(), |d| d.user_id.clone());
-            let alert_device_name = linked_device.as_ref().map_or(udid, |d| d.name.as_str());
-
-            let alert_user_id_for_fanout = alert_user_id.clone();
             let _ = state
                 .dispatcher
                 .dispatch_for_user(
                     &state.db,
-                    &alert_user_id_for_fanout,
+                    &device.user_id,
                     &AlertMessage {
                         severity: TelemetrySeverity::HighTamper,
                         kind: TamperEventKind::MdmProfileRemoved,
-                        device_id: alert_device_id,
-                        user_id: alert_user_id,
-                        title: format!("HIGH TAMPER: MDM profile removed on '{alert_device_name}'"),
+                        device_id: device.id.clone(),
+                        user_id: device.user_id.clone(),
+                        title: format!("HIGH TAMPER: MDM profile removed on '{}'", device.name),
                         body: format!(
                             "Apple MDM CheckOut received for UDID {udid}. Supervision/MDM profile was removed."
                         ),
@@ -289,11 +335,16 @@ pub async fn mdm_checkin(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if the XML plist is invalid, the UDID is unknown, or DB operations fail.
+/// Returns [`ApiError`] if the enrollment secret is missing, invalid or not bound to the UDID, the XML plist is
+/// invalid, or DB operations fail.
 pub async fn mdm_connect(
     State(state): State<Arc<AppState>>,
+    Query(query): Query<MdmCredentialQuery>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
+    let now = state.clock.now_unix_ts();
+    let secret = authenticate_mdm_request(&state, &query, now)?;
+
     let xml = std::str::from_utf8(&body)
         .map_err(|_| ApiError::BadRequest("MDM connect body must be valid UTF-8 XML".to_owned()))?;
     let dict = parse_plist_dict(xml)
@@ -313,12 +364,8 @@ pub async fn mdm_connect(
         .filter(|s| !s.is_empty())
         .ok_or_else(|| ApiError::BadRequest("missing Status in MDM connect".to_owned()))?;
 
-    let enrollment = state
-        .db
-        .get_mdm_enrollment(udid)?
-        .ok_or_else(|| ApiError::NotFound(format!("unknown MDM device UDID '{udid}'")))?;
+    ensure_mdm_udid(&state, &secret, udid, now)?;
 
-    let now = state.clock.now_unix_ts();
     state.db.touch_mdm_checkin(udid, now)?;
 
     let command_uuid = dict
@@ -341,7 +388,7 @@ pub async fn mdm_connect(
                     .update_mdm_command_result(cmd_uuid, udid, db_status, xml, now)?;
                 state.db.append_audit_log(
                     "device",
-                    enrollment.device_id.as_deref().unwrap_or(udid),
+                    &secret.device_id,
                     "MDM_COMMAND_RESPONSE",
                     Some(cmd_uuid),
                     &serde_json::json!({
@@ -458,6 +505,9 @@ pub async fn mod_get_mdm_device(
 /// Moderator endpoint: download a `com.apple.mdm` enrollment `.mobileconfig`
 /// (`GET /api/v1/mdm/enroll-profile/{device_id}`).
 ///
+/// Each download mints a new enrollment secret and carries it in the profile's URLs. The profile is therefore
+/// a credential. Unused secrets from earlier downloads for the same device stop working.
+///
 /// # Errors
 ///
 /// Returns [`ApiError`] if unauthorized, unknown device, or audit logging fails.
@@ -483,10 +533,12 @@ pub async fn mod_mdm_enroll_profile(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "com.apple.mgmt.External.exokomodo-vigil".to_owned());
 
+    let enrollment_secret = generate_random_token();
     let mut opts = MdmEnrollmentProfileOptions::supervised_defaults(
         &device.id,
         &device.name,
         &server_url,
+        &enrollment_secret,
         topic,
     );
     if let Some(org) = query.organization.filter(|s| !s.trim().is_empty()) {
@@ -502,14 +554,17 @@ pub async fn mod_mdm_enroll_profile(
 
     let xml = render_mdm_enrollment_mobileconfig(&opts);
     let now = state.clock.now_unix_ts();
+    state
+        .db
+        .create_mdm_enrollment_secret(&enrollment_secret, &device.id, &moderator.id, now)?;
+    // `opts.checkin_url` and `opts.server_url` contain the secret, so only the base URL is recorded.
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
         "MDM_ENROLL_PROFILE_GENERATED",
         Some(&device.id),
         &serde_json::json!({
-            "checkin_url": opts.checkin_url,
-            "server_url": opts.server_url,
+            "server_url": server_url,
             "topic": opts.topic,
             "access_rights": opts.access_rights,
         }),
@@ -535,6 +590,8 @@ pub async fn mod_mdm_enroll_profile(
         header::CONTENT_TYPE,
         HeaderValue::from_static("application/x-apple-aspen-config; charset=utf-8"),
     );
+    resp.headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
     if let Ok(val) = HeaderValue::from_str(&disposition) {
         resp.headers_mut().insert(header::CONTENT_DISPOSITION, val);
     }

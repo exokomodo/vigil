@@ -12,6 +12,7 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 | Server key (Ed25519) | At every server start | Server memory | Time anchors |
 | Master key (32 random bytes) | At every server start | Server memory | Encrypts secrets in the database |
 | Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in daemon memory | Offline codes for that device |
+| MDM enrollment secret (256-bit, per profile) | On the server when a moderator downloads an enrollment profile | A SHA-256 hash in `mdm_enrollment_secrets`, and in the profile on the Apple device | MDM check-in and connect requests for one device and UDID |
 
 Moderators also have a password for the console, stored as an Argon2id hash. The password and the
 signing key are separate: signing in does not let the server sign for the moderator.
@@ -48,6 +49,16 @@ Events, check-ins and policies are stored in the clear. End-to-end encryption is
 The server derives it with HKDF-SHA256 from random input, a random salt and the device ID
 (`device_enroll` in `crates/vigil-server/src/api.rs`), and returns it once in the enrollment response.
 Because both sides hold it, the server can compute any offline code for that device.
+
+### MDM enrollment secret
+
+`mod_mdm_enroll_profile` in `crates/vigil-server/src/mdm.rs` generates it and returns it only inside the
+profile, so **the profile file is a credential**. It identifies an Apple device to the MDM routes and does
+nothing else: it cannot sign a policy or a grant. How it is bound and revoked is in
+[server.md](./server.md#apple-mdm).
+
+It travels in the URL, because an Apple device repeats nothing else from the profile on each request. A
+reverse proxy that logs full URLs therefore logs the secret.
 
 ## What each party can do
 
