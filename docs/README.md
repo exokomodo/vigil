@@ -16,6 +16,10 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Self-Hosted DNS Gateway (`DoH`/`DoT`/`WireGuard`) & `GatewayWitness` Guide](./dns-gateway.md)
 - [Optional On-Device Local AI (`vigil-ai`) Privacy & Architecture Specification](./local-ai-privacy.md)
 
+## Development
+
+- [Demo Server with Seeded Data](./demo.md)
+
 ## Planning & Design References
 
 - [Proposal 0001: Vigil — Public-Domain, Self-Hostable Accountability & Content Blocker](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)
