@@ -826,9 +826,13 @@ mod tests {
     // Webhook receivers check this header with their own code.
     #[test]
     fn known_answer_webhook_signature() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/webhook_kat.json");
+        let raw = std::fs::read_to_string(path).expect("read webhook vector");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("parse webhook vector");
+        let field = |name: &str| v[name].as_str().expect("string").to_owned();
         assert_eq!(
-            compute_webhook_signature(b"webhook-secret", br#"{"kind":"CRITICAL_DEADMAN"}"#),
-            "sha256=cfed9fbf6058febdf54687e82395c4620d85d87d1aeb1cdb9c63c1e88000b3c4"
+            compute_webhook_signature(field("secret").as_bytes(), field("payload").as_bytes()),
+            field("signature")
         );
     }
 }

@@ -1998,7 +1998,6 @@ dependencies = [
  "axum",
  "base64 0.23.1",
  "clap",
- "rand_core 0.6.4",
  "reqwest",
  "serde",
  "serde_json",

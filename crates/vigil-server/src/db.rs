@@ -3487,45 +3487,69 @@ mod tests {
     }
 
     // `nonce[16] || ciphertext[40] || tag[32]`. The plaintext is longer than one keystream block.
-    const KAT_ENCRYPTED: [u8; 88] = [
-        0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88,
-        0x88, 0x61, 0x0d, 0xd4, 0xb0, 0x39, 0x3a, 0x89, 0x70, 0x59, 0x77, 0xfb, 0xaa, 0x84, 0x50,
-        0x95, 0xe8, 0xaa, 0xeb, 0x8b, 0xf1, 0x64, 0x7c, 0xcb, 0x13, 0x02, 0xb4, 0x64, 0xa0, 0x7c,
-        0xa4, 0xa1, 0xf4, 0xc8, 0x0d, 0xd6, 0x84, 0x5c, 0x97, 0xb8, 0x5f, 0x4e, 0xbf, 0x38, 0x22,
-        0xe2, 0xf6, 0x88, 0xa3, 0x6a, 0x8e, 0x19, 0xe1, 0x1c, 0x1c, 0xf6, 0xe5, 0x78, 0xb1, 0x54,
-        0x92, 0x61, 0xd5, 0x91, 0x82, 0x1b, 0x2e, 0x11, 0x76, 0x0b, 0x8a, 0x9d, 0x92,
-    ];
+    // The key and the stored blob live in `testdata/stored_secret_kat.json`, read at test time.
+
+    struct StoredSecretVector {
+        key: [u8; 32],
+        other_key: [u8; 32],
+        blob: Vec<u8>,
+        plaintext: String,
+    }
+
+    fn unhex(value: &serde_json::Value) -> Vec<u8> {
+        let text = value.as_str().expect("hex string");
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex digit"))
+            .collect()
+    }
+
+    fn stored_secret_vector() -> StoredSecretVector {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/stored_secret_kat.json"
+        );
+        let raw = std::fs::read_to_string(path).expect("read stored secret vector");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("parse stored secret vector");
+        StoredSecretVector {
+            key: unhex(&v["key_hex"]).try_into().expect("32 bytes"),
+            other_key: unhex(&v["other_key_hex"]).try_into().expect("32 bytes"),
+            blob: unhex(&v["blob_hex"]),
+            plaintext: v["plaintext"].as_str().expect("plaintext").to_owned(),
+        }
+    }
 
     #[test]
     fn known_answer_stored_secret_decrypts() {
+        let v = stored_secret_vector();
+        assert_eq!(v.blob.len(), 88);
         assert_eq!(
-            decrypt_secret(&[0x77; 32], &KAT_ENCRYPTED).expect("decrypt stored secret"),
-            b"vigil stored secret, forty bytes long..."
+            decrypt_secret(&v.key, &v.blob).expect("decrypt stored secret"),
+            v.plaintext.as_bytes()
         );
     }
 
     #[test]
     fn known_answer_stored_secret_is_refused_when_altered_or_under_another_key() {
+        let v = stored_secret_vector();
         for index in [0, 16, 87] {
-            let mut altered = KAT_ENCRYPTED;
+            let mut altered = v.blob.clone();
             altered[index] ^= 1;
             assert!(matches!(
-                decrypt_secret(&[0x77; 32], &altered),
+                decrypt_secret(&v.key, &altered),
                 Err(DbError::SecretDecryptionFailed)
             ));
         }
         assert!(matches!(
-            decrypt_secret(&[0x78; 32], &KAT_ENCRYPTED),
+            decrypt_secret(&v.other_key, &v.blob),
             Err(DbError::SecretDecryptionFailed)
         ));
     }
 
     #[test]
     fn encrypt_secret_round_trips() {
-        let blob = encrypt_secret(&[0x77; 32], b"secret");
-        assert_eq!(
-            decrypt_secret(&[0x77; 32], &blob).expect("decrypt"),
-            b"secret"
-        );
+        let key = crate::generate_master_key();
+        let blob = encrypt_secret(&key, b"secret");
+        assert_eq!(decrypt_secret(&key, &blob).expect("decrypt"), b"secret");
     }
 }

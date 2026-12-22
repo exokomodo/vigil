@@ -738,32 +738,60 @@ mod tests {
     // codes out to them: if a vector changes, compatibility is broken. Do not update the
     // expected value.
 
+    // The inputs and expected values live in `testdata/offline_kat.json`, read at test time.
+
+    fn offline_vectors() -> serde_json::Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/offline_kat.json");
+        let raw = std::fs::read_to_string(path).expect("read offline vectors");
+        serde_json::from_str(&raw).expect("parse offline vectors")
+    }
+
+    fn unhex(value: &serde_json::Value) -> Vec<u8> {
+        let text = value.as_str().expect("hex string");
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex digit"))
+            .collect()
+    }
+
+    fn text(value: &serde_json::Value) -> &str {
+        value.as_str().expect("string")
+    }
+
     #[test]
     fn known_answer_offline_secret_derivation() {
-        let secret =
-            derive_offline_secret(&[0x44; 32], &[0x55; 16], "dev_01KAT").expect("derive secret");
-        assert_eq!(
-            secret.to_base64url(),
-            "oyy78Qp9XZcF2qBT0px7AU9HPQ5mw0BjLsAtRPM6zoQ"
-        );
+        let vectors = offline_vectors();
+        let v = &vectors["derivation"];
+        let secret = derive_offline_secret(
+            &unhex(&v["ikm_hex"]),
+            &unhex(&v["salt_hex"]),
+            text(&v["device_id"]),
+        )
+        .expect("derive secret");
+        assert_eq!(secret.to_base64url(), text(&v["secret_base64url"]));
     }
 
     #[test]
     fn known_answer_offline_response_codes() {
-        let secret = OfflineSecret::from_bytes([0x66; 32]);
-        let challenge = Challenge::new([0xDE, 0xAD, 0xBE, 0xEF], 7, [0x12, 0x34, 0x56, 0x78]);
-        assert_eq!(challenge.encode(), "VTPV-XVR0-0000-E4HM-ASW0");
+        let vectors = offline_vectors();
+        let v = &vectors["response_codes"];
+        let secret_bytes: [u8; 32] = unhex(&v["secret_hex"]).try_into().expect("32 bytes");
+        let short_id: [u8; 4] = unhex(&v["device_short_id_hex"])
+            .try_into()
+            .expect("4 bytes");
+        let nonce: [u8; 4] = unhex(&v["nonce_hex"]).try_into().expect("4 bytes");
+        let counter = u32::try_from(v["counter"].as_u64().expect("counter")).expect("u32");
+        let secret = OfflineSecret::from_bytes(secret_bytes);
+        let challenge = Challenge::new(short_id, counter, nonce);
+        assert_eq!(challenge.encode(), text(&v["challenge"]));
 
-        for (action, code) in [
-            (OfflineAction::Captive15m, "1-GS8N-SFFJ"),
-            (OfflineAction::Pause1h, "2-QPHJ-B6MS"),
-            (OfflineAction::Pause24h, "3-9FZC-B83Q"),
-            (OfflineAction::AllowTempNetwork, "4-PAQC-D4F8"),
-            (OfflineAction::CleanUnenroll, "9-5DV4-QYW7"),
-        ] {
+        let codes = v["codes"].as_object().expect("codes");
+        assert_eq!(codes.len(), 5);
+        for (action, code) in codes {
+            let action: OfflineAction = action.parse().expect("action");
             assert_eq!(
-                compute_response_code(&secret, "dev_01KAT", &challenge, action),
-                code
+                compute_response_code(&secret, text(&v["device_id"]), &challenge, action),
+                text(code)
             );
         }
     }

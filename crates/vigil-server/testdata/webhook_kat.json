@@ -1,0 +1,5 @@
+{
+  "secret": "webhook-secret",
+  "payload": "{\"kind\":\"CRITICAL_DEADMAN\"}",
+  "signature": "sha256=cfed9fbf6058febdf54687e82395c4620d85d87d1aeb1cdb9c63c1e88000b3c4"
+}
