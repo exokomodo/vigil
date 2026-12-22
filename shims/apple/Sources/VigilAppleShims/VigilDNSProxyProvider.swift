@@ -11,6 +11,10 @@ import NetworkExtension
 public final class VigilDNSProxyProvider: NEDNSProxyProvider {
     private let ffi = VigilFFI.shared
     private let store = VigilPolicyStore.shared
+    private let missingPolicy = VigilMissingPolicySignal(provider: "NEDNSProxyProvider")
+
+    /// Optional hook to queue tamper telemetry to the container app / daemon.
+    public var onTamperSignal: ((String, String) -> Void)?
 
     public override func startProxy(
         options: [String: Any]? = nil,
@@ -28,6 +32,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
 
     public override func handleNewFlow(_ flow: NEAppProxyFlow) -> Bool {
         guard let udpFlow = flow as? NEAppProxyUDPFlow else {
+            // Returning false terminates the flow. It does not send it around the proxy.
             return false
         }
         udpFlow.open(withLocalEndpoint: nil) { [weak self] error in
@@ -62,13 +67,13 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
         flow: NEAppProxyUDPFlow
     ) {
         guard let snap = store.snapshot() else {
+            missingPolicy.report(to: onTamperSignal)
             return
         }
 
         do {
             let decision = try ffi.evaluateDNSPacket(
                 policyJSON: snap.policyJSON,
-                grantsJSON: snap.grantsJSON,
                 packet: packet,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
@@ -84,7 +89,12 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
                 return
             }
 
-            // Otherwise forward to configured upstream resolver and pass upstream responses
+            // Any other answer that is not "allow" is dropped, including a block without a reply.
+            guard decision.action == "allow" else {
+                return
+            }
+
+            // Forward to configured upstream resolver and pass upstream responses
             // back through `ffi.evaluateDNSPacket` for CNAME-cloaking and ECH stripping.
             forwardToUpstreamAndFilterResponse(
                 queryPacket: packet,
@@ -100,7 +110,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
     private func forwardToUpstreamAndFilterResponse(
         queryPacket: Data,
         remoteEndpoint: NWEndpoint,
-        snap: (policyJSON: String, grantsJSON: String, trustedNow: UInt64, clockTampered: Bool),
+        snap: VigilPolicyStore.Snapshot,
         flow: NEAppProxyUDPFlow
     ) {
         // Upstream UDP resolution routes through the trusted loopback/system resolver
@@ -117,7 +127,6 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
                 guard readErr == nil, let response = datagrams?.first else { return }
                 if let filtered = try? self.ffi.evaluateDNSPacket(
                     policyJSON: snap.policyJSON,
-                    grantsJSON: snap.grantsJSON,
                     packet: response,
                     trustedNow: snap.trustedNow,
                     clockTampered: snap.clockTampered

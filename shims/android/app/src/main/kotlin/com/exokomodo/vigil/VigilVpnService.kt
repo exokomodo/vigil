@@ -18,24 +18,81 @@ import java.io.FileOutputStream
 import java.net.InetAddress
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
+import org.json.JSONObject
 
-/** Shared runtime snapshot holder for verified Rust policy JSON, grants, and `lists.blk`. */
+/**
+ * Holds the policy that the VPN service enforces.
+ *
+ * The only way in is [applySignedPolicy], which has Rust verify the signature against the pinned
+ * moderator key. There is no way to supply grants: `vigil-ffi` cannot verify one yet (issue #28).
+ */
 object VigilRuntimeState {
     data class Snapshot(
         val policyJson: String,
-        val grantsJson: String = "[]",
-        val listsBlkB64: String? = null,
-        val trustedNowUnixSecs: Long = System.currentTimeMillis() / 1000L,
-        val clockTampered: Boolean = false,
+        val listsBlkB64: String?,
+        val trustedNowUnixSecs: Long,
+        val clockTampered: Boolean,
     )
 
     private val current = AtomicReference<Snapshot?>(null)
 
-    fun update(snapshot: Snapshot) {
-        current.set(snapshot)
+    /**
+     * Verify a moderator-signed policy envelope and enforce it from now on.
+     *
+     * Returns `false` when it was refused. The refusal is reported and the previous policy stays.
+     */
+    @Synchronized
+    fun applySignedPolicy(
+        context: Context,
+        envelopeJson: String,
+        listsBlkB64: String?,
+        trustedNowUnixSecs: Long,
+        clockTampered: Boolean,
+    ): Boolean {
+        val moderatorPkB64 = VigilProvisioning.pinnedModeratorPk(context)
+            ?: return refuse(context, "no moderator key is pinned")
+        val (lastVersion, lastSha256) = VigilProvisioning.lastAppliedPolicy(context)
+
+        val response = runCatching {
+            val request = JSONObject()
+                .put("envelope", JSONObject(envelopeJson))
+                .put("moderator_pk_b64", moderatorPkB64)
+                .put("last_applied_version", lastVersion)
+                .put("last_applied_sha256", lastSha256)
+                .put("trusted_now", trustedNowUnixSecs)
+            VigilNative.verifyPolicy(request.toString())
+        }.getOrElse { return refuse(context, "it could not be checked (${it.javaClass.simpleName})") }
+
+        if (!response.optBoolean("ok", false)) {
+            return refuse(context, response.optString("error", "no reason given"))
+        }
+        val data = response.optJSONObject("data")
+        val policy = data?.optJSONObject("policy")
+        val sha256Hex = data?.optString("payload_sha256_hex", "").orEmpty()
+        if (policy == null || !policy.has("policy_version") || sha256Hex.isEmpty()) {
+            return refuse(context, "the answer from vigil-ffi was incomplete")
+        }
+
+        // Without a stored version an older policy could be applied after a restart.
+        if (!VigilProvisioning.recordAppliedPolicy(context, policy.optLong("policy_version"), sha256Hex)) {
+            return refuse(context, "its version could not be stored")
+        }
+        current.set(Snapshot(policy.toString(), listsBlkB64, trustedNowUnixSecs, clockTampered))
+        return true
     }
 
+    /** The verified policy, or `null` when there is none. `null` means "block". */
     fun snapshot(): Snapshot? = current.get()
+
+    private fun refuse(context: Context, reason: String): Boolean {
+        VigilTelemetryBridge.emit(
+            context = context,
+            kind = "POLICY_ROLLBACK_ATTEMPT",
+            severity = "HIGH_TAMPER",
+            detail = "Refused a policy: $reason",
+        )
+        return false
+    }
 }
 
 /** Lightweight local queue/hook for forwarding tamper telemetry to the Rust sync worker. */
@@ -53,6 +110,7 @@ object VigilTelemetryBridge {
 
 class VigilVpnService : VpnService() {
     private val running = AtomicBoolean(false)
+    private val missingPolicyReported = AtomicBoolean(false)
     private var tunInterface: ParcelFileDescriptor? = null
     private var readerThread: Thread? = null
 
@@ -73,6 +131,15 @@ class VigilVpnService : VpnService() {
     }
 
     override fun onDestroy() {
+        // Still running here means that the service is ending without a revocation being reported.
+        if (running.get()) {
+            VigilTelemetryBridge.emit(
+                context = this,
+                kind = "VPN_LOCKDOWN_REVOKED",
+                severity = "HIGH_TAMPER",
+                detail = "Android VpnService destroyed while the tunnel was running",
+            )
+        }
         stopTunTunnel()
         super.onDestroy()
     }
@@ -95,11 +162,18 @@ class VigilVpnService : VpnService() {
         // Exclude Vigil's own control-plane sockets from looping back into the TUN.
         runCatching { builder.addDisallowedApplication(packageName) }
 
-        val pfd = builder.establish() ?: run {
+        val pfd = runCatching { builder.establish() }.getOrNull() ?: run {
             running.set(false)
+            VigilTelemetryBridge.emit(
+                context = this,
+                kind = "VPN_LOCKDOWN_REVOKED",
+                severity = "HIGH_TAMPER",
+                detail = "Android refused to start the VPN tunnel, so traffic is not filtered",
+            )
             return
         }
         tunInterface = pfd
+        missingPolicyReported.set(false)
 
         readerThread = Thread({ pumpTunPackets(pfd) }, "vigil-tun-reader").apply {
             isDaemon = true
@@ -132,7 +206,18 @@ class VigilVpnService : VpnService() {
     }
 
     private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
-        val snap = VigilRuntimeState.snapshot() ?: return
+        val snap = VigilRuntimeState.snapshot() ?: run {
+            if (missingPolicyReported.compareAndSet(false, true)) {
+                // The nearest kind that `TamperEventKind` knows: the filter's rules are not in place.
+                VigilTelemetryBridge.emit(
+                    context = this,
+                    kind = "FIREWALL_RULE_TAMPER",
+                    severity = "HIGH_TAMPER",
+                    detail = "VigilVpnService has no verified policy and is dropping traffic",
+                )
+            }
+            return
+        }
         val parsed = parseIpTransport(packet) ?: return
 
         // 1. UDP/53 DNS -> delegate 100% to `VigilNative.evaluateDnsPacket` (+ `lists.blk`).
@@ -140,7 +225,6 @@ class VigilVpnService : VpnService() {
             val resp = runCatching {
                 VigilNative.evaluateDnsPacket(
                     policyJson = snap.policyJson,
-                    grantsJson = snap.grantsJson,
                     packet = parsed.payload,
                     listsBlkB64 = snap.listsBlkB64,
                     trustedNow = snap.trustedNowUnixSecs,
@@ -164,7 +248,9 @@ class VigilVpnService : VpnService() {
             if (action == "block" || action == "rewrite_safesearch") {
                 val replyB64 = data.optString("response_packet_b64", "")
                 if (replyB64.isNotEmpty()) {
-                    val dnsReply = Base64.decode(replyB64, Base64.DEFAULT)
+                    // An undecodable reply must not end the reader thread, and the tunnel with it.
+                    val dnsReply = runCatching { Base64.decode(replyB64, Base64.DEFAULT) }.getOrNull()
+                        ?: return
                     val ipReply = buildIpv4UdpReply(parsed, dnsReply)
                     if (ipReply != null) {
                         runCatching { tunOut.write(ipReply) }
@@ -178,7 +264,6 @@ class VigilVpnService : VpnService() {
         val sniResp = runCatching {
             VigilNative.evaluateSni(
                 policyJson = snap.policyJson,
-                grantsJson = snap.grantsJson,
                 payload = if (parsed.payload.isNotEmpty()) parsed.payload else null,
                 dstIp = parsed.dstIp,
                 dstPort = parsed.dstPort,

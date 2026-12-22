@@ -26,6 +26,9 @@ class VigilAccessibilityGuard : AccessibilityService() {
         /**
          * Query `UsageStatsManager` for the most recently foregrounded application package
          * within the past `windowMs` milliseconds (used for curfew schedule checks).
+         *
+         * `null` means that the answer is unknown, for example because usage access was revoked. A
+         * caller must never read it as "no app is in use".
          */
         fun queryRecentForegroundPackage(context: Context, windowMs: Long = 60_000L): String? {
             val usageStats = context.getSystemService(Context.USAGE_STATS_SERVICE) as? UsageStatsManager

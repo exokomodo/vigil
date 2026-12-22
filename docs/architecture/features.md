@@ -53,10 +53,10 @@ the crate named in the section heading.
 | F-040 | C ABI for Swift and Kotlin | Implemented | `crates/vigil-ffi/src/lib.rs` |
 | F-041 | macOS posture status and hardening bundle | Implemented | `crates/vigil-daemon/src/macos.rs` |
 | F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
-| F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy |
+| F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
 | F-044 | Windows filtering | Partial | `crates/vigil-daemon/src/windows.rs`. Native backend is a placeholder |
 | F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. No enrollment or release |
-| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. No policy sync or traffic forwarding |
+| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy. No policy sync, grants or traffic forwarding |
 | F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. No app around it |
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |

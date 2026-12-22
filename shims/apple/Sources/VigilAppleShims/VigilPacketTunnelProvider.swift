@@ -27,6 +27,7 @@ private struct ParsedTransportPacket {
 public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
     private let ffi = VigilFFI.shared
     private let store = VigilPolicyStore.shared
+    private let missingPolicy = VigilMissingPolicySignal(provider: "NEPacketTunnelProvider")
     private var isRunning = false
 
     /// Optional hook to queue tamper telemetry (e.g., `VPN_LOCKDOWN_REVOKED`) to the container app / server.
@@ -84,6 +85,7 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
 
     private func inspectOutboundPacket(_ packet: Data, protocolFamily: NSNumber) {
         guard let snap = store.snapshot() else {
+            missingPolicy.report(to: onTamperSignal)
             return
         }
         guard let parsed = Self.parseIPTransportPacket(packet) else {
@@ -96,7 +98,6 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
             do {
                 let decision = try ffi.evaluateDNSPacket(
                     policyJSON: snap.policyJSON,
-                    grantsJSON: snap.grantsJSON,
                     packet: parsed.payload,
                     listsBlkB64: listsBlkB64,
                     trustedNow: snap.trustedNow,
@@ -122,7 +123,6 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
         do {
             let decision = try ffi.evaluateSNI(
                 policyJSON: snap.policyJSON,
-                grantsJSON: snap.grantsJSON,
                 payload: parsed.payload.isEmpty ? nil : parsed.payload,
                 hostname: nil,
                 dstIP: parsed.dstIP,
