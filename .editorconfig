@@ -1,0 +1,27 @@
+root = true
+
+[*]
+charset = utf-8
+end_of_line = lf
+insert_final_newline = true
+trim_trailing_whitespace = true
+
+[Makefile]
+indent_style = tab
+
+[*.{rs,toml,swift,kt,kts,xml}]
+indent_style = space
+indent_size = 4
+
+[*.{ts,js,mjs,json,yml,yaml,css,html,md,sh,bash}]
+indent_style = space
+indent_size = 2
+
+[git/hooks/*]
+indent_style = space
+indent_size = 2
+
+# tsc output, which indents its own way.
+[{web,browser-ext}/dist/*.js]
+indent_style = unset
+indent_size = unset
