@@ -216,6 +216,39 @@ format-check: check/format ## Alias of check/format
 check/attribution: ## Check a pull request carries no Claude attribution (PR=number)
 	./scripts/check-attribution.bash "$(PR)"
 
+##@ Security
+
+# These need network access and, for Rust, cargo-deny, so `check` leaves them out.
+CARGO_DENY_VERSION := 0.22.3
+NPM_AUDIT_LEVEL ?= moderate
+
+.PHONY: setup/cargo-deny
+setup/cargo-deny: ## Install the pinned cargo-deny version
+	if [[ "$$($(CARGO) deny --version 2>/dev/null)" == "cargo-deny $(CARGO_DENY_VERSION)" ]]; then
+		echo "cargo-deny $(CARGO_DENY_VERSION) is installed."
+		exit 0
+	fi
+	$(CARGO) install cargo-deny --version $(CARGO_DENY_VERSION) --locked
+
+.PHONY: check/vuln
+check/vuln: check/vuln/rust check/vuln/npm ## Check dependencies for known vulnerabilities
+
+.PHONY: check/vuln/rust
+check/vuln/rust: ## Check crates against the RustSec advisory database
+	$(CARGO) deny check advisories
+
+.PHONY: check/vuln/npm
+check/vuln/npm: ## Run npm audit for web/ and browser-ext/
+	failed=0
+	for package in web browser-ext; do
+		npm --prefix "$$package" audit --package-lock-only --audit-level=$(NPM_AUDIT_LEVEL) || failed=1
+	done
+	exit $$failed
+
+.PHONY: check/licenses
+check/licenses: ## Check crate licences, banned crates and sources
+	$(CARGO) deny check licenses bans sources
+
 ##@ Site deployment (run on the web server, see docs/site-deployment.md)
 
 .PHONY: deploy
