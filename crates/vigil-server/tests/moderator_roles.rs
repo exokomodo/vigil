@@ -234,7 +234,14 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
         path: format!("/api/v1/{path}"),
         body: Value::Null,
     };
-    let challenge = Challenge::new([1; 4], 1, [2; 4]).encode();
+    let random_bytes = *Uuid::new_v4().as_bytes();
+    let nonce = [
+        random_bytes[0],
+        random_bytes[1],
+        random_bytes[2],
+        random_bytes[3],
+    ];
+    let challenge = Challenge::new([1; 4], 1, nonce).encode();
     let device = format!("mod/devices/{DEVICE}");
     vec![
         post("enroll/start".to_owned(), json!({ "user_id": SAM })),
