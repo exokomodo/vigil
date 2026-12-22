@@ -1,0 +1,346 @@
+# `AGENTS.md`
+
+## Purpose
+
+These instructions tell coding agents how to work in this repository. [`CLAUDE.md`](CLAUDE.md) imports this file,
+so this is the one place to edit. Never write a second copy of a rule somewhere else.
+
+Vigil is a self-hosted accountability and content-filtering suite. A person (the user) agrees to have their devices
+filtered and watched for tampering. Someone they trust (the moderator, also called an ally) signs the rules and is
+told when protection stops working. The people whose data passes through here are in a vulnerable position, and the
+software is only worth running if it cannot be switched off quietly. Both facts shape the rules below.
+
+### Repo map
+
+```text
+crates/vigil-core/     canonical JSON, signatures, policy evaluation, DNS/TLS parsing, offline codes, clock checks
+crates/vigil-server/   control plane: HTTP API, SQLite, dead-man's switch, alerts, DNS over HTTPS, Apple MDM, console
+crates/vigil-daemon/   desktop agent; its `run` command is a working client on Linux only
+crates/vigil-cli/      `vigilctl`: keys, signing policies and grants, offline codes, configuration profiles
+crates/vigil-ffi/      C ABI over vigil-core for the Swift and Kotlin shims
+crates/vigil-ai/       on-device classifier library; no client uses it yet
+web/                   the web console: TypeScript source, and the dist/ files the server embeds
+browser-ext/           Manifest V3 extension that filters URL paths and search terms
+shims/apple/           Swift package: network extension shims and the macOS menu bar app
+shims/android/         Kotlin app module: Device Owner, VPN and accessibility shims
+site/                  the static homepage, deployed as it stands
+data/                  SafeSearch map, search-term lists and starter profiles (CC0), compiled into vigil-core
+docs/                  architecture pages, onboarding, hardening guides (CC0)
+etc/nginx/             nginx config for the homepage
+git/hooks/             pre-commit and commit-msg hooks
+scripts/               scripts that the Makefile and the hooks call
+```
+
+### Nested guides
+
+Each area with rules of its own has a guide beside the code. Read it before changing anything there.
+
+| Guide | Covers |
+| --- | --- |
+| [`crates/vigil-core/AGENTS.md`](crates/vigil-core/AGENTS.md) | Signing, canonical JSON, wire-format changes |
+| [`crates/vigil-server/AGENTS.md`](crates/vigil-server/AGENTS.md) | Schema, authentication, audit log, what the operator may see |
+| [`crates/vigil-ffi/AGENTS.md`](crates/vigil-ffi/AGENTS.md) | The C ABI contract and `unsafe` |
+| [`shims/AGENTS.md`](shims/AGENTS.md) | The Swift and Kotlin shims |
+| [`web/AGENTS.md`](web/AGENTS.md) | The console **and the homepage** (`web/` and `site/`) |
+
+Never put a guide, or any other file that is not part of the product, inside `site/` or `browser-ext/`. Everything
+in `site/` is copied to the public web server and into the macOS and Linux release archives, and a browser loads
+`browser-ext/` as it stands.
+
+### Where to read next
+
+- [`ARCHITECTURE.md`](ARCHITECTURE.md): the short version, with a table of where each kind of change starts.
+- [`docs/architecture/`](docs/architecture/README.md): protocol, trust and keys, server, platforms, and a glossary.
+- [`docs/architecture/features.md`](docs/architecture/features.md): the feature inventory. Each feature is
+  implemented, partial or planned. Check it before claiming that Vigil does something. Several parts exist as code
+  that no client runs.
+- [`docs/dev-onboarding.md`](docs/dev-onboarding.md): running the server, CLI and Linux daemon by hand.
+- [`docs/demo.md`](docs/demo.md): a seeded server to look at.
+- Product direction is in the epics: [#18](https://github.com/exokomodo/vigil/issues/18) no dark periods,
+  [#19](https://github.com/exokomodo/vigil/issues/19) two-key release,
+  [#20](https://github.com/exokomodo/vigil/issues/20) time-use reporting,
+  [#21](https://github.com/exokomodo/vigil/issues/21) an operator who cannot read user data,
+  [#43](https://github.com/exokomodo/vigil/issues/43) a hosted service and
+  [#53](https://github.com/exokomodo/vigil/issues/53) on-device content understanding. They describe where the
+  product is going, not what the code does.
+
+## Working in this repository
+
+### Use Makefile targets (always)
+
+Use the existing targets instead of composing your own shell commands. CI runs the same targets, so a target that
+passes locally tests what CI tests. If an action is worth repeating, add a target. `make help` lists everything;
+these matter day to day.
+
+| Target | What it does |
+| --- | --- |
+| `make setup` | Rust toolchain, git hooks and the Node.js version in `.nvmrc` (through nvm) |
+| `make check` | rustfmt, clippy with warnings denied, both TypeScript type checks, and the Swift package on macOS |
+| `make check/fast` | rustfmt on staged Rust files, and type checks when TypeScript is staged. The pre-commit hook runs it |
+| `make fix` | Safe clippy fixes, then `cargo fmt` |
+| `make test` | Unit, documentation, browser extension and integration tests |
+| `make test/unit/rust` | Workspace unit and documentation tests |
+| `make test/integration` | The `tests/` directories of the crates |
+| `make test/unit/browser-ext` | The extension's filter tests |
+| `make generate` | Recompiles `web/dist/app.js` and `browser-ext/dist/` |
+| `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
+| `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
+| `make demo/device` | A simulated device sending heartbeats to that server (`TAMPER=1` reports tampering) |
+| `make serve/site` | The homepage on loopback (`SITE_PORT=8000`) |
+| `make check/vuln` | Known vulnerabilities in crates and npm packages |
+| `make check/licenses` | Crate licences, banned crates and sources, from `deny.toml` |
+
+The last two need network access, and the Rust checks need `make setup/cargo-deny` first. That is why `make check`
+leaves them out.
+
+GNU make 3.82 or later is needed. The `make` that ships with macOS is too old for this Makefile, so use `gmake`
+there.
+
+A new target follows the existing naming: `build/...`, `check/...`, `test/...`, `serve/...`. Give it a `##`
+comment, or `make help` will not list it. The `deploy` targets are for the web server only. `make deploy` resets
+the checkout it runs in, so never run it in a working copy.
+
+### What the checks enforce
+
+**Hooks.** `make setup/hooks` points git at `git/hooks/`:
+
+- `pre-commit` runs `make check/fast` on what is staged.
+- `commit-msg` rejects AI attribution in the message, and an author or committer address at `anthropic.com`. The
+  patterns are in [`scripts/check-attribution.bash`](scripts/check-attribution.bash).
+
+Do not skip a hook with `--no-verify`. CI applies the same rules later and the fix is the same.
+
+**CI.** These jobs run on a pull request that targets `main`:
+
+| Job | What it runs |
+| --- | --- |
+| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
+| Browser WebExtension Tests | `test/unit/browser-ext` |
+| TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file |
+| Swift Package Build | `build/shims/apple`, on macOS |
+| Release Build | The release binaries for macOS, Linux and Windows |
+| Analyze | CodeQL for Rust, TypeScript and the workflows |
+| Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
+| npm Audit | `check/vuln/npm` |
+| Check for AI attribution | `check/attribution` on the title, description and commits |
+
+- **Only CI covers** the Windows build, CodeQL, the check that generated files are committed, and, unless you are
+  on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not a pass.
+- **Nothing covers** the Android shim. No CI job compiles the Kotlin, so say so when you change it.
+- **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
+  starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that
+  breaks the job merges green and fails on `main`.
+- **All checks must be green**, including any that GitHub would let you merge without.
+- **Workflow actions are pinned to a commit**, with the version in a comment. Keep new ones that way.
+
+### Scope discipline
+
+- **Advice is not a request for edits.** When asked to review, explain or advise, answer and touch no files.
+- **Filing an issue is not implementing it.** When asked to write up an issue or a plan, stop there.
+- **Build what the ticket names.** No configuration options, abstractions or refactors that nobody requested.
+  Mention other problems you find; do not fix them in the same change.
+- **Ask before a large change.** A new dependency, a new abstraction layer, a wire-format change or a wide edit
+  gets two or three options with tradeoffs before any code is written.
+- **Never fork or vendor a dependency without approval.** Propose a workaround, a pinned version or an upstream fix
+  first.
+
+### Root cause over symptom
+
+- **State the causal chain before writing a fix:** what happened, the line responsible, and how you will prove it.
+  Where practical, start with a failing test.
+- **Sweep for siblings.** Many rules here have several enforcement points: the daemon, the FFI, the DNS gateway,
+  the browser extension. A device route often has an alias under `/api/v1/device/`. Look for the same defect in
+  each.
+- **Fix the shared source of truth**, usually `vigil-core`, not one caller of it.
+- **If a symptom persists after a fix, check the environment before the code.** The console is compiled into the
+  server, so an edit to `web/src` does nothing until `make build/web` and a new server build. The server also
+  creates new keys on every start (#44), so devices enrolled before a restart reject its time signatures.
+
+### Say it once
+
+Each rule and each fact has one home. Link to it instead of restating it, because copies drift.
+
+| Fact | Home |
+| --- | --- |
+| How to work here | This file and the nested guides |
+| Whether a feature works | `docs/architecture/features.md` |
+| What is signed, and the message formats | `docs/architecture/protocol.md` |
+| Tables, routes and how each route authenticates | `docs/architecture/server.md` |
+| What each platform enforces, and its gaps | `docs/architecture/platforms.md` |
+| Policy, crypto and parsing logic | `crates/vigil-core` |
+| Dependency versions | `[workspace.dependencies]` in `Cargo.toml` |
+| Commands | The `Makefile` |
+
+The architecture pages describe the code as it is today. Update the page, and the status in `features.md`, in the
+same change that alters the behaviour.
+
+In code, when every branch of an `if` or `match` ends with the same statements, move them after the branch.
+
+One known duplicate exists. `browser-ext/src/filter.ts` reimplements `crates/vigil-core/src/url_filter.rs` and
+copies the terms in `data/explicit-terms.toml`, because the extension does not call Rust. Change them together.
+
+### Verification before claiming done
+
+- **Report exactly what was run**, by command, and what it printed if it failed. Never write "tested manually" or
+  tick "Manually tested by author" in the pull request template unless that happened in this session.
+- **Say "tested by CI" when that is the truth**, and name what nobody tested. A Swift change made on Linux has not
+  been compiled. An Android change has not been compiled by CI either.
+- **Look at console and API changes.** Run `make demo`, sign in with the details it prints, and use the page you
+  changed. `make demo/device` in a second terminal gives you a device that goes dark when you stop it.
+  [`docs/demo.md`](docs/demo.md) lists the seeded data.
+- **Look at homepage changes** with `make serve/site`, at a phone width as well as a desktop one.
+- Use the smallest target that covers the change while you work. Run `make check` and `make test` before you push.
+
+### Generated and committed build output
+
+Some build output is committed, because `vigil-server` embeds it and browsers load it without a build step.
+
+| Files | Produced by |
+| --- | --- |
+| `web/dist/app.js` | `make build/web`, from `web/src/app.ts` |
+| `browser-ext/dist/*.js` | `make build/browser-ext`, from `browser-ext/src/` |
+| `Cargo.lock` | Cargo |
+| `web/package-lock.json`, `browser-ext/package-lock.json` | npm |
+
+Never edit these by hand. For the compiled scripts, change the source, run `make generate`, and commit the output
+in the same commit. Lock files change through their package manager.
+
+**`web/dist/index.html` and `web/dist/styles.css` are the exception.** They sit beside generated output but are
+written by hand, and no target recreates them. Edit them directly and never clear out `web/dist/`.
+
+## Product invariants
+
+These hold for every change. Some are goals the code does not fully meet yet, and the open issue is named. In those
+places a change may close the gap or leave it alone, but never widen it. If a ticket seems to need one broken, stop
+and ask.
+
+1. **No screenshot or image data is ever stored or transmitted**, not even blurred or reduced. Images of this kind
+   would harm the user if they leaked, and holding them is a legal risk for whoever runs the server. A frame lives
+   only in `VolatileFrame` (`crates/vigil-ai/src/frame.rs`), which cannot be serialized or cloned and is zeroed on
+   drop. Do not add those abilities. Tests that prove this end to end are planned (#40).
+2. **Content analysis reports labels only.** A finding may say what kind of thing, when, in which app or domain,
+   and how confident. `LocalAiAlert` in `crates/vigil-ai/src/pipeline.rs` is the shape. Never include the text, the
+   image, or an excerpt or hash of either. `TelemetryEvent.metadata` is free-form JSON, so the compiler will not
+   catch a leak there.
+3. **Sensitive apps are never analysed.** Password managers, banking, health, lock screens and secure fields are
+   excluded before a frame is captured. Policy can add exclusions but cannot remove these.
+4. **A device obeys only what it has verified itself**: policy and grants signed by the moderator key it pinned at
+   enrollment. The server relays them and is not trusted to have checked them, so a server that is compromised must
+   not be able to loosen a device. Offline codes are today's exception (#28).
+5. **Missing data is never "nothing happened".** Silence, a skipped sequence number, a failed read and an absent
+   field are findings to record and show. Never default an unknown to healthy, never swallow an error in a
+   reporting path, and in the console show "unknown" and not zero. A switched-off client looks exactly like a quiet
+   one otherwise. The full record of silent periods is planned (#24), and some health flags are still constants
+   (#22).
+6. **A pause may relax blocking, never reporting.** Heartbeats, events and gap detection continue throughout.
+   Otherwise asking for a pause becomes a way to go dark. Travel windows still suspend the dead-man's switch today
+   (#26). Do not add another case like it.
+7. **The server operator must not gain read access to user data.** Whoever keeps a church or group server running
+   is not thereby someone's moderator. Much of this data is still stored in the clear (#38), and there is no
+   separate operator role (#39). Do not add to it: no user content in server logs, no new way to read across users.
+8. **`unsafe` is allowed only in `crates/vigil-ffi`.** The workspace forbids it. Do not relax that lint in another
+   crate.
+9. **Never weaken a check, a test or a tamper signal to make something pass.** That covers deleting an assertion,
+   lowering an event's severity, widening a grace window, adding a lint `allow` or a `deny.toml` exception, and
+   excluding a path from a scan. If a check is wrong, fix the check, and say so in the pull request as its own
+   point.
+
+## Security-sensitive changes
+
+Resisting tampering is what Vigil is for, so a bypass is a vulnerability.
+
+- **Report an exploitable weakness privately**, through the advisory form in [`SECURITY.md`](SECURITY.md). Never
+  describe one in a public issue, pull request, commit message, code comment or test name. If you find one while
+  doing something else, tell the person you are working for and stop there. The public "Security Issue" form is
+  only for hardening that cannot be exploited.
+- **Anything touching signatures, authentication, enrollment, release or tamper reporting needs tests for the
+  refusals**: the wrong key, an expired or replayed message, another user's ID, no credentials.
+  `crates/vigil-server/tests/user_route_auth.rs` and `unenroll_authorization.rs` in the same directory are the
+  pattern.
+- **Fail closed on enforcement, fail loud on reporting.** When a decision cannot be made, block. When a report
+  cannot be sent, keep it or raise it. Do not drop it.
+- **Never commit a real key, token, password or person's data.** The keys in the demo are public by design, which
+  is why it refuses to talk to a server that is not on loopback. Keep that restriction.
+- **A new ignored advisory in `deny.toml` needs an issue** that tracks its removal, named in the entry.
+
+## Rust
+
+- **Put decisions in `vigil-core`.** Policy, parsing and cryptography go there, where every client can share them.
+  The daemon, server, CLI and FFI do input and output.
+- **Clippy `all` and `pedantic` are on, and warnings fail the build.** Fix the warning. If an `#[allow]` is
+  justified, put it on the one item that needs it, not on the module or crate.
+- **Document public items** with `///`, with an `# Errors` section on anything that returns `Result`. Pedantic
+  clippy asks for the latter.
+- **Library errors are `thiserror` enums**, so callers can tell a rollback from a bad signature. Do not flatten
+  them to strings below the HTTP or FFI boundary.
+- **Pass time in.** `vigil-core` takes the current time as an argument, and the server reads it through
+  `ServerClock`. A direct clock call makes expiry and grace windows untestable. In tests, use `ManualServerClock`
+  instead of sleeping.
+- **Declare dependency versions once** in `[workspace.dependencies]` and use `workspace = true` in the crate. A new
+  crate must pass `make check/licenses`; the project is MIT-0, so copyleft licences are not accepted.
+- **Unit tests sit beside the code** in a `tests` module. Tests that start a server or a daemon go in the crate's
+  `tests/` directory.
+
+## TypeScript
+
+- **No runtime dependencies.** `typescript` is the only package in `web/` and `browser-ext/`, and it is used only
+  to compile. The console runs with a moderator's session and the extension sees every page the user opens, so each
+  dependency is one more party to trust.
+- **`strict` stays on.** Do not use `any` or a cast to silence the compiler. Data from the server or from page
+  content is untrusted input.
+- **Run `make generate` after every source change**, and commit the output with it.
+- **The extension tests import both `browser-ext/src/filter.ts` and `browser-ext/dist/filter.js`**, so they also
+  fail when the compiled file is stale.
+- Console and homepage rules are in [`web/AGENTS.md`](web/AGENTS.md).
+
+## Swift and Kotlin shims
+
+- **Shims talk to the operating system and nothing else.** They pass data to Rust through `vigil-ffi` and act on
+  the answer. If a shim needs a decision, add it to `vigil-core` and expose it.
+- The details, and how to build each shim, are in [`shims/AGENTS.md`](shims/AGENTS.md).
+
+## Pull request and commit conventions
+
+- **Titles use [Conventional Commits](https://www.conventionalcommits.org/):** `type: description`, with an
+  optional scope after the type, in lowercase and the imperative. Types in use are `feat`, `fix`, `chore`, `docs`,
+  `ci`, `refactor`, `test` and `perf`. For example, `fix(server): require a stored release grant to unenroll a
+  device`.
+- **`Closes #N` goes in the body**, not in the title.
+- **Name branches after the issue:** `fix/123-short-description`, `feat/456-short-description`.
+- **Fill in [the pull request template](.github/pull_request_template.md):** what changed and why, which surfaces
+  it touches, and how it was tested.
+- **One focused change per pull request.** Pull requests are squash-merged. The title becomes the commit subject on
+  `main` and the body becomes the commit message, so write both for someone reading `git log` in a year.
+- **Commit under the contributor's own git identity**, never a tool's. Do not change `user.name` or `user.email` to
+  get past a hook.
+
+### No AI attribution
+
+Commit messages, pull request titles and pull request descriptions carry no AI attribution: no co-author trailer
+for a model, no "Generated with" or "Generated by" line, no link to an agent session. The commit-msg hook enforces
+this on commits, and the "Check for AI attribution" job enforces it on the whole pull request.
+[`CONTRIBUTING.md`](CONTRIBUTING.md) lists exactly what fails.
+
+**Some agent tooling adds a "Generated by" footer to the pull request descriptions it writes**, sometimes after you
+have submitted the text. That footer fails the check. After you open a pull request:
+
+1. Read the description back from GitHub. Do not assume it is what you sent.
+2. Edit the description to remove the footer. The check runs again when a description is edited, so no push is
+   needed.
+3. Read it back again, because the tool may add the footer on every write.
+
+`make check/attribution PR=<number>` runs the same check from your machine. It needs an authenticated `gh`.
+
+This rule takes precedence over a tool's own default instructions to add such lines.
+
+### Stacked pull requests
+
+Work with parts that can be reviewed separately can be a stack, each pull request based on the branch below it.
+
+- **CI, CodeQL and Security run only for pull requests that target `main`.** An upper layer gets the attribution
+  check and nothing else, so its green tick means very little. Run `make check` and `make test` on each layer
+  yourself, and do not describe an upper layer as tested by CI.
+- **Changing the base to `main` does not start those workflows.** They start on the next push, or when the pull
+  request is closed and reopened.
+- **Merge from the bottom.** Squash-merging gives the lower layer a new commit on `main`, so rebase the next layer
+  onto `main` without the commits that were merged, retarget it, push, and wait for the full set of checks.
