@@ -28,6 +28,7 @@ use vigil_daemon::{
     render_service_hardening_commands, render_windows_browser_policies_reg,
     render_windows_firefox_policies_json,
 };
+use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -129,12 +130,11 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
     let sink = Arc::new(MemoryNotifier::new());
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Warn, sink.clone());
-    let state = Arc::new(AppState::with_components(
-        db,
-        ServerKeypair::generate(),
-        clock.clone(),
-        dispatcher,
-    ));
+    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
+    let state = Arc::new(
+        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
+            .with_bootstrap_token(bootstrap),
+    );
     let (addr, server_handle) = spawn_http_server(
         Arc::clone(&state),
         "127.0.0.1:0".parse().expect("valid addr"),
@@ -150,6 +150,7 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
     // 1. Register primary Moderator + second unassigned Moderator + Protected User + macOS device.
     let reg_resp = http
         .post(format!("{base_url}/api/v1/mod/register"))
+        .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
         .json(&serde_json::json!({
             "email": "mod-phase2@exokomodo.test",
             "display_name": "Phase 2 Moderator",

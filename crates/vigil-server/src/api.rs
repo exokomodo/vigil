@@ -23,9 +23,10 @@ use vigil_core::{
 };
 
 use crate::AppState;
+use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AuditLogRecord, CheckInRecord,
-    DbError, DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
+    Database, DbError, DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
     PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals,
     TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, verify_password,
 };
@@ -258,10 +259,11 @@ async fn mod_register(
     headers: HeaderMap,
     Json(req): Json<RegisterModeratorReq>,
 ) -> Result<(StatusCode, Json<RegisterModeratorResp>), ApiError> {
-    let existing = state.db.count_moderators()?;
-    if existing > 0 {
-        // After initial bootstrap, only an authenticated moderator may add another moderator.
-        let _auth = authenticate_moderator(&state, &headers)?;
+    let is_first = state.db.count_moderators()? == 0;
+    if is_first {
+        authenticate_bootstrap(&state, &headers)?;
+    } else {
+        authenticate_moderator(&state, &headers)?;
     }
 
     let pubkey = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
@@ -269,7 +271,13 @@ async fn mod_register(
     let now = state.clock.now_unix_ts();
     let mod_id = format!("mod_{}", Uuid::new_v4().simple());
 
-    let moderator = state.db.create_moderator(
+    let create = if is_first {
+        Database::create_first_moderator
+    } else {
+        Database::create_moderator
+    };
+    let moderator = create(
+        &state.db,
         &mod_id,
         &req.email,
         &req.display_name,
@@ -2190,6 +2198,22 @@ fn verify_and_store_grant(
 
     state.db.insert_unlock_grant(&record)?;
     Ok(record)
+}
+
+/// Check the one-time token that stands in for a session while no moderator exists.
+fn authenticate_bootstrap(state: &AppState, headers: &HeaderMap) -> Result<(), ApiError> {
+    let accepted = headers
+        .get(BOOTSTRAP_TOKEN_HEADER)
+        .and_then(|value| value.to_str().ok())
+        .zip(state.bootstrap_token.as_ref())
+        .is_some_and(|(candidate, token)| token.matches(candidate));
+    if accepted {
+        return Ok(());
+    }
+    tracing::warn!("refused to register a first moderator: missing or invalid bootstrap token");
+    Err(ApiError::Unauthorized(
+        "missing or invalid bootstrap token".to_owned(),
+    ))
 }
 
 pub(crate) fn authenticate_moderator(

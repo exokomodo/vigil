@@ -24,6 +24,7 @@ use vigil_core::{
     TamperEventKind, TelemetrySeverity, parse_plist_dict, render_mdm_command_plist,
     render_mobileconfig, xml_unescape,
 };
+use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::notify::{
@@ -130,12 +131,11 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
         )),
     );
 
-    let state = Arc::new(AppState::with_components(
-        db,
-        ServerKeypair::generate(),
-        clock.clone(),
-        dispatcher,
-    ));
+    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
+    let state = Arc::new(
+        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
+            .with_bootstrap_token(bootstrap),
+    );
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
             .await
@@ -149,6 +149,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
 
     assert_eq!(
         http.post(format!("{base_url}/api/v1/mod/register"))
+            .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
             .json(&serde_json::json!({
                 "email": "mod1@exokomodo.test",
                 "display_name": "Primary Moderator",

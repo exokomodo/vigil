@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::{Value, json};
+use vigil_server::bootstrap::BootstrapToken;
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
@@ -19,6 +20,7 @@ use crate::client::Api;
 
 struct Server {
     base_url: String,
+    bootstrap_token: String,
     http: Client,
     tasks: [tokio::task::JoinHandle<()>; 2],
 }
@@ -34,7 +36,8 @@ impl Drop for Server {
 impl Server {
     async fn start() -> Self {
         let db = Database::open_in_memory(generate_master_key()).expect("db");
-        let state = Arc::new(AppState::new(db));
+        let (token, bootstrap_token) = BootstrapToken::generate();
+        let state = Arc::new(AppState::new(db).with_bootstrap_token(token));
         let (addr, server) =
             spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
                 .await
@@ -42,6 +45,7 @@ impl Server {
         let scheduler = spawn_deadman_scheduler(state, Duration::from_millis(200));
         Self {
             base_url: format!("http://{addr}"),
+            bootstrap_token,
             http: Client::new(),
             tasks: [server, scheduler],
         }
@@ -96,7 +100,9 @@ fn device_states(devices: &Value) -> BTreeMap<&str, &str> {
 async fn seeded_server_shows_every_state_in_the_console() {
     let server = Server::start().await;
     let api = Api::new(&server.base_url).expect("api");
-    let seeded = seed::seed(&api).await.expect("seed");
+    let seeded = seed::seed(&api, &server.bootstrap_token)
+        .await
+        .expect("seed");
     assert!(seeded.to_string().contains(&server.base_url));
 
     let index = server.http.get(&server.base_url).send().await;
@@ -164,7 +170,10 @@ async fn seeded_server_shows_every_state_in_the_console() {
         BTreeSet::from(["moderator", "user"])
     );
 
-    let again = seed::seed(&api).await.err().expect("second seed fails");
+    let again = seed::seed(&api, &server.bootstrap_token)
+        .await
+        .err()
+        .expect("second seed fails");
     assert!(again.to_string().contains("already has a moderator"));
 
     simulated_device_goes_dark_and_recovers(&server, &api, &token).await;

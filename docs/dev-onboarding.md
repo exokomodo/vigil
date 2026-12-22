@@ -54,11 +54,15 @@ from this step. Enrolled devices and alert channels from the old run no longer w
 
 ## 3. Create a moderator, a user and a policy
 
-Create a signing key and register its public half. The first registration needs no sign-in (#45).
+Create a signing key and register its public half. The first registration needs the
+[bootstrap token](./architecture/trust-and-keys.md#first-moderator), which the server printed to its log
+when it started.
 
 ```sh
 ./target/debug/vigilctl keygen --out target/dev/moderator.key.json --pub-out target/dev/moderator.pub
+BOOTSTRAP=$(grep -A 2 'this bootstrap token:' target/dev/server.log | tail -n 1 | tr -d ' ')
 curl -fsS $VIGIL/api/v1/mod/register -H 'Content-Type: application/json' \
+  -H "X-Bootstrap-Token: $BOOTSTRAP" \
   -d "{\"email\":\"mod@example.test\",\"display_name\":\"Dev Moderator\",
        \"password\":\"dev-only-password\",\"signing_pk_b64\":\"$(cat target/dev/moderator.pub)\"}"
 ```

@@ -115,7 +115,7 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 # 1. Generate a signed starter policy and run server + portal
 vigilctl keygen --out moderator.json --pub-out moderator.pub
 vigilctl init-policy --profile standard --user-id usr_123 --out policy.toml
-cargo run -p vigil-server
+cargo run -p vigil-server   # prints the token that registers the first moderator
 
 # 2. Generate macOS LaunchDaemon + browser DoH plists + .mobileconfig bundle
 cargo build -p vigil-daemon

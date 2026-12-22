@@ -11,6 +11,7 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 | Device key (Ed25519) | On the device at enrollment | Daemon memory. The server stores the public key | That device's requests and heartbeats |
 | Server key (Ed25519) | At every server start | Server memory | Time anchors |
 | Master key (32 random bytes) | At every server start | Server memory | Encrypts secrets in the database |
+| Bootstrap token | By the operator, or at server start while no moderator exists | Server memory, as a SHA-256 hash | Registering the first moderator, once |
 | Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in daemon memory | Offline codes for that device |
 | MDM enrollment secret (256-bit, per profile) | On the server when a moderator downloads an enrollment profile | A SHA-256 hash in `mdm_enrollment_secrets`, and in the profile on the Apple device | MDM check-in and connect requests for one device and UDID |
 
@@ -78,9 +79,29 @@ roles, and accepts only what its pinned key signed.
 
 ## First moderator
 
-`POST /api/v1/mod/register` needs no sign-in while the `moderators` table is empty. After that, it
-needs an existing moderator's session. Issue #45 plans a bootstrap token. Until then, register the
-first moderator before the server is reachable by anyone else.
+While the `moderators` table is empty, `POST /api/v1/mod/register` needs a bootstrap token in the
+`X-Bootstrap-Token` header. After that, it needs an existing moderator's session.
+
+The token comes from one of three places:
+
+- the `VIGIL_BOOTSTRAP_TOKEN` environment variable,
+- the file named by `--bootstrap-token-file`, which only the server's account should be able to read,
+- the server itself, if neither is given. It creates a random 256-bit token and prints it to standard
+  error. A restart before anyone registers prints a new one.
+
+There is no flag for the value itself, because other accounts on the machine can read command lines. A
+supplied token needs at least 32 printable characters without spaces. Create one with
+`openssl rand -hex 32`. If it is too short, unreadable or given in both places, the server does not
+start.
+
+The token registers one moderator and authorizes nothing else. It stops working as soon as a moderator
+exists, and the server then ignores both settings, so they can be removed. A registration that fails,
+for example because of a malformed public key, does not use it up. The token is not written to the
+database or the audit log.
+
+The rule is the same on a loopback address. The server is meant to sit behind a reverse proxy, so
+listening on loopback does not mean that nobody else can reach it. Guesses are not rate limited: a
+random token of the required length cannot be found by guessing.
 
 ## Enrollment and pinning
 

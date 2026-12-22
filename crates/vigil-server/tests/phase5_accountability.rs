@@ -8,6 +8,7 @@ use vigil_core::{
     DeviceKeypair, HealthFlags, HeartbeatPayload, ModeratorKeypair, ProtectionTier, ServerKeypair,
     TelemetryCounters, TelemetrySeverity, sign_device_request, sign_heartbeat,
 };
+use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -33,20 +34,18 @@ async fn register_and_login(
     base_url: &str,
     email: &str,
     name: &str,
-    auth_token: Option<&str>,
+    (header, credential): (&str, &str),
 ) -> (String, String) {
     let mod_kp = ModeratorKeypair::generate();
-    let mut reg_req =
-        http.post(format!("{base_url}/api/v1/mod/register"))
-            .json(&serde_json::json!({
-                "email": email,
-                "display_name": name,
-                "password": "correct horse battery staple!",
-                "signing_pk_b64": mod_kp.public_key().to_base64url(),
-            }));
-    if let Some(tok) = auth_token {
-        reg_req = reg_req.bearer_auth(tok);
-    }
+    let reg_req = http
+        .post(format!("{base_url}/api/v1/mod/register"))
+        .json(&serde_json::json!({
+            "email": email,
+            "display_name": name,
+            "password": "correct horse battery staple!",
+            "signing_pk_b64": mod_kp.public_key().to_base64url(),
+        }))
+        .header(header, credential);
     let reg = reg_req.send().await.expect("register");
     assert_eq!(reg.status(), StatusCode::CREATED);
     let reg_json: serde_json::Value = reg.json().await.expect("reg json");
@@ -96,12 +95,11 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Info, notifier.clone());
 
-    let state = Arc::new(AppState::with_components(
-        db,
-        ServerKeypair::generate(),
-        clock.clone(),
-        dispatcher,
-    ));
+    let (bootstrap, bootstrap_token) = BootstrapToken::generate();
+    let state = Arc::new(
+        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher)
+            .with_bootstrap_token(bootstrap),
+    );
     let (addr, server_handle) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
             .await
@@ -144,14 +142,20 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     assert!(js_body.contains("/check-ins"));
 
     // 3. Register primary + unassigned moderators and create user.
-    let (_mod1_id, mod1_tok) =
-        register_and_login(&http, &base_url, "ally1@example.org", "Primary Ally", None).await;
+    let (_mod1_id, mod1_tok) = register_and_login(
+        &http,
+        &base_url,
+        "ally1@example.org",
+        "Primary Ally",
+        (BOOTSTRAP_TOKEN_HEADER, &bootstrap_token),
+    )
+    .await;
     let (_mod2_id, mod2_tok) = register_and_login(
         &http,
         &base_url,
         "ally2@example.org",
         "Unassigned Ally",
-        Some(&mod1_tok),
+        ("X-Moderator-Token", &mod1_tok),
     )
     .await;
 

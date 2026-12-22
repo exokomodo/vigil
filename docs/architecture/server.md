@@ -8,6 +8,9 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--listen` | `127.0.0.1:8080` | HTTP bind address |
 | `--db` | `vigil.db` | SQLite file |
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
+| `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
+
+The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
 
 It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
 keys: both server keys are regenerated on every start (#44). It is single-tenant (#46).
@@ -16,6 +19,7 @@ keys: both server keys are regenerated on every start (#44). It is single-tenant
 | --- | --- |
 | `main.rs`, `lib.rs` | Startup and shared state |
 | `api.rs` | Router, handlers and authentication |
+| `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
@@ -64,7 +68,7 @@ All routes are registered in `build_router` in `api.rs`.
 | --- | --- | --- |
 | Console | `/`, `/assets/*` | None |
 | Public | `/api/v1/health`, `/api/v1/profiles` | None |
-| Moderator sign-up | `/api/v1/mod/register` | None for the first moderator (#45), then a moderator session |
+| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session |

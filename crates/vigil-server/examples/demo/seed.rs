@@ -77,9 +77,9 @@ async fn shorten_grace(
 }
 
 /// Fill a fresh server through its HTTP API.
-pub async fn seed(api: &Api) -> Result<Seeded> {
+pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
     api.wait_until_ready().await?;
-    api.register_moderator().await?;
+    api.register_moderator(bootstrap_token).await?;
     let moderator = api.sign_in_moderator().await?;
     let user = moderator
         .create_user(USER_NAME, "sam@vigil.example")

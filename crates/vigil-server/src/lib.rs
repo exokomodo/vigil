@@ -5,6 +5,7 @@
 //! and an embedded Moderator + Transparent User web portal.
 
 pub mod api;
+pub mod bootstrap;
 pub mod clock;
 pub mod db;
 pub mod deadman;
@@ -22,6 +23,7 @@ use rand_core::{OsRng, RngCore};
 use tokio::net::TcpListener;
 use vigil_core::ServerKeypair;
 
+use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::DnsGateway;
@@ -42,6 +44,8 @@ pub struct AppState {
     pub gateway: Arc<DnsGateway>,
     /// Request counters for authenticated user routes.
     pub rate_limiter: RateLimiter,
+    /// Token that authorizes the first moderator. Without one, no first moderator can register.
+    pub bootstrap_token: Option<BootstrapToken>,
 }
 
 impl AppState {
@@ -55,6 +59,7 @@ impl AppState {
             dispatcher: AlertDispatcher::new(),
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            bootstrap_token: None,
         }
     }
 
@@ -73,6 +78,7 @@ impl AppState {
             dispatcher,
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            bootstrap_token: None,
         }
     }
 
@@ -80,6 +86,13 @@ impl AppState {
     #[must_use]
     pub fn with_gateway(mut self, gateway: Arc<DnsGateway>) -> Self {
         self.gateway = gateway;
+        self
+    }
+
+    /// Allow the first moderator to register with `token`.
+    #[must_use]
+    pub fn with_bootstrap_token(mut self, token: BootstrapToken) -> Self {
+        self.bootstrap_token = Some(token);
         self
     }
 }
