@@ -72,7 +72,7 @@ There is no usage or screen-time reporting yet (#20).
 | Linux enforcement | `crates/vigil-daemon/src/firewall.rs`, `dns_proxy.rs` |
 | An Apple or Android decision | `crates/vigil-core`, exposed in `crates/vigil-ffi/src/lib.rs` |
 | An Apple or Android OS integration | `shims/apple`, `shims/android` |
-| The console | `web/src/app.ts`, then rebuild `web/dist/` |
+| The console | `web/src/app.ts`, then `make generate` to rebuild `web/dist/app.js`. `web/dist/index.html` and `web/dist/styles.css` are edited directly |
 
 `unsafe` code is forbidden across the workspace except in `crates/vigil-ffi`.
 

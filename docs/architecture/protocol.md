@@ -32,7 +32,15 @@ valid for another. Every prefix ends with a newline byte.
 Offline codes use an HMAC rather than a signature, with the label `exokomodo-vigil-v1-offline`
 (`crates/vigil-core/src/offline.rs`). All source files are in `crates/vigil-core/src/`.
 
-Changing a prefix, or a field inside a signed payload, breaks every client that has not been updated.
+Changing a prefix breaks every client that has not been updated. Changing a field inside a signed
+payload behaves differently by type:
+
+- Policies and grants are verified over the `payload_jcs` text as received, then parsed. A device
+  that does not know a new field accepts the signature and ignores the field, so a new restriction is
+  silently not enforced on that device.
+- Heartbeats are verified over a re-serialization of the parsed payload. A field one side does not know
+  changes the bytes that are checked, so verification fails until both sides are updated, unless the
+  field is omitted when absent.
 
 ## Signed envelopes
 
