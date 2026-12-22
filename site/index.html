@@ -1,0 +1,613 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Vigil: open, self-hosted accountability software</title>
+<meta name="description" content="Vigil keeps an honest record of how your devices get used and shares it with someone you trust. When the record goes quiet, that gets reported too. Open source and self-hosted.">
+<meta property="og:title" content="Vigil: silence is a signal">
+<meta property="og:description" content="Open, self-hosted accountability software with no dark periods and two keys to turn it off.">
+<meta name="theme-color" content="#0f1114">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1114'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23f2b441'/%3E%3C/svg%3E">
+<style>
+:root {
+  --ink: #0f1114;
+  --ink-2: #151920;
+  --ink-3: #1c212a;
+  --line: #2a313c;
+  --paper: #ece7db;
+  --muted: #a09c90;
+  --dim: #6f6c64;
+  --flame: #f2b441;
+  --alarm: #ff5f47;
+  --work: #7aa2c9;
+  --social: #56b6a6;
+  --video: #a889d6;
+  --other: #5d6572;
+  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
+  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --wrap: 68rem;
+}
+
+* { box-sizing: border-box; }
+
+html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+
+body {
+  margin: 0;
+  background: var(--ink);
+  color: var(--paper);
+  font-family: var(--sans);
+  font-size: 1.0625rem;
+  line-height: 1.6;
+  -webkit-font-smoothing: antialiased;
+}
+
+a { color: inherit; text-decoration-color: var(--dim); text-underline-offset: 0.2em; }
+a:hover { text-decoration-color: var(--flame); }
+
+:focus-visible { outline: 2px solid var(--flame); outline-offset: 3px; border-radius: 2px; }
+
+.skip {
+  position: absolute;
+  left: -999rem;
+  top: 0.5rem;
+  background: var(--flame);
+  color: var(--ink);
+  padding: 0.5rem 0.9rem;
+  border-radius: 4px;
+  z-index: 10;
+}
+.skip:focus { left: 0.5rem; }
+
+.wrap { width: min(100% - 2.5rem, var(--wrap)); margin-inline: auto; }
+
+header.top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 1rem;
+  padding-block: 1.25rem;
+}
+
+.mark {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.55rem;
+  font-family: var(--serif);
+  font-size: 1.4rem;
+  letter-spacing: 0.01em;
+  text-decoration: none;
+}
+.mark i {
+  width: 0.6rem;
+  height: 0.6rem;
+  border-radius: 50%;
+  background: var(--flame);
+  box-shadow: 0 0 0 0 rgba(242, 180, 65, 0.55);
+  animation: beat 2.4s ease-out infinite;
+}
+
+nav.links { display: flex; gap: 1.4rem; font-size: 0.94rem; color: var(--muted); }
+nav.links a { text-decoration: none; }
+nav.links a:hover { color: var(--paper); }
+
+.hero { padding-block: clamp(3rem, 9vw, 6.5rem) clamp(2.5rem, 6vw, 4rem); }
+
+.eyebrow {
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--flame);
+  margin: 0 0 1.25rem;
+}
+
+h1, h2, h3 { font-family: var(--serif); font-weight: 500; line-height: 1.12; margin: 0; text-wrap: balance; }
+
+h1 { font-size: clamp(2.9rem, 9vw, 5.6rem); letter-spacing: -0.015em; }
+h2 { font-size: clamp(1.9rem, 4.6vw, 2.9rem); letter-spacing: -0.01em; }
+h3 { font-size: 1.35rem; }
+
+.lede {
+  max-width: 38rem;
+  margin: 1.6rem 0 0;
+  font-size: clamp(1.1rem, 2.2vw, 1.3rem);
+  color: var(--muted);
+  text-wrap: pretty;
+}
+.lede strong { color: var(--paper); font-weight: 500; }
+
+.actions { display: flex; flex-wrap: wrap; gap: 0.8rem; margin-top: 2.2rem; }
+
+.btn {
+  display: inline-block;
+  padding: 0.8rem 1.25rem;
+  border-radius: 6px;
+  border: 1px solid var(--line);
+  font-weight: 550;
+  font-size: 1rem;
+  text-decoration: none;
+  transition: border-color 0.15s, background 0.15s;
+}
+.btn:hover { border-color: var(--muted); }
+.btn.primary { background: var(--flame); border-color: var(--flame); color: #1a1405; }
+.btn.primary:hover { background: #ffc65a; border-color: #ffc65a; }
+
+.day {
+  margin-top: clamp(2.8rem, 7vw, 4.5rem);
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: clamp(1.1rem, 3vw, 1.75rem);
+}
+
+.day-head {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  gap: 0.4rem 1.5rem;
+  font-family: var(--mono);
+  font-size: 0.8rem;
+  color: var(--muted);
+  margin-bottom: 1.1rem;
+}
+.day-head b { color: var(--paper); font-weight: 500; }
+
+.track { position: relative; }
+
+.bar { display: flex; height: 2.9rem; border-radius: 4px; overflow: hidden; background: var(--ink-3); }
+.bar span { flex: var(--m) 0 0; min-width: 0; }
+.bar .idle { background: transparent; }
+.bar .work { background: var(--work); }
+.bar .social { background: var(--social); }
+.bar .video { background: var(--video); }
+.bar .other { background: var(--other); }
+.bar .gap {
+  background: repeating-linear-gradient(135deg, var(--alarm) 0 3px, transparent 3px 7px), #2a1512;
+  box-shadow: inset 0 0 0 1px var(--alarm);
+}
+
+.beats {
+  position: relative;
+  height: 0.75rem;
+  margin-top: 0.45rem;
+  background: repeating-linear-gradient(90deg, var(--flame) 0 1px, transparent 1px 0.3472%);
+  opacity: 0.85;
+}
+.beats::after {
+  content: "";
+  position: absolute;
+  inset-block: -1px;
+  left: 58.68%;
+  width: 6.25%;
+  background: var(--ink-2);
+}
+
+.hours {
+  display: flex;
+  justify-content: space-between;
+  margin-top: 0.4rem;
+  font-family: var(--mono);
+  font-size: 0.72rem;
+  color: var(--dim);
+}
+
+.gap-note {
+  margin: 1.1rem 0 0;
+  padding-left: 0.85rem;
+  border-left: 2px solid var(--alarm);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+  color: var(--paper);
+  line-height: 1.7;
+}
+.gap-note em { font-style: normal; color: var(--alarm); }
+
+.legend {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.4rem 1.2rem;
+  margin: 1.1rem 0 0;
+  padding: 0;
+  list-style: none;
+  font-size: 0.85rem;
+  color: var(--muted);
+}
+.legend li { display: inline-flex; align-items: center; gap: 0.45rem; }
+.legend i { width: 0.7rem; height: 0.7rem; border-radius: 2px; }
+
+.fine { margin: 1.1rem 0 0; font-size: 0.82rem; color: var(--dim); }
+
+section { padding-block: clamp(3.5rem, 9vw, 6.5rem); border-top: 1px solid var(--line); }
+
+.kicker {
+  font-family: var(--mono);
+  font-size: 0.78rem;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: var(--muted);
+  margin: 0 0 1rem;
+}
+
+.intro { max-width: 40rem; margin: 1.2rem 0 0; color: var(--muted); text-wrap: pretty; }
+
+.commitments {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(16rem, 1fr));
+  gap: clamp(1.5rem, 4vw, 3rem);
+  margin-top: clamp(2rem, 5vw, 3.2rem);
+}
+.commitments article { border-top: 2px solid var(--flame); padding-top: 1.1rem; }
+.commitments p { margin: 0.7rem 0 0; color: var(--muted); }
+
+.split {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
+  gap: clamp(2rem, 6vw, 4.5rem);
+  align-items: start;
+}
+
+.tag {
+  display: inline-block;
+  margin-top: 1.4rem;
+  padding: 0.25rem 0.6rem;
+  border: 1px solid var(--line);
+  border-radius: 99px;
+  font-family: var(--mono);
+  font-size: 0.74rem;
+  color: var(--flame);
+}
+
+.week {
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: clamp(1.1rem, 3vw, 1.6rem);
+  font-family: var(--mono);
+  font-size: 0.82rem;
+}
+.week-title { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 1rem; }
+.week ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
+.week li { display: grid; grid-template-columns: 2.4rem 1fr 3.6rem; align-items: center; gap: 0.7rem; color: var(--muted); }
+.week .stack { display: flex; height: 1.15rem; background: var(--ink-3); border-radius: 3px; overflow: hidden; }
+.week .stack span { width: calc(var(--h) / 12 * 100%); }
+.week .tot { text-align: right; }
+.week li.flag { color: var(--paper); }
+.week li.flag .tot { color: var(--flame); }
+.week .callout {
+  margin: 1.1rem 0 0;
+  padding-top: 1rem;
+  border-top: 1px dashed var(--line);
+  color: var(--paper);
+  font-family: var(--sans);
+  font-size: 0.95rem;
+}
+.week .callout span { color: var(--social); font-family: var(--mono); }
+
+.keys { display: grid; gap: 0.9rem; }
+.key {
+  display: grid;
+  grid-template-columns: 2.6rem 1fr;
+  gap: 0.2rem 1rem;
+  align-items: center;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1rem 1.2rem;
+}
+.key svg { grid-row: span 2; width: 2.2rem; height: 2.2rem; }
+.key b { font-weight: 550; }
+.key small { color: var(--muted); font-size: 0.9rem; }
+.plus { text-align: center; font-family: var(--mono); color: var(--dim); }
+.release {
+  border: 1px dashed var(--flame);
+  border-radius: 10px;
+  padding: 0.9rem 1.2rem;
+  font-family: var(--mono);
+  font-size: 0.84rem;
+  color: var(--flame);
+  text-align: center;
+}
+
+ol.steps { margin: 1.6rem 0 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 0.9rem; max-width: 34rem; }
+ol.steps li { counter-increment: s; display: grid; grid-template-columns: 2rem 1fr; color: var(--muted); }
+ol.steps li::before { content: counter(s, decimal-leading-zero); font-family: var(--mono); font-size: 0.8rem; color: var(--flame); padding-top: 0.25rem; }
+
+.tiers { margin-top: clamp(2rem, 5vw, 3rem); border-top: 1px solid var(--line); }
+.tiers div {
+  display: grid;
+  grid-template-columns: minmax(8rem, 13rem) 1fr;
+  gap: 0.3rem 2rem;
+  padding-block: 1rem;
+  border-bottom: 1px solid var(--line);
+}
+.tiers dt { font-family: var(--serif); font-size: 1.2rem; }
+.tiers dd { margin: 0; color: var(--muted); }
+
+.facts { margin: 1.6rem 0 0; padding: 0; list-style: none; display: grid; gap: 0.7rem; color: var(--muted); }
+.facts li { padding-left: 1.3rem; position: relative; }
+.facts li::before { content: ""; position: absolute; left: 0; top: 0.7em; width: 0.5rem; height: 1px; background: var(--flame); }
+.facts b { color: var(--paper); font-weight: 550; }
+
+pre {
+  margin: 0;
+  background: var(--ink-2);
+  border: 1px solid var(--line);
+  border-radius: 10px;
+  padding: 1.2rem 1.3rem;
+  overflow-x: auto;
+  font-family: var(--mono);
+  font-size: 0.86rem;
+  line-height: 1.75;
+  color: var(--paper);
+}
+pre .c { color: var(--dim); }
+pre .p { color: var(--flame); user-select: none; }
+
+.status { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: clamp(1.5rem, 4vw, 3rem); margin-top: clamp(2rem, 5vw, 3rem); }
+.status h3 { display: flex; align-items: center; gap: 0.6rem; }
+.status h3 i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--social); }
+.status .next h3 i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--flame); }
+.status ul { margin: 1rem 0 0; padding: 0; list-style: none; display: grid; gap: 0.55rem; color: var(--muted); }
+.status li { padding-bottom: 0.55rem; border-bottom: 1px solid var(--line); }
+
+.close { text-align: center; }
+.close .lede { margin-inline: auto; }
+.close .actions { justify-content: center; }
+
+footer { border-top: 1px solid var(--line); padding-block: 2rem 3rem; font-size: 0.88rem; color: var(--dim); }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.6rem 2rem; }
+
+@keyframes beat {
+  0% { box-shadow: 0 0 0 0 rgba(242, 180, 65, 0.55); }
+  70%, 100% { box-shadow: 0 0 0 0.6rem rgba(242, 180, 65, 0); }
+}
+
+@media (max-width: 40rem) {
+  nav.links a:not(.keep) { display: none; }
+  .tiers div { grid-template-columns: 1fr; }
+  .bar { height: 2.4rem; }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  html { scroll-behavior: auto; }
+  .mark i { animation: none; }
+}
+</style>
+</head>
+<body>
+<a class="skip" href="#main">Skip to content</a>
+
+<header class="top wrap">
+  <a class="mark" href="#top" id="top"><i aria-hidden="true"></i>Vigil</a>
+  <nav class="links" aria-label="Sections">
+    <a href="#record">The record</a>
+    <a href="#two-keys">Two keys</a>
+    <a href="#self-host">Self-host</a>
+    <a href="#status">Status</a>
+    <a class="keep" href="https://github.com/exokomodo/vigil">GitHub</a>
+  </nav>
+</header>
+
+<main id="main">
+  <div class="hero wrap">
+    <p class="eyebrow">Open source · self-hosted · v0.2.0</p>
+    <h1>Silence is a&nbsp;signal.</h1>
+    <p class="lede">Vigil is accountability software that keeps an honest record of how your devices get used and shares it with someone you trust. <strong>When the record goes quiet, that gets reported too.</strong></p>
+    <div class="actions">
+      <a class="btn primary" href="#self-host">Host it yourself</a>
+      <a class="btn" href="https://github.com/exokomodo/vigil">Read the source</a>
+    </div>
+
+    <figure class="day" aria-labelledby="day-cap">
+      <div class="day-head">
+        <span><b>Tuesday</b> · one phone</span>
+        <span>check-ins expected <b>288</b> · received <b>270</b></span>
+      </div>
+      <div class="track" role="img" aria-label="A 24 hour timeline of one device. Most of the day is accounted for as work, social, video or idle time. Between 14:05 and 15:35 the device sent no check-ins, and that span is marked as a gap.">
+        <div class="bar">
+          <span class="idle" style="--m:400"></span>
+          <span class="social" style="--m:50"></span>
+          <span class="other" style="--m:30"></span>
+          <span class="work" style="--m:240"></span>
+          <span class="video" style="--m:50"></span>
+          <span class="work" style="--m:75"></span>
+          <span class="gap" style="--m:90"></span>
+          <span class="work" style="--m:115"></span>
+          <span class="other" style="--m:90"></span>
+          <span class="social" style="--m:130"></span>
+          <span class="video" style="--m:90"></span>
+          <span class="social" style="--m:30"></span>
+          <span class="idle" style="--m:50"></span>
+        </div>
+        <div class="beats"></div>
+      </div>
+      <div class="hours" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+      <p class="gap-note"><em>14:05 → 15:35 · no signal</em><br>18 check-ins missed · ally notified 14:20 · logged permanently</p>
+      <ul class="legend">
+        <li><i style="background:var(--work)"></i>Work</li>
+        <li><i style="background:var(--social)"></i>Social</li>
+        <li><i style="background:var(--video)"></i>Video</li>
+        <li><i style="background:var(--other)"></i>Other</li>
+        <li><i style="background:var(--ink-3);box-shadow:inset 0 0 0 1px var(--line)"></i>Idle, still checking in</li>
+        <li><i style="background:var(--alarm)"></i>Dark</li>
+      </ul>
+      <figcaption class="fine" id="day-cap">Illustration. Missed check-in alerts work today. The per-app time breakdown is in development.</figcaption>
+    </figure>
+  </div>
+
+  <section id="record">
+    <div class="wrap">
+      <p class="kicker">What Vigil commits to</p>
+      <h2>Most tools assume that no data means no problem.</h2>
+      <p class="intro">That assumption is the loophole. Force-quit the app, boot an old laptop, switch the phone off for an hour, and the report still looks clean. Vigil starts from the other end.</p>
+      <div class="commitments">
+        <article>
+          <h3>A record, not only a wall</h3>
+          <p>Blocking alone tells nobody anything. Vigil blocks what you ask it to and reports the rest: what was blocked, what was attempted, and what was switched off.</p>
+        </article>
+        <article>
+          <h3>No dark periods</h3>
+          <p>Every enrolled device checks in on a schedule. A missed check-in is an event with a start, an end, and a notification to your ally.</p>
+        </article>
+        <article>
+          <h3>Two keys to turn it off</h3>
+          <p>Releasing a device can require sign-off from two people. Nobody removes it quietly at 1&nbsp;a.m., and that includes you.</p>
+        </article>
+      </div>
+    </div>
+  </section>
+
+  <section id="time">
+    <div class="wrap split">
+      <div>
+        <p class="kicker">Time, not only content</p>
+        <h2>The whole week, not just the worst moment.</h2>
+        <p class="intro">“Did you look at porn?” is one question. The Tuesday that vanished into seven hours of scrolling is another, and it deserves a conversation too.</p>
+        <p class="intro">Vigil is being built to report time by category across every enrolled device, so you and your ally can talk about the week you really had.</p>
+        <span class="tag">In development</span>
+      </div>
+      <div class="week" aria-label="Example weekly report">
+        <div class="week-title"><span>Week of 14 Dec</span><span>hours on screen</span></div>
+        <ol>
+          <li><span>Mon</span><span class="stack"><span style="--h:7.5;background:var(--work)"></span><span style="--h:1.2;background:var(--social)"></span><span style="--h:0.8;background:var(--video)"></span></span><span class="tot">9h 30m</span></li>
+          <li class="flag"><span>Tue</span><span class="stack"><span style="--h:3.1;background:var(--work)"></span><span style="--h:7.2;background:var(--social)"></span><span style="--h:1;background:var(--video)"></span></span><span class="tot">11h 18m</span></li>
+          <li><span>Wed</span><span class="stack"><span style="--h:7.8;background:var(--work)"></span><span style="--h:0.9;background:var(--social)"></span><span style="--h:1.1;background:var(--video)"></span></span><span class="tot">9h 48m</span></li>
+          <li><span>Thu</span><span class="stack"><span style="--h:8.1;background:var(--work)"></span><span style="--h:1.4;background:var(--social)"></span><span style="--h:0.5;background:var(--video)"></span></span><span class="tot">10h 00m</span></li>
+          <li><span>Fri</span><span class="stack"><span style="--h:6.2;background:var(--work)"></span><span style="--h:1.8;background:var(--social)"></span><span style="--h:2;background:var(--video)"></span></span><span class="tot">10h 00m</span></li>
+          <li><span>Sat</span><span class="stack"><span style="--h:0.5;background:var(--work)"></span><span style="--h:2.1;background:var(--social)"></span><span style="--h:3.2;background:var(--video)"></span></span><span class="tot">5h 48m</span></li>
+          <li><span>Sun</span><span class="stack"><span style="--h:1;background:var(--social)"></span><span style="--h:1.6;background:var(--video)"></span></span><span class="tot">2h 36m</span></li>
+        </ol>
+        <p class="callout">Nothing blocked this week. <span>Tuesday: 7h 12m social.</span> Worth a conversation.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="two-keys">
+    <div class="wrap split">
+      <div>
+        <p class="kicker">Turning it off</p>
+        <h2>You hold one key. Someone else holds the other.</h2>
+        <p class="intro">The rules on your device are signed by a key that never lives on your device. Changing them, pausing them, or releasing the device goes through the people you chose.</p>
+        <ol class="steps">
+          <li>Someone asks to release a device and says why.</li>
+          <li>A second person reviews the request and signs it.</li>
+          <li>The device gets a signed release, and everyone involved is told.</li>
+        </ol>
+      </div>
+      <div class="keys" aria-hidden="true">
+        <div class="key">
+          <svg viewBox="0 0 36 36" fill="none" stroke="#f2b441" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="18" r="6"/><path d="M17 18h15M27 18v5M22 18v3"/></svg>
+          <b>First signature</b>
+          <small>Requests the release, with a reason</small>
+        </div>
+        <div class="plus">+</div>
+        <div class="key">
+          <svg viewBox="0 0 36 36" fill="none" stroke="#56b6a6" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="18" r="6"/><path d="M17 18h15M27 18v5M22 18v3"/></svg>
+          <b>Second signature</b>
+          <small>A different person, on a different device</small>
+        </div>
+        <div class="plus">↓</div>
+        <div class="release">signed release · logged · everyone notified</div>
+      </div>
+    </div>
+  </section>
+
+  <section id="platforms">
+    <div class="wrap">
+      <p class="kicker">Honest protection levels</p>
+      <h2>Loud where it can’t be impossible.</h2>
+      <p class="intro">No software can make a device you fully control impossible to tamper with. Vigil tells you and your ally which protection level each device is really at, and where it can’t stop tampering, it makes tampering obvious.</p>
+      <dl class="tiers">
+        <div><dt>iPhone and iPad</dt><dd>Supervised devices managed by Vigil’s built-in MDM server, or Screen Time controls for devices that can’t be supervised.</dd></div>
+        <div><dt>Android</dt><dd>Device Owner mode with an always-on VPN in lockdown, so traffic can’t route around the filter.</dd></div>
+        <div><dt>macOS</dt><dd>A network system extension, a watchdog that restarts the daemon, and a configuration profile that locks browser DNS settings.</dd></div>
+        <div><dt>Windows</dt><dd>Boot-time firewall filters, a locked-down service, and managed browser policies.</dd></div>
+        <div><dt>Linux</dt><dd>An nftables lockdown and a systemd service, with a hardening guide for running without sudo.</dd></div>
+      </dl>
+    </div>
+  </section>
+
+  <section id="self-host">
+    <div class="wrap split">
+      <div>
+        <p class="kicker">For churches and groups</p>
+        <h2>One binary. One database file. Your hardware.</h2>
+        <p class="intro">A church, a small group, or two friends can run Vigil on a machine they own. Nobody’s browsing history sits on a company’s servers.</p>
+        <ul class="facts">
+          <li><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen.</li>
+          <li><b>One server to run.</b> The web console, database, DNS gateway, and iOS device management ship in a single program.</li>
+          <li><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook.</li>
+          <li><b>Public domain.</b> MIT-0 code and CC0 docs. Fork it, audit it, rebrand it for your congregation.</li>
+        </ul>
+      </div>
+      <div>
+        <pre><span class="c"># build and start the server</span>
+<span class="p">$ </span>git clone https://github.com/exokomodo/vigil
+<span class="p">$ </span>cd vigil
+<span class="p">$ </span>cargo run -p vigil-server
+
+<span class="c"># create the key that signs your rules</span>
+<span class="p">$ </span>vigilctl keygen --out moderator.key.json \
+    --pub-out moderator.pub
+
+<span class="c"># start from a ready-made profile</span>
+<span class="p">$ </span>vigilctl init-policy --profile standard \
+    --user-id usr_123 --out policy.toml</pre>
+        <p class="fine">Needs a Rust toolchain. Setup guides for each platform are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
+      </div>
+    </div>
+  </section>
+
+  <section id="status">
+    <div class="wrap">
+      <p class="kicker">Where it stands</p>
+      <h2>What works today, and what doesn’t yet.</h2>
+      <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished.</p>
+      <div class="status">
+        <div>
+          <h3><i aria-hidden="true"></i>Working in v0.2.0</h3>
+          <ul>
+            <li>Signed rules that a device can’t roll back</li>
+            <li>DNS and TLS filtering with enforced SafeSearch</li>
+            <li>Alerts when a device stops checking in</li>
+            <li>Tamper reports for firewall changes, clock changes, and VPN or DNS bypass attempts</li>
+            <li>Two-person approval to release a device</li>
+            <li>Daily digest, streaks, and check-ins between you and your ally</li>
+          </ul>
+        </div>
+        <div class="next">
+          <h3><i aria-hidden="true"></i>In development</h3>
+          <ul>
+            <li>Time-use reporting by app and category</li>
+            <li>A permanent ledger of every silent period, with its length and cause</li>
+            <li>Reports that catch up after a device has been offline</li>
+            <li>OpenTelemetry export, so you can build your own dashboards</li>
+          </ul>
+        </div>
+      </div>
+    </div>
+  </section>
+
+  <section class="close">
+    <div class="wrap">
+      <h2>Keep watch with someone.</h2>
+      <p class="lede">Run it for yourself and one friend, or for a whole congregation.</p>
+      <div class="actions">
+        <a class="btn primary" href="https://github.com/exokomodo/vigil#vigilctl--control-plane-quickstart">Start with the quickstart</a>
+        <a class="btn" href="https://github.com/exokomodo/vigil/issues">Ask a question</a>
+      </div>
+    </div>
+  </section>
+</main>
+
+<footer>
+  <div class="wrap">
+    <span>Vigil is a public-domain project by ExoKomodo. MIT-0 code, CC0 docs.</span>
+    <span>This page loads nothing from third parties. No trackers, no fonts, no scripts.</span>
+  </div>
+</footer>
+</body>
+</html>
