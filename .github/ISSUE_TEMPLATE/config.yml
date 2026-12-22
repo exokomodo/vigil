@@ -1,5 +1,5 @@
 blank_issues_enabled: false
 contact_links:
-  - name: GitHub Security Bug Bounty
-    url: https://bounty.github.com/
-    about: Please report security vulnerabilities here.
+  - name: Report a security vulnerability (private)
+    url: https://github.com/exokomodo/vigil/security/advisories/new
+    about: For exploitable vulnerabilities. File a private advisory, not a public issue.

@@ -1,0 +1,42 @@
+name: EPIC
+description: File a new epic.
+title: "[EPIC] "
+labels:
+  - epic
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For a larger body of work that will be split into several issues.
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which components are affected?
+      multiple: true
+      options:
+        - Core
+        - Server
+        - Daemon
+        - CLI
+        - FFI
+        - AI
+        - Apple shims
+        - Android shims
+        - Browser extension
+        - Web console
+        - Site
+        - Docs
+        - Infrastructure
+        - N/A
+      default: 13
+    validations:
+      required: true
+  - type: textarea
+    id: epic-description
+    attributes:
+      label: What do you want to see in Vigil?
+      description: Describe the goal, what is in and out of scope, and how we will know it is done.
+    validations:
+      required: true

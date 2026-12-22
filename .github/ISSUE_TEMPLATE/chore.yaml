@@ -1,0 +1,60 @@
+name: Chore / Maintenance
+description: 'Dependency updates, refactors, CI changes, tooling and cleanup that do not change user-facing behaviour.'
+title: "chore: "
+labels:
+  - chore
+assignees: []
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For internal work that keeps the project healthy but does not add features or fix bugs.
+  - type: dropdown
+    id: chore-type
+    attributes:
+      label: Type of chore
+      multiple: false
+      options:
+        - Dependency update
+        - Refactor / cleanup
+        - CI / tooling
+        - Documentation
+        - Test coverage
+        - Performance
+        - Other
+    validations:
+      required: true
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Surface
+      description: Which parts of the repository does this touch?
+      multiple: true
+      options:
+        - Rust crates
+        - Web console
+        - Browser extension
+        - Shims
+        - CI / workflows
+        - Docs
+        - Tooling / scripts
+        - Dependencies
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What needs doing?
+      description: Describe the work. Link changelogs, related pull requests or whatever triggered this.
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why now?
+      description: Is this blocking something, routine hygiene or a security concern?
+  - type: textarea
+    id: bot-guidance
+    attributes:
+      label: Bot guidance
+      description: Anything an automated agent should know when picking this up, such as scope limits, related issues or things not to touch.

@@ -8,23 +8,69 @@ body:
   - type: markdown
     attributes:
       value: |
-        Thanks for taking the time to fill out this bug report!
+        Thanks for taking the time to report a bug.
+
+        If the bug lets someone silently disable or bypass protection, or read another user's data, do not
+        file it here. [Report it privately](https://github.com/exokomodo/vigil/security/advisories/new).
+  - type: dropdown
+    id: component
+    attributes:
+      label: Component
+      description: Which components are affected?
+      multiple: true
+      options:
+        - Core
+        - Server
+        - Daemon
+        - CLI
+        - FFI
+        - AI
+        - Apple shims
+        - Android shims
+        - Browser extension
+        - Web console
+        - Site
+        - Docs
+        - Infrastructure
+        - N/A
+      default: 13
+    validations:
+      required: true
   - type: textarea
     id: what-happened
     attributes:
       label: What happened?
-      description: Also, what did you expect to happen?
-      placeholder: What is going on?
+      description: Include what you expected to happen and the steps to reproduce it.
     validations:
       required: true
+  - type: dropdown
+    id: browsers
+    attributes:
+      label: Browsers
+      description: Only for web console and browser extension problems.
+      multiple: true
+      options:
+        - Firefox
+        - Chrome
+        - Safari
+        - Microsoft Edge
+        - Other
   - type: input
     id: url
     attributes:
       label: URL of problem
-      description: Provide a URL (local or remote) that demonstrates the problem
+      description: A URL, local or remote, that demonstrates the problem. Remove any private details.
+  - type: input
+    id: version
+    attributes:
+      label: Vigil version
+      description: Which version of Vigil are you running? Run `vigilctl version`.
+      placeholder: "e.g. 0.2.0"
+    validations:
+      required: true
   - type: textarea
     id: logs
     attributes:
       label: Relevant log output
-      description: Please copy and paste any relevant log output. This will be automatically formatted into code, so no need for backticks.
+      description: Paste any relevant log output, with secrets and personal data removed. It is formatted as code automatically.
       render: shell
