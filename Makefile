@@ -103,6 +103,10 @@ build/shims/android: ## Build the Android shim (needs Gradle and an Android SDK)
 .PHONY: generate
 generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
 
+node_modules/.package-lock.json: package.json package-lock.json
+	npm ci --no-audit --no-fund
+	touch $@
+
 %/node_modules/.package-lock.json: %/package.json %/package-lock.json
 	npm --prefix $* ci --no-audit --no-fund
 	touch $@
@@ -143,7 +147,7 @@ test/integration: ## Run workspace integration tests
 ##@ Dependencies
 
 .PHONY: deps
-deps: web/node_modules/.package-lock.json browser-ext/node_modules/.package-lock.json ## Download workspace and npm dependencies
+deps: node_modules/.package-lock.json web/node_modules/.package-lock.json browser-ext/node_modules/.package-lock.json ## Download workspace and npm dependencies
 	$(CARGO) fetch --locked
 
 .PHONY: upgrade
@@ -153,7 +157,7 @@ upgrade: ## Upgrade dependencies
 ##@ Code Quality
 
 .PHONY: check
-check: check/rust check/web check/browser-ext check/shims ## Run every check
+check: check/rust check/web check/browser-ext check/shims check/spelling check/markdown ## Run every check
 
 .PHONY: check/rust
 check/rust: check/format check/lint ## Run the Rust format and lint checks
@@ -173,6 +177,18 @@ check/web: web/node_modules/.package-lock.json ## Type-check the web console
 .PHONY: check/browser-ext
 check/browser-ext: browser-ext/node_modules/.package-lock.json ## Type-check the browser extension
 	npm --prefix browser-ext run --silent build -- --noEmit
+
+.PHONY: check/spelling
+check/spelling: node_modules/.package-lock.json ## Check spelling in Markdown and TypeScript sources
+	npm run --silent check:spelling
+
+.PHONY: check/markdown
+check/markdown: node_modules/.package-lock.json ## Lint the Markdown files
+	npm run --silent check:markdown
+
+.PHONY: fix/markdown
+fix/markdown: node_modules/.package-lock.json ## Apply safe Markdown lint fixes
+	npm run --silent fix:markdown
 
 .PHONY: check/shims
 check/shims: ## Compile the Swift package (skipped off macOS)

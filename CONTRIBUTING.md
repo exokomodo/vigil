@@ -53,11 +53,12 @@ make generate
 3. Before pushing, run:
 
    ```sh
-   make check   # rustfmt, clippy with warnings denied, TypeScript types, the Swift package on macOS
+   make check   # Rust format and lint, TypeScript types, spelling, Markdown, Swift on macOS
    make test    # unit, documentation, browser extension and integration tests
    ```
 
-   `make format` fixes formatting.
+   `make format` fixes Rust formatting and `make fix/markdown` fixes what it can in Markdown. Add a
+   real word that `make check/spelling` rejects to [`cspell.json`](./cspell.json).
 4. Open a pull request against `main` and fill in the template. Put `Closes #N` in the body to
    link the issue it resolves.
 

@@ -127,6 +127,7 @@ For Mozilla Firefox, place the JSON rendered by `render_windows_firefox_policies
 To enable Layer 3 URL-path and search-query keyword filtering without TLS MITM, configure `ExtensionInstallForcelist` (Chrome/Edge) or `ExtensionSettings` (Firefox) to force-install the Vigil WebExtension from [`browser-ext/`](../browser-ext/).
 
 Verify inside browsers:
+
 - Chrome: `chrome://policy` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`)
 - Edge: `edge://policy` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`)
 - Firefox: `about:policies` (`DNSOverHTTPS.Enabled = false`, `Locked = true`)

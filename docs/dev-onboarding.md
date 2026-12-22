@@ -30,8 +30,8 @@ make check
 make test
 ```
 
-`make check` runs the format check, `clippy` with warnings denied and both TypeScript type checks, and
-compiles the Swift package on macOS. `make test` includes the browser extension tests. `make build` builds
+`make check` runs the format check, `clippy` with warnings denied, both TypeScript type checks and the
+spelling and Markdown checks, and compiles the Swift package on macOS. `make test` includes the browser extension tests. `make build` builds
 in release mode unless you pass `PROFILE=debug`.
 
 ## 2. Start the server
