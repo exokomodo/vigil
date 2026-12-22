@@ -1,0 +1,116 @@
+# Feature Inventory
+
+Use this list to check whether Vigil does something. Each line has a stable identifier. Never renumber
+or reuse one: add new features at the end of their section, using the next free number in the file.
+
+| Status | Meaning |
+| --- | --- |
+| `Implemented` | A shipped binary, command or client runs this code |
+| `Partial` | Some code exists, but it is incomplete, unused, or limited as the notes say |
+| `Planned` | No working code. The pointer is a GitHub issue |
+
+Update the status in the same change that alters the behaviour. Paths starting with `src/` are inside
+the crate named in the section heading.
+
+## Policy and cryptography (`crates/vigil-core`)
+
+| ID | Feature | Status | Pointer and notes |
+| --- | --- | --- | --- |
+| F-001 | Canonical JSON (RFC 8785) | Implemented | `src/jcs.rs` |
+| F-002 | Moderator-signed policies | Implemented | `src/crypto.rs` |
+| F-003 | Moderator-signed grants with scopes and expiry | Implemented | `src/crypto.rs`, `src/policy.rs` |
+| F-004 | Single-use grants | Partial | `src/policy.rs`. The field exists but nothing enforces it |
+| F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The daemon does not save the last version |
+| F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
+| F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list |
+| F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). No client calls it |
+| F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
+| F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. State is held in memory |
+| F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
+| F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
+| F-013 | Configurable limits for any app or category | Planned | #34 |
+
+## Linux client (`crates/vigil-daemon`)
+
+| ID | Feature | Status | Pointer and notes |
+| --- | --- | --- | --- |
+| F-020 | Enrollment with a pinned moderator key | Implemented | `src/agent.rs` |
+| F-021 | Filtering DNS proxy | Implemented | `src/dns_proxy.rs` |
+| F-022 | SafeSearch rewriting | Implemented | `src/dns_proxy.rs` |
+| F-023 | CNAME checks and ECH stripping | Implemented | `src/dns_proxy.rs` |
+| F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs` |
+| F-025 | Firewall tamper detection and repair | Partial | `src/firewall.rs`. Also reports tampering when nothing changed |
+| F-026 | Signed heartbeats | Implemented | `src/agent.rs` |
+| F-027 | Measured health flags | Partial | `src/agent.rs`. Only the clock flag is measured (#22) |
+| F-028 | State that survives a restart | Planned | #23 |
+| F-029 | Durable journal with backfill | Planned | #25 |
+| F-030 | Hardening templates for systemd, Polkit and browsers | Partial | `templates/`. The systemd unit lacks required arguments |
+
+## Other clients
+
+| ID | Feature | Status | Pointer and notes |
+| --- | --- | --- | --- |
+| F-040 | C ABI for Swift and Kotlin | Implemented | `crates/vigil-ffi/src/lib.rs` |
+| F-041 | macOS posture status and hardening bundle | Implemented | `crates/vigil-daemon/src/macos.rs` |
+| F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
+| F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy |
+| F-044 | Windows filtering | Partial | `crates/vigil-daemon/src/windows.rs`. Native backend is a placeholder |
+| F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. No enrollment |
+| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. No policy sync or traffic forwarding |
+| F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. No app around it |
+| F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
+| F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
+
+## Server (`crates/vigil-server`)
+
+| ID | Feature | Status | Pointer and notes |
+| --- | --- | --- | --- |
+| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs` |
+| F-061 | Safe first-moderator bootstrap | Planned | #45 |
+| F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
+| F-063 | Separate operator role | Planned | #39 |
+| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`) |
+| F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
+| F-066 | Permanent record of silent periods | Planned | #24 |
+| F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
+| F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs` |
+| F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |
+| F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
+| F-071 | Audit log | Implemented | `src/db.rs` |
+| F-072 | Tamper-evident audit log | Planned | #27 |
+| F-073 | Keys that survive a restart | Planned | #44 |
+| F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs` |
+| F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
+| F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
+| F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it |
+| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Does not send push notifications |
+| F-079 | End-to-end encryption of user data | Planned | #38 |
+| F-080 | Organizations | Planned | #46 |
+| F-081 | Subscriptions on the hosted service | Planned | #47 |
+
+## Release and key handling
+
+| ID | Feature | Status | Pointer and notes |
+| --- | --- | --- | --- |
+| F-090 | Release checked against a stored grant | Implemented | `crates/vigil-server/src/api.rs` (`has_valid_release_grant`) |
+| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional |
+| F-092 | Two signatures checked by the device | Planned | #28 |
+| F-093 | Solo exit with a 14-day delay | Planned | #29 |
+| F-094 | Key generation, and policy and grant signing | Implemented | `crates/vigil-cli/src/main.rs` |
+| F-095 | Keys that suit password managers | Planned | #66, #67, #69 |
+| F-096 | Passkey sign-in | Planned | #68 |
+| F-097 | Key rotation and recovery | Planned | #71 |
+
+## Time use and content understanding
+
+| ID | Feature | Status | Pointer and notes |
+| --- | --- | --- | --- |
+| F-110 | Usage telemetry schema | Planned | #30 |
+| F-111 | Usage collectors | Planned | #31, #32, #33 |
+| F-112 | Weekly time-use digest | Planned | #35 |
+| F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |
+| F-114 | Label-only reporting contract | Planned | #54 |
+| F-115 | Content analysis in clients | Planned | #55, #57, #58 |
+| F-116 | On-device interrupts | Planned | #56 |
+| F-117 | Tests that prove no image data is stored or sent | Planned | #40 |
+| F-118 | Cross-checked signals and findings with evidence | Planned | #60, #61 |

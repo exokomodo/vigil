@@ -1,0 +1,249 @@
+# Platforms
+
+This page says what enforces filtering on each platform, what the tiers mean and what is missing. The
+hardening guides in [docs/](../README.md) describe how a finished deployment should be set up. Where a
+guide describes more than this page, this page reflects what the code does today.
+
+| Platform | State today |
+| --- | --- |
+| Linux | Working client: DNS proxy, `nftables`, heartbeats |
+| macOS | Network extension shims, posture checks and profile generators. No complete client |
+| Windows | Rule compiler and policy templates. No native enforcement backend |
+| Android | Device Owner, VPN and accessibility shims. No enrollment, heartbeat or policy sync |
+| iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
+| Browser extension | Working URL and search filter, configured by managed browser policy |
+
+## Protection tiers
+
+`ProtectionTier` in `crates/vigil-core/src/policy.rs` defines three tiers:
+
+| Tier | Meaning |
+| --- | --- |
+| `TIER_0_NETWORK_ONLY` | DNS gateway only, no agent on the device |
+| `TIER_1_STANDARD` | An agent enforces, but the user can remove it with their own rights |
+| `TIER_2_HARDENED` | The OS restricts removal: supervised MDM, Android Device Owner, or a desktop user without administrator rights |
+
+Limits of these labels:
+
+- The client reports its own tier. The server does not verify it.
+- `vigil-daemon run` always reports `TIER_2_HARDENED`. It does not check whether the user has `sudo`
+  or whether a profile is installed. Measuring this is part of #22.
+- `min_protection_tier` in the policy and `expected_tier` in the enrollment token are stored, but
+  nothing compares them with the reported tier.
+- `vigil-daemon status` on macOS and `inspectDeviceOwnerPosture` on Android do work out a tier from
+  the OS, but neither result is sent to the server.
+
+No tier can stop someone with root, administrator or physical access. The dead-man's switch exists for
+that case: removal shows up as silence.
+
+## Shared Rust, thin shims
+
+Policy decisions, parsing and cryptography belong in `crates/vigil-core`. Swift and Kotlin code only
+talks to the OS and passes data to Rust through `crates/vigil-ffi`.
+
+The C ABI takes and returns JSON strings: `{"ok":true,"data":...}` or `{"ok":false,"error":"..."}`.
+The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be freed with
+`vigil_ffi_string_free`.
+
+| Function | Purpose |
+| --- | --- |
+| `vigil_ffi_verify_policy` | Check a signed policy and its version |
+| `vigil_ffi_evaluate_dns_packet` | Decide on a DNS query or response |
+| `vigil_ffi_evaluate_sni` | Decide on a TLS or QUIC connection |
+| `vigil_ffi_evaluate_url` | Decide on a URL |
+| `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
+| `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
+| `vigil_ffi_verify_offline_response` | Check an offline code |
+
+There is no C function for enrollment, heartbeat signing or grant verification, so the mobile shims
+cannot do those yet.
+
+## Policy sections by client
+
+| Policy section | Linux daemon | Apple and Android shims | Browser extension |
+| --- | --- | --- | --- |
+| `domains` | Yes | Yes | Yes |
+| `safesearch` | Yes, in DNS | Yes, in DNS | No |
+| `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
+| `categories` | No | With a compiled blocklist | No |
+| `keywords` | No | No | Yes |
+| `apps` | No | No | No |
+
+- The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
+  Linux today.
+- `apps.deny` and curfew schedules are evaluated by `PolicyEvaluator::evaluate_app`, but no client calls
+  it. The `focus` profile's curfew is therefore not enforced. Configurable limits are planned in #34.
+- "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
+- The extension takes its settings from managed browser storage, not from a signed policy.
+
+## Linux
+
+**Enforcement.** `vigil-daemon run` enrolls, then runs three things in one process:
+
+- A UDP DNS proxy (`crates/vigil-daemon/src/dns_proxy.rs`). It answers blocked names with `NXDOMAIN`,
+  rewrites SafeSearch names, checks CNAME targets and strips ECH parameters.
+- An `nftables` table named `inet vigil` (`firewall.rs`). It blocks direct DNS, known DNS-over-HTTPS
+  resolvers, QUIC, and common VPN and Tor ports. Loopback and the `_vigil` user are exempt.
+- A heartbeat loop (`agent.rs`), which also syncs policy and grants.
+
+The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
+[Linux guide](../linux-hardening.md) describes. TLS and QUIC inspection are not used on Linux.
+
+**Known limits today.**
+
+- The daemon re-enrolls on every start and saves no state, so a restart needs a new token (#23).
+- A failed heartbeat ends the process with an error instead of retrying.
+- The systemd unit in `crates/vigil-daemon/templates/` does not pass `--server-url`,
+  `--enrollment-token` or `--moderator-pk`, which `run` requires. It needs editing before it starts.
+- Each heartbeat reports `FIREWALL_RULE_TAMPER` even when nothing changed. The check compares a hash of
+  the generated ruleset with a hash of `nft list` output, and `nft` prints rules in a different format.
+  This was observed with `nftables` 1.0.9.
+
+**Build.**
+
+```sh
+cargo build --release -p vigil-daemon
+```
+
+## macOS
+
+**Enforcement.** Filtering is meant to run in a Network System Extension:
+
+- `VigilFilterDataProvider.swift` inspects connections and passes TLS and QUIC data to Rust.
+- `VigilDNSProxyProvider.swift` passes DNS queries and responses to Rust.
+- `crates/vigil-core/src/mobileconfig.rs` generates the configuration profile that locks both in place.
+
+**What the daemon does.** These commands work: `vigil-daemon status`, `print-macos-templates` and
+`macos-bundle`. The menu bar app in `shims/apple/Sources/VigilMenuBar` displays the output of `status`.
+
+**Known limits today.**
+
+- `vigil-daemon run` uses the `nftables` backend on every platform, so it cannot apply a policy on
+  macOS.
+- `MacosWatchdog` in `crates/vigil-daemon/src/macos.rs` detects removed extensions and profiles, but
+  only tests use it.
+- `VigilXPCProtocol.swift` declares the link between daemon and extension. Nothing implements it, so the
+  extension never receives a policy.
+- The generated `LaunchDaemon` starts the daemon with `--config`, an option the daemon does not have.
+- The repository has no Xcode project, extension target or entitlements.
+
+**Build.** On a Mac with Swift:
+
+```sh
+cargo build --release -p vigil-ffi -p vigil-daemon
+cd shims/apple && swift build --product vigil-menubar
+```
+
+The release workflow builds the menu bar app this way in release mode. The shim library links
+`libvigil_ffi` from `target/`.
+
+## Windows
+
+**What exists.** `crates/vigil-daemon/src/windows.rs` compiles a policy into a Windows Filtering
+Platform ruleset. It also renders service permissions, hardening commands, and Chrome, Edge and Firefox
+policies.
+
+**Known limits today.**
+
+- `SystemWindowsWfpBackend` is a placeholder. Its `apply_ruleset` always returns an error, so no filters
+  are installed. Only the in-memory test backend works.
+- `vigil-daemon run` uses the `nftables` backend, so it cannot apply a policy on Windows.
+- No daemon command prints the Windows templates. They are available as Rust functions.
+
+**Build.** The release workflow builds this on Windows:
+
+```sh
+cargo build --release -p vigil-daemon
+```
+
+## Android
+
+**Enforcement.** The Kotlin code is in `shims/android/app/src/main/kotlin/com/exokomodo/vigil/`.
+
+- `VigilDeviceAdminReceiver.kt` applies Device Owner locks: always-on VPN with lockdown, uninstall block,
+  and restrictions on safe boot, debugging, private DNS, VPN settings, clock changes and new users.
+- `VigilVpnService.kt` reads packets and asks Rust about DNS and connections.
+- `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
+  on-screen content (#57).
+- `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
+
+**Known limits today.**
+
+- Nothing reads the saved provisioning settings, so the app does not enroll.
+- Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops packets.
+- The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
+- Tamper events go to a local preferences file and an optional listener, not to the server.
+- There is no app screen and no usage reporting (#31).
+
+**Build.** This needs the Android SDK and `libvigil_ffi.so` for each ABI in
+`shims/android/app/src/main/jniLibs/`. The repository has no Gradle wrapper. See the
+[Android guide](../android-hardening.md).
+
+## iOS and iPadOS
+
+**Enforcement.**
+
+- `VigilFamilyControlsBridge.swift` applies Screen Time shields, the adult-content filter, app-removal
+  prevention, and registers curfew schedules. No code acts when a curfew starts.
+- `VigilPacketTunnelProvider.swift` is a local VPN that asks Rust about DNS and connections.
+- For supervised devices, `vigil-server` acts as an MDM server. See [server.md](./server.md#apple-mdm).
+
+**Known limits today.**
+
+- No code enrolls the device, fetches a policy, verifies it or sends heartbeats.
+- The packet tunnel answers blocked DNS queries but has no code to forward allowed traffic.
+- There is no app target, extension target or entitlements in the repository.
+- Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
+
+**Build.** On a Mac with Xcode, build the Rust library, then add the Swift sources to an app project:
+
+```sh
+rustup target add aarch64-apple-ios
+cargo build --release --target aarch64-apple-ios -p vigil-ffi
+```
+
+## Browser extension
+
+**Enforcement.** `browser-ext/` is a Manifest V3 extension for Chromium browsers and Firefox.
+
+- `background.ts` checks each top-level navigation and redirects blocked ones to `blocked.html`.
+- `content.ts` hides page elements that match a list of CSS selectors.
+- `filter.ts` holds the rules: domains, URL paths and search terms.
+
+This is the one client that does not call Rust. `filter.ts` reimplements the logic of
+`crates/vigil-core/src/url_filter.rs`, so a change to one needs the same change in the other.
+
+**Known limits today.**
+
+- Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
+  signature, contact the server or report events.
+- Without managed settings it falls back to a few built-in path rules and search terms.
+- It reads grants from local storage under `vigil_grants`, but nothing in the repository writes them.
+- Content analysis is planned in #55.
+
+**Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
+Running the tests needs only Node.js 22:
+
+```sh
+node --test browser-ext/tests/*.test.mjs
+```
+
+With the TypeScript version `package.json` asks for (5.9.3 when tested), `npm run build` fails with a type
+error in `src/content.ts`. Checking generated files in CI is part of #77.
+
+## On-device AI
+
+`crates/vigil-ai` is a library that no other crate depends on. It is off by default in policy and not
+connected to screen capture on any platform (#58).
+
+What the code does:
+
+- `LocalAiPipeline` checks for sensitive apps first, then battery, heat, screen state and app category.
+  Only then does it ask its caller for a frame.
+- The frame is a `VolatileFrame`. It cannot be serialized or cloned, and its memory is zeroed when
+  dropped, which happens straight after scoring.
+- After enough consecutive flagged frames, it returns a `LocalAiAlert`: time, app, domain if known, label,
+  confidence, frame count and action name. There is no image field.
+- The action name is a label. No intervention is implemented (#56).
+- The bundled classifiers are small reference scorers for tests. The image scorer uses average colour, and
+  the text scorer adds up a few word weights. Neither is a trained model.
