@@ -83,7 +83,8 @@ cannot do those yet.
 - A UDP DNS proxy (`crates/vigil-daemon/src/dns_proxy.rs`). It answers blocked names with `NXDOMAIN`,
   rewrites SafeSearch names, checks CNAME targets and strips ECH parameters.
 - An `nftables` table named `inet vigil` (`firewall.rs`). It blocks direct DNS, known DNS-over-HTTPS
-  resolvers, QUIC, and common VPN and Tor ports. Loopback and the `_vigil` user are exempt.
+  resolvers, QUIC, and common VPN and Tor ports. Each block applies to IPv4 and IPv6. Loopback and the
+  `_vigil` user are exempt.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
