@@ -32,6 +32,10 @@ pub enum DbError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// The change would break a rule about who holds which role for a user.
+    #[error("{0}")]
+    AssignmentRefused(#[from] AssignmentRefusal),
+
     /// Password hashing or verification failure.
     #[error("password hash error: {0}")]
     PasswordHash(String),
@@ -43,6 +47,28 @@ pub enum DbError {
     /// JSON serialization error.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+}
+
+/// Why a change to a user's moderator assignments was refused.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum AssignmentRefusal {
+    /// Someone other than the primary tried to change the primary's role.
+    #[error("only a primary moderator may give up their own role")]
+    PrimaryRole,
+
+    /// Someone other than a primary tried to appoint a primary while the user has one.
+    #[error("only a primary moderator may make another moderator primary")]
+    GrantPrimary,
+
+    /// Nobody would be left who may act for the user.
+    #[error("the user would have no moderator who may act for them")]
+    LastActing,
+}
+
+/// Whether an assignment role may act for the user. Any other role, such as `viewer`, only reads.
+#[must_use]
+pub fn is_acting_role(role: &str) -> bool {
+    matches!(role, "primary" | "backup" | "quorum_cosigner")
 }
 
 /// Stored moderator account record.
@@ -87,7 +113,7 @@ pub struct ModeratorAssignment {
     pub moderator_id: String,
     /// Protected user identifier.
     pub user_id: String,
-    /// Role (`primary | backup | viewer`).
+    /// Role (`primary | backup | quorum_cosigner | viewer`).
     pub role: String,
     /// Creation timestamp (Unix seconds).
     pub created_at: u64,
@@ -1076,20 +1102,30 @@ impl Database {
         email: Option<&str>,
         created_at: u64,
     ) -> Result<UserRecord, DbError> {
-        let norm_email = email.map(|e| e.trim().to_ascii_lowercase());
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO users (id, display_name, email, status, created_at)
-             VALUES (?1, ?2, ?3, 'active', ?4)",
-            params![id, display_name, norm_email, to_i64(created_at)],
-        )?;
-        Ok(UserRecord {
-            id: id.to_owned(),
-            display_name: display_name.to_owned(),
-            email: norm_email,
-            status: "active".to_owned(),
-            created_at,
-        })
+        insert_user(&conn, id, display_name, email, created_at)
+    }
+
+    /// Create a protected user together with their primary moderator, or neither.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn create_user_with_primary(
+        &self,
+        id: &str,
+        display_name: &str,
+        email: Option<&str>,
+        moderator_id: &str,
+        created_at: u64,
+    ) -> Result<UserRecord, DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let user = insert_user(&tx, id, display_name, email, created_at)?;
+        upsert_assignment(&tx, moderator_id, id, "primary", created_at)?;
+        tx.commit()?;
+        Ok(user)
     }
 
     /// Fetch a protected user by ID.
@@ -1240,7 +1276,8 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Assign a moderator to a protected user (`moderator_assignments`).
+    /// Assign a moderator to a protected user (`moderator_assignments`) without checking who asks
+    /// or who is left. A change requested by a moderator goes through [`Self::change_assignment`].
     ///
     /// # Errors
     ///
@@ -1254,18 +1291,68 @@ impl Database {
         created_at: u64,
     ) -> Result<ModeratorAssignment, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO moderator_assignments (moderator_id, user_id, role, created_at)
-             VALUES (?1, ?2, ?3, ?4)
-             ON CONFLICT(moderator_id, user_id) DO UPDATE SET role = excluded.role",
-            params![moderator_id, user_id, role, to_i64(created_at)],
-        )?;
-        Ok(ModeratorAssignment {
-            moderator_id: moderator_id.to_owned(),
-            user_id: user_id.to_owned(),
-            role: role.to_owned(),
-            created_at,
-        })
+        upsert_assignment(&conn, moderator_id, user_id, role, created_at)
+    }
+
+    /// Give `moderator_id` a role for `user_id` at the request of `caller_id`, who must already
+    /// hold an acting role. The rules are checked in the transaction that makes the change, so
+    /// concurrent requests cannot break them together.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, or
+    /// [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn change_assignment(
+        &self,
+        caller_id: &str,
+        moderator_id: &str,
+        user_id: &str,
+        role: &str,
+        now: u64,
+    ) -> Result<ModeratorAssignment, DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let current = list_assignments(&tx, user_id)?;
+        check_assignment_change(&current, caller_id, moderator_id, role)?;
+        let assignment = upsert_assignment(&tx, moderator_id, user_id, role, now)?;
+        tx.commit()?;
+        Ok(assignment)
+    }
+
+    /// Give a primary moderator to a user whom no moderator may act for.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::NotFound`] if the user or moderator does not exist,
+    /// [`DbError::Conflict`] if a moderator may already act for the user, or
+    /// [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn assign_missing_primary(
+        &self,
+        moderator_id: &str,
+        user_id: &str,
+        now: u64,
+    ) -> Result<ModeratorAssignment, DbError> {
+        if self.get_user(user_id)?.is_none() {
+            return Err(DbError::NotFound(format!("user {user_id}")));
+        }
+        if self.get_moderator_by_id(moderator_id)?.is_none() {
+            return Err(DbError::NotFound(format!("moderator {moderator_id}")));
+        }
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        if list_assignments(&tx, user_id)?
+            .iter()
+            .any(|a| is_acting_role(&a.role))
+        {
+            return Err(DbError::Conflict(format!(
+                "user {user_id} already has a moderator who may act for them"
+            )));
+        }
+        let assignment = upsert_assignment(&tx, moderator_id, user_id, "primary", now)?;
+        tx.commit()?;
+        Ok(assignment)
     }
 
     /// Check whether `moderator_id` is assigned to `user_id`.
@@ -1331,21 +1418,7 @@ impl Database {
         user_id: &str,
     ) -> Result<Vec<ModeratorAssignment>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
-            "SELECT moderator_id, user_id, role, created_at
-             FROM moderator_assignments
-             WHERE user_id = ?1
-             ORDER BY created_at ASC, moderator_id ASC",
-        )?;
-        let rows = stmt.query_map(params![user_id], |r| {
-            Ok(ModeratorAssignment {
-                moderator_id: r.get(0)?,
-                user_id: r.get(1)?,
-                role: r.get(2)?,
-                created_at: from_i64(r.get(3)?),
-            })
-        })?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        list_assignments(&conn, user_id)
     }
 
     /// Store a single-use enrollment token (storing only its SHA-256 hash).
@@ -3432,6 +3505,98 @@ fn map_gateway_witness(r: &rusqlite::Row<'_>) -> rusqlite::Result<GatewayWitness
         last_dns_query_at: r.get::<_, Option<i64>>(3)?.map(from_i64),
         last_alerted_at: r.get::<_, Option<i64>>(4)?.map(from_i64),
     })
+}
+
+fn insert_user(
+    conn: &Connection,
+    id: &str,
+    display_name: &str,
+    email: Option<&str>,
+    created_at: u64,
+) -> Result<UserRecord, DbError> {
+    let norm_email = email.map(|e| e.trim().to_ascii_lowercase());
+    conn.execute(
+        "INSERT INTO users (id, display_name, email, status, created_at)
+         VALUES (?1, ?2, ?3, 'active', ?4)",
+        params![id, display_name, norm_email, to_i64(created_at)],
+    )?;
+    Ok(UserRecord {
+        id: id.to_owned(),
+        display_name: display_name.to_owned(),
+        email: norm_email,
+        status: "active".to_owned(),
+        created_at,
+    })
+}
+
+fn upsert_assignment(
+    conn: &Connection,
+    moderator_id: &str,
+    user_id: &str,
+    role: &str,
+    created_at: u64,
+) -> Result<ModeratorAssignment, DbError> {
+    conn.execute(
+        "INSERT INTO moderator_assignments (moderator_id, user_id, role, created_at)
+         VALUES (?1, ?2, ?3, ?4)
+         ON CONFLICT(moderator_id, user_id) DO UPDATE SET role = excluded.role",
+        params![moderator_id, user_id, role, to_i64(created_at)],
+    )?;
+    Ok(ModeratorAssignment {
+        moderator_id: moderator_id.to_owned(),
+        user_id: user_id.to_owned(),
+        role: role.to_owned(),
+        created_at,
+    })
+}
+
+fn list_assignments(conn: &Connection, user_id: &str) -> Result<Vec<ModeratorAssignment>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT moderator_id, user_id, role, created_at
+         FROM moderator_assignments
+         WHERE user_id = ?1
+         ORDER BY created_at ASC, moderator_id ASC",
+    )?;
+    let rows = stmt.query_map(params![user_id], |r| {
+        Ok(ModeratorAssignment {
+            moderator_id: r.get(0)?,
+            user_id: r.get(1)?,
+            role: r.get(2)?,
+            created_at: from_i64(r.get(3)?),
+        })
+    })?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+/// The rules for changing the role of `target` when `current` is everyone assigned to the user.
+fn check_assignment_change(
+    current: &[ModeratorAssignment],
+    caller: &str,
+    target: &str,
+    new_role: &str,
+) -> Result<(), AssignmentRefusal> {
+    let is_primary = |id: &str| {
+        current
+            .iter()
+            .any(|a| a.moderator_id == id && a.role == "primary")
+    };
+    if new_role == "primary" {
+        // A user without a primary can get one from any moderator who may act for them.
+        let has_primary = current.iter().any(|a| a.role == "primary");
+        if has_primary && !is_primary(caller) {
+            return Err(AssignmentRefusal::GrantPrimary);
+        }
+    } else if is_primary(target) && caller != target {
+        return Err(AssignmentRefusal::PrimaryRole);
+    }
+    let someone_can_act = is_acting_role(new_role)
+        || current
+            .iter()
+            .any(|a| a.moderator_id != target && is_acting_role(&a.role));
+    if !someone_can_act {
+        return Err(AssignmentRefusal::LastActing);
+    }
+    Ok(())
 }
 
 fn map_quorum_request(r: &rusqlite::Row<'_>) -> rusqlite::Result<QuorumRequestRecord> {

@@ -87,14 +87,15 @@ the crate named in the section heading.
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
-| F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`). Not shown in the console |
+| F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`). Not shown in the console |
+| F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
 
 ## Release and key handling
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
 | F-090 | Release checked against a stored grant | Implemented | `crates/vigil-server/src/api.rs` (`has_valid_release_grant`) |
-| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional |
+| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role |
 | F-092 | Two signatures checked by the device | Planned | #28 |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
 | F-094 | Key generation, and policy and grant signing | Implemented | `crates/vigil-cli/src/main.rs` |

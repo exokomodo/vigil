@@ -456,10 +456,13 @@ async fn assignment_requires_an_acting_role_for_that_user() {
 async fn acting_moderators_add_and_change_assignments_with_an_audit_entry() {
     for (caller, caller_role) in ACTING {
         let h = harness().await;
-        for role in ["viewer", "quorum_cosigner", "backup", "primary"] {
+        // Only a primary appoints another primary.
+        let roles = ["viewer", "quorum_cosigner", "backup", "primary"];
+        let allowed = if caller_role == "primary" { 4 } else { 3 };
+        for role in &roles[..allowed] {
             let status = assign(&h, Some(caller), NEWCOMER, SAM, role).await;
             assert_eq!(status, StatusCode::CREATED, "{caller_role} {role}");
-            assert_eq!(role_of(&h, NEWCOMER, SAM).as_deref(), Some(role));
+            assert_eq!(role_of(&h, NEWCOMER, SAM).as_deref(), Some(*role));
 
             let entry = &h.state.db.list_audit_log(1).expect("audit")[0];
             assert_eq!(entry.action, "MODERATOR_ASSIGNED");
@@ -467,6 +470,10 @@ async fn acting_moderators_add_and_change_assignments_with_an_audit_entry() {
             assert_eq!(entry.target_id.as_deref(), Some(SAM));
             let details: Value = serde_json::from_str(&entry.details_json).expect("details");
             assert_eq!(details, json!({ "moderator_id": NEWCOMER, "role": role }));
+        }
+        for role in &roles[allowed..] {
+            let status = assign(&h, Some(caller), NEWCOMER, SAM, role).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{caller_role} {role}");
         }
         assert_eq!(
             assign(&h, Some(caller), NEWCOMER, SAM, "owner").await,
@@ -491,14 +498,18 @@ async fn changing_a_role_takes_effect_on_the_next_request() {
 }
 
 #[tokio::test]
-async fn creating_a_user_makes_the_creator_primary_unless_declined() {
+async fn creating_a_user_always_makes_the_creator_primary() {
     let h = harness().await;
-    for (auto_assign, expected) in [(true, StatusCode::CREATED), (false, StatusCode::FORBIDDEN)] {
+    // `auto_assign_primary` used to be an option. A client that still sends it gets a primary.
+    for body in [
+        json!({ "display_name": "New" }),
+        json!({ "display_name": "New", "auto_assign_primary": false }),
+    ] {
         let user: Value = h
             .http
             .post(format!("{}/api/v1/mod/users", h.base_url))
             .bearer_auth(&h.moderators[NEWCOMER].session)
-            .json(&json!({ "display_name": "New", "auto_assign_primary": auto_assign }))
+            .json(&body)
             .send()
             .await
             .expect("create user")
@@ -506,20 +517,16 @@ async fn creating_a_user_makes_the_creator_primary_unless_declined() {
             .await
             .expect("user");
         let user_id = user["id"].as_str().expect("id");
-        assert_eq!(
-            role_of(&h, NEWCOMER, user_id).as_deref(),
-            auto_assign.then_some("primary")
-        );
+        assert_eq!(role_of(&h, NEWCOMER, user_id).as_deref(), Some("primary"));
         let audit = h.state.db.list_audit_log(20).expect("audit");
-        let logged = audit.iter().any(|entry| {
+        assert!(audit.iter().any(|entry| {
             entry.action == "MODERATOR_ASSIGNED"
                 && entry.actor_id == NEWCOMER
                 && entry.target_id.as_deref() == Some(user_id)
-        });
-        assert_eq!(logged, auto_assign);
+        }));
         assert_eq!(
             assign(&h, Some(NEWCOMER), VIEWER, user_id, "backup").await,
-            expected
+            StatusCode::CREATED
         );
     }
 }

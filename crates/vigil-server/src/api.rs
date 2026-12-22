@@ -25,10 +25,11 @@ use vigil_core::{
 use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::db::{
-    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AuditLogRecord, CheckInRecord,
-    Database, DbError, DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
-    PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals,
-    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, verify_password,
+    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
+    AuditLogRecord, CheckInRecord, Database, DbError, DeviceRecord, ModeratorAssignment,
+    ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, QuorumApprovalRecord,
+    QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord, TriageItem,
+    UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, verify_password,
 };
 use crate::dns_gateway;
 use crate::mdm;
@@ -96,6 +97,12 @@ impl From<DbError> for ApiError {
         match err {
             DbError::NotFound(m) => Self::NotFound(m),
             DbError::Conflict(m) => Self::Conflict(m),
+            DbError::AssignmentRefused(refusal) => match refusal {
+                AssignmentRefusal::PrimaryRole | AssignmentRefusal::GrantPrimary => {
+                    Self::Forbidden(refusal.to_string())
+                }
+                AssignmentRefusal::LastActing => Self::Conflict(refusal.to_string()),
+            },
             other => Self::Internal(other.to_string()),
         }
     }
@@ -358,12 +365,6 @@ async fn mod_login(
 struct CreateUserReq {
     display_name: String,
     email: Option<String>,
-    #[serde(default = "default_true")]
-    auto_assign_primary: bool,
-}
-
-const fn default_true() -> bool {
-    true
 }
 
 async fn mod_create_user(
@@ -374,9 +375,13 @@ async fn mod_create_user(
     let moderator = authenticate_moderator(&state, &headers)?;
     let now = state.clock.now_unix_ts();
     let user_id = format!("usr_{}", Uuid::new_v4().simple());
-    let user = state
-        .db
-        .create_user(&user_id, &req.display_name, req.email.as_deref(), now)?;
+    let user = state.db.create_user_with_primary(
+        &user_id,
+        &req.display_name,
+        req.email.as_deref(),
+        &moderator.id,
+        now,
+    )?;
 
     state.db.append_audit_log(
         "moderator",
@@ -387,19 +392,14 @@ async fn mod_create_user(
         now,
     )?;
 
-    if req.auto_assign_primary {
-        state
-            .db
-            .assign_moderator(&moderator.id, &user.id, "primary", now)?;
-        state.db.append_audit_log(
-            "moderator",
-            &moderator.id,
-            "MODERATOR_ASSIGNED",
-            Some(&user.id),
-            &serde_json::json!({ "moderator_id": moderator.id, "role": "primary" }),
-            now,
-        )?;
-    }
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "MODERATOR_ASSIGNED",
+        Some(&user.id),
+        &serde_json::json!({ "moderator_id": moderator.id, "role": "primary" }),
+        now,
+    )?;
 
     Ok((StatusCode::CREATED, Json(user)))
 }
@@ -440,9 +440,25 @@ async fn mod_assign_user(
         ));
     }
     let now = state.clock.now_unix_ts();
-    let assignment = state
-        .db
-        .assign_moderator(&req.moderator_id, &req.user_id, &req.role, now)?;
+    let changed =
+        state
+            .db
+            .change_assignment(&caller.id, &req.moderator_id, &req.user_id, &req.role, now);
+    if let Err(DbError::AssignmentRefused(refusal)) = &changed {
+        state.db.append_audit_log(
+            "moderator",
+            &caller.id,
+            "ASSIGNMENT_CHANGE_REFUSED",
+            Some(&req.user_id),
+            &serde_json::json!({
+                "moderator_id": req.moderator_id,
+                "role": req.role,
+                "reason": refusal.to_string(),
+            }),
+            now,
+        )?;
+    }
+    let assignment = changed?;
     state.db.append_audit_log(
         "moderator",
         &caller.id,
@@ -1105,14 +1121,43 @@ async fn mod_approve_quorum(
         )));
     }
 
-    let will_satisfy = existing_approvals.len() + 1 >= quorum.required_approvals as usize;
+    // An approval counts only while its moderator may still act for the user.
+    let assignments = state.db.list_assigned_moderators(&quorum.user_id)?;
+    let (counted, lapsed): (Vec<_>, Vec<_>) = existing_approvals.iter().partition(|approval| {
+        assignments
+            .iter()
+            .any(|a| a.moderator_id == approval.moderator_id && is_acting_role(&a.role))
+    });
+    let counted_ids: Vec<&str> = counted
+        .iter()
+        .map(|a| a.moderator_id.as_str())
+        .chain([moderator.id.as_str()])
+        .collect();
+    let log_not_completed = |reason: &str| {
+        let lapsed_ids: Vec<&str> = lapsed.iter().map(|a| a.moderator_id.as_str()).collect();
+        state.db.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "UNENROLL_QUORUM_NOT_COMPLETED",
+            Some(&quorum.device_id),
+            &serde_json::json!({
+                "quorum_id": quorum_id,
+                "reason": reason,
+                "counted_approvers": counted_ids,
+                "lapsed_approvers": lapsed_ids,
+            }),
+            now,
+        )
+    };
+
+    let will_satisfy = counted_ids.len() >= quorum.required_approvals as usize;
     let selected_grant_source: Option<(ModeratorRecord, SignedEnvelope)> = if will_satisfy {
         if let Some(env) = req.grant_envelope.clone() {
             Some((moderator.clone(), env))
         } else {
             // Fall back to a verified UnenrollGrant envelope provided by an earlier approver.
             let mut found = None;
-            for prev in &existing_approvals {
+            for prev in &counted {
                 if let (Some(payload_jcs), Some(sig_b64)) =
                     (&prev.grant_payload_jcs, &prev.signature_b64)
                     && let Some(prev_mod) = state.db.get_moderator_by_id(&prev.moderator_id)?
@@ -1129,6 +1174,7 @@ async fn mod_approve_quorum(
                 }
             }
             if found.is_none() {
+                log_not_completed("no signed release grant")?;
                 return Err(ApiError::BadRequest(
                     "finalizing 2-of-2 unenroll quorum requires a Moderator-signed UnenrollGrant grant_envelope"
                         .to_owned(),
@@ -1167,7 +1213,6 @@ async fn mod_approve_quorum(
         quorum.grant_id = Some(grant_record.id.clone());
         quorum.resolved_at = Some(now);
 
-        let approver_ids: Vec<&str> = approvals.iter().map(|a| a.moderator_id.as_str()).collect();
         state.db.append_audit_log(
             "moderator",
             &moderator.id,
@@ -1176,12 +1221,13 @@ async fn mod_approve_quorum(
             &serde_json::json!({
                 "quorum_id": quorum.id,
                 "grant_id": grant_record.id,
-                "approvers": approver_ids,
+                "approvers": counted_ids,
             }),
             now,
         )?;
         Some(grant_record)
     } else {
+        log_not_completed("too few approvals from moderators who may act")?;
         None
     };
 
@@ -1294,6 +1340,10 @@ async fn mod_list_audit(
 ) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
     let _moderator = authenticate_moderator(&state, &headers)?;
     Ok(Json(state.db.list_audit_log(200)?))
+}
+
+const fn default_true() -> bool {
+    true
 }
 
 #[derive(Debug, Deserialize)]
@@ -2246,9 +2296,9 @@ pub(crate) fn ensure_moderator_assigned(
     Ok(())
 }
 
-/// Require an assignment to `user_id` whose role may act for that user. This is the one place that
-/// says which roles may change policy, grants, release, requests, devices or assignments. Any role
-/// not listed here, such as `viewer`, may only read.
+/// Require an assignment to `user_id` whose role may act for that user, as [`is_acting_role`]
+/// defines it. Every route that changes policy, grants, release, requests, devices or assignments
+/// calls this. Any other role, such as `viewer`, may only read.
 pub(crate) fn ensure_moderator_signing_role(
     state: &AppState,
     moderator_id: &str,
@@ -2262,10 +2312,7 @@ pub(crate) fn ensure_moderator_signing_role(
                 "moderator {moderator_id} is not assigned to user {user_id}"
             ))
         })?;
-    if !matches!(
-        assignment.role.as_str(),
-        "primary" | "backup" | "quorum_cosigner"
-    ) {
+    if !is_acting_role(&assignment.role) {
         return Err(ApiError::Forbidden(format!(
             "moderator role '{}' may only read data for user {user_id}",
             assignment.role
