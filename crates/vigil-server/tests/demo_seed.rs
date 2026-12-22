@@ -65,7 +65,8 @@ impl Server {
         let url = format!("{}{path}", self.base_url);
         let request = self.http.get(url).bearer_auth(token);
         let response = request.send().await.expect("response");
-        assert!(response.status().is_success(), "{path}: {response:?}");
+        let status = response.status();
+        assert!(status.is_success(), "request failed with status {status}");
         response.json().await.expect("json")
     }
 }
