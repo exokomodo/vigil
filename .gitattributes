@@ -1,5 +1,7 @@
 * text=auto eol=lf
 *.woff2 binary
+*.jar binary
+*.bat text eol=crlf
 
 # Collapsed in reviews. web/dist/index.html and styles.css are written by hand.
 web/dist/app.js linguist-generated=true

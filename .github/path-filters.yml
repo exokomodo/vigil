@@ -40,3 +40,8 @@ text:
 apple:
   - *ci
   - shims/apple/**
+android:
+  - *ci
+  - shims/android/**
+  # The C functions that VigilNative.kt calls by name.
+  - crates/vigil-ffi/**

@@ -22,7 +22,6 @@ PROFILE ?= release
 CARGO_FLAGS = $(if $(filter release,$(PROFILE)),--release,)
 EXE ?= ./target/$(PROFILE)/vigilctl
 
-GRADLE ?= gradle
 SITE_PORT ?= 8000
 UNAME_S := $(shell uname -s)
 
@@ -89,16 +88,12 @@ else
 endif
 
 .PHONY: build/shims/android
-build/shims/android: ## Build the Android shim (needs Gradle and an Android SDK)
-	if ! command -v "$(GRADLE)" >/dev/null; then
-		echo "Error: Gradle is not installed, and the project has no Gradle wrapper." >&2
-		exit 1
-	fi
+build/shims/android: ## Build the Android shim (needs JDK 17 and an Android SDK)
 	if [[ -z "$${ANDROID_HOME:-}" && ! -f shims/android/local.properties ]]; then
 		echo "Error: set ANDROID_HOME to an Android SDK." >&2
 		exit 1
 	fi
-	"$(GRADLE)" -p shims/android :app:assembleDebug
+	./shims/android/gradlew -p shims/android :app:assembleDebug
 
 .PHONY: generate
 generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts

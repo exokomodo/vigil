@@ -33,6 +33,7 @@ jobs:
       browser_ext: ${{ steps.filter.outputs.browser_ext }}
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
+      android: ${{ steps.filter.outputs.android }}
       text: ${{ steps.filter.outputs.text }}
 
     steps:
@@ -211,6 +212,30 @@ jobs:
 
       - name: Build Swift package
         run: make build/shims/apple
+
+  android-shim:
+    name: Android Shim Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Java
+        uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0
+        with:
+          distribution: temurin
+          java-version: "17"
+
+      # The runner image comes with sdkmanager, but not always with these versions: compileSdk
+      # in app/build.gradle.kts, and the build tools that the Android Gradle plugin asks for.
+      - name: Install Android SDK packages
+        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;34.0.0"'
+
+      - name: Build Android shim
+        run: make build/shims/android
 
   release-targets:
     name: Release Build (${{ matrix.target }})

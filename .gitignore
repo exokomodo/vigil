@@ -14,3 +14,11 @@ devenv.local.nix
 node_modules/
 web/node_modules/
 shims/apple/.build/
+
+# Android shim: Gradle output, local SDK path and cross-compiled Rust libraries
+shims/android/.gradle/
+shims/android/.kotlin/
+shims/android/build/
+shims/android/app/build/
+shims/android/local.properties
+shims/android/app/src/main/jniLibs/
