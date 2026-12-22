@@ -616,7 +616,7 @@ impl DaemonAgent {
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
         let mut verified_grants = Vec::new();
-        let mut should_unenroll = false;
+        let mut release_grant_id = None;
 
         for env in payload.grants {
             let verified = verify_grant(&env, &self.pinned_moderator_pk)?;
@@ -628,7 +628,7 @@ impl DaemonAgent {
                     .grant
                     .is_active_at(Some(&self.device_id), wall_unix_ts)
             {
-                should_unenroll = true;
+                release_grant_id = Some(verified.grant.grant_id.clone());
             }
             verified_grants.push(verified.grant);
         }
@@ -636,9 +636,15 @@ impl DaemonAgent {
         self.active_grants.clone_from(&verified_grants);
         self.dns_proxy.update_grants(verified_grants);
 
-        if should_unenroll {
-            self.execute_clean_unenroll(wall_unix_ts, "online_unenroll_grant")
-                .await?;
+        if let Some(grant_id) = release_grant_id {
+            self.execute_clean_unenroll(
+                wall_unix_ts,
+                serde_json::json!({
+                    "mechanism": "online_unenroll_grant",
+                    "grant_id": grant_id,
+                }),
+            )
+            .await?;
             return Ok(true);
         }
 
@@ -702,8 +708,11 @@ impl DaemonAgent {
             self.active_grants.push(local_grant);
             self.dns_proxy.update_grants(self.active_grants.clone());
         } else {
-            self.execute_clean_unenroll(now_secs, "offline_action_9")
-                .await?;
+            self.execute_clean_unenroll(
+                now_secs,
+                serde_json::json!({ "mechanism": "offline_action_9" }),
+            )
+            .await?;
         }
 
         Ok(action)
@@ -712,7 +721,7 @@ impl DaemonAgent {
     async fn execute_clean_unenroll(
         &mut self,
         now_secs: u64,
-        mechanism: &str,
+        metadata: serde_json::Value,
     ) -> Result<(), DaemonError> {
         self.firewall.clean_teardown()?;
         self.pending_events.push(TelemetryEvent {
@@ -720,7 +729,7 @@ impl DaemonAgent {
             ts: now_secs,
             severity: TelemetrySeverity::Info,
             kind: TamperEventKind::CleanUnenroll,
-            metadata: serde_json::json!({ "mechanism": mechanism }),
+            metadata,
         });
         let _ = self.flush_events(now_secs).await;
         self.unenrolled = true;
