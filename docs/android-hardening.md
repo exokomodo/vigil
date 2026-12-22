@@ -93,33 +93,14 @@ Once `VigilDeviceAdminReceiver.applyTier2HardeningLocks` runs, `DISALLOW_DEBUGGI
 
 ## 5. Offline Break-Glass & Clean Unenrollment Walkthrough
 
-When the device is offline (e.g., stuck behind a hotel captive portal or requiring Moderator-authorized clean uninstall):
+**The Android app cannot release a device today.** It has no screen for offline codes, and no code that clears
+Device Owner or lifts the Tier 2 locks, whether for an offline code or for an online `UnenrollGrant`. Once
+`applyTier2HardeningLocks` has run, only a factory reset removes the locks. Keep this in mind before you provision
+a phone.
 
-1. Open the Vigil app's **Offline Unlock** screen. The device increments its monotonic `challenge_counter` and displays a Crockford Base32 challenge string (e.g., `ABCD-EFGH-JKLM-NPQR-STUV`).
-2. Read or send the challenge string to the **Moderator**.
-3. The Moderator computes a response code offline using `vigilctl offline-code` (or the `vigil-server` portal `POST /api/v1/mod/devices/{id}/offline-code`):
-
-```sh
-# Action codes:
-#   1 = captive_15m
-#   2 = pause_1h
-#   3 = pause_24h
-#   4 = allow_temp_network
-#   9 = clean_unenroll (removes Device Owner locks!)
-vigilctl offline-code \
-  --secret-file device-k-offline.key \
-  --device-id "${DEVICE_ID}" \
-  --challenge "ABCD-EFGH-JKLM-NPQR-STUV" \
-  --action clean_unenroll
-```
-
-4. Enter the 10-character response code (e.g., `9-K9M2-P7XQ`) into the Android app.
-5. `VigilDeviceAdminReceiver.performVerifiedOfflineUnenroll` forwards the challenge and response to `VigilNative.verifyOfflineResponse` (Rust `vigil-core`).
-6. Upon cryptographic verification (with replay protection and 5-attempt/hour rate limiting):
-   - Action `1`–`4`: applies the time-bounded exception and queues `OFFLINE_UNLOCK_USED`.
-   - Action `9` (`clean_unenroll`): emits `CLEAN_UNENROLL`, releases Always-On VPN lockdown, clears all `TIER2_USER_RESTRICTIONS`, unblocks uninstall, and calls `dpm.clearDeviceOwnerApp(packageName)`.
-
-Online Moderator-signed `UnenrollGrant` envelopes (`POST /api/v1/mod/devices/{id}/unenroll`) invoke the exact same teardown path (`performVerifiedOnlineGrantUnenroll`) automatically on next sync.
+A release path needs a function in `vigil-ffi` that verifies a moderator-signed release grant for this device
+against the pinned moderator key
+([#28](https://github.com/exokomodo/vigil/issues/28)).
 
 ---
 

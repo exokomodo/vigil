@@ -174,6 +174,7 @@ cargo build --release -p vigil-daemon
 - The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
 - Tamper events go to a local preferences file and an optional listener, not to the server.
 - There is no app screen and no usage reporting (#31).
+- The app cannot release a device: nothing clears Device Owner or lifts its locks (#28).
 
 **Build.** This needs the Android SDK and `libvigil_ffi.so` for each ABI in
 `shims/android/app/src/main/jniLibs/`. The repository has no Gradle wrapper. See the
