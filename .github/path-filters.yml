@@ -26,6 +26,9 @@ browser_ext: &browser_ext
 web:
   - *browser_ext
   - web/**
+  # web-ext, for the extension package check.
+  - package.json
+  - package-lock.json
 text:
   - *ci
   - .nvmrc

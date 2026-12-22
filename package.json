@@ -3,14 +3,16 @@
   "version": "0.0.0",
   "private": true,
   "license": "MIT-0",
-  "description": "Spelling and Markdown checks for the repository. Run them with make.",
+  "description": "Spelling, Markdown and extension package checks for the repository. Run them with make.",
   "scripts": {
     "check:spelling": "cspell lint --no-progress --dot \"**/*.md\" \"web/src/**/*.ts\" \"browser-ext/src/**/*.ts\"",
     "check:markdown": "markdownlint-cli2",
-    "fix:markdown": "markdownlint-cli2 --fix"
+    "fix:markdown": "markdownlint-cli2 --fix",
+    "check:extension": "web-ext lint --no-config-discovery --source-dir browser-ext"
   },
   "devDependencies": {
     "cspell": "9.8.0",
-    "markdownlint-cli2": "0.25.0"
+    "markdownlint-cli2": "0.25.0",
+    "web-ext": "10.10.0"
   }
 }

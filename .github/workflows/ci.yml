@@ -178,6 +178,9 @@ jobs:
             exit 1
           fi
 
+      - name: Check the extension package
+        run: make check/browser-ext/package
+
   text:
     name: Spelling & Markdown
     needs: changes
