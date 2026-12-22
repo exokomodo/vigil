@@ -66,6 +66,7 @@ jobs:
             cp "shims/apple/.build/release/vigil-menubar" "$STAGE/"
           fi
           cp LICENSE "$STAGE/LICENSE"
+          cp -R site "$STAGE/site"
           mkdir -p release-assets
           tar -C dist -czf "release-assets/vigil-${TAG}-${{ matrix.target }}.tar.gz" "vigil-${TAG}-${{ matrix.target }}"
 
