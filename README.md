@@ -5,8 +5,13 @@
 Vigil replaces proprietary accountability SaaS products (such as Covenant Eyes / Victory Shield, Canopy, Accountable2You, Qustodio, and Bark) with an open, self-hosted suite built around **cryptographic User vs. Moderator authority separation**, honest OS protection tiers, dead-man's-switch tamper telemetry, defense-in-depth DNS filtering, and **permanently zero cloud screenshot uploads**.
 
 - **Homepage & product overview:** <https://vigil.exokomodo.com> (source in [`site/`](./site/), [how it deploys](./docs/site-deployment.md))
+- **Architecture:** [ARCHITECTURE.md](./ARCHITECTURE.md), with per-topic pages in [`docs/architecture/`](./docs/architecture/README.md)
+- **What works today:** [feature inventory](./docs/architecture/features.md)
+- **Run it locally:** [developer onboarding](./docs/dev-onboarding.md)
 - **Proposal:** [Proposal 0001 — Vigil](https://github.com/exokomodo/workspace/blob/main/planning/proposals/0001-vigil.md)
 - **Architecture & Protocol Design:** [Design 0001 — Vigil](https://github.com/exokomodo/workspace/blob/main/planning/designs/0001-vigil.md)
+
+The proposal and design links point to another repository, `exokomodo/workspace`, which you may not be able to open. The pages in this repository do not depend on them.
 
 ## Architecture & Approved-Language Stack
 
@@ -46,6 +51,8 @@ vigil/
 ```
 
 ### Delivery Roadmap (Complete — Phases 0–4)
+
+The phases below record when code was added. For what each feature does today, including parts that are not connected yet, see the [feature inventory](./docs/architecture/features.md).
 
 - **Phase 0 (Implemented):** Rust workspace foundation, `vigil-core` crypto/policy/offline/clock primitives, `vigilctl` CLI, CI, and `CC0-1.0` `data/` + `docs/` scaffolding.
 - **Phase 1 (Implemented):** `vigil-core` DNS/SNI/ECH/SafeSearch/anti-bypass extensions, self-hosted `vigil-server` control plane (SQLite WAL, REST API, dead-man's-switch scheduler, HMAC webhook/`ntfy`/SMTP alerts), embedded TypeScript Web Portal + Transparent User View, and Linux `nftables`/systemd `vigil-daemon` + Tier-2 hardening guide ([docs/linux-hardening.md](./docs/linux-hardening.md)).
@@ -122,7 +129,7 @@ cargo build -p vigil-daemon
 
 ## Documentation Index
 
-See [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS gateway, and local AI privacy guides.
+See [docs/architecture/](./docs/architecture/README.md) for how Vigil works, and [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS gateway, and local AI privacy guides.
 
 ## Development Commands
 
