@@ -100,7 +100,7 @@ Verify inside browsers:
 `vigil-daemon` generates and atomically applies an exclusive `table inet vigil` ruleset that:
 
 1. Exempts loopback (`lo`), the `_vigil` daemon UID, and the configured `vigil-server` control-plane endpoint.
-2. Rejects direct outbound UDP/TCP port `53` and `DoT` port `853`.
+2. Rejects direct outbound UDP/TCP port `53` and `DoT` (TCP port `853`), over IPv4 and IPv6.
 3. Blocks known public `DoH` IPv4/IPv6 resolver sets (Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD) on ports `80/443/8443`.
 4. Drops UDP/443 (`QUIC`) when `block_quic_for_monitored = true`, causing browsers to gracefully fall back to inspectable TCP TLS SNI.
 5. Permits Moderator-allowlisted work VPN endpoints (`allowed_vpn_endpoints`) while blocking unauthorized VPN/Tor ports (`500`, `1194`, `1701`, `1723`, `4500`, `51820`, `9001`, `9030`, `9050`, `9150`).
@@ -116,6 +116,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Check | Command | Expected Outcome |
 | --- | --- | --- |
 | Direct DNS blocked | `dig @1.1.1.1 example.com` | Rejected by `inet vigil`; `BYPASS_DNS_ATTEMPT` |
+| Direct DNS over IPv6 blocked | `dig @2606:4700:4700::1111 example.com` | Rejected by `inet vigil` |
 | Public DoH IP blocked | `curl -I https://1.1.1.1/dns-query` | TCP reset by `inet vigil` |
 | DoH domain blocked | `dig @127.0.0.1 dns.google` | `NXDOMAIN` + `BYPASS_DOH_ATTEMPT` telemetry |
 | SafeSearch enforced | `dig @127.0.0.1 www.google.com` | CNAME `forcesafesearch.google.com` |

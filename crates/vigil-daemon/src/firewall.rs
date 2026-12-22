@@ -111,9 +111,11 @@ pub fn render_nftables_ruleset(policy: &PolicyBundle, cfg: &NftablesConfig) -> S
 
     // Block direct third-party DNS (UDP/TCP 53) and DoT (TCP 853)
     if policy.anti_bypass.block_third_party_dns {
+        // `icmpx` answers in the packet's own family. `icmp` or `icmpv6` would make `nft` limit the
+        // whole rule to that one family.
         let _ = writeln!(
             out,
-            "        udp dport 53 counter reject with icmp type admin-prohibited comment \"vigil-block-direct-dns\""
+            "        udp dport 53 counter reject with icmpx type admin-prohibited comment \"vigil-block-direct-dns\""
         );
         let _ = writeln!(
             out,
@@ -481,6 +483,7 @@ fn parse_ip_port(spec: &str) -> Option<(IpAddr, u16)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::BTreeSet;
     use std::net::Ipv4Addr;
     use vigil_core::{
         AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
@@ -508,6 +511,99 @@ mod tests {
             apps: AppsConfig::default(),
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
+        }
+    }
+
+    #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+    enum Family {
+        V4,
+        V6,
+    }
+
+    /// Whether `nft` applies `rule` to `family`. A match on an address, or a reject type that exists
+    /// in one family only, limits the whole rule to that family.
+    fn covers_family(rule: &str, family: Family) -> bool {
+        let other_family_only = match family {
+            Family::V4 => ["ip6 ", "nfproto ipv6", "with icmpv6 "],
+            Family::V6 => ["ip ", "nfproto ipv4", "with icmp "],
+        };
+        !other_family_only.iter().any(|token| rule.contains(token))
+    }
+
+    /// Protocol and destination ports that `rule` matches.
+    fn matched_ports(rule: &str) -> Option<(&'static str, Vec<u16>)> {
+        let (proto, rest) = ["udp", "tcp"].into_iter().find_map(|proto| {
+            let (_, rest) = rule.split_once(&format!("{proto} dport "))?;
+            Some((proto, rest))
+        })?;
+        let ports = match rest.strip_prefix('{') {
+            Some(set) => set.split_once('}')?.0,
+            None => rest.split_once(' ')?.0,
+        };
+        let ports = ports
+            .split(',')
+            .map(|port| port.trim().parse().expect("numeric port"))
+            .collect();
+        Some((proto, ports))
+    }
+
+    /// Every blocked (protocol, port, limited to known resolver addresses) for `family`.
+    fn blocked(ruleset: &str, family: Family) -> BTreeSet<(&'static str, u16, bool)> {
+        ruleset
+            .lines()
+            .filter(|rule| rule.contains(" reject ") || rule.contains(" drop "))
+            .filter(|rule| covers_family(rule, family))
+            .flat_map(|rule| {
+                let (proto, ports) = matched_ports(rule).expect("blocking rule names its ports");
+                let known_resolvers_only = rule.contains("@doh_");
+                ports
+                    .into_iter()
+                    .map(move |port| (proto, port, known_resolvers_only))
+            })
+            .collect()
+    }
+
+    #[test]
+    fn direct_dns_and_dot_are_blocked_over_ipv4_and_ipv6() {
+        let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
+        for family in [Family::V4, Family::V6] {
+            let blocked = blocked(&rendered, family);
+            for (proto, port) in [("udp", 53), ("tcp", 53), ("tcp", 853)] {
+                assert!(
+                    blocked.contains(&(proto, port, false)),
+                    "{proto}/{port} must be blocked over {family:?}:\n{rendered}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn every_blocked_port_is_blocked_over_both_families() {
+        let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
+        let v4 = blocked(&rendered, Family::V4);
+        assert!(v4.contains(&("tcp", 443, true)));
+        assert!(v4.contains(&("udp", 443, false)));
+        assert!(v4.contains(&("udp", 51820, false)));
+        assert_eq!(v4, blocked(&rendered, Family::V6));
+        for resolver in KNOWN_DOH_IPV6 {
+            assert!(rendered.contains(&resolver.to_string()));
+        }
+    }
+
+    #[test]
+    fn local_proxy_and_daemon_user_are_exempt_before_any_blocking_rule() {
+        let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
+        let rules: Vec<&str> = rendered.lines().map(str::trim).collect();
+        let first_block = rules
+            .iter()
+            .position(|rule| rule.contains(" reject ") || rule.contains(" drop "))
+            .expect("a blocking rule");
+        for exemption in ["oifname \"lo\" accept", "meta skuid \"_vigil\" accept"] {
+            let position = rules
+                .iter()
+                .position(|rule| *rule == exemption)
+                .expect("exemption present");
+            assert!(position < first_block);
         }
     }
 
