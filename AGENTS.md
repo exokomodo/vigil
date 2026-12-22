@@ -89,11 +89,14 @@ these matter day to day.
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
 | `make demo/device` | A simulated device sending heartbeats to that server (`TAMPER=1` reports tampering) |
 | `make serve/site` | The homepage on loopback (`SITE_PORT=8000`) |
+| `make check/browser-ext/package` | Whether Firefox and Chrome accept the extension as shipped |
+| `make build/shims/apple/ios` | The Apple shim library, built for iOS. Needs a Mac with Xcode |
+| `make build/shims/android` | The Android shim's debug app. Needs JDK 17 and an Android SDK |
 | `make check/vuln` | Known vulnerabilities in crates and npm packages |
 | `make check/licenses` | Crate licences, banned crates and sources, from `deny.toml` |
 
-The last two need network access, and the Rust checks need `make setup/cargo-deny` first. That is why `make check`
-leaves them out.
+`make check` leaves out the last five because they need more than it can assume: Chrome, Xcode, an Android SDK, or
+network access and `make setup/cargo-deny`.
 
 GNU make 3.82 or later is needed. The `make` that ships with macOS is too old for this Makefile, so use `gmake`
 there.
@@ -117,19 +120,23 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Job | What it runs |
 | --- | --- |
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
+| Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` |
-| TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file |
+| TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
-| Swift Package Build | `build/shims/apple`, on macOS |
+| Swift Package Build | `build/shims/apple` and `build/shims/apple/ios`, on macOS |
+| Android Shim Build | `build/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
 | npm Audit | `check/vuln/npm` |
 | Check for AI attribution | `check/attribution` on the title, description and commits |
 
-- **Only CI covers** the Windows build, CodeQL, the check that generated files are committed, and, unless you are
-  on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not a pass.
-- **Nothing covers** the Android shim. No CI job compiles the Kotlin, so say so when you change it.
+- **Only CI covers** the Windows build and tests, CodeQL, the check that generated files are committed, and, unless
+  you are on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not
+  a pass. It never compiles the Kotlin, for which you need `make build/shims/android` or CI.
+- **Nothing runs** the shims or the packaged extension. CI proves that they build.
+  [`platforms.md`](docs/architecture/platforms.md#what-ci-covers) lists the gaps for each platform.
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that
   breaks the job merges green and fails on `main`.
@@ -189,7 +196,7 @@ copies the terms in `data/explicit-terms.toml`, because the extension does not c
 - **Report exactly what was run**, by command, and what it printed if it failed. Never write "tested manually" or
   tick "Manually tested by author" in the pull request template unless that happened in this session.
 - **Say "tested by CI" when that is the truth**, and name what nobody tested. A Swift change made on Linux has not
-  been compiled. An Android change has not been compiled by CI either.
+  been compiled, and neither has an Android change made without an Android SDK.
 - **Look at console and API changes.** Run `make demo`, sign in with the details it prints, and use the page you
   changed. `make demo/device` in a second terminal gives you a device that goes dark when you stop it.
   [`docs/demo.md`](docs/demo.md) lists the seeded data.

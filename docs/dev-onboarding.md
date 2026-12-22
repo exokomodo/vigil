@@ -208,6 +208,6 @@ Commit the regenerated `web/dist/app.js` with the source change. `index.html` an
 
 - Running the daemon as a systemd service. The bundled unit also lacks required arguments.
 - Resolving names through a real upstream resolver, or pointing the system resolver at the proxy.
-- macOS, Windows, Android and iOS builds. See [platforms.md](./architecture/platforms.md).
-- Loading the browser extension in a browser. It builds and its tests run.
+- macOS, Windows, Android and iOS builds. See [platforms.md](./architecture/platforms.md#what-ci-covers).
+- Using the browser extension in a browser. It builds, its tests run and Chrome can package it.
 - Sending real alerts by email, ntfy, Matrix or Signal.

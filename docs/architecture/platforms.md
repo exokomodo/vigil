@@ -13,6 +13,24 @@ guide describes more than this page, this page reflects what the code does today
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
+## What CI covers
+
+These jobs run on pull requests to `main`. A row says what is checked, not that the platform is supported.
+
+| Platform | Built | Tested | Not covered |
+| --- | --- | --- | --- |
+| Linux | Workspace, release binaries | All Rust tests | Real `nftables` rules, the systemd unit |
+| macOS | Release binaries, Swift package | All Rust tests | The Swift code, a loaded network extension |
+| Windows | Release binaries | All Rust tests | Real filters, a running service |
+| Android | Debug app, without `libvigil_ffi.so` | Nothing | Any device or emulator, calls into Rust |
+| iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
+| Browser extension | Scripts, a Chrome package | Filter rules, `web-ext lint` | The extension running in a browser |
+
+- The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
+  works there, not that anything is enforced.
+- The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
+  CI runner cannot exercise it.
+
 ## Protection tiers
 
 `ProtectionTier` in `crates/vigil-core/src/policy.rs` defines three tiers:
@@ -177,8 +195,8 @@ cargo build --release -p vigil-daemon
 - The app cannot release a device: nothing clears Device Owner or lifts its locks (#28).
 
 **Build.** This needs the Android SDK and `libvigil_ffi.so` for each ABI in
-`shims/android/app/src/main/jniLibs/`. The repository has no Gradle wrapper. See the
-[Android guide](../android-hardening.md).
+`shims/android/app/src/main/jniLibs/`. `make build/shims/android` builds the debug app without the libraries,
+which compiles but cannot call Rust. See the [Android guide](../android-hardening.md).
 
 ## iOS and iPadOS
 
@@ -196,7 +214,8 @@ cargo build --release -p vigil-daemon
 - There is no app target, extension target or entitlements in the repository.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
 
-**Build.** On a Mac with Xcode, build the Rust library, then add the Swift sources to an app project:
+**Build.** `make build/shims/apple/ios` compiles the shim library on a Mac with Xcode. For an app, build the Rust
+library, then add the Swift sources to an app project:
 
 ```sh
 rustup target add aarch64-apple-ios
@@ -230,7 +249,8 @@ make test/unit/browser-ext
 ```
 
 After changing the TypeScript, run `make generate` and commit the output. CI type-checks the extension and
-fails if the committed scripts differ from a fresh build.
+fails if the committed scripts differ from a fresh build. `make check/browser-ext/package` checks that Firefox
+and Chrome accept the result.
 
 ## On-device AI
 
