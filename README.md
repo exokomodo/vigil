@@ -127,11 +127,14 @@ See [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS
 ## Development Commands
 
 ```sh
-make build                                     # Build workspace (PROFILE=debug for debug builds)
-make test                                      # Run unit and integration tests across the workspace
-make check                                     # Run clippy (-D warnings) and rustfmt check
-make format                                    # Format all workspace crates
-node --test browser-ext/tests/*.test.mjs       # Run MV3 WebExtension Layer 3 filter tests
+make setup             # Set up the Rust toolchain and Node.js
+make build             # Build the web console, browser extension and crates (PROFILE=debug for debug builds)
+make test              # Run every unit and integration test
+make check             # Run every format, lint and type check
+make check/fast        # Check staged files only
+make fix               # Apply safe lint fixes and format
+make generate          # Rebuild web/dist and browser-ext/dist after editing their TypeScript
+make help              # List every target
 ```
 
 ## License

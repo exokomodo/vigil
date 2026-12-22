@@ -22,38 +22,122 @@ PROFILE ?= release
 CARGO_FLAGS = $(if $(filter release,$(PROFILE)),--release,)
 EXE ?= ./target/$(PROFILE)/vigilctl
 
+GRADLE ?= gradle
+SITE_PORT ?= 8000
+UNAME_S := $(shell uname -s)
+
 ##@ Setup
 
 .PHONY: setup
-setup: ## Install rustup (if missing) and the pinned toolchain
+setup: setup/rust setup/node ## Set up the development environment
+
+.PHONY: setup/rust
+setup/rust: ## Install rustup (if missing) and the pinned toolchain
 	if ! command -v rustup >/dev/null; then \
 		curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain none; \
 		. "$$HOME/.cargo/env"; \
 	fi
 	rustup show active-toolchain || rustup toolchain install
 
+.PHONY: setup/node
+setup/node: ## Install the Node.js version from .nvmrc via nvm (unless it is active)
+	wanted="$$(<.nvmrc)"
+	if [[ "$$(node --version 2>/dev/null)" == "v$$wanted."* ]]; then
+		echo "Node.js $$(node --version) is active."
+		exit 0
+	fi
+	nvm_script="$${NVM_DIR:-$$HOME/.nvm}/nvm.sh"
+	if [[ ! -s "$$nvm_script" ]]; then
+		echo "Error: Node.js $$wanted is not active and nvm is not installed. See https://github.com/nvm-sh/nvm#installing-and-updating" >&2
+		exit 1
+	fi
+	. "$$nvm_script" --no-use
+	nvm install
+	echo "Run 'nvm use' to activate it in this shell."
+
 ##@ Build
 
+# The server embeds web/dist, so the console is built before the crates.
 .PHONY: build
-build: ## Build workspace crates
+build: build/web build/browser-ext build/rust ## Build the web console, browser extension and workspace crates
+
+.PHONY: build/rust
+build/rust: ## Build workspace crates (PROFILE=debug for debug builds)
 	$(CARGO) build --workspace $(CARGO_FLAGS)
+
+.PHONY: build/web
+build/web: web/node_modules/.package-lock.json ## Compile web/src into web/dist
+	npm --prefix web run --silent build
+
+.PHONY: build/browser-ext
+build/browser-ext: browser-ext/node_modules/.package-lock.json ## Compile browser-ext/src into browser-ext/dist
+	npm --prefix browser-ext run --silent build
+
+.PHONY: build/shims/apple
+build/shims/apple: ## Build the Swift package (macOS only)
+ifeq ($(UNAME_S),Darwin)
+	swift build --package-path shims/apple
+else
+	echo "Error: the Swift package builds only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
+
+.PHONY: build/shims/android
+build/shims/android: ## Build the Android shim (needs Gradle and an Android SDK)
+	if ! command -v "$(GRADLE)" >/dev/null; then
+		echo "Error: Gradle is not installed, and the project has no Gradle wrapper." >&2
+		exit 1
+	fi
+	if [[ -z "$${ANDROID_HOME:-}" && ! -f shims/android/local.properties ]]; then
+		echo "Error: set ANDROID_HOME to an Android SDK." >&2
+		exit 1
+	fi
+	"$(GRADLE)" -p shims/android :app:assembleDebug
+
+.PHONY: generate
+generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
+
+%/node_modules/.package-lock.json: %/package.json %/package-lock.json
+	npm --prefix $* ci --no-audit --no-fund
+	touch $@
 
 .PHONY: clean
 clean: ## Clean build artifacts
 	$(CARGO) clean
 
 .PHONY: run
-run: build ## Build and run vigilctl
+run: build/rust ## Build and run vigilctl
 	$(EXE) --help
 
+.PHONY: serve/site
+serve/site: ## Serve the homepage on localhost (SITE_PORT=8000)
+	python3 -m http.server --bind 127.0.0.1 --directory site $(SITE_PORT)
+
+##@ Test
+
 .PHONY: test
-test: ## Run workspace unit and integration tests
-	$(CARGO) test --workspace
+test: test/unit test/integration ## Run every unit and integration test
+
+.PHONY: test/unit
+test/unit: test/unit/rust test/unit/browser-ext ## Run unit tests
+
+.PHONY: test/unit/rust
+test/unit/rust: ## Run workspace unit and documentation tests
+	$(CARGO) test --workspace --lib --bins
+	$(CARGO) test --workspace --doc
+
+.PHONY: test/unit/browser-ext
+test/unit/browser-ext: ## Run browser extension filter tests
+	node --test browser-ext/tests/*.test.mjs
+
+.PHONY: test/integration
+test/integration: ## Run workspace integration tests
+	$(CARGO) test --workspace --test '*'
 
 ##@ Dependencies
 
 .PHONY: deps
-deps: ## Download workspace dependencies
+deps: web/node_modules/.package-lock.json browser-ext/node_modules/.package-lock.json ## Download workspace and npm dependencies
 	$(CARGO) fetch --locked
 
 .PHONY: upgrade
@@ -63,17 +147,64 @@ upgrade: ## Upgrade dependencies
 ##@ Code Quality
 
 .PHONY: check
-check: ## Run clippy (warnings denied) and rustfmt check across workspace
-	$(CARGO) clippy --workspace --all-targets -- -D warnings
+check: check/rust check/web check/browser-ext check/shims ## Run every check
+
+.PHONY: check/rust
+check/rust: check/format check/lint ## Run the Rust format and lint checks
+
+.PHONY: check/format
+check/format: ## Check formatting across all workspace crates
 	$(CARGO) fmt --all -- --check
+
+.PHONY: check/lint
+check/lint: ## Run clippy across the workspace (warnings denied)
+	$(CARGO) clippy --workspace --all-targets -- -D warnings
+
+.PHONY: check/web
+check/web: web/node_modules/.package-lock.json ## Type-check the web console
+	npm --prefix web run --silent build -- --noEmit
+
+.PHONY: check/browser-ext
+check/browser-ext: browser-ext/node_modules/.package-lock.json ## Type-check the browser extension
+	npm --prefix browser-ext run --silent build -- --noEmit
+
+.PHONY: check/shims
+check/shims: ## Compile the Swift package (skipped off macOS)
+ifeq ($(UNAME_S),Darwin)
+	$(MAKE) build/shims/apple
+else
+	echo "Skipping the Swift package, which builds only on macOS."
+endif
+
+.PHONY: check/fast
+check/fast: ## Check staged files only: rustfmt, and types when TypeScript is staged
+	failed=0
+	while IFS= read -r -d '' file; do
+		# The staged blob, not the working copy. On stdin rustfmt ignores submodules, and
+		# its --check exits 0 there even when the formatting differs, hence the diff.
+		if ! git show ":$$file" | rustfmt | diff -u --label "$$file" --label "$$file (formatted)" <(git show ":$$file") -; then
+			echo "Not formatted: $$file" >&2
+			failed=1
+		fi
+	done < <(git diff --cached --name-only --diff-filter=ACMR -z -- '*.rs')
+	for package in web browser-ext; do
+		if ! git diff --cached --quiet -- "$$package/*.ts" "$$package/*.json"; then
+			$(MAKE) "check/$$package" || failed=1
+		fi
+	done
+	exit $$failed
+
+.PHONY: fix
+fix: ## Apply safe clippy fixes, then format
+	$(CARGO) clippy --fix --workspace --all-targets --allow-dirty --allow-staged
+	$(MAKE) format
 
 .PHONY: format
 format: ## Format all workspace crates
 	$(CARGO) fmt --all
 
 .PHONY: format-check
-format-check: ## Check formatting across all workspace crates
-	$(CARGO) fmt --all -- --check
+format-check: check/format ## Alias of check/format
 
 .PHONY: check/attribution
 check/attribution: ## Check a pull request carries no Claude attribution (PR=number)
