@@ -89,6 +89,7 @@ vigil-daemon print-templates --kind firefox | sudo tee /etc/firefox/policies/pol
 ```
 
 Verify inside browsers:
+
 - Chrome / Chromium: navigate to `chrome://policy` and confirm `DnsOverHttpsMode = off` and `BuiltInDnsClientEnabled = false`.
 - Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`).
 

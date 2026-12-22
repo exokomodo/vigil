@@ -1,0 +1,8 @@
+globs:
+  - "**/*.md"
+ignores:
+  - "**/node_modules/**"
+  - "target/**"
+  - "web/dist/**"
+  - "browser-ext/dist/**"
+  - "site/fonts/**"

@@ -75,9 +75,11 @@ these matter day to day.
 | Target | What it does |
 | --- | --- |
 | `make setup` | Rust toolchain, git hooks and the Node.js version in `.nvmrc` (through nvm) |
-| `make check` | rustfmt, clippy with warnings denied, both TypeScript type checks, and the Swift package on macOS |
+| `make check` | rustfmt, clippy with warnings denied, both TypeScript type checks, spelling, Markdown lint, and the Swift package on macOS |
 | `make check/fast` | rustfmt on staged Rust files, and type checks when TypeScript is staged. The pre-commit hook runs it |
 | `make fix` | Safe clippy fixes, then `cargo fmt` |
+| `make check/spelling` | Spelling in Markdown and the TypeScript sources |
+| `make check/markdown` | Markdown lint (`make fix/markdown` applies the safe fixes) |
 | `make test` | Unit, documentation, browser extension and integration tests |
 | `make test/unit/rust` | Workspace unit and documentation tests |
 | `make test/integration` | The `tests/` directories of the crates |
@@ -117,6 +119,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file |
+| Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, on macOS |
 | Release Build | The release binaries for macOS, Linux and Windows |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
@@ -130,6 +133,8 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that
   breaks the job merges green and fails on `main`.
+- **A real word that the spelling check rejects** goes in `words` in [`cspell.json`](cspell.json). Correct a
+  misspelling instead of listing it. British and American spellings both pass.
 - **All checks must be green**, including any that GitHub would let you merge without.
 - **Workflow actions are pinned to a commit**, with the version in a comment. Keep new ones that way.
 
@@ -200,7 +205,7 @@ Some build output is committed, because `vigil-server` embeds it and browsers lo
 | `web/dist/app.js` | `make build/web`, from `web/src/app.ts` |
 | `browser-ext/dist/*.js` | `make build/browser-ext`, from `browser-ext/src/` |
 | `Cargo.lock` | Cargo |
-| `web/package-lock.json`, `browser-ext/package-lock.json` | npm |
+| `package-lock.json`, `web/package-lock.json`, `browser-ext/package-lock.json` | npm |
 
 Never edit these by hand. For the compiled scripts, change the source, run `make generate`, and commit the output
 in the same commit. Lock files change through their package manager.

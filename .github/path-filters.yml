@@ -26,6 +26,17 @@ browser_ext: &browser_ext
 web:
   - *browser_ext
   - web/**
+text:
+  - *ci
+  - .nvmrc
+  - package.json
+  - package-lock.json
+  - cspell.json
+  - .markdownlint.yaml
+  - .markdownlint-cli2.yaml
+  - "**/*.md"
+  - web/src/**
+  - browser-ext/src/**
 apple:
   - *ci
   - shims/apple/**

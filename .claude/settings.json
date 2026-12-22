@@ -24,6 +24,8 @@
       "Bash(make check/web)",
       "Bash(make check/browser-ext)",
       "Bash(make check/shims)",
+      "Bash(make check/spelling)",
+      "Bash(make check/markdown)",
       "Bash(make check/fast)",
       "Bash(make fix)",
       "Bash(make format)",

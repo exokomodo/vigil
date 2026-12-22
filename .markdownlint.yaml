@@ -1,0 +1,8 @@
+# Set to fit the documents as they are written. Exclusions are in .markdownlint-cli2.yaml.
+default: true
+# Paragraphs are wrapped at 100 or 120 columns in some documents and not at all in others.
+MD013: false
+# Numbered steps carry on across the code blocks between them.
+MD029: false
+# Agent definitions, the CLAUDE.md imports and the pull request template open without a title.
+MD041: false

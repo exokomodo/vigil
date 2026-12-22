@@ -40,6 +40,7 @@ cargo build --release -p vigil-daemon -p vigil-cli
 ```
 
 Confirm the generated artifacts:
+
 - `target/release/libvigil_ffi.a`
 - `shims/apple/include/vigil_ffi.h` and `shims/apple/include/module.modulemap`
 - `target/release/vigil-daemon` and `target/release/vigilctl`

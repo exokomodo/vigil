@@ -33,6 +33,7 @@ jobs:
       browser_ext: ${{ steps.filter.outputs.browser_ext }}
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
+      text: ${{ steps.filter.outputs.text }}
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -137,6 +138,28 @@ jobs:
             echo "::error::Generated files are stale. Run 'make generate' and commit the result."
             exit 1
           fi
+
+  text:
+    name: Spelling & Markdown
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.text != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Check spelling
+        run: make check/spelling
+
+      - name: Lint Markdown
+        if: ${{ !cancelled() }}
+        run: make check/markdown
 
   apple-shim:
     name: Swift Package Build

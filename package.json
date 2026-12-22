@@ -1,0 +1,16 @@
+{
+  "name": "vigil-lint",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT-0",
+  "description": "Spelling and Markdown checks for the repository. Run them with make.",
+  "scripts": {
+    "check:spelling": "cspell lint --no-progress --dot \"**/*.md\" \"web/src/**/*.ts\" \"browser-ext/src/**/*.ts\"",
+    "check:markdown": "markdownlint-cli2",
+    "fix:markdown": "markdownlint-cli2 --fix"
+  },
+  "devDependencies": {
+    "cspell": "9.8.0",
+    "markdownlint-cli2": "0.25.0"
+  }
+}

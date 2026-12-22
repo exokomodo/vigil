@@ -10,7 +10,8 @@ Run all commands from the repository root.
 
 - Rust through `rustup`. `rust-toolchain.toml` selects the stable toolchain with `clippy` and `rustfmt`.
 - `curl` and `jq` for the examples.
-- Node.js 22 for the browser extension tests and the DNS check.
+- Node.js 22 (see `.nvmrc`) for the TypeScript build and checks, the browser extension tests and the DNS
+  check.
 - For the daemon only: Linux, root, `nftables`, `iproute2` and `unshare`.
 
 ## 1. Build and check
@@ -27,11 +28,11 @@ These are the checks to run before a pull request:
 ```sh
 make check
 make test
-node --test browser-ext/tests/*.test.mjs
 ```
 
-`make check` runs `clippy` with warnings denied and the format check. `make build` builds in release mode
-unless you pass `PROFILE=debug`.
+`make check` runs the format check, `clippy` with warnings denied, both TypeScript type checks and the
+spelling and Markdown checks, and compiles the Swift package on macOS. `make test` includes the browser extension tests. `make build` builds
+in release mode unless you pass `PROFILE=debug`.
 
 ## 2. Start the server
 
@@ -93,7 +94,7 @@ curl -fsS -X POST $VIGIL/api/v1/mod/users/$USER_ID/login-code \
   -H "Authorization: Bearer $TOKEN" | jq -r .login_code
 ```
 
-A seeded demo server is planned in #83.
+For a server that already holds seeded data, run `make demo`. See [demo.md](./demo.md).
 
 ## 4. Inspect the daemon without root
 
@@ -196,8 +197,7 @@ exit
 `vigil-server` embeds `web/dist/` when it is compiled. After editing `web/src/app.ts`, rebuild both:
 
 ```sh
-npm --prefix web install --no-package-lock
-npm --prefix web run build
+make build/web
 cargo build -p vigil-server
 ```
 
@@ -209,5 +209,5 @@ Commit the regenerated `web/dist/app.js` with the source change. `index.html` an
 - Running the daemon as a systemd service. The bundled unit also lacks required arguments.
 - Resolving names through a real upstream resolver, or pointing the system resolver at the proxy.
 - macOS, Windows, Android and iOS builds. See [platforms.md](./architecture/platforms.md).
-- Loading the browser extension in a browser. Its tests were run, but `npm run build` currently fails.
+- Loading the browser extension in a browser. It builds and its tests run.
 - Sending real alerts by email, ntfy, Matrix or Signal.

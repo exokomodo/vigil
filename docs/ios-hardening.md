@@ -53,6 +53,7 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 ```
 
 Artifact paths:
+
 - Static library: `target/aarch64-apple-ios/release/libvigil_ffi.a`
 - C ABI header & modulemap: `shims/apple/include/vigil_ffi.h`, `shims/apple/include/module.modulemap`
 
