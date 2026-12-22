@@ -150,9 +150,9 @@ async fn unauthenticated_and_moderator_requests_are_rejected() {
         rejected
     );
 
-    assert!(h.notifier.snapshot().is_empty());
+    assert_eq!(h.notifier.snapshot(), []);
     let check_ins = h.state.db.list_check_ins_for_user(SAM, 10).expect("list");
-    assert!(check_ins.is_empty());
+    assert_eq!(check_ins, []);
 }
 
 #[tokio::test]
