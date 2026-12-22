@@ -5,6 +5,11 @@ all-features = true
 
 [advisories]
 yanked = "deny"
+# Each entry names the issue that removes it. Do not add one without an issue.
+ignore = [
+    { id = "RUSTSEC-2026-0620", reason = "curve25519-dalek 4.x AVX-512 backend needs a nightly compiler; this workspace pins stable. Upgrade tracked in #88." },
+    { id = "RUSTSEC-2026-0459", reason = "Needs a database file written by a less trusted party; the server opens only its own. Upgrade tracked in #89." },
+]
 
 [licenses]
 # The project is MIT-0. Only permissive licences that the dependency tree needs
