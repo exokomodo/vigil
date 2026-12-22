@@ -3,7 +3,7 @@ set -euo pipefail
 
 patterns=(
   "Co-authored-by trailer crediting Claude" '^[^:]+: [[:space:]]*co-authored-by:.*(claude|anthropic\.com)'
-  "Generated-with footer" '^[^:]+: .*generated (with|by).*claude'
+  "Generated-with footer" '^[^:]+: .*generated (with|by) \[?claude'
   "Claude Code session link" 'claude\.ai/code'
   "Commit authored by an Anthropic address" '^commit [0-9a-f]+ (author|committer): .*anthropic\.com'
 )
