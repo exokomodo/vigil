@@ -127,7 +127,7 @@ See [docs/README.md](./docs/README.md) for all `CC0-1.0` platform hardening, DNS
 ## Development Commands
 
 ```sh
-make setup             # Set up the Rust toolchain and Node.js
+make setup             # Set up the Rust toolchain, Node.js and git hooks
 make build             # Build the web console, browser extension and crates (PROFILE=debug for debug builds)
 make test              # Run every unit and integration test
 make check             # Run every format, lint and type check

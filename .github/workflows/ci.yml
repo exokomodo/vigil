@@ -18,41 +18,166 @@ permissions:
   contents: read
 
 jobs:
+  # Works out which areas a change touches, from .github/path-filters.yml. On a push to
+  # main or a manual run the filter is skipped, its outputs are empty, and every job runs.
+  changes:
+    name: Detect changed paths
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+    outputs:
+      rust: ${{ steps.filter.outputs.rust }}
+      release: ${{ steps.filter.outputs.release }}
+      browser_ext: ${{ steps.filter.outputs.browser_ext }}
+      web: ${{ steps.filter.outputs.web }}
+      apple: ${{ steps.filter.outputs.apple }}
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Filter paths
+        id: filter
+        if: github.event_name == 'pull_request' || github.event_name == 'merge_group'
+        # A filter that fails leaves its outputs empty, so every job runs.
+        continue-on-error: true
+        uses: dorny/paths-filter@ceb8a2b8f2d89434be7ff52d3de7ec3738c5cc9d # v4.0.3
+        with:
+          filters: .github/path-filters.yml
+
+  # This job and browser-ext always run and skip their steps instead, so the names that
+  # branch protection may require always report. !cancelled() keeps them running when
+  # `changes` fails: a skipped required check counts as passed.
   ci:
     name: Format, Clippy, Build & Test
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.rust != 'false'
 
       - name: Set up Rust
-        uses: actions-rust-lang/setup-rust-toolchain@v1
+        if: needs.changes.outputs.rust != 'false'
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
         with:
           rustflags: ""
 
       - name: Check formatting
-        run: cargo fmt --all -- --check
+        if: needs.changes.outputs.rust != 'false'
+        run: make check/format
 
       - name: Run clippy
-        run: cargo clippy --workspace --all-targets -- -D warnings
+        if: needs.changes.outputs.rust != 'false'
+        run: make check/lint
 
       - name: Build workspace
-        run: cargo build --workspace
+        if: needs.changes.outputs.rust != 'false'
+        run: make build/rust PROFILE=debug
 
-      - name: Run tests
-        run: cargo test --workspace
+      - name: Run unit tests
+        if: needs.changes.outputs.rust != 'false'
+        run: make test/unit/rust
+
+      - name: Run integration tests
+        if: needs.changes.outputs.rust != 'false'
+        run: make test/integration
 
   browser-ext:
     name: Browser WebExtension Tests
+    needs: changes
+    if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
 
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        if: needs.changes.outputs.browser_ext != 'false'
 
       - name: Set up Node.js
-        uses: actions/setup-node@v4
+        if: needs.changes.outputs.browser_ext != 'false'
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
         with:
-          node-version: "22"
+          node-version-file: .nvmrc
 
       - name: Run browser-ext unit tests
-        run: node --test browser-ext/tests/*.test.mjs
+        if: needs.changes.outputs.browser_ext != 'false'
+        run: make test/unit/browser-ext
+
+  web:
+    name: TypeScript Build & Generated Files
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.web != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Node.js
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4.4.0
+        with:
+          node-version-file: .nvmrc
+
+      - name: Type-check web console
+        run: make check/web
+
+      - name: Type-check browser extension
+        run: make check/browser-ext
+
+      - name: Rebuild generated files
+        run: make generate
+
+      - name: Check generated files are committed
+        run: |
+          # Makes git diff report files that are new as well as files that changed.
+          git add --intent-to-add .
+          if ! git diff --exit-code; then
+            echo "::error::Generated files are stale. Run 'make generate' and commit the result."
+            exit 1
+          fi
+
+  apple-shim:
+    name: Swift Package Build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.apple != 'false' }}
+    runs-on: macos-15
+    timeout-minutes: 20
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build Swift package
+        run: make build/shims/apple
+
+  release-targets:
+    name: Release Build (${{ matrix.target }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.release != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            target: aarch64-apple-darwin
+          - os: ubuntu-latest
+            target: x86_64-unknown-linux-gnu
+          - os: windows-latest
+            target: x86_64-pc-windows-msvc
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@166cdcfd11aee3cb47222f9ddb555ce30ddb9659 # v1.17.0
+        with:
+          target: ${{ matrix.target }}
+          rustflags: ""
+
+      # The command release.yml runs. It is not a make target because the Makefile's
+      # bash recipes are not supported on the Windows runner.
+      - name: Build Rust release binaries
+        run: cargo build --release --locked --target ${{ matrix.target }} -p vigil-server -p vigil-daemon -p vigil-cli

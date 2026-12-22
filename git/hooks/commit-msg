@@ -1,0 +1,18 @@
+#!/usr/bin/env bash
+# Rejects a commit that carries Claude attribution, by the patterns in
+# scripts/check-attribution.bash, which CI applies to the pull request.
+# Install: make setup/hooks
+set -euo pipefail
+
+# With --verbose the staged diff follows a scissors line. It is not part of the message.
+message="$(sed '/^# *-\{1,\} *>8 *-\{1,\}/,$d' "$1" | git stripspace --strip-comments)"
+
+# The lines are labelled the way the script labels a pull request's commits.
+if ! {
+  echo "commit 0 author: $(git var GIT_AUTHOR_IDENT)"
+  echo "commit 0 committer: $(git var GIT_COMMITTER_IDENT)"
+  sed 's/^/commit 0: /' <<<"${message}"
+} | ./scripts/check-attribution.bash --stdin >&2; then
+  echo "Nothing was committed. Remove those lines, or correct the git identity, and commit again." >&2
+  exit 1
+fi

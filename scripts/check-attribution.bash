@@ -18,7 +18,6 @@ scan() {
   done
   if [[ -n "${matched}" ]]; then
     printf 'Claude attribution found:\n\n%s\n' "${matched}"
-    echo "Edit the pull request title or description, or amend the commit and push."
     return 1
   fi
 }
@@ -49,5 +48,8 @@ commits="$(gh api --paginate "repos/{owner}/{repo}/pulls/${pr}/commits?per_page=
       "\($c) committer: \(.commit.committer.name) <\(.commit.committer.email)>",
       (.commit.message | split("\n")[] | "\($c): " + .)')"
 
-printf '%s\n%s\n' "${text}" "${commits}" | scan
+printf '%s\n%s\n' "${text}" "${commits}" | scan || {
+  echo "Edit the pull request title or description, or amend the commit and push."
+  exit 1
+}
 echo "Pull request #${pr} carries no Claude attribution."

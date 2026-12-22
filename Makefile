@@ -29,7 +29,7 @@ UNAME_S := $(shell uname -s)
 ##@ Setup
 
 .PHONY: setup
-setup: setup/rust setup/node ## Set up the development environment
+setup: setup/rust setup/hooks setup/node ## Set up the development environment
 
 .PHONY: setup/rust
 setup/rust: ## Install rustup (if missing) and the pinned toolchain
@@ -38,6 +38,12 @@ setup/rust: ## Install rustup (if missing) and the pinned toolchain
 		. "$$HOME/.cargo/env"; \
 	fi
 	rustup show active-toolchain || rustup toolchain install
+
+.PHONY: setup/hooks
+setup/hooks: ## Install the git hooks in git/hooks
+	# Relative, so every worktree runs the hooks of its own checkout.
+	git config core.hooksPath git/hooks
+	echo "Git hooks installed."
 
 .PHONY: setup/node
 setup/node: ## Install the Node.js version from .nvmrc via nvm (unless it is active)
