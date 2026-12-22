@@ -822,4 +822,13 @@ mod tests {
         assert_eq!(high_only.snapshot().len(), 1);
         assert_eq!(all_events.snapshot().len(), 2);
     }
+
+    // Webhook receivers check this header with their own code.
+    #[test]
+    fn known_answer_webhook_signature() {
+        assert_eq!(
+            compute_webhook_signature(b"webhook-secret", br#"{"kind":"CRITICAL_DEADMAN"}"#),
+            "sha256=cfed9fbf6058febdf54687e82395c4620d85d87d1aeb1cdb9c63c1e88000b3c4"
+        );
+    }
 }

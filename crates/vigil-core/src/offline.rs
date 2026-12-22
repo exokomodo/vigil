@@ -733,4 +733,38 @@ mod tests {
             .expect("rate limit window elapsed");
         assert_eq!(unlocked, OfflineAction::Captive15m);
     }
+
+    // Known-answer vectors. Enrolled devices hold secrets derived this way and moderators read
+    // codes out to them: if a vector changes, compatibility is broken. Do not update the
+    // expected value.
+
+    #[test]
+    fn known_answer_offline_secret_derivation() {
+        let secret =
+            derive_offline_secret(&[0x44; 32], &[0x55; 16], "dev_01KAT").expect("derive secret");
+        assert_eq!(
+            secret.to_base64url(),
+            "oyy78Qp9XZcF2qBT0px7AU9HPQ5mw0BjLsAtRPM6zoQ"
+        );
+    }
+
+    #[test]
+    fn known_answer_offline_response_codes() {
+        let secret = OfflineSecret::from_bytes([0x66; 32]);
+        let challenge = Challenge::new([0xDE, 0xAD, 0xBE, 0xEF], 7, [0x12, 0x34, 0x56, 0x78]);
+        assert_eq!(challenge.encode(), "VTPV-XVR0-0000-E4HM-ASW0");
+
+        for (action, code) in [
+            (OfflineAction::Captive15m, "1-GS8N-SFFJ"),
+            (OfflineAction::Pause1h, "2-QPHJ-B6MS"),
+            (OfflineAction::Pause24h, "3-9FZC-B83Q"),
+            (OfflineAction::AllowTempNetwork, "4-PAQC-D4F8"),
+            (OfflineAction::CleanUnenroll, "9-5DV4-QYW7"),
+        ] {
+            assert_eq!(
+                compute_response_code(&secret, "dev_01KAT", &challenge, action),
+                code
+            );
+        }
+    }
 }

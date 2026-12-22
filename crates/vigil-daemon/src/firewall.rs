@@ -661,4 +661,12 @@ mod tests {
         assert_eq!(backend.flush_count(), 1);
         assert!(backend.active_ruleset().is_none());
     }
+
+    #[test]
+    fn known_answer_ruleset_fingerprint() {
+        assert_eq!(
+            ruleset_fingerprint("table inet vigil {\n}\n"),
+            "c7c348a72feb9747806f06a2c1f2c6270d572525c7a2c578f7c81b38b32e9cdb"
+        );
+    }
 }

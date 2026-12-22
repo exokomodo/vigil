@@ -799,3 +799,17 @@ fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
         local_ai: vigil_core::LocalAiConfig::default(),
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // The server and vigilctl compute codes over challenges that carry this ID.
+    #[test]
+    fn known_answer_device_short_id() {
+        assert_eq!(
+            derive_device_short_id("dev_01KAT"),
+            [0xd2, 0x28, 0xe3, 0x7f]
+        );
+    }
+}

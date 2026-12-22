@@ -3470,3 +3470,62 @@ fn to_i64(v: u64) -> i64 {
 fn from_i64(v: i64) -> u64 {
     u64::try_from(v).unwrap_or(0)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Known-answer vectors. Existing databases hold values made this way: if a vector changes,
+    // stored tokens and secrets stop working. Do not update the expected value.
+
+    #[test]
+    fn known_answer_token_hash() {
+        assert_eq!(
+            sha256_hex(b"enrollment-token"),
+            "5e75b957b47698f3c4a70bc5112890ee8a5b7f555c01e9833661fe3100282bd4"
+        );
+    }
+
+    // `nonce[16] || ciphertext[40] || tag[32]`. The plaintext is longer than one keystream block.
+    const KAT_ENCRYPTED: [u8; 88] = [
+        0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88, 0x88,
+        0x88, 0x61, 0x0d, 0xd4, 0xb0, 0x39, 0x3a, 0x89, 0x70, 0x59, 0x77, 0xfb, 0xaa, 0x84, 0x50,
+        0x95, 0xe8, 0xaa, 0xeb, 0x8b, 0xf1, 0x64, 0x7c, 0xcb, 0x13, 0x02, 0xb4, 0x64, 0xa0, 0x7c,
+        0xa4, 0xa1, 0xf4, 0xc8, 0x0d, 0xd6, 0x84, 0x5c, 0x97, 0xb8, 0x5f, 0x4e, 0xbf, 0x38, 0x22,
+        0xe2, 0xf6, 0x88, 0xa3, 0x6a, 0x8e, 0x19, 0xe1, 0x1c, 0x1c, 0xf6, 0xe5, 0x78, 0xb1, 0x54,
+        0x92, 0x61, 0xd5, 0x91, 0x82, 0x1b, 0x2e, 0x11, 0x76, 0x0b, 0x8a, 0x9d, 0x92,
+    ];
+
+    #[test]
+    fn known_answer_stored_secret_decrypts() {
+        assert_eq!(
+            decrypt_secret(&[0x77; 32], &KAT_ENCRYPTED).expect("decrypt stored secret"),
+            b"vigil stored secret, forty bytes long..."
+        );
+    }
+
+    #[test]
+    fn known_answer_stored_secret_is_refused_when_altered_or_under_another_key() {
+        for index in [0, 16, 87] {
+            let mut altered = KAT_ENCRYPTED;
+            altered[index] ^= 1;
+            assert!(matches!(
+                decrypt_secret(&[0x77; 32], &altered),
+                Err(DbError::SecretDecryptionFailed)
+            ));
+        }
+        assert!(matches!(
+            decrypt_secret(&[0x78; 32], &KAT_ENCRYPTED),
+            Err(DbError::SecretDecryptionFailed)
+        ));
+    }
+
+    #[test]
+    fn encrypt_secret_round_trips() {
+        let blob = encrypt_secret(&[0x77; 32], b"secret");
+        assert_eq!(
+            decrypt_secret(&[0x77; 32], &blob).expect("decrypt"),
+            b"secret"
+        );
+    }
+}

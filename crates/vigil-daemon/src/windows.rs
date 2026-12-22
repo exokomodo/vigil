@@ -1152,4 +1152,19 @@ mod tests {
             "force_installed"
         );
     }
+
+    #[test]
+    fn known_answer_wfp_ruleset_fingerprint() {
+        let ruleset = WfpRuleset {
+            sublayer_guid: "guid".to_owned(),
+            sublayer_name: "name".to_owned(),
+            sublayer_persistent: true,
+            policy_version: 7,
+            filters: Vec::new(),
+        };
+        assert_eq!(
+            ruleset.fingerprint(),
+            "501f1108b675ffd56a2348776b408c73bb920840eda6dcfa59d6f101e95d6997"
+        );
+    }
 }
