@@ -59,6 +59,33 @@ async fn register_and_login(
     (mod_id, token)
 }
 
+async fn user_session_token(
+    http: &Client,
+    base_url: &str,
+    mod_token: &str,
+    user_id: &str,
+) -> String {
+    let code: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/mod/users/{user_id}/login-code"))
+        .bearer_auth(mod_token)
+        .send()
+        .await
+        .expect("login code")
+        .json()
+        .await
+        .expect("login code json");
+    let session: serde_json::Value = http
+        .post(format!("{base_url}/api/v1/user/login"))
+        .json(&serde_json::json!({ "login_code": code["login_code"] }))
+        .send()
+        .await
+        .expect("user login")
+        .json()
+        .await
+        .expect("user login json");
+    session["token"].as_str().expect("user token").to_owned()
+}
+
 #[allow(clippy::too_many_lines)]
 #[tokio::test]
 async fn phase5_accountability_profiles_checkins_digest_and_portal() {
@@ -178,8 +205,10 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
         .to_owned();
 
     // 5. Validation + mutual check-in flows.
+    let user_tok = user_session_token(&http, &base_url, &mod1_tok, &user_id).await;
     let bad_mood = http
         .post(format!("{base_url}/api/v1/user/{user_id}/check-ins"))
+        .bearer_auth(&user_tok)
         .json(&serde_json::json!({ "mood": "invalid", "note": "test" }))
         .send()
         .await
@@ -188,6 +217,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
 
     let empty_note = http
         .post(format!("{base_url}/api/v1/user/{user_id}/check-ins"))
+        .bearer_auth(&user_tok)
         .json(&serde_json::json!({ "mood": "strong", "note": "   " }))
         .send()
         .await
@@ -196,6 +226,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
 
     let strong_ci = http
         .post(format!("{base_url}/api/v1/user/{user_id}/check-ins"))
+        .bearer_auth(&user_tok)
         .json(&serde_json::json!({ "mood": "strong", "note": "Solid focus day" }))
         .send()
         .await
@@ -208,6 +239,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
 
     let tempted_ci = http
         .post(format!("{base_url}/api/v1/user/{user_id}/check-ins"))
+        .bearer_auth(&user_tok)
         .json(&serde_json::json!({
             "mood": "tempted",
             "note": "Late evening fatigue, could use encouragement"
@@ -339,6 +371,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     let mod1_tok_day5 = login_mod(&http, &base_url, "ally1@example.org").await;
     let summary_resp = http
         .get(format!("{base_url}/api/v1/user/{user_id}/summary"))
+        .bearer_auth(&user_tok)
         .send()
         .await
         .expect("user summary");
