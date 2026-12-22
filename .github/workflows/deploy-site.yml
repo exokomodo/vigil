@@ -1,0 +1,56 @@
+name: Deploy site
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "site/**"
+      - "etc/nginx/**"
+      - "Makefile"
+      - ".github/workflows/deploy-site.yml"
+  workflow_dispatch:
+
+permissions: {}
+
+concurrency:
+  group: deploy-site
+  cancel-in-progress: false
+
+jobs:
+  deploy:
+    name: Deploy site
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment:
+      name: production
+      url: https://vigil.exokomodo.com
+    steps:
+      - name: Set up SSH
+        env:
+          SSH_PRIVATE_KEY: ${{ secrets.VPS_SSH_PRIVATE_KEY }}
+          KNOWN_HOSTS: ${{ vars.VPS_KNOWN_HOSTS }}
+        run: |
+          umask 077
+          mkdir -p ~/.ssh
+          printf '%s\n' "$SSH_PRIVATE_KEY" > ~/.ssh/id_ed25519
+          printf '%s\n' "$KNOWN_HOSTS" > ~/.ssh/known_hosts
+
+      - name: Deploy
+        run: |
+          ssh -o BatchMode=yes -o StrictHostKeyChecking=yes exokomodo@vigil.exokomodo.com bash -euo pipefail -s <<'EOF'
+            # A new droplet has none of these, not even make.
+            packages="git make rsync nginx certbot"
+            if ! dpkg -s $packages >/dev/null 2>&1; then
+              sudo apt-get update -q </dev/null
+              sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -q $packages </dev/null
+            fi
+
+            if [ ! -d /srv/vigil/.git ]; then
+              sudo install -d -o "$USER" /srv/vigil
+              git clone --depth 1 https://github.com/exokomodo/vigil.git /srv/vigil </dev/null
+            fi
+
+            make -C /srv/vigil deploy </dev/null
+          EOF

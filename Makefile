@@ -15,6 +15,7 @@ ifneq (,$(wildcard ./.env))
 endif
 
 CARGO ?= cargo
+SITE_CERT := /etc/letsencrypt/live/vigil.exokomodo.com/fullchain.pem
 
 # release (default) or debug
 PROFILE ?= release
@@ -77,6 +78,75 @@ format-check: ## Check formatting across all workspace crates
 .PHONY: check/attribution
 check/attribution: ## Check a pull request carries no Claude attribution (PR=number)
 	./scripts/check-attribution.bash "$(PR)"
+
+##@ Site deployment (run on the web server, see docs/site-deployment.md)
+
+.PHONY: deploy
+deploy: ## Update this checkout to main, then publish the homepage
+	git fetch --depth 1 origin main
+	git reset --hard FETCH_HEAD
+	# Re-invoked so the freshly pulled Makefile runs the rest.
+	$(MAKE) deploy/doctor
+	$(MAKE) deploy/publish
+	$(MAKE) deploy/nginx
+
+.PHONY: deploy/publish
+deploy/publish: ## Copy site/ to the web root
+	test -s site/index.html || { echo "Error: site/index.html is missing; refusing to publish." >&2; exit 1; }
+	sudo install -d -m 0755 /var/www/vigil
+	sudo rsync -a --delete --delay-updates --chown=root:root --chmod=D755,F644 site/ /var/www/vigil/
+
+.PHONY: deploy/nginx
+deploy/nginx: ## Install the nginx site (HTTPS once a certificate exists) and reload nginx
+	conf=/etc/nginx/sites-available/vigil.conf
+	enabled=/etc/nginx/sites-enabled/vigil.conf
+	source=etc/nginx/vigil.conf
+	if sudo test -f $(SITE_CERT); then
+		source=etc/nginx/vigil-tls.conf
+	else
+		echo "No certificate yet, serving HTTP only. Run 'make deploy/tls' to issue one."
+	fi
+	backup="$$(mktemp)"
+	trap 'rm -f "$$backup"' EXIT
+	if [[ -f "$$conf" ]]; then cp "$$conf" "$$backup"; fi
+	sudo install -d -m 0755 /var/www/certbot
+	sudo install -m 0644 "$$source" "$$conf"
+	sudo ln -sfn "$$conf" "$$enabled"
+	# A rejected config must not stay behind, or the next reload of any site fails.
+	if ! sudo nginx -t; then
+		echo "Error: nginx rejected $$source; restoring the previous config." >&2
+		if [[ -s "$$backup" ]]; then
+			sudo install -m 0644 "$$backup" "$$conf"
+		else
+			sudo rm -f "$$conf" "$$enabled"
+		fi
+		exit 1
+	fi
+	sudo systemctl reload nginx
+
+.PHONY: deploy/tls
+deploy/tls: ## Issue the Let's Encrypt certificate (once; it renews itself), then switch to HTTPS
+	$(MAKE) deploy/nginx
+	sudo certbot certonly --webroot --webroot-path /var/www/certbot \
+		--domain vigil.exokomodo.com \
+		--agree-tos --register-unsafely-without-email --non-interactive \
+		--keep-until-expiring --deploy-hook 'systemctl reload nginx'
+	$(MAKE) deploy/nginx
+
+.PHONY: deploy/doctor
+deploy/doctor: ## Check this server has what a deploy needs
+	failed=0
+	for package in git rsync nginx certbot; do
+		if ! dpkg -s "$$package" >/dev/null 2>&1; then
+			echo "Missing $$package. Run: sudo apt-get install -y $$package" >&2
+			failed=1
+		fi
+	done
+	if ! sudo -n true 2>/dev/null; then
+		echo "$$USER needs passwordless sudo to deploy." >&2
+		failed=1
+	fi
+	exit $$failed
 
 ##@ Helpers
 
