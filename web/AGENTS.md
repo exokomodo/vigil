@@ -1,0 +1,70 @@
+# `web/AGENTS.md`
+
+Rules for the two frontends: the console in `web/` and the homepage in `site/`. The root
+[`AGENTS.md`](../AGENTS.md) applies here too.
+
+This guide covers `site/` from here because everything in `site/` is published. The deploy copies the whole
+directory to the web server, and the macOS and Linux release archives include it. Do not add a file there that is
+not part of the homepage.
+
+| | Console | Homepage |
+| --- | --- | --- |
+| Source | `web/src/app.ts`, `web/dist/index.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
+| Build step | `make build/web`, then rebuild the server | None |
+| Served by | `vigil-server`, which embeds the three files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
+| Look at it with | `make demo` | `make serve/site` |
+
+## `web/dist` is half generated
+
+- `web/dist/app.js` is compiled from `web/src/app.ts`. Never edit it. Run `make build/web` and commit the result
+  with the source.
+- `web/dist/index.html` and `web/dist/styles.css` are written by hand, in place.
+- A new asset file needs an `include_str!` in `crates/vigil-server/src/web.rs` and a route in `build_router`. A
+  file that is only added to `web/dist/` is never served.
+
+## No third-party requests
+
+Neither page may load anything from another host: no font service, analytics, script or image from a CDN. Opening
+either page would tell that host that someone uses accountability software, and a script in the console could act
+as the moderator. The homepage's font is served from `site/fonts/` with its licence. The console uses fonts already
+on the device. Ordinary links to other sites are fine.
+
+## Shared visual system
+
+Both pages use one system: a paper background, ink rules, square corners and a few flat primary colours. There is
+no shared stylesheet. Read the `:root` block and the components in `web/dist/styles.css` and in `site/index.html`
+before you add anything, and reuse what is there.
+
+- **Colours are named in two layers.** Raw values have palette names, such as `--ink-900` and `--yellow-500`. Roles
+  point to them, such as `--color-text`, `--color-rule` and `--color-status-bad-bg`. New components use the role,
+  although a few older rules use a palette name. Write a hex value only in the palette, and add a role when no
+  existing one fits.
+- **A name shared by both files has the same value in both**, except `--font-sans`, because only the homepage ships
+  a font. Change a value in both.
+- **Colour has a meaning in the console.** The four `--color-status-*` pairs are ok, info, warn and bad. Use them
+  through the `badge-*` and `banner-*` classes, and always with a word, because colour alone does not reach
+  everyone.
+- **Lines come from `--rule` and `--rule-thin`.** Grids of cells are drawn as a gap over a rule-coloured
+  background.
+- **Keep it accessible:** a visible `:focus-visible` outline, a label on every input, readable contrast, and no
+  motion for people who ask for reduced motion.
+- Check both at a phone width. Wide tables and long IDs are what usually break the layout.
+
+## Console code
+
+- **Escape everything that goes into `innerHTML`** with `escapeHtml`, or set `textContent`. Device names, notes,
+  reasons and event metadata are written by the person being monitored, and the page holds the moderator's session
+  token. An unescaped value would let one act as the other.
+- **Look elements up with `byId`**, which throws when an ID is missing. The IDs in `index.html` and `app.ts` have
+  to match.
+- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Nothing checks them,
+  so change them with the Rust types.
+- **Unknown is not healthy and not zero.** When a value is missing or a request fails, say so on the page.
+- **A state the server adds needs a badge.** Unrecognized device states and tiers fall through to the "bad" badge.
+  Keep that default.
+- **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer.
+
+## Homepage claims
+
+The homepage and the console must not promise what the software does not do. Check
+[`features.md`](../docs/architecture/features.md) before writing a claim, and mark planned features as planned.

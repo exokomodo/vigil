@@ -1,0 +1,86 @@
+# `crates/vigil-server/AGENTS.md`
+
+The control plane. The root [`AGENTS.md`](../../AGENTS.md) applies here too.
+[`server.md`](../../docs/architecture/server.md) lists every table and route, and how each route authenticates.
+Update it in the same change as the code.
+
+## Schema
+
+All tables are created in `Database::init_connection` in `src/db.rs`, in one batch of `CREATE TABLE IF NOT EXISTS`
+statements that runs at every start. There is no migration framework and no schema version. Therefore:
+
+- **A new table or index is safe.** Add it to the batch, and existing databases gain it at the next start.
+- **Editing an existing `CREATE TABLE` does nothing to an existing database.** The statement is skipped, and
+  queries that use the new column fail on servers already in use. The tests will not show this, because each one
+  starts with a new database.
+- **A new column therefore needs an explicit upgrade step** that also runs at start and is safe to repeat: check
+  for the column, then `ALTER TABLE ... ADD COLUMN` with a default. No such step exists yet, so the first one sets
+  the pattern. Raise it before writing it.
+- **Test the upgrade.** Create a database file with the old schema, open it with `Database::open`, and use it.
+- **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
+  They are the record that people rely on.
+
+SQL stays in `src/db.rs`, with values bound through `params!` and never formatted into the statement. Store tokens
+and login codes as hashes only, as `moderator_sessions` does. The master key changes at every start (#44), so
+anything encrypted with `encrypt_secret` is unreadable after a restart.
+
+## Authentication on every route
+
+`build_router` in `src/api.rs` registers every route. No middleware authenticates requests, so **a handler that
+forgets to check is public**. Every new route needs a decision, made in the handler's first lines:
+
+| Caller | Call first | Then |
+| --- | --- | --- |
+| Moderator | `authenticate_moderator` | `ensure_moderator_assigned` for the user or device concerned |
+| Moderator approving a release | `authenticate_moderator` | `ensure_moderator_signing_role`, which refuses a `viewer` |
+| Device | `authenticate_device_request` | Use the device it returns, never an ID from the body |
+| User, or their device | `authenticate_user_access` | `enforce_user_rate_limit` |
+| Nobody | Nothing | Say why it is public in the pull request, and in the table in `server.md` |
+
+- **Being signed in is not being authorized.** A session proves who the moderator is, not that they may see this
+  user. Any handler that takes a user, device, request or quorum ID has to check the assignment as well.
+- **Take the body as `Bytes` on a device route** and parse it after the signature check. The signature covers the
+  raw bytes, so a `Json` extractor would parse unauthenticated input.
+- **Do not read a query string on a device route.** The signature covers `uri.path()` and the body, not the query.
+- **Register the alias too.** Device routes other than enrollment also exist under `/api/v1/device/`.
+- **Test the refusals**: no credentials, another user's credentials, an expired session, an unenrolled device.
+  `tests/user_route_auth.rs` is the pattern. It runs against a real server with `ManualServerClock`.
+- **The server verifies moderator signatures as well.** `verify_and_store_grant` rejects a bad grant early. That is
+  a courtesy to the moderator. The device's own check is the one that counts.
+
+## Recording what happened
+
+- **Every route that changes state, issues a credential or reveals a user's record writes to the audit log**
+  through `append_audit_log`. Propagate its error with `?`. Some older routes do not log yet; `server.md` names
+  them.
+- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. The
+  audit list is visible to every moderator on the server today.
+- **Rows in `audit_log` and `tamper_events` are only ever inserted.** Do not add an update or delete.
+- **A rejected claim is itself an event.** When a device claims a release that no stored grant supports, the server
+  stores an `UNINSTALL_ATTEMPT` and keeps the dead-man's switch armed. Follow that: record the refusal, do not only
+  return an error.
+- **Any state that stops the sweep in `src/deadman.rs` is a way to go dark.** Do not add one, or lengthen a grace
+  window, as a side effect of something else.
+
+## What the operator may see
+
+The operator is whoever runs the machine. The goal is that they see ciphertext and operational metadata: device
+identity, heartbeat timing, sequence numbers and states (#38). Today only offline secrets and alert channel
+settings are encrypted, and anyone who can read the database file can read events, check-ins, policies and access
+requests.
+
+- Never log user content with `tracing`: no domains, notes, reasons, event metadata, request bodies or tokens. Log
+  IDs, counts and errors.
+- Do not add a feature that needs the server to read content it only has to store. It would have to be undone for
+  #38.
+- Do not add a route that lists across users. The moderator, user and audit lists already do, and #46 is about
+  narrowing them.
+- An alert leaves the server for a third-party service. Send the kind and severity, and as little detail as will
+  do.
+- No column, field or route may hold image data. See the invariants in the root guide.
+
+## Running it
+
+`make demo` starts a seeded server, and `make serve/server` starts the real binary with an empty temporary
+database. The console files are embedded by `src/web.rs` at compile time, so rebuild the server after changing
+them. `tests/demo_seed.rs` runs the demo seed, so a change to a route may need a change in `examples/demo/`.

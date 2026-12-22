@@ -31,9 +31,21 @@ git/hooks/             pre-commit and commit-msg hooks
 scripts/               scripts that the Makefile and the hooks call
 ```
 
-Never put a file that is not part of the product inside `site/` or `browser-ext/`. Everything in `site/` is copied
-to the public web server and into the macOS and Linux release archives, and a browser loads `browser-ext/` as it
-stands.
+### Nested guides
+
+Each area with rules of its own has a guide beside the code. Read it before changing anything there.
+
+| Guide | Covers |
+| --- | --- |
+| [`crates/vigil-core/AGENTS.md`](crates/vigil-core/AGENTS.md) | Signing, canonical JSON, wire-format changes |
+| [`crates/vigil-server/AGENTS.md`](crates/vigil-server/AGENTS.md) | Schema, authentication, audit log, what the operator may see |
+| [`crates/vigil-ffi/AGENTS.md`](crates/vigil-ffi/AGENTS.md) | The C ABI contract and `unsafe` |
+| [`shims/AGENTS.md`](shims/AGENTS.md) | The Swift and Kotlin shims |
+| [`web/AGENTS.md`](web/AGENTS.md) | The console **and the homepage** (`web/` and `site/`) |
+
+Never put a guide, or any other file that is not part of the product, inside `site/` or `browser-ext/`. Everything
+in `site/` is copied to the public web server and into the macOS and Linux release archives, and a browser loads
+`browser-ext/` as it stands.
 
 ### Where to read next
 
@@ -150,7 +162,7 @@ Each rule and each fact has one home. Link to it instead of restating it, becaus
 
 | Fact | Home |
 | --- | --- |
-| How to work here | This file |
+| How to work here | This file and the nested guides |
 | Whether a feature works | `docs/architecture/features.md` |
 | What is signed, and the message formats | `docs/architecture/protocol.md` |
 | Tables, routes and how each route authenticates | `docs/architecture/server.md` |
@@ -279,12 +291,13 @@ Resisting tampering is what Vigil is for, so a bypass is a vulnerability.
 - **Run `make generate` after every source change**, and commit the output with it.
 - **The extension tests import both `browser-ext/src/filter.ts` and `browser-ext/dist/filter.js`**, so they also
   fail when the compiled file is stale.
+- Console and homepage rules are in [`web/AGENTS.md`](web/AGENTS.md).
 
 ## Swift and Kotlin shims
 
 - **Shims talk to the operating system and nothing else.** They pass data to Rust through `vigil-ffi` and act on
   the answer. If a shim needs a decision, add it to `vigil-core` and expose it.
-- [`platforms.md`](docs/architecture/platforms.md) says what each platform enforces and how to build it.
+- The details, and how to build each shim, are in [`shims/AGENTS.md`](shims/AGENTS.md).
 
 ## Pull request and commit conventions
 
