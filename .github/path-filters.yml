@@ -1,0 +1,31 @@
+# What each job in ci.yml reads, for dorny/paths-filter. On a pull request and in the
+# merge queue a job does its work only when its set matched; pushes to main run
+# everything. A path missing here means a pull request that breaks that job merges green
+# and fails on main afterwards, so when a job starts reading something new, add it.
+ci: &ci
+  - Makefile
+  - .github/path-filters.yml
+  - .github/workflows/ci.yml
+rust: &rust
+  - *ci
+  - crates/**
+  - Cargo.toml
+  - Cargo.lock
+  - rust-toolchain.toml
+  - rustfmt.toml
+  # Embedded with include_str!.
+  - data/**
+  - web/dist/**
+release:
+  - *rust
+  - .github/workflows/release.yml
+browser_ext: &browser_ext
+  - *ci
+  - .nvmrc
+  - browser-ext/**
+web:
+  - *browser_ext
+  - web/**
+apple:
+  - *ci
+  - shims/apple/**
