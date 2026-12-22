@@ -862,4 +862,20 @@ mod tests {
         assert_eq!(bl.lookup_mask("docs.rs"), 0);
         assert_eq!(bl.lookup_mask("d100001.blk.test"), 0);
     }
+
+    // Signed policies name a bundle by this digest, so it must never change for the same rules.
+    #[test]
+    fn known_answer_bundle_digest() {
+        let mut builder = BlocklistBuilder::new();
+        builder
+            .add_rule("bad.example.test", "adult")
+            .expect("add rule");
+        let bundle = builder.build().expect("build");
+        assert_eq!(
+            BlocklistRef::parse(&bundle)
+                .expect("parse bundle")
+                .payload_sha256_hex(),
+            "a04754415f2e0d315b3453e5b5bacc52e752b040f5d90083e3245254bdee4ac0"
+        );
+    }
 }

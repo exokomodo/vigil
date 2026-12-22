@@ -6,7 +6,7 @@ use std::sync::Mutex;
 
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
@@ -3469,4 +3469,87 @@ fn to_i64(v: u64) -> i64 {
 
 fn from_i64(v: i64) -> u64 {
     u64::try_from(v).unwrap_or(0)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Known-answer vectors. Existing databases hold values made this way: if a vector changes,
+    // stored tokens and secrets stop working. Do not update the expected value.
+
+    #[test]
+    fn known_answer_token_hash() {
+        assert_eq!(
+            sha256_hex(b"enrollment-token"),
+            "5e75b957b47698f3c4a70bc5112890ee8a5b7f555c01e9833661fe3100282bd4"
+        );
+    }
+
+    // `nonce[16] || ciphertext[40] || tag[32]`. The plaintext is longer than one keystream block.
+    // The key and the stored blob live in `testdata/stored_secret_kat.json`, read at test time.
+
+    struct StoredSecretVector {
+        key: [u8; 32],
+        other_key: [u8; 32],
+        blob: Vec<u8>,
+        plaintext: String,
+    }
+
+    fn unhex(value: &serde_json::Value) -> Vec<u8> {
+        let text = value.as_str().expect("hex string");
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex digit"))
+            .collect()
+    }
+
+    fn stored_secret_vector() -> StoredSecretVector {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/stored_secret_kat.json"
+        );
+        let raw = std::fs::read_to_string(path).expect("read stored secret vector");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("parse stored secret vector");
+        StoredSecretVector {
+            key: unhex(&v["key_hex"]).try_into().expect("32 bytes"),
+            other_key: unhex(&v["other_key_hex"]).try_into().expect("32 bytes"),
+            blob: unhex(&v["blob_hex"]),
+            plaintext: v["plaintext"].as_str().expect("plaintext").to_owned(),
+        }
+    }
+
+    #[test]
+    fn known_answer_stored_secret_decrypts() {
+        let v = stored_secret_vector();
+        assert_eq!(v.blob.len(), 88);
+        assert_eq!(
+            decrypt_secret(&v.key, &v.blob).expect("decrypt stored secret"),
+            v.plaintext.as_bytes()
+        );
+    }
+
+    #[test]
+    fn known_answer_stored_secret_is_refused_when_altered_or_under_another_key() {
+        let v = stored_secret_vector();
+        for index in [0, 16, 87] {
+            let mut altered = v.blob.clone();
+            altered[index] ^= 1;
+            assert!(matches!(
+                decrypt_secret(&v.key, &altered),
+                Err(DbError::SecretDecryptionFailed)
+            ));
+        }
+        assert!(matches!(
+            decrypt_secret(&v.other_key, &v.blob),
+            Err(DbError::SecretDecryptionFailed)
+        ));
+    }
+
+    #[test]
+    fn encrypt_secret_round_trips() {
+        let key = crate::generate_master_key();
+        let blob = encrypt_secret(&key, b"secret");
+        assert_eq!(decrypt_secret(&key, &blob).expect("decrypt"), b"secret");
+    }
 }

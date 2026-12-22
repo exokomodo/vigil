@@ -6,7 +6,8 @@ use std::fmt::Write as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use getrandom::SysRng;
+use getrandom::rand_core::UnwrapErr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -95,7 +96,7 @@ impl DeviceKeypair {
     /// Generate a fresh device identity keypair using OS CSPRNG.
     #[must_use]
     pub fn generate() -> Self {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut UnwrapErr(SysRng));
         let public_key = DevicePublicKey {
             verifying_key: signing_key.verifying_key(),
         };
@@ -488,5 +489,112 @@ mod tests {
             )
             .is_err()
         );
+    }
+
+    // Known-answer vectors. Enrolled devices and servers depend on these bytes: if a vector
+    // changes, compatibility is broken. Do not update the expected value.
+
+    const KAT_DEVICE_SEED: [u8; 32] = [0x22; 32];
+    const KAT_SERVER_SEED: [u8; 32] = [0x33; 32];
+
+    #[test]
+    fn known_answer_device_and_server_keys_from_seed() {
+        assert_eq!(
+            DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED)
+                .public_key()
+                .to_base64url(),
+            "oJql9HpnWYAv-VX43C0qFKXJnSO-l_hkEn_5ODRVpPA"
+        );
+        assert_eq!(
+            ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED)
+                .public_key()
+                .to_base64url(),
+            "F8t5-ytBIPKx7GXkGY1uCLKOgT_rAeSkAIObheGAgM4"
+        );
+    }
+
+    #[test]
+    fn known_answer_signed_heartbeat() {
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let stored: SignedHeartbeat = serde_json::from_str(
+            r#"{"active_policy_sha256":"abc","active_policy_version":7,"client_version":"0.2.0","counters_since_last":{"bypass_attempts_blocked":4,"dns_blocked":2,"dns_queries_total":100,"sni_blocked":3},"device_id":"dev_01KAT","device_unix_ts":1797533700,"events":[{"event_id":"evt_01KAT","kind":"POLICY_ROLLBACK_ATTEMPT","metadata":{"attempted_version":3},"severity":"HIGH_TAMPER","ts":1797533650}],"health_flags":{"clock_verified":true,"device_owner_or_mdm_active":false,"dns_proxy_active":true,"local_ai_state":"disabled","network_filter_active":true},"monotonic_uptime_sec":120,"os_version":"6.12","platform":"linux","protection_tier":"TIER_1_STANDARD","seq":9,"signature_ed25519":"g1QvGmUhxdPomN6xthLD_QVaOHR7E8i5IHh7qdibxI3s9S-8iwSOl7BAH9hif6l6yVSaqK9HfCAxKsLpBXJ5CQ"}"#,
+        )
+        .expect("parse stored heartbeat");
+
+        verify_heartbeat(&stored, keypair.public_key()).expect("verify stored heartbeat");
+        assert_eq!(
+            sign_heartbeat(stored.payload.clone(), &keypair).expect("sign heartbeat"),
+            stored
+        );
+    }
+
+    #[test]
+    fn known_answer_device_request_signature() {
+        const SIGNATURE: &str = "uEtFmr90V6XY3LDtGU0II7_3tazr-CwuLy8nyI2gg26NcfGMuyMgYFKvDyCrHZCxIk8nU_cB1uo8Yq290eofDg";
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let (path, ts, body) = ("/api/v1/heartbeat", 1_797_533_700, br#"{"seq":9}"#);
+
+        assert_eq!(
+            sign_device_request(&keypair, "POST", path, ts, body),
+            SIGNATURE
+        );
+        verify_device_request(keypair.public_key(), "POST", path, ts, body, SIGNATURE)
+            .expect("verify stored device request signature");
+    }
+
+    #[test]
+    fn known_answer_server_time_signature() {
+        const SIGNATURE: &str = "IMxi76AWRRCUmBJzpAwrTywS2__IUXgeyZwIhwEu9j7as8bvMGM5FQ7X7iHL8Xol7VVkfQcnnCu1P_1lUaEDBQ";
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+
+        assert_eq!(
+            sign_server_time(&keypair, "dev_01KAT", 1_797_533_701, 42),
+            SIGNATURE
+        );
+        verify_server_time(
+            keypair.public_key(),
+            "dev_01KAT",
+            1_797_533_701,
+            42,
+            SIGNATURE,
+        )
+        .expect("verify stored server time signature");
+    }
+
+    // Which signatures are refused is part of compatibility too.
+    #[test]
+    fn known_answer_strict_verification_refusals() {
+        const SERVER_TIME_MESSAGE: &[u8] =
+            b"exokomodo-vigil:server-time:v1\ndev_01KAT\n1797533701\n42";
+        let keypair = ServerKeypair::from_secret_bytes(&KAT_SERVER_SEED);
+
+        // The valid server time signature above with the group order added to its scalar half.
+        let malleated = "IMxi76AWRRCUmBJzpAwrTywS2__IUXgeyZwIhwEu9j7Hh7xMS8ZLbeRz5sSp61k67VVkfQcnnCu1P_1lUaEDFQ";
+        assert!(matches!(
+            keypair
+                .public_key()
+                .verify_raw(SERVER_TIME_MESSAGE, malleated),
+            Err(CryptoError::InvalidSignature)
+        ));
+
+        // The identity point is a public key that decodes, and with R set to the identity and a
+        // zero scalar the non-strict equation holds for every message.
+        let mut identity = [0u8; 32];
+        identity[0] = 1;
+        let weak_key = DevicePublicKey::from_bytes(&identity).expect("identity point decodes");
+        let mut forged = [0u8; 64];
+        forged[0] = 1;
+        assert!(matches!(
+            weak_key.verify_raw(SERVER_TIME_MESSAGE, &URL_SAFE_NO_PAD.encode(forged)),
+            Err(CryptoError::InvalidSignature)
+        ));
+
+        // y = 2 is not on the curve.
+        let mut off_curve = [0u8; 32];
+        off_curve[0] = 2;
+        assert!(matches!(
+            DevicePublicKey::from_bytes(&off_curve),
+            Err(CryptoError::InvalidKey(_))
+        ));
     }
 }

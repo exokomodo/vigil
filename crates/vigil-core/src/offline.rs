@@ -13,7 +13,7 @@ use std::str::FromStr;
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hkdf::Hkdf;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 
@@ -732,5 +732,67 @@ mod tests {
             .verify_response(&chal, &valid_code, t0 + RATE_LIMIT_WINDOW_SECS + 1)
             .expect("rate limit window elapsed");
         assert_eq!(unlocked, OfflineAction::Captive15m);
+    }
+
+    // Known-answer vectors. Enrolled devices hold secrets derived this way and moderators read
+    // codes out to them: if a vector changes, compatibility is broken. Do not update the
+    // expected value.
+
+    // The inputs and expected values live in `testdata/offline_kat.json`, read at test time.
+
+    fn offline_vectors() -> serde_json::Value {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/offline_kat.json");
+        let raw = std::fs::read_to_string(path).expect("read offline vectors");
+        serde_json::from_str(&raw).expect("parse offline vectors")
+    }
+
+    fn unhex(value: &serde_json::Value) -> Vec<u8> {
+        let text = value.as_str().expect("hex string");
+        (0..text.len())
+            .step_by(2)
+            .map(|i| u8::from_str_radix(&text[i..i + 2], 16).expect("hex digit"))
+            .collect()
+    }
+
+    fn text(value: &serde_json::Value) -> &str {
+        value.as_str().expect("string")
+    }
+
+    #[test]
+    fn known_answer_offline_secret_derivation() {
+        let vectors = offline_vectors();
+        let v = &vectors["derivation"];
+        let secret = derive_offline_secret(
+            &unhex(&v["ikm_hex"]),
+            &unhex(&v["salt_hex"]),
+            text(&v["device_id"]),
+        )
+        .expect("derive secret");
+        assert_eq!(secret.to_base64url(), text(&v["secret_base64url"]));
+    }
+
+    #[test]
+    fn known_answer_offline_response_codes() {
+        let vectors = offline_vectors();
+        let v = &vectors["response_codes"];
+        let secret_bytes: [u8; 32] = unhex(&v["secret_hex"]).try_into().expect("32 bytes");
+        let short_id: [u8; 4] = unhex(&v["device_short_id_hex"])
+            .try_into()
+            .expect("4 bytes");
+        let nonce: [u8; 4] = unhex(&v["nonce_hex"]).try_into().expect("4 bytes");
+        let counter = u32::try_from(v["counter"].as_u64().expect("counter")).expect("u32");
+        let secret = OfflineSecret::from_bytes(secret_bytes);
+        let challenge = Challenge::new(short_id, counter, nonce);
+        assert_eq!(challenge.encode(), text(&v["challenge"]));
+
+        let codes = v["codes"].as_object().expect("codes");
+        assert_eq!(codes.len(), 5);
+        for (action, code) in codes {
+            let action: OfflineAction = action.parse().expect("action");
+            assert_eq!(
+                compute_response_code(&secret, text(&v["device_id"]), &challenge, action),
+                text(code)
+            );
+        }
     }
 }

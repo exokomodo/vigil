@@ -10,7 +10,7 @@ use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
 
 use async_trait::async_trait;
-use hmac::{Hmac, Mac};
+use hmac::{Hmac, KeyInit, Mac};
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
@@ -821,5 +821,18 @@ mod tests {
         dispatcher.dispatch(&crit_alert).await;
         assert_eq!(high_only.snapshot().len(), 1);
         assert_eq!(all_events.snapshot().len(), 2);
+    }
+
+    // Webhook receivers check this header with their own code.
+    #[test]
+    fn known_answer_webhook_signature() {
+        let path = concat!(env!("CARGO_MANIFEST_DIR"), "/testdata/webhook_kat.json");
+        let raw = std::fs::read_to_string(path).expect("read webhook vector");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("parse webhook vector");
+        let field = |name: &str| v[name].as_str().expect("string").to_owned();
+        assert_eq!(
+            compute_webhook_signature(field("secret").as_bytes(), field("payload").as_bytes()),
+            field("signature")
+        );
     }
 }

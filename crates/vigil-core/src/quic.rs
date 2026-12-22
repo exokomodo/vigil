@@ -852,4 +852,24 @@ mod tests {
             let _ = inspect_quic_initial(&no_sni_pkt[..cut]);
         }
     }
+
+    #[test]
+    fn rfc9369_appendix_a1_initial_key_derivation_vector() {
+        let dcid = [0x83, 0x94, 0xc8, 0xf0, 0x3e, 0x51, 0x57, 0x08];
+        let keys = derive_initial_client_keys(QUIC_VERSION_2, &dcid).expect("derive keys");
+        assert_eq!(
+            keys.key,
+            0x8b1a_0bc1_2128_4290_a29e_0971_b5cd_045d_u128.to_be_bytes()
+        );
+        assert_eq!(
+            keys.iv,
+            [
+                0x91, 0xf7, 0x3e, 0x23, 0x51, 0xd8, 0xfa, 0x91, 0x66, 0x0e, 0x90, 0x9f
+            ]
+        );
+        assert_eq!(
+            keys.hp,
+            0x45b9_5e15_235d_6f45_a6b1_9cbc_b029_4ba9_u128.to_be_bytes()
+        );
+    }
 }

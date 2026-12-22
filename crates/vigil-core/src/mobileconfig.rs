@@ -1042,4 +1042,13 @@ mod tests {
         );
         assert!(matches!(parsed.get("Command"), Some(PlistValue::RawXml(_))));
     }
+
+    // Installed profiles are replaced by UUID, so this value must never change.
+    #[test]
+    fn known_answer_profile_uuid() {
+        assert_eq!(
+            deterministic_profile_uuid("dev_01KAT", "dns-proxy"),
+            "E989FD55-A188-5B68-8976-C91798ACF7C8"
+        );
+    }
 }

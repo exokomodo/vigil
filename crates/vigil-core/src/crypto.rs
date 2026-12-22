@@ -9,7 +9,8 @@ use std::fmt::Write as _;
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use ed25519_dalek::{Signature, Signer, SigningKey, VerifyingKey};
-use rand_core::OsRng;
+use getrandom::SysRng;
+use getrandom::rand_core::UnwrapErr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
@@ -161,7 +162,7 @@ impl ModeratorKeypair {
     /// Generate a fresh Ed25519 moderator keypair using the OS CSPRNG.
     #[must_use]
     pub fn generate() -> Self {
-        let signing_key = SigningKey::generate(&mut OsRng);
+        let signing_key = SigningKey::generate(&mut UnwrapErr(SysRng));
         let verifying_key = signing_key.verifying_key();
         let key_id = derive_key_id(verifying_key.as_bytes());
         Self {
@@ -648,5 +649,72 @@ mod tests {
 
         assert_eq!(kp.key_id(), restored_kp.key_id());
         assert_eq!(kp.public_key(), &restored_pk);
+    }
+
+    // Known-answer vectors. Keys, policies and grants made by released versions depend on these
+    // bytes: if a vector changes, compatibility is broken. Do not update the expected value.
+
+    const KAT_SEED: [u8; 32] = [0x11; 32];
+    const KAT_POLICY_JCS: &str = r#"{"anti_bypass":{"allowed_vpn_endpoints":[],"block_doh_endpoints":true,"block_icloud_private_relay":true,"block_third_party_dns":true,"block_unauthorized_vpn":true},"apps":{"deny":[],"schedules":[]},"categories":{"deny":[]},"device_id":"dev_01TEST","domains":{"allow":["docs.rs"],"deny":["bad.example.test"]},"enforcement":{"block_quic_for_monitored":true,"fail_closed_on_clock_tamper":true,"heartbeat_grace_sec":14400,"heartbeat_interval_sec":900,"min_protection_tier":"TIER_2_HARDENED","strip_ech_records":true},"expires_at":1800124800,"issued_at":1797532800,"keywords":{"search_query_deny_lists":[],"url_path_deny":[]},"local_ai":{"confidence_threshold":0.88,"consecutive_frames":2,"enabled":false,"extra_excluded_apps":[],"mode":"metadata_only","monitored_app_categories":["browsers","social"],"sample_interval_ms":5000},"not_before":1797532800,"policy_id":"pol_v42","policy_version":42,"safesearch":{"bing":"strict","duckduckgo":"strict","google":"strict","youtube":"moderate"},"schema_version":1,"user_id":"usr_01TEST"}"#;
+    const KAT_GRANT_JCS: &str = r#"{"device_id":"dev_01TEST","expires_at":1797536400,"grant_id":"grt_01TEST","issued_by_moderator_id":"mod_01TEST","not_before":1797532800,"reason":"Work debugging","scope":{"type":"allow_domain","value":"blocked-docs.example.com"},"single_use":false}"#;
+
+    fn kat_envelope(payload_jcs: &str, signature: &str) -> SignedEnvelope {
+        SignedEnvelope {
+            payload_jcs: payload_jcs.to_owned(),
+            moderator_key_id: "modkey_ELpoLIrRNROXHotW".to_owned(),
+            signature_ed25519: signature.to_owned(),
+        }
+    }
+
+    #[test]
+    fn known_answer_moderator_key_from_seed() {
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        assert_eq!(
+            keypair.public_key().to_base64url(),
+            "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc"
+        );
+        assert_eq!(keypair.key_id(), "modkey_ELpoLIrRNROXHotW");
+        assert_eq!(
+            keypair.secret_base64url(),
+            "ERERERERERERERERERERERERERERERERERERERERERE"
+        );
+    }
+
+    #[test]
+    fn known_answer_signed_policy() {
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let stored = kat_envelope(
+            KAT_POLICY_JCS,
+            "PrPorDapL2re7S1mHyxkrEPrxvbpjwUuJ119lzDUcybuTnI-tyOrYLgKHsLfxq8gk1tgyVas4TaXFoXBimmuAA",
+        );
+
+        let verified = verify_policy(&stored, keypair.public_key()).expect("verify stored policy");
+        assert_eq!(
+            verified.payload_sha256_hex,
+            "30560884efd39412db04033d78f07442c66ef906928fb8443a0b5c7da7a00861"
+        );
+        assert_eq!(
+            sign_policy(&verified.policy, &keypair).expect("sign policy"),
+            stored
+        );
+    }
+
+    #[test]
+    fn known_answer_signed_grant() {
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let stored = kat_envelope(
+            KAT_GRANT_JCS,
+            "EEgDOPwYbtRi2Zh0hGY6SZ-QhZ3qMKt6GSEH1rQASCVGE99uNZyT0CEG8auT9jiudqeItYgEHbDLvvZ3vNv_AA",
+        );
+
+        let verified = verify_grant(&stored, keypair.public_key()).expect("verify stored grant");
+        assert_eq!(
+            verified.payload_sha256_hex,
+            "1e97febaed68945d48f5271318497d61420670d82a3a0814be295ee129929ed6"
+        );
+        assert_eq!(
+            sign_grant(&verified.grant, &keypair).expect("sign grant"),
+            stored
+        );
     }
 }
