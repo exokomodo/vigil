@@ -755,7 +755,7 @@ fn html_escape(input: &str) -> String {
     out
 }
 
-fn constant_time_str_eq(a: &str, b: &str) -> bool {
+pub(crate) fn constant_time_str_eq(a: &str, b: &str) -> bool {
     if a.len() != b.len() {
         return false;
     }

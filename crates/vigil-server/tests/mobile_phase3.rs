@@ -22,7 +22,7 @@ use tokio::net::TcpListener;
 use vigil_core::{
     DeviceKeypair, MdmCommand, MobileConfigOptions, ModeratorKeypair, PlistValue, ServerKeypair,
     TamperEventKind, TelemetrySeverity, parse_plist_dict, render_mdm_command_plist,
-    render_mobileconfig,
+    render_mobileconfig, xml_unescape,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
@@ -266,9 +266,21 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let enroll_profile_xml = enroll_profile_resp.text().await.expect("enroll xml");
     assert!(enroll_profile_xml.contains("<string>com.apple.mdm</string>"));
     assert!(enroll_profile_xml.contains(&format!(
-        "https://vigil.example.test/api/v1/mdm/checkin?device_id={device_id}"
+        "https://vigil.example.test/api/v1/mdm/checkin?device_id={device_id}&amp;secret="
     )));
-    assert!(enroll_profile_xml.contains("https://vigil.example.test/api/v1/mdm/connect"));
+    assert!(enroll_profile_xml.contains(&format!(
+        "https://vigil.example.test/api/v1/mdm/connect?device_id={device_id}&amp;secret="
+    )));
+    // The device calls exactly the URLs in the profile, so the rest of the test does too.
+    let profile_url = |key: &str| {
+        let (_, rest) = enroll_profile_xml
+            .split_once(&format!("<key>{key}</key>\n\t\t\t<string>"))
+            .expect("URL key in profile");
+        let (url, _) = rest.split_once("</string>").expect("URL value");
+        xml_unescape(url).replace("https://vigil.example.test", &base_url)
+    };
+    let checkin_url = profile_url("CheckInURL");
+    let connect_url = profile_url("ServerURL");
     assert!(enroll_profile_xml.contains(topic));
     assert!(enroll_profile_xml.contains("<key>AccessRights</key>\n\t\t\t<integer>8191</integer>"));
     assert!(enroll_profile_xml.contains("<key>SignMessage</key>\n\t\t\t<true/>"));
@@ -316,9 +328,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
 </plist>"#
     );
     let auth_resp = http
-        .put(format!(
-            "{base_url}/api/v1/mdm/checkin?device_id={device_id}"
-        ))
+        .put(&checkin_url)
         .header("Content-Type", "application/xml")
         .body(auth_plist)
         .send()
@@ -349,9 +359,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
 </plist>"#
     );
     let tok_resp = http
-        .put(format!(
-            "{base_url}/api/v1/mdm/checkin?device_id={device_id}"
-        ))
+        .put(&checkin_url)
         .header("Content-Type", "application/xml")
         .body(token_update_plist)
         .send()
@@ -433,7 +441,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
 </plist>"#
     );
     let connect_resp = http
-        .put(format!("{base_url}/api/v1/mdm/connect"))
+        .put(&connect_url)
         .header("Content-Type", "application/xml")
         .body(idle_plist)
         .send()
@@ -467,7 +475,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
 </plist>"#
     );
     let ack_resp = http
-        .put(format!("{base_url}/api/v1/mdm/connect"))
+        .put(&connect_url)
         .header("Content-Type", "application/xml")
         .body(ack_plist)
         .send()
@@ -509,7 +517,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
 </plist>"#
     );
     let checkout_resp = http
-        .put(format!("{base_url}/api/v1/mdm/checkin"))
+        .put(&checkin_url)
         .header("Content-Type", "application/xml")
         .body(checkout_plist)
         .send()

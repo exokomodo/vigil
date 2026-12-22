@@ -13,6 +13,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 
+use crate::notify::constant_time_str_eq;
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// Database and persistence errors.
@@ -408,6 +410,19 @@ pub struct MdmEnrollmentRecord {
     pub checked_out_at: Option<u64>,
 }
 
+/// Stored Apple MDM enrollment secret (`mdm_enrollment_secrets`). Holds the hash, never the secret.
+#[derive(Debug, Clone)]
+pub struct MdmEnrollmentSecretRecord {
+    /// SHA-256 hash of the secret, in hexadecimal.
+    pub secret_hash: String,
+    /// The `devices.id` the moderator generated the profile for.
+    pub device_id: String,
+    /// Apple UDID that authenticated first with this secret, if any has.
+    pub udid: Option<String>,
+    /// When the secret stopped being accepted, if it has.
+    pub revoked_at: Option<u64>,
+}
+
 /// Stored queued/delivered Apple MDM command (`mdm_commands`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct MdmCommandRecord {
@@ -419,7 +434,7 @@ pub struct MdmCommandRecord {
     pub request_type: String,
     /// Full XML plist delivered to the device on `PUT /api/v1/mdm/connect`.
     pub payload_plist: String,
-    /// Lifecycle status (`pending | sent | acknowledged | error | not_now`).
+    /// Lifecycle status (`pending | sent | acknowledged | error | not_now | cancelled`).
     pub status: String,
     /// Raw XML plist response returned by the device, if received.
     pub response_plist: Option<String>,
@@ -761,6 +776,19 @@ impl Database {
                 last_checkin_at   INTEGER NOT NULL,
                 checked_out_at    INTEGER
             );
+
+            CREATE TABLE IF NOT EXISTS mdm_enrollment_secrets (
+                secret_hash   TEXT PRIMARY KEY,
+                device_id     TEXT NOT NULL REFERENCES devices(id),
+                moderator_id  TEXT NOT NULL REFERENCES moderators(id),
+                udid          TEXT,
+                created_at    INTEGER NOT NULL,
+                bound_at      INTEGER,
+                revoked_at    INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_mdm_enrollment_secrets_device
+                ON mdm_enrollment_secrets (device_id);
 
             CREATE TABLE IF NOT EXISTS mdm_commands (
                 command_uuid      TEXT PRIMARY KEY,
@@ -2085,51 +2113,179 @@ impl Database {
     // Apple MDM Enrollments & Command Queue
     // -----------------------------------------------------------------------
 
-    /// Record an Apple MDM `Authenticate` check-in (inserting or refreshing `mdm_enrollments`).
+    /// Store the hash of a new MDM enrollment secret for `device_id`.
+    ///
+    /// Earlier secrets for the device that no Apple device has used yet stop working. A secret already in
+    /// use keeps working, so generating a profile never silences an enrolled device.
     ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on persistence failure.
     #[allow(clippy::missing_panics_doc)]
-    pub fn upsert_mdm_authenticate(
+    pub fn create_mdm_enrollment_secret(
         &self,
+        raw_secret: &str,
+        device_id: &str,
+        moderator_id: &str,
+        now_ts: u64,
+    ) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        tx.execute(
+            "UPDATE mdm_enrollment_secrets SET revoked_at = ?2
+             WHERE device_id = ?1 AND udid IS NULL AND revoked_at IS NULL",
+            params![device_id, to_i64(now_ts)],
+        )?;
+        tx.execute(
+            "INSERT INTO mdm_enrollment_secrets (secret_hash, device_id, moderator_id, created_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                sha256_hex(raw_secret.as_bytes()),
+                device_id,
+                moderator_id,
+                to_i64(now_ts)
+            ],
+        )?;
+        tx.commit()?;
+        Ok(())
+    }
+
+    /// Find the MDM enrollment secret issued for `device_id` that matches `raw_secret`.
+    ///
+    /// Revoked secrets are returned as well, so that the caller can record their use.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn find_mdm_enrollment_secret(
+        &self,
+        raw_secret: &str,
+        device_id: &str,
+    ) -> Result<Option<MdmEnrollmentSecretRecord>, DbError> {
+        let presented_hash = sha256_hex(raw_secret.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT secret_hash, device_id, udid, revoked_at
+             FROM mdm_enrollment_secrets WHERE device_id = ?1",
+        )?;
+        let rows = stmt.query_map(params![device_id], |r| {
+            Ok(MdmEnrollmentSecretRecord {
+                secret_hash: r.get(0)?,
+                device_id: r.get(1)?,
+                udid: r.get(2)?,
+                revoked_at: r.get::<_, Option<i64>>(3)?.map(from_i64),
+            })
+        })?;
+        let mut found = None;
+        for row in rows {
+            let record = row?;
+            if constant_time_str_eq(&record.secret_hash, &presented_hash) {
+                found = Some(record);
+            }
+        }
+        Ok(found)
+    }
+
+    /// Record an Apple MDM `Authenticate` check-in: bind `secret` to `udid` and insert or refresh the
+    /// `mdm_enrollments` row for the secret's device.
+    ///
+    /// Older secrets bound to the same UDID stop working.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`], changing nothing, if the secret is revoked or bound to another UDID, or
+    /// if the UDID is enrolled for another device. Returns [`DbError::Sqlite`] on persistence failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn authenticate_mdm_enrollment(
+        &self,
+        secret: &MdmEnrollmentSecretRecord,
         udid: &str,
-        device_id: Option<&str>,
         topic: &str,
         now_ts: u64,
     ) -> Result<MdmEnrollmentRecord, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let bound = tx.execute(
+            "UPDATE mdm_enrollment_secrets SET udid = ?2, bound_at = COALESCE(bound_at, ?3)
+             WHERE secret_hash = ?1 AND revoked_at IS NULL AND (udid IS NULL OR udid = ?2)",
+            params![secret.secret_hash, udid, to_i64(now_ts)],
+        )?;
+        if bound == 0 {
+            return Err(DbError::Conflict(
+                "MDM enrollment secret is revoked or bound to another UDID".to_owned(),
+            ));
+        }
+
+        let current_device = tx
+            .query_row(
+                "SELECT device_id FROM mdm_enrollments WHERE udid = ?1",
+                params![udid],
+                |r| r.get::<_, Option<String>>(0),
+            )
+            .optional()?;
+        match current_device {
+            Some(Some(device_id)) if device_id != secret.device_id => {
+                return Err(DbError::Conflict(
+                    "UDID is enrolled for another device".to_owned(),
+                ));
+            }
+            // A row without a device predates enrollment secrets. Nothing tied it to this enrollment, so
+            // its tokens and undelivered commands do not carry over.
+            Some(None) => {
+                tx.execute(
+                    "UPDATE mdm_enrollments
+                     SET push_magic = NULL, push_token_b64 = NULL, unlock_token_b64 = NULL
+                     WHERE udid = ?1",
+                    params![udid],
+                )?;
+                tx.execute(
+                    "UPDATE mdm_commands SET status = 'cancelled', completed_at = ?2
+                     WHERE udid = ?1 AND status IN ('pending', 'not_now')",
+                    params![udid, to_i64(now_ts)],
+                )?;
+            }
+            _ => {}
+        }
+
+        tx.execute(
+            "UPDATE mdm_enrollment_secrets SET revoked_at = ?3
+             WHERE udid = ?1 AND secret_hash != ?2 AND revoked_at IS NULL",
+            params![udid, secret.secret_hash, to_i64(now_ts)],
+        )?;
+        tx.execute(
             "INSERT INTO mdm_enrollments (udid, device_id, topic, status, enrolled_at, last_checkin_at, checked_out_at)
              VALUES (?1, ?2, ?3, 'authenticated', ?4, ?4, NULL)
              ON CONFLICT(udid) DO UPDATE SET
-                 device_id = COALESCE(excluded.device_id, mdm_enrollments.device_id),
+                 device_id = excluded.device_id,
                  topic = excluded.topic,
                  status = 'authenticated',
                  last_checkin_at = excluded.last_checkin_at,
                  checked_out_at = NULL",
-            params![udid, device_id, topic, to_i64(now_ts)],
+            params![udid, secret.device_id, topic, to_i64(now_ts)],
         )?;
-        conn.query_row(
+        let enrollment = tx.query_row(
             "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
                     status, enrolled_at, last_checkin_at, checked_out_at
              FROM mdm_enrollments WHERE udid = ?1",
             params![udid],
             map_mdm_enrollment,
-        )
-        .map_err(DbError::from)
+        )?;
+        tx.commit()?;
+        Ok(enrollment)
     }
 
-    /// Record an Apple MDM `TokenUpdate` check-in (`PushMagic`, `Token`, optional `UnlockToken`).
+    /// Record an Apple MDM `TokenUpdate` check-in (`PushMagic`, `Token`, optional `UnlockToken`) for a device
+    /// that has authenticated and not checked out.
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on persistence failure.
-    #[allow(clippy::missing_panics_doc, clippy::too_many_arguments)]
+    /// Returns [`DbError::NotFound`] if there is no such enrollment, or [`DbError::Sqlite`] on persistence
+    /// failure.
+    #[allow(clippy::missing_panics_doc)]
     pub fn update_mdm_token(
         &self,
         udid: &str,
-        device_id: Option<&str>,
         topic: &str,
         push_magic: &str,
         push_token_b64: &str,
@@ -2137,22 +2293,17 @@ impl Database {
         now_ts: u64,
     ) -> Result<MdmEnrollmentRecord, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO mdm_enrollments
-                (udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64, status, enrolled_at, last_checkin_at, checked_out_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, 'enrolled', ?7, ?7, NULL)
-             ON CONFLICT(udid) DO UPDATE SET
-                 device_id = COALESCE(excluded.device_id, mdm_enrollments.device_id),
-                 topic = excluded.topic,
-                 push_magic = excluded.push_magic,
-                 push_token_b64 = excluded.push_token_b64,
-                 unlock_token_b64 = COALESCE(excluded.unlock_token_b64, mdm_enrollments.unlock_token_b64),
+        let updated = conn.execute(
+            "UPDATE mdm_enrollments SET
+                 topic = ?2,
+                 push_magic = ?3,
+                 push_token_b64 = ?4,
+                 unlock_token_b64 = COALESCE(?5, unlock_token_b64),
                  status = 'enrolled',
-                 last_checkin_at = excluded.last_checkin_at,
-                 checked_out_at = NULL",
+                 last_checkin_at = ?6
+             WHERE udid = ?1 AND checked_out_at IS NULL",
             params![
                 udid,
-                device_id,
                 topic,
                 push_magic,
                 push_token_b64,
@@ -2160,6 +2311,11 @@ impl Database {
                 to_i64(now_ts),
             ],
         )?;
+        if updated == 0 {
+            return Err(DbError::NotFound(format!(
+                "active MDM enrollment for UDID '{udid}'"
+            )));
+        }
         conn.query_row(
             "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
                     status, enrolled_at, last_checkin_at, checked_out_at
@@ -2170,33 +2326,29 @@ impl Database {
         .map_err(DbError::from)
     }
 
-    /// Record an Apple MDM `CheckOut` check-in (MDM profile removed by device/user).
+    /// Record an Apple MDM `CheckOut` check-in (MDM profile removed by device/user) and revoke the
+    /// enrollment secrets bound to `udid`.
     ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
-    pub fn mark_mdm_checkout(
-        &self,
-        udid: &str,
-        now_ts: u64,
-    ) -> Result<Option<MdmEnrollmentRecord>, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
+    pub fn mark_mdm_checkout(&self, udid: &str, now_ts: u64) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        tx.execute(
             "UPDATE mdm_enrollments
              SET status = 'checked_out', last_checkin_at = ?2, checked_out_at = ?2
              WHERE udid = ?1",
             params![udid, to_i64(now_ts)],
         )?;
-        conn.query_row(
-            "SELECT udid, device_id, topic, push_magic, push_token_b64, unlock_token_b64,
-                    status, enrolled_at, last_checkin_at, checked_out_at
-             FROM mdm_enrollments WHERE udid = ?1",
-            params![udid],
-            map_mdm_enrollment,
-        )
-        .optional()
-        .map_err(DbError::from)
+        tx.execute(
+            "UPDATE mdm_enrollment_secrets SET revoked_at = ?2
+             WHERE udid = ?1 AND revoked_at IS NULL",
+            params![udid, to_i64(now_ts)],
+        )?;
+        tx.commit()?;
+        Ok(())
     }
 
     /// Fetch an Apple MDM enrollment record by `udid`.

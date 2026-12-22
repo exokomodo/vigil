@@ -1,0 +1,466 @@
+//! Authentication of the Apple MDM check-in and connect routes by the enrollment secret in the profile.
+
+use std::path::Path;
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use tower::ServiceExt;
+use vigil_core::{
+    DeviceKeypair, OfflineSecret, ServerKeypair, TamperEventKind, TelemetrySeverity, xml_unescape,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::{Database, NewDevice};
+use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
+use vigil_server::{AppState, build_app, generate_master_key};
+
+const T0: u64 = 1_797_600_000;
+const SAM_PHONE: &str = "dev_sam_phone";
+const ALEX_PHONE: &str = "dev_alex_phone";
+const SAM_UDID: &str = "00008130-0011223344556677";
+const OTHER_UDID: &str = "00008130-7766554433221100";
+const PUBLIC_URL: &str = "https://vigil.example.test";
+
+struct Harness {
+    state: Arc<AppState>,
+    notifier: Arc<MemoryNotifier>,
+    base_url: String,
+    app: Router,
+}
+
+impl Harness {
+    /// Requests go straight to the router, so nothing is sent over a socket.
+    async fn send(&self, request: Request<Body>) -> axum::response::Response {
+        self.app.clone().oneshot(request).await.expect("response")
+    }
+}
+
+fn seed(db: &Database) {
+    let password = uuid::Uuid::new_v4().simple().to_string();
+    db.create_moderator("mod_ally", "ally", "ally", &password, "pk", "key", T0)
+        .expect("moderator");
+    db.create_moderator_session("mod_ally", "mod_ally", T0, T0 + 86_400)
+        .expect("session");
+    for (user_id, device_id) in [("usr_sam", SAM_PHONE), ("usr_alex", ALEX_PHONE)] {
+        db.create_user(user_id, user_id, None, T0).expect("user");
+        db.assign_moderator("mod_ally", user_id, "primary", T0)
+            .expect("assign");
+        db.create_device(&NewDevice {
+            id: device_id,
+            user_id,
+            name: "phone",
+            platform: "ios",
+            device_pk_b64: &DeviceKeypair::generate().public_key().to_base64url(),
+            offline_secret: &OfflineSecret::from_bytes([7; 32]),
+            protection_tier: "TIER_2_HARDENED",
+            heartbeat_grace_sec: 3_600,
+            enrolled_at: T0,
+        })
+        .expect("device");
+    }
+}
+
+fn serve(db: Database) -> Harness {
+    let notifier = Arc::new(MemoryNotifier::new());
+    let dispatcher = AlertDispatcher::new();
+    dispatcher.add_notifier(TelemetrySeverity::Info, notifier.clone());
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        Arc::new(ManualServerClock::new(T0)),
+        dispatcher,
+    ));
+    let app = build_app(Arc::clone(&state));
+    Harness {
+        state,
+        notifier,
+        base_url: String::new(),
+        app,
+    }
+}
+
+fn harness() -> Harness {
+    let db = Database::open_in_memory(generate_master_key()).expect("db");
+    seed(&db);
+    serve(db)
+}
+
+/// The check-in and connect URLs that an Apple device would read from the profile.
+struct Profile {
+    checkin_url: String,
+    connect_url: String,
+}
+
+impl Profile {
+    fn secret(&self) -> &str {
+        self.checkin_url.split_once("&secret=").expect("secret").1
+    }
+}
+
+impl Harness {
+    async fn download_profile(&self, device_id: &str) -> Profile {
+        let request = Request::builder()
+            .uri(format!(
+                "{}/api/v1/mdm/enroll-profile/{device_id}?server_url={PUBLIC_URL}",
+                self.base_url
+            ))
+            .header(header::AUTHORIZATION, "Bearer mod_ally")
+            .body(Body::empty())
+            .expect("request");
+        let response = self.send(request).await;
+        assert_eq!(response.status(), StatusCode::OK);
+        assert_eq!(response.headers()["cache-control"], "no-store");
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("profile body");
+        let xml = String::from_utf8(bytes.to_vec()).expect("utf8");
+        let url = |key: &str| {
+            let (_, rest) = xml
+                .split_once(&format!("<key>{key}</key>\n\t\t\t<string>"))
+                .expect("URL key");
+            let (value, _) = rest.split_once("</string>").expect("URL value");
+            xml_unescape(value).replace(PUBLIC_URL, &self.base_url)
+        };
+        Profile {
+            checkin_url: url("CheckInURL"),
+            connect_url: url("ServerURL"),
+        }
+    }
+
+    async fn put(&self, url: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+        let mut body = "<plist version=\"1.0\"><dict>".to_owned();
+        for (key, value) in fields {
+            body.push_str("<key>");
+            body.push_str(key);
+            body.push_str("</key><string>");
+            body.push_str(value);
+            body.push_str("</string>");
+        }
+        body.push_str("</dict></plist>");
+        let request = Request::builder()
+            .method("PUT")
+            .uri(url)
+            .body(Body::from(body))
+            .expect("request");
+        let response = self.send(request).await;
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, String::from_utf8(bytes.to_vec()).expect("utf8"))
+    }
+
+    async fn checkin(&self, url: &str, message_type: &str, udid: &str) -> StatusCode {
+        self.put(
+            url,
+            &[
+                ("MessageType", message_type),
+                ("Topic", "topic"),
+                ("UDID", udid),
+                ("PushMagic", "magic"),
+                ("Token", "dG9rZW4="),
+            ],
+        )
+        .await
+        .0
+    }
+
+    async fn connect(&self, url: &str, udid: &str) -> (StatusCode, String) {
+        self.put(url, &[("Status", "Idle"), ("UDID", udid)]).await
+    }
+
+    async fn enroll(&self, device_id: &str, udid: &str) -> Profile {
+        let profile = self.download_profile(device_id).await;
+        for message_type in ["Authenticate", "TokenUpdate"] {
+            assert_eq!(
+                self.checkin(&profile.checkin_url, message_type, udid).await,
+                StatusCode::OK
+            );
+        }
+        profile
+    }
+
+    fn queue_command(&self, udid: &str) {
+        self.state
+            .db
+            .enqueue_mdm_command("CMD-1", udid, "DeviceLock", "<queued/>", None, T0)
+            .expect("queue");
+    }
+
+    /// Every message must be refused with `403`, and with no command in the response.
+    async fn assert_all_refused(&self, checkin_url: &str, connect_url: &str, udid: &str) {
+        for message_type in ["Authenticate", "TokenUpdate", "CheckOut"] {
+            assert_eq!(
+                self.checkin(checkin_url, message_type, udid).await,
+                StatusCode::FORBIDDEN,
+                "{message_type}"
+            );
+        }
+        let (status, body) = self.connect(connect_url, udid).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        assert!(!body.contains("<queued/>"));
+    }
+
+    /// The enrollment and its queued command are as `enroll` and `queue_command` left them.
+    fn assert_enrollment_untouched(&self) {
+        let db = &self.state.db;
+        let enrollment = db
+            .get_mdm_enrollment(SAM_UDID)
+            .expect("query")
+            .expect("enrollment");
+        assert_eq!(enrollment.device_id.as_deref(), Some(SAM_PHONE));
+        assert_eq!(enrollment.status, "enrolled");
+        assert_eq!(enrollment.push_magic.as_deref(), Some("magic"));
+        let commands = db.list_mdm_commands(SAM_UDID, 10).expect("commands");
+        assert_eq!(commands[0].status, "pending");
+        assert_eq!(self.notifier.snapshot(), []);
+    }
+
+    fn refusal_reasons(&self) -> Vec<String> {
+        let audit = self.state.db.list_audit_log(100).expect("audit");
+        audit
+            .into_iter()
+            .filter(|entry| entry.action == "MDM_REQUEST_REFUSED")
+            .map(|entry| entry.details_json)
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn enrolled_device_receives_commands_and_reports_checkout() {
+    let h = harness();
+    let profile = h.enroll(SAM_PHONE, SAM_UDID).await;
+    h.queue_command(SAM_UDID);
+
+    assert_eq!(
+        h.connect(&profile.connect_url, SAM_UDID).await,
+        (StatusCode::OK, "<queued/>".to_owned())
+    );
+    let (status, _) = h
+        .put(
+            &profile.connect_url,
+            &[
+                ("Status", "Acknowledged"),
+                ("UDID", SAM_UDID),
+                ("CommandUUID", "CMD-1"),
+            ],
+        )
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let commands = h.state.db.list_mdm_commands(SAM_UDID, 1).expect("commands");
+    assert_eq!(commands[0].status, "acknowledged");
+
+    // A device may repeat Authenticate, for example after a lost response.
+    for message_type in ["Authenticate", "TokenUpdate", "CheckOut"] {
+        assert_eq!(
+            h.checkin(&profile.checkin_url, message_type, SAM_UDID)
+                .await,
+            StatusCode::OK
+        );
+    }
+    let alerts = h.notifier.snapshot();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, TamperEventKind::MdmProfileRemoved);
+    assert_eq!(alerts[0].device_id, SAM_PHONE);
+}
+
+#[tokio::test]
+async fn requests_without_the_right_secret_are_refused() {
+    let h = harness();
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    let alex = h.download_profile(ALEX_PHONE).await;
+    h.queue_command(SAM_UDID);
+
+    let queries = [
+        String::new(),
+        format!("?device_id={SAM_PHONE}"),
+        format!("?secret={}", sam.secret()),
+        format!("?device_id={SAM_PHONE}&secret="),
+        format!("?device_id={SAM_PHONE}&secret=wrong"),
+        format!("?device_id={SAM_PHONE}&secret={}", alex.secret()),
+        format!("?device_id={ALEX_PHONE}&secret={}", sam.secret()),
+    ];
+    for query in queries {
+        let checkin_url = format!("{}/api/v1/mdm/checkin{query}", h.base_url);
+        let connect_url = format!("{}/api/v1/mdm/connect{query}", h.base_url);
+        h.assert_all_refused(&checkin_url, &connect_url, SAM_UDID)
+            .await;
+        h.assert_all_refused(&checkin_url, &connect_url, OTHER_UDID)
+            .await;
+    }
+    h.assert_enrollment_untouched();
+    let other = h.state.db.get_mdm_enrollment(OTHER_UDID).expect("query");
+    assert!(other.is_none());
+}
+
+#[tokio::test]
+async fn secret_is_bound_to_the_udid_that_authenticated() {
+    let h = harness();
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    h.queue_command(SAM_UDID);
+
+    h.assert_all_refused(&sam.checkin_url, &sam.connect_url, OTHER_UDID)
+        .await;
+    assert_eq!(
+        h.refusal_reasons(),
+        vec![r#"{"reason":"udid_mismatch"}"#; 4]
+    );
+
+    // Another device's valid secret cannot take over an enrolled UDID, and stays unused.
+    let alex = h.download_profile(ALEX_PHONE).await;
+    h.assert_all_refused(&alex.checkin_url, &alex.connect_url, SAM_UDID)
+        .await;
+    h.assert_enrollment_untouched();
+    assert_eq!(
+        h.checkin(&alex.checkin_url, "Authenticate", OTHER_UDID)
+            .await,
+        StatusCode::OK
+    );
+}
+
+#[tokio::test]
+async fn authenticate_must_come_first() {
+    let h = harness();
+    let sam = h.download_profile(SAM_PHONE).await;
+    for message_type in ["TokenUpdate", "CheckOut"] {
+        assert_eq!(
+            h.checkin(&sam.checkin_url, message_type, SAM_UDID).await,
+            StatusCode::FORBIDDEN
+        );
+    }
+    let (status, _) = h.connect(&sam.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let enrollment = h.state.db.get_mdm_enrollment(SAM_UDID).expect("query");
+    assert!(enrollment.is_none());
+}
+
+#[tokio::test]
+async fn secret_stops_working_after_checkout() {
+    let h = harness();
+    let first = h.enroll(SAM_PHONE, SAM_UDID).await;
+    assert_eq!(
+        h.checkin(&first.checkin_url, "CheckOut", SAM_UDID).await,
+        StatusCode::OK
+    );
+
+    h.assert_all_refused(&first.checkin_url, &first.connect_url, SAM_UDID)
+        .await;
+    assert_eq!(
+        h.refusal_reasons(),
+        vec![r#"{"reason":"secret_revoked"}"#; 4]
+    );
+    let enrollment = h.state.db.get_mdm_enrollment(SAM_UDID).expect("query");
+    assert_eq!(enrollment.expect("enrollment").status, "checked_out");
+    assert_eq!(h.notifier.snapshot().len(), 1);
+
+    h.enroll(SAM_PHONE, SAM_UDID).await;
+}
+
+#[tokio::test]
+async fn new_profile_replaces_unused_secrets_and_keeps_the_enrolled_one() {
+    let h = harness();
+    let unused = h.download_profile(SAM_PHONE).await;
+    let current = h.enroll(SAM_PHONE, SAM_UDID).await;
+    assert_eq!(
+        h.checkin(&unused.checkin_url, "Authenticate", SAM_UDID)
+            .await,
+        StatusCode::FORBIDDEN
+    );
+
+    // Generating a profile must not silence the device that is already enrolled.
+    let next = h.download_profile(SAM_PHONE).await;
+    let (status, _) = h.connect(&current.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::OK);
+
+    assert_eq!(
+        h.checkin(&next.checkin_url, "Authenticate", SAM_UDID).await,
+        StatusCode::OK
+    );
+    let (status, _) = h.connect(&current.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn secret_is_stored_as_a_hash_and_never_audited() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let db = Database::open(&path, generate_master_key()).expect("db");
+    seed(&db);
+    let h = serve(db);
+    let profile = h.enroll(SAM_PHONE, SAM_UDID).await;
+    h.checkin(&profile.checkin_url, "Authenticate", OTHER_UDID)
+        .await;
+
+    let audit = h.state.db.list_audit_log(100).expect("audit");
+    assert!(
+        audit
+            .iter()
+            .any(|e| e.action == "MDM_ENROLL_PROFILE_GENERATED")
+    );
+    assert!(
+        audit
+            .iter()
+            .all(|e| !e.details_json.contains(profile.secret()))
+    );
+
+    for entry in std::fs::read_dir(dir.path()).expect("read dir") {
+        let bytes = std::fs::read(entry.expect("entry").path()).expect("read file");
+        let secret = profile.secret().as_bytes();
+        assert!(!bytes.windows(secret.len()).any(|window| window == secret));
+    }
+}
+
+/// Turn the file at `path` into one written before enrollment secrets existed, with one enrollment linked to
+/// a device and one that is not.
+fn rewrite_as_old_database(path: &Path) {
+    let conn = rusqlite::Connection::open(path).expect("open");
+    conn.execute_batch(&format!(
+        "DROP TABLE mdm_enrollment_secrets;
+         INSERT INTO mdm_enrollments
+             (udid, device_id, topic, push_magic, unlock_token_b64, status, enrolled_at, last_checkin_at)
+         VALUES ('{SAM_UDID}', '{SAM_PHONE}', 'topic', 'magic', 'old', 'enrolled', {T0}, {T0}),
+                ('{OTHER_UDID}', NULL, 'topic', 'magic', 'old', 'enrolled', {T0}, {T0});
+         INSERT INTO mdm_commands (command_uuid, udid, request_type, payload_plist, created_at)
+         VALUES ('CMD-1', '{SAM_UDID}', 'DeviceLock', '<queued/>', {T0}),
+                ('CMD-2', '{OTHER_UDID}', 'DeviceLock', '<queued/>', {T0});"
+    ))
+    .expect("rewrite");
+}
+
+#[tokio::test]
+async fn existing_database_requires_reenrollment_and_keeps_its_records() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    seed(&Database::open(&path, generate_master_key()).expect("create"));
+    rewrite_as_old_database(&path);
+    let h = serve(Database::open(&path, generate_master_key()).expect("upgrade"));
+
+    // The URLs in a profile generated before the upgrade.
+    let checkin_url = format!("{}/api/v1/mdm/checkin?device_id={SAM_PHONE}", h.base_url);
+    let connect_url = format!("{}/api/v1/mdm/connect", h.base_url);
+    h.assert_all_refused(&checkin_url, &connect_url, SAM_UDID)
+        .await;
+    h.assert_enrollment_untouched();
+
+    // With a new profile, the same device resumes its enrollment and its queue.
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    assert_eq!(
+        h.connect(&sam.connect_url, SAM_UDID).await,
+        (StatusCode::OK, "<queued/>".to_owned())
+    );
+
+    // An enrollment that had no device can be claimed, without its old tokens or undelivered commands.
+    let alex = h.enroll(ALEX_PHONE, OTHER_UDID).await;
+    assert_eq!(
+        h.connect(&alex.connect_url, OTHER_UDID).await,
+        (StatusCode::OK, String::new())
+    );
+    let db = &h.state.db;
+    let claimed = db.get_mdm_enrollment(OTHER_UDID).expect("query");
+    let claimed = claimed.expect("enrollment");
+    assert_eq!(claimed.device_id.as_deref(), Some(ALEX_PHONE));
+    assert_eq!(claimed.unlock_token_b64, None);
+    let commands = db.list_mdm_commands(OTHER_UDID, 10).expect("commands");
+    assert_eq!(commands[0].status, "cancelled");
+}

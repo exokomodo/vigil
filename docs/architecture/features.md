@@ -83,7 +83,7 @@ the crate named in the section heading.
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it |
-| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Does not send push notifications |
+| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret; device certificates are not verified. Does not send push notifications |
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |

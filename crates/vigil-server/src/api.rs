@@ -2312,7 +2312,7 @@ fn authenticate_device_request(
     Ok(device)
 }
 
-fn generate_random_token() -> String {
+pub(crate) fn generate_random_token() -> String {
     let mut bytes = [0u8; 32];
     OsRng.fill_bytes(&mut bytes);
     URL_SAFE_NO_PAD.encode(bytes)
