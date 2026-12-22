@@ -31,7 +31,7 @@ use crate::api::{
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
 };
-use crate::notify::AlertMessage;
+use crate::notify::{AlertDetails, AlertMessage};
 
 const EMPTY_PLIST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -307,18 +307,14 @@ pub async fn mdm_checkin(
                 .dispatch_for_user(
                     &state.db,
                     &device.user_id,
-                    &AlertMessage {
-                        severity: TelemetrySeverity::HighTamper,
-                        kind: TamperEventKind::MdmProfileRemoved,
-                        device_id: device.id.clone(),
-                        user_id: device.user_id.clone(),
-                        title: format!("HIGH TAMPER: MDM profile removed on '{}'", device.name),
-                        body: format!(
-                            "Apple MDM CheckOut received for UDID {udid}. Supervision/MDM profile was removed."
-                        ),
-                        timestamp: now,
-                        metadata,
-                    },
+                    &AlertMessage::new(
+                        TelemetrySeverity::HighTamper,
+                        TamperEventKind::MdmProfileRemoved,
+                        device.id.clone(),
+                        device.user_id.clone(),
+                        now,
+                        &AlertDetails::None,
+                    ),
                 )
                 .await;
 

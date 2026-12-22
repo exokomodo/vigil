@@ -24,25 +24,275 @@ use crate::db::{AlertChannelRecord, Database};
 
 type HmacSha256 = Hmac<Sha256>;
 
+/// What an alert is about: an event the server recorded, or a notice the server raises itself.
+///
+/// This type belongs to the server. Notices are not tamper events, so they are not part of the
+/// [`TamperEventKind`] wire format that devices exchange. Both serialize as a plain string.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(untagged)]
+pub enum AlertKind {
+    /// A tamper or accountability event.
+    Event(TamperEventKind),
+    /// Something waiting in the console that is not a tamper event.
+    Notice(NoticeKind),
+}
+
+/// Notices the server raises without a tamper event behind them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+pub enum NoticeKind {
+    /// A device asked a moderator for an exception.
+    AccessRequestSubmitted,
+    /// A user posted a check-in that asks for attention.
+    UserCheckInCreated,
+}
+
+impl AlertKind {
+    /// Canonical uppercase identifier, the same as the serialized form.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Event(kind) => kind.as_str(),
+            Self::Notice(NoticeKind::AccessRequestSubmitted) => "ACCESS_REQUEST_SUBMITTED",
+            Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
+        }
+    }
+
+    const fn headline(self) -> &'static str {
+        match self {
+            Self::Event(TamperEventKind::CriticalDeadman) => "Device missed its heartbeat deadline",
+            Self::Event(TamperEventKind::GatewayWitnessMissing) => {
+                "Home device silent on the DNS gateway"
+            }
+            Self::Event(TamperEventKind::MdmProfileRemoved) => "MDM profile removed",
+            Self::Event(kind) => kind.as_str(),
+            Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
+            Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
+        }
+    }
+}
+
+impl From<TamperEventKind> for AlertKind {
+    fn from(kind: TamperEventKind) -> Self {
+        Self::Event(kind)
+    }
+}
+
+impl From<NoticeKind> for AlertKind {
+    fn from(kind: NoticeKind) -> Self {
+        Self::Notice(kind)
+    }
+}
+
+impl PartialEq<TamperEventKind> for AlertKind {
+    fn eq(&self, other: &TamperEventKind) -> bool {
+        *self == Self::Event(*other)
+    }
+}
+
+/// Everything an alert may say beyond its kind, severity, time, device and user.
+///
+/// Alerts pass through third-party services. Only numbers the server holds and identifiers the
+/// server generated belong here: never text a person typed, and never metadata a device sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AlertDetails {
+    /// Nothing more. The detail is read in the console.
+    None,
+    /// The dead-man's switch found a device overdue.
+    MissedHeartbeat {
+        /// Seconds since the last heartbeat, or since enrollment.
+        elapsed_sec: u64,
+        /// The grace window that was exceeded.
+        heartbeat_grace_sec: u64,
+        /// When the last heartbeat arrived, if one ever did.
+        last_heartbeat_at: Option<u64>,
+        /// Sequence number of the last heartbeat.
+        last_heartbeat_seq: u64,
+    },
+    /// A heartbeat sequence number did not increase.
+    StaleSequence {
+        /// Sequence number that was refused.
+        incoming_seq: u64,
+        /// Last accepted sequence number.
+        last_heartbeat_seq: u64,
+    },
+    /// A home device heartbeats but sends no DNS queries to the gateway.
+    GatewaySilent {
+        /// When the last heartbeat arrived.
+        last_heartbeat_at: u64,
+        /// When the gateway last saw a query, if it ever did.
+        last_dns_query_at: Option<u64>,
+        /// Seconds without a query.
+        silent_secs: u64,
+        /// The gateway grace window that was exceeded.
+        gateway_grace_sec: u64,
+    },
+    /// An access request is waiting.
+    AccessRequest {
+        /// Server-generated request ID.
+        request_id: String,
+    },
+    /// A check-in was posted.
+    CheckIn {
+        /// Server-generated check-in ID.
+        check_in_id: String,
+    },
+}
+
+impl AlertDetails {
+    fn metadata(&self) -> serde_json::Value {
+        match self {
+            Self::None => serde_json::json!({}),
+            Self::MissedHeartbeat {
+                elapsed_sec,
+                heartbeat_grace_sec,
+                last_heartbeat_at,
+                last_heartbeat_seq,
+            } => serde_json::json!({
+                "elapsed_sec": elapsed_sec,
+                "heartbeat_grace_sec": heartbeat_grace_sec,
+                "last_heartbeat_at": last_heartbeat_at,
+                "last_heartbeat_seq": last_heartbeat_seq,
+            }),
+            Self::StaleSequence {
+                incoming_seq,
+                last_heartbeat_seq,
+            } => serde_json::json!({
+                "incoming_seq": incoming_seq,
+                "last_heartbeat_seq": last_heartbeat_seq,
+            }),
+            Self::GatewaySilent {
+                last_heartbeat_at,
+                last_dns_query_at,
+                silent_secs,
+                gateway_grace_sec,
+            } => serde_json::json!({
+                "last_heartbeat_at": last_heartbeat_at,
+                "last_dns_query_at": last_dns_query_at,
+                "silent_secs": silent_secs,
+                "gateway_grace_sec": gateway_grace_sec,
+            }),
+            Self::AccessRequest { request_id } => serde_json::json!({ "request_id": request_id }),
+            Self::CheckIn { check_in_id } => serde_json::json!({ "check_in_id": check_in_id }),
+        }
+    }
+}
+
 /// Structured alert message dispatched to Moderator notification channels.
+///
+/// Build it with [`AlertMessage::new`], which writes the text itself.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AlertMessage {
     /// Alert severity (`INFO`, `WARN`, `HIGH_TAMPER`, `CRITICAL_DEADMAN`).
     pub severity: TelemetrySeverity,
-    /// Specific event kind (e.g., `CRITICAL_DEADMAN`, `FIREWALL_RULE_TAMPER`).
-    pub kind: TamperEventKind,
+    /// What happened (e.g., `CRITICAL_DEADMAN`, `ACCESS_REQUEST_SUBMITTED`).
+    pub kind: AlertKind,
     /// Target device identifier.
     pub device_id: String,
     /// Protected user identifier.
     pub user_id: String,
     /// Short notification headline.
     pub title: String,
-    /// Detailed human-readable summary.
+    /// Where to read the detail.
     pub body: String,
     /// Authoritative Unix timestamp (seconds) when alert was emitted.
     pub timestamp: u64,
-    /// Structured JSON metadata (strictly metadata-only, zero media).
+    /// The fields of [`AlertDetails`] as JSON.
     pub metadata: serde_json::Value,
+}
+
+impl AlertMessage {
+    /// Build an alert whose title, body and metadata hold nothing a person or device wrote.
+    #[must_use]
+    pub fn new(
+        severity: TelemetrySeverity,
+        kind: impl Into<AlertKind>,
+        device_id: impl Into<String>,
+        user_id: impl Into<String>,
+        timestamp: u64,
+        details: &AlertDetails,
+    ) -> Self {
+        let kind = kind.into();
+        Self {
+            severity,
+            kind,
+            device_id: device_id.into(),
+            user_id: user_id.into(),
+            title: kind.headline().to_owned(),
+            body: "Sign in to the Vigil console to read the details.".to_owned(),
+            timestamp,
+            metadata: details.metadata(),
+        }
+    }
+
+    fn summary_line(&self) -> String {
+        format!(
+            "Device: {} | User: {} | Kind: {} | Time: {}",
+            self.device_id,
+            self.user_id,
+            self.kind.as_str(),
+            self.timestamp
+        )
+    }
+}
+
+/// The text of an `ntfy` push.
+#[must_use]
+pub fn ntfy_body(alert: &AlertMessage) -> String {
+    format!("{}\n{}", alert.body, alert.summary_line())
+}
+
+/// The subject of an alert email.
+#[must_use]
+pub fn smtp_subject(alert: &AlertMessage) -> String {
+    format!("[Vigil {}] {}", alert.severity.as_str(), alert.title)
+}
+
+/// The plain-text body of an alert email.
+#[must_use]
+pub fn smtp_body(alert: &AlertMessage) -> String {
+    format!(
+        "Vigil Alert\nSeverity: {}\nKind: {}\nDevice: {}\nUser: {}\nTimestamp: {}\n\n{}\n\nMetadata: {}\n",
+        alert.severity.as_str(),
+        alert.kind.as_str(),
+        alert.device_id,
+        alert.user_id,
+        alert.timestamp,
+        alert.body,
+        alert.metadata
+    )
+}
+
+/// The text of a Signal message.
+#[must_use]
+pub fn signal_message(alert: &AlertMessage) -> String {
+    format!(
+        "{}\n{}\n{}",
+        smtp_subject(alert),
+        alert.body,
+        alert.summary_line()
+    )
+}
+
+/// The content of a Matrix `m.room.message` event.
+#[must_use]
+pub fn matrix_payload(alert: &AlertMessage) -> serde_json::Value {
+    let html_body = format!(
+        "<b>[Vigil {}]</b> {}<br/>{}<br/><code>device={} user={} kind={} time={}</code>",
+        html_escape(alert.severity.as_str()),
+        html_escape(&alert.title),
+        html_escape(&alert.body),
+        html_escape(&alert.device_id),
+        html_escape(&alert.user_id),
+        html_escape(alert.kind.as_str()),
+        alert.timestamp,
+    );
+    serde_json::json!({
+        "msgtype": "m.text",
+        "body": signal_message(alert),
+        "format": "org.matrix.custom.html",
+        "formatted_body": html_body,
+    })
 }
 
 /// Errors emitted while delivering alerts.
@@ -205,13 +455,7 @@ impl Notifier for NtfyNotifier {
             .header("Title", &alert.title)
             .header("Priority", ntfy_priority(alert.severity))
             .header("Tags", tags)
-            .body(format!(
-                "{}\nDevice: {} | User: {} | Kind: {}",
-                alert.body,
-                alert.device_id,
-                alert.user_id,
-                alert.kind.as_str()
-            ));
+            .body(ntfy_body(alert));
 
         if let Some(ref token) = self.bearer_token {
             req = req.header("Authorization", format!("Bearer {token}"));
@@ -288,18 +532,9 @@ impl Notifier for SmtpNotifier {
                 .to
                 .parse()
                 .map_err(|e| NotifyError::Smtp(format!("invalid to address: {e}")))?)
-            .subject(format!("[Vigil {}] {}", alert.severity.as_str(), alert.title))
+            .subject(smtp_subject(alert))
             .header(ContentType::TEXT_PLAIN)
-            .body(format!(
-                "Vigil Alert\nSeverity: {}\nKind: {}\nDevice: {}\nUser: {}\nTimestamp: {}\n\n{}\n\nMetadata: {}\n",
-                alert.severity.as_str(),
-                alert.kind.as_str(),
-                alert.device_id,
-                alert.user_id,
-                alert.timestamp,
-                alert.body,
-                alert.metadata
-            ))
+            .body(smtp_body(alert))
             .map_err(|e| NotifyError::Smtp(format!("failed to build email: {e}")))?;
 
         let mut builder = if self.config.starttls {
@@ -366,31 +601,7 @@ impl Notifier for MatrixNotifier {
             self.config.homeserver_url.trim_end_matches('/')
         );
 
-        let plain_body = format!(
-            "[Vigil {}] {}\n{}\nDevice: {} | User: {} | Kind: {}",
-            alert.severity.as_str(),
-            alert.title,
-            alert.body,
-            alert.device_id,
-            alert.user_id,
-            alert.kind.as_str()
-        );
-        let html_body = format!(
-            "<b>[Vigil {}]</b> {}<br/>{}<br/><code>device={} user={} kind={}</code>",
-            html_escape(alert.severity.as_str()),
-            html_escape(&alert.title),
-            html_escape(&alert.body),
-            html_escape(&alert.device_id),
-            html_escape(&alert.user_id),
-            html_escape(alert.kind.as_str()),
-        );
-
-        let payload = serde_json::json!({
-            "msgtype": "m.text",
-            "body": plain_body,
-            "format": "org.matrix.custom.html",
-            "formatted_body": html_body,
-        });
+        let payload = matrix_payload(alert);
 
         let resp = self
             .client
@@ -451,17 +662,8 @@ impl Notifier for SignalNotifier {
 
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
         let endpoint = format!("{}/v2/send", self.config.api_url.trim_end_matches('/'));
-        let message = format!(
-            "[Vigil {}] {}\n{}\nDevice: {} | User: {} | Kind: {}",
-            alert.severity.as_str(),
-            alert.title,
-            alert.body,
-            alert.device_id,
-            alert.user_id,
-            alert.kind.as_str()
-        );
         let payload = serde_json::json!({
-            "message": message,
+            "message": signal_message(alert),
             "number": self.config.sender_number,
             "recipients": self.config.recipients,
         });
@@ -799,28 +1001,40 @@ mod tests {
         dispatcher.add_notifier(TelemetrySeverity::HighTamper, high_only.clone());
         dispatcher.add_notifier(TelemetrySeverity::Info, all_events.clone());
 
-        let info_alert = AlertMessage {
-            severity: TelemetrySeverity::Info,
-            kind: TamperEventKind::CleanUnenroll,
-            device_id: "dev_1".to_owned(),
-            user_id: "usr_1".to_owned(),
-            title: "Unenrolled".to_owned(),
-            body: "Clean unenroll".to_owned(),
-            timestamp: 100,
-            metadata: serde_json::json!({}),
-        };
+        let info_alert = AlertMessage::new(
+            TelemetrySeverity::Info,
+            TamperEventKind::CleanUnenroll,
+            "dev_1",
+            "usr_1",
+            100,
+            &AlertDetails::None,
+        );
         dispatcher.dispatch(&info_alert).await;
         assert_eq!(high_only.snapshot(), []);
         assert_eq!(all_events.snapshot().len(), 1);
 
         let crit_alert = AlertMessage {
             severity: TelemetrySeverity::CriticalDeadman,
-            kind: TamperEventKind::CriticalDeadman,
+            kind: TamperEventKind::CriticalDeadman.into(),
             ..info_alert
         };
         dispatcher.dispatch(&crit_alert).await;
         assert_eq!(high_only.snapshot().len(), 1);
         assert_eq!(all_events.snapshot().len(), 2);
+    }
+
+    #[test]
+    fn alert_kind_serializes_as_its_name() {
+        for kind in [
+            AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
+            AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
+            AlertKind::Notice(NoticeKind::UserCheckInCreated),
+        ] {
+            let json = serde_json::to_value(kind).expect("serialize");
+            assert_eq!(json, kind.as_str());
+            let back: AlertKind = serde_json::from_value(json).expect("parse");
+            assert_eq!(back, kind);
+        }
     }
 
     // Webhook receivers check this header with their own code.

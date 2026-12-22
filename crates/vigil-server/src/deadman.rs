@@ -13,7 +13,7 @@ use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use crate::AppState;
 use crate::db::{DbError, TamperEventRecord};
-use crate::notify::AlertMessage;
+use crate::notify::{AlertDetails, AlertMessage};
 
 /// Summary of a device state transition performed by a dead-man's-switch sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -104,19 +104,19 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
                 now,
             )?;
 
-            let alert = AlertMessage {
-                severity: TelemetrySeverity::CriticalDeadman,
-                kind: TamperEventKind::CriticalDeadman,
-                device_id: device.id.clone(),
-                user_id: device.user_id.clone(),
-                title: format!("CRITICAL: Device '{}' missed heartbeat SLA", device.name),
-                body: format!(
-                    "Device {} ({}) has been silent for {}s (grace window {}s) and was marked missing.",
-                    device.name, device.id, elapsed, device.heartbeat_grace_sec
-                ),
-                timestamp: now,
-                metadata,
-            };
+            let alert = AlertMessage::new(
+                TelemetrySeverity::CriticalDeadman,
+                TamperEventKind::CriticalDeadman,
+                device.id.clone(),
+                device.user_id.clone(),
+                now,
+                &AlertDetails::MissedHeartbeat {
+                    elapsed_sec: elapsed,
+                    heartbeat_grace_sec: device.heartbeat_grace_sec,
+                    last_heartbeat_at: device.last_heartbeat_at,
+                    last_heartbeat_seq: device.last_heartbeat_seq,
+                },
+            );
             let _ = state
                 .dispatcher
                 .dispatch_for_user(&state.db, &device.user_id, &alert)

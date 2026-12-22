@@ -177,8 +177,32 @@ Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMA
 to `WARN`.
 
 Alerts are sent for a missing device, a sequence problem, reported events at `WARN` or above, releases,
-access requests, MDM removal, and user check-ins with the mood `tempted` or `struggled`. Access
-requests and check-ins are `INFO`, so they reach only channels set to that level.
+access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
+`tempted` or `struggled`. Access requests and check-ins are `INFO`, so they reach only channels set to
+that level.
+
+### What an alert says
+
+Channels are third-party services, so an alert only says that something happened. It carries the kind,
+the severity, the time, the device ID (`portal` for a check-in), the user ID and a line telling the
+moderator to sign in to the console. The server has no configured public address, so that line is not a
+link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
+the reason and scope of an access request and the note and mood of a check-in.
+
+The kind is a `TamperEventKind`, or one of two notices that exist only in alerts:
+`ACCESS_REQUEST_SUBMITTED` and `USER_CHECK_IN_CREATED`.
+
+`AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
+alert can have. They go in `metadata`, which the webhook and email channels send:
+
+| Alert | `metadata` |
+| --- | --- |
+| Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq` |
+| Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
+| Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
+| Access request | `request_id` |
+| Check-in | `check_in_id` |
+| Reported events, releases and MDM removal | None |
 
 Failures are logged and not retried. The `digest_mode` setting is stored but nothing reads it, so every
 alert is sent immediately.

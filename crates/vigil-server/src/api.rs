@@ -32,7 +32,7 @@ use crate::db::{
 };
 use crate::dns_gateway;
 use crate::mdm;
-use crate::notify::{AlertMessage, build_notifier_from_channel};
+use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::rate_limit::RateLimit;
 use crate::web;
 
@@ -1619,23 +1619,16 @@ async fn user_create_check_in(
             .dispatch_for_user(
                 &state.db,
                 &user.id,
-                &AlertMessage {
-                    severity: TelemetrySeverity::Info,
-                    kind: TamperEventKind::OfflineUnlockUsed,
-                    device_id: "portal".to_owned(),
-                    user_id: user.id.clone(),
-                    title: format!("Check-in from {} ({mood})", user.display_name),
-                    body: format!(
-                        "{} shared a daily check-in ({mood}): {note}",
-                        user.display_name
-                    ),
-                    timestamp: now,
-                    metadata: serde_json::json!({
-                        "event": "daily_check_in",
-                        "check_in_id": record.id,
-                        "mood": mood,
-                    }),
-                },
+                &AlertMessage::new(
+                    TelemetrySeverity::Info,
+                    NoticeKind::UserCheckInCreated,
+                    "portal",
+                    user.id.clone(),
+                    now,
+                    &AlertDetails::CheckIn {
+                        check_in_id: record.id.clone(),
+                    },
+                ),
             )
             .await;
     }
@@ -1818,22 +1811,17 @@ async fn device_heartbeat(
             .dispatch_for_user(
                 &state.db,
                 &device.user_id,
-                &AlertMessage {
-                    severity: TelemetrySeverity::HighTamper,
-                    kind: TamperEventKind::ClockTamper,
-                    device_id: device.id.clone(),
-                    user_id: device.user_id.clone(),
-                    title: format!(
-                        "HIGH TAMPER: Non-monotonic heartbeat seq on '{}'",
-                        device.name
-                    ),
-                    body: format!(
-                        "Received heartbeat seq={} <= last_seq={}",
-                        signed_hb.payload.seq, device.last_heartbeat_seq
-                    ),
-                    timestamp: now,
-                    metadata: meta,
-                },
+                &AlertMessage::new(
+                    TelemetrySeverity::HighTamper,
+                    TamperEventKind::ClockTamper,
+                    device.id.clone(),
+                    device.user_id.clone(),
+                    now,
+                    &AlertDetails::StaleSequence {
+                        incoming_seq: signed_hb.payload.seq,
+                        last_heartbeat_seq: device.last_heartbeat_seq,
+                    },
+                ),
             )
             .await;
 
@@ -1985,19 +1973,16 @@ async fn device_create_access_request(
         .dispatch_for_user(
             &state.db,
             &alert_user_id,
-            &AlertMessage {
-                severity: TelemetrySeverity::Info,
-                kind: TamperEventKind::OfflineUnlockUsed,
-                device_id: device.id,
-                user_id: device.user_id,
-                title: format!("Access request from '{}'", device.name),
-                body: format!(
-                    "Requested '{}' for {}s: {}",
-                    record.requested_scope, record.requested_ttl_s, record.user_reason
-                ),
-                timestamp: now,
-                metadata: serde_json::json!({ "request_id": record.id }),
-            },
+            &AlertMessage::new(
+                TelemetrySeverity::Info,
+                NoticeKind::AccessRequestSubmitted,
+                device.id,
+                device.user_id,
+                now,
+                &AlertDetails::AccessRequest {
+                    request_id: record.id.clone(),
+                },
+            ),
         )
         .await;
 
@@ -2132,26 +2117,14 @@ async fn ingest_device_events(
                 .dispatch_for_user(
                     &state.db,
                     &device.user_id,
-                    &AlertMessage {
-                        severity: event.severity,
-                        kind: event.kind,
-                        device_id: device.id.clone(),
-                        user_id: device.user_id.clone(),
-                        title: format!(
-                            "{}: {} on '{}'",
-                            event.severity.as_str(),
-                            event.kind.as_str(),
-                            device.name
-                        ),
-                        body: format!(
-                            "Device {} reported {} at {}",
-                            device.id,
-                            event.kind.as_str(),
-                            event.ts
-                        ),
-                        timestamp: now,
-                        metadata: event.metadata.clone(),
-                    },
+                    &AlertMessage::new(
+                        event.severity,
+                        event.kind,
+                        device.id.clone(),
+                        device.user_id.clone(),
+                        now,
+                        &AlertDetails::None,
+                    ),
                 )
                 .await;
         }
