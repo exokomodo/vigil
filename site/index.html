@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="en">
+<html lang="en" dir="ltr">
 <head>
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
@@ -7,424 +7,308 @@
 <meta name="description" content="Vigil understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. Open source and self-hosted.">
 <meta property="og:title" content="Vigil: silence is a signal">
 <meta property="og:description" content="Open, self-hosted accountability software with no dark periods and two keys to turn it off.">
-<meta name="theme-color" content="#0f1114">
-<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='7' fill='%230f1114'/%3E%3Ccircle cx='16' cy='16' r='6' fill='%23f2b441'/%3E%3C/svg%3E">
+<meta name="theme-color" content="#f4f1e8">
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111111'/%3E%3Crect x='3' y='3' width='15' height='26' fill='%23f4f1e8'/%3E%3Crect x='21' y='3' width='8' height='11' fill='%23f5c400'/%3E%3Crect x='21' y='17' width='8' height='12' fill='%23d42b1e'/%3E%3C/svg%3E">
+<link rel="preload" href="fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
 <style>
-:root {
-  --ink: #0f1114;
-  --ink-2: #151920;
-  --ink-3: #1c212a;
-  --line: #2a313c;
-  --paper: #ece7db;
-  --muted: #a09c90;
-  --dim: #6f6c64;
-  --flame: #f2b441;
-  --alarm: #ff5f47;
-  --work: #7aa2c9;
-  --social: #56b6a6;
-  --video: #a889d6;
-  --other: #5d6572;
-  --serif: "Iowan Old Style", "Palatino Linotype", Palatino, "Book Antiqua", Georgia, serif;
-  --sans: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-  --mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
-  --wrap: 68rem;
+@font-face {
+  font-family: "Jost";
+  font-style: normal;
+  font-weight: 100 900;
+  font-display: swap;
+  src: url("fonts/jost-latin-wght-normal.woff2") format("woff2");
 }
 
-* { box-sizing: border-box; }
+:root {
+  --paper-100: #fffdf7;
+  --paper-200: #f4f1e8;
+  --paper-300: #c9c5b9;
+  --grey-400: #a9a59a;
+  --grey-500: #8f8c84;
+  --grey-700: #55524c;
+  --ink-800: #2b2a28;
+  --ink-900: #111111;
+  --red-600: #d42b1e;
+  --red-700: #b42318;
+  --blue-700: #1f4fa3;
+  --yellow-500: #f5c400;
 
-html { scroll-behavior: smooth; -webkit-text-size-adjust: 100%; }
+  --color-bg: var(--paper-200);
+  --color-bg-raised: var(--paper-100);
+  --color-bg-inverse: var(--ink-900);
+  --color-text: var(--ink-900);
+  --color-text-secondary: var(--grey-700);
+  --color-text-inverse: var(--paper-200);
+  --color-text-inverse-secondary: var(--paper-300);
+  --color-text-inverse-tertiary: var(--grey-400);
+  --color-rule: var(--ink-900);
+  --color-rule-inverse: var(--grey-700);
+  --color-action-solid: var(--ink-900);
+  --color-action-solid-hover: var(--ink-800);
+  --color-action-text: var(--paper-100);
+  --color-alarm-solid: var(--red-600);
+  --color-alarm-text: var(--red-700);
+  --color-focus: var(--blue-700);
+  --color-focus-inverse: var(--yellow-500);
+  --color-highlight: var(--yellow-500);
+  --color-cat-work: var(--blue-700);
+  --color-cat-social: var(--yellow-500);
+  --color-cat-other: var(--grey-500);
+
+  --rule: 3px;
+  --rule-thin: 2px;
+  --font-sans: "Jost", "Futura", "Century Gothic", "Avenir Next", system-ui, sans-serif;
+  --font-mono: ui-monospace, "SF Mono", SFMono-Regular, Menlo, Consolas, "Liberation Mono", monospace;
+  --space-1: 0.5rem;
+  --space-2: 1rem;
+  --space-3: 1.5rem;
+  --space-4: 2rem;
+  --space-5: clamp(2.5rem, 6vw, 4rem);
+  --space-6: clamp(4rem, 10vw, 7rem);
+  --wrap: 74rem;
+}
+
+*, *::before, *::after { box-sizing: border-box; }
+
+html {
+  scroll-behavior: smooth;
+  scroll-padding-block-start: var(--space-3);
+  -webkit-text-size-adjust: 100%;
+  -webkit-font-smoothing: antialiased;
+  -moz-osx-font-smoothing: grayscale;
+}
 
 body {
   margin: 0;
-  background: var(--ink);
-  color: var(--paper);
-  font-family: var(--sans);
-  font-size: 1.0625rem;
-  line-height: 1.6;
-  -webkit-font-smoothing: antialiased;
+  background: var(--color-bg);
+  color: var(--color-text);
+  font-family: var(--font-sans);
+  font-size: 1.125rem;
+  line-height: 1.55;
 }
 
-a { color: inherit; text-decoration-color: var(--dim); text-underline-offset: 0.2em; }
-a:hover { text-decoration-color: var(--flame); }
+::selection { background: var(--color-highlight); color: var(--color-text); }
 
-:focus-visible { outline: 2px solid var(--flame); outline-offset: 3px; border-radius: 2px; }
+a {
+  color: inherit;
+  text-decoration-thickness: from-font;
+  text-underline-position: from-font;
+}
+
+:focus-visible { outline: var(--rule) solid var(--color-focus); outline-offset: 3px; }
 
 .skip {
   position: absolute;
-  left: -999rem;
-  top: 0.5rem;
-  background: var(--flame);
-  color: var(--ink);
-  padding: 0.5rem 0.9rem;
-  border-radius: 4px;
+  inset-block-start: var(--space-1);
+  inset-inline-start: -999rem;
   z-index: 10;
+  padding: var(--space-1) var(--space-2);
+  background: var(--color-action-solid);
+  color: var(--color-action-text);
 }
-.skip:focus { left: 0.5rem; }
+.skip:focus { inset-inline-start: var(--space-1); }
 
-.wrap { width: min(100% - 2.5rem, var(--wrap)); margin-inline: auto; }
+.wrap { width: min(100% - clamp(1.5rem, 6vw, 4rem), var(--wrap)); margin-inline: auto; }
 
-header.top {
-  display: flex;
-  align-items: center;
-  justify-content: space-between;
-  gap: 1rem;
-  padding-block: 1.25rem;
-}
+h1, h2, h3 { margin: 0; font-weight: 700; text-wrap: balance; }
+h1 { font-size: clamp(3.25rem, 11vw, 7.5rem); line-height: 1.02; letter-spacing: -0.02em; text-transform: lowercase; }
+h2 { font-size: clamp(2rem, 5.2vw, 3.5rem); line-height: 1.1; letter-spacing: -0.02em; text-transform: lowercase; }
+h3 { font-size: 1.5rem; line-height: 1.2; letter-spacing: -0.01em; }
+p { margin: 0; text-wrap: pretty; }
 
-.mark {
-  display: inline-flex;
-  align-items: center;
-  gap: 0.55rem;
-  font-family: var(--serif);
-  font-size: 1.4rem;
-  letter-spacing: 0.01em;
-  text-decoration: none;
-}
-.mark i {
-  width: 0.6rem;
-  height: 0.6rem;
-  border-radius: 50%;
-  background: var(--flame);
-  box-shadow: 0 0 0 0 rgba(242, 180, 65, 0.55);
-  animation: beat 2.4s ease-out infinite;
-}
-
-nav.links { display: flex; gap: 1.4rem; font-size: 0.94rem; color: var(--muted); }
-nav.links a { text-decoration: none; }
-nav.links a:hover { color: var(--paper); }
-
-.hero { padding-block: clamp(3rem, 9vw, 6.5rem) clamp(2.5rem, 6vw, 4rem); }
-
-.eyebrow {
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  letter-spacing: 0.08em;
+.label {
+  font-family: var(--font-mono);
+  font-size: 0.8125rem;
+  line-height: 1.4;
+  letter-spacing: 0.05em;
   text-transform: uppercase;
-  color: var(--flame);
-  margin: 0 0 1.25rem;
 }
 
-h1, h2, h3 { font-family: var(--serif); font-weight: 500; line-height: 1.12; margin: 0; text-wrap: balance; }
+.cells { display: grid; gap: var(--rule); background: var(--color-rule); border: var(--rule) solid var(--color-rule); }
+.cells > * { background: var(--color-bg); min-width: 0; }
+.pad { padding: clamp(1.25rem, 3.5vw, 2.25rem); }
 
-h1 { font-size: clamp(2.9rem, 9vw, 5.6rem); letter-spacing: -0.015em; }
-h2 { font-size: clamp(1.9rem, 4.6vw, 2.9rem); letter-spacing: -0.01em; }
-h3 { font-size: 1.35rem; }
+header.top { display: flex; align-items: center; justify-content: space-between; gap: var(--space-2); padding-block: var(--space-3); }
 
-.lede {
-  max-width: 38rem;
-  margin: 1.6rem 0 0;
-  font-size: clamp(1.1rem, 2.2vw, 1.3rem);
-  color: var(--muted);
-  text-wrap: pretty;
-}
-.lede strong { color: var(--paper); font-weight: 500; }
+.mark { display: inline-flex; align-items: center; gap: 0.6rem; font-size: 1.5rem; font-weight: 700; letter-spacing: -0.01em; text-transform: lowercase; text-decoration: none; }
+.mark svg { flex-shrink: 0; width: 1.5rem; height: 1.5rem; }
 
-.actions { display: flex; flex-wrap: wrap; gap: 0.8rem; margin-top: 2.2rem; }
+nav.links { display: flex; gap: var(--space-1); font-size: 1rem; }
+nav.links a { padding: 0.5rem 0.75rem; text-decoration: none; }
+
+.hero { grid-template-columns: minmax(0, 1fr); }
+.hero-main { display: grid; align-content: center; gap: var(--space-3); padding: clamp(1.5rem, 5vw, 4rem); }
+.hero-main .lede { max-width: 34rem; font-size: clamp(1.125rem, 2.1vw, 1.375rem); line-height: 1.45; color: var(--color-text-secondary); }
+.hero-main .lede strong { color: var(--color-text); font-weight: 600; }
+
+.hero .art { display: grid; gap: var(--rule); background: var(--color-rule); grid-template: "a b c d" 3.5rem / 2.4fr 1fr 1.3fr 0.7fr; }
+.art i { display: block; }
+.art .a { grid-area: a; background: var(--yellow-500); }
+.art .b { grid-area: b; background: var(--blue-700); }
+.art .c { grid-area: c; background: var(--paper-100); }
+.art .d { grid-area: d; background: var(--red-600); }
+
+.actions { display: flex; flex-wrap: wrap; gap: 0.75rem; }
 
 .btn {
   display: inline-block;
-  padding: 0.8rem 1.25rem;
-  border-radius: 6px;
-  border: 1px solid var(--line);
-  font-weight: 550;
-  font-size: 1rem;
+  padding: 0.8rem 1.3rem;
+  border: var(--rule) solid var(--color-rule);
+  background: var(--color-bg-raised);
+  color: var(--color-text);
+  font-size: 1.0625rem;
+  font-weight: 600;
+  line-height: 1.2;
   text-decoration: none;
-  transition: border-color 0.15s, background 0.15s;
+  white-space: nowrap;
 }
-.btn:hover { border-color: var(--muted); }
-.btn.primary { background: var(--flame); border-color: var(--flame); color: #1a1405; }
-.btn.primary:hover { background: #ffc65a; border-color: #ffc65a; }
+.btn.primary { background: var(--color-action-solid); color: var(--color-action-text); }
 
-.day {
-  margin-top: clamp(2.8rem, 7vw, 4.5rem);
-  background: var(--ink-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: clamp(1.1rem, 3vw, 1.75rem);
-}
+.day { display: grid; gap: var(--space-2); margin: 0; }
+.day-head { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.25rem var(--space-3); color: var(--color-text-secondary); }
+.day-head b { color: var(--color-text); font-weight: 600; }
 
-.day-head {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: space-between;
-  gap: 0.4rem 1.5rem;
-  font-family: var(--mono);
-  font-size: 0.8rem;
-  color: var(--muted);
-  margin-bottom: 1.1rem;
-}
-.day-head b { color: var(--paper); font-weight: 500; }
-
-.track { position: relative; }
-
-.bar { display: flex; height: 2.9rem; border-radius: 4px; overflow: hidden; background: var(--ink-3); }
+.bar { display: flex; gap: var(--rule-thin); height: 4rem; background: var(--color-rule); border: var(--rule) solid var(--color-rule); }
 .bar span { flex: var(--m) 0 0; min-width: 0; }
-.bar .idle { background: transparent; }
-.bar .work { background: var(--work); }
-.bar .social { background: var(--social); }
-.bar .video { background: var(--video); }
-.bar .other { background: var(--other); }
-.bar .gap {
-  background: repeating-linear-gradient(135deg, var(--alarm) 0 3px, transparent 3px 7px), #2a1512;
-  box-shadow: inset 0 0 0 1px var(--alarm);
-}
+.bar .idle { background: var(--color-bg-raised); }
+.bar .work { background: var(--color-cat-work); }
+.bar .social { background: var(--color-cat-social); }
+.bar .other { background: var(--color-cat-other); }
+.bar .gap { background: var(--color-alarm-solid); }
 
-.beats {
-  position: relative;
-  height: 0.75rem;
-  margin-top: 0.45rem;
-  background: repeating-linear-gradient(90deg, var(--flame) 0 1px, transparent 1px 0.3472%);
-  opacity: 0.85;
-}
-.beats::after {
-  content: "";
-  position: absolute;
-  inset-block: -1px;
-  left: 58.68%;
-  width: 6.25%;
-  background: var(--ink-2);
-}
+.beats { position: relative; height: 0.75rem; margin-block-start: 0.4rem; background: repeating-linear-gradient(90deg, var(--color-rule) 0 1px, transparent 1px 0.3472%); }
+.beats::after { content: ""; position: absolute; inset-block: 0; left: 58.68%; width: 6.25%; background: var(--color-bg); }
 
-.hours {
-  display: flex;
-  justify-content: space-between;
-  margin-top: 0.4rem;
-  font-family: var(--mono);
-  font-size: 0.72rem;
-  color: var(--dim);
-}
+.hours { display: flex; justify-content: space-between; margin-block-start: 0.3rem; font-family: var(--font-mono); font-size: 0.75rem; font-variant-numeric: tabular-nums; color: var(--color-text-secondary); }
 
-.gap-note {
-  margin: 1.1rem 0 0;
-  padding-left: 0.85rem;
-  border-left: 2px solid var(--alarm);
-  font-family: var(--mono);
-  font-size: 0.82rem;
-  color: var(--paper);
-  line-height: 1.7;
-}
-.gap-note em { font-style: normal; color: var(--alarm); }
+.gap-note { padding-inline-start: 0.9rem; border-inline-start: var(--rule) solid var(--color-alarm-solid); font-family: var(--font-mono); font-size: 0.875rem; line-height: 1.6; font-variant-numeric: tabular-nums; }
+.gap-note em { font-style: normal; font-weight: 700; color: var(--color-alarm-text); }
 
-.legend {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1.2rem;
-  margin: 1.1rem 0 0;
-  padding: 0;
-  list-style: none;
-  font-size: 0.85rem;
-  color: var(--muted);
-}
-.legend li { display: inline-flex; align-items: center; gap: 0.45rem; }
-.legend i { width: 0.7rem; height: 0.7rem; border-radius: 2px; }
+.legend { display: flex; flex-wrap: wrap; gap: 0.5rem 1.25rem; margin: 0; padding: 0; list-style: none; font-size: 0.9375rem; }
+.legend li { display: inline-flex; align-items: center; gap: 0.5rem; white-space: nowrap; }
+.legend i { flex-shrink: 0; width: 0.9rem; height: 0.9rem; border: var(--rule-thin) solid var(--color-rule); }
 
-.fine { margin: 1.1rem 0 0; font-size: 0.82rem; color: var(--dim); }
+.fine { font-size: 0.9375rem; color: var(--color-text-secondary); }
+.fine a { display: inline-block; padding-block: 0.25rem; }
 
-section { padding-block: clamp(3.5rem, 9vw, 6.5rem); border-top: 1px solid var(--line); }
+section { padding-block-start: var(--space-6); }
+.head { display: grid; gap: var(--space-2); margin-block-end: var(--space-5); }
+.head .label { display: inline-flex; align-items: center; gap: 0.6rem; }
+.head .label::before { content: ""; flex-shrink: 0; width: 0.75rem; height: 0.75rem; background: var(--color-rule); }
+.intro { max-width: 40rem; color: var(--color-text-secondary); }
 
-.kicker {
-  font-family: var(--mono);
-  font-size: 0.78rem;
-  letter-spacing: 0.08em;
-  text-transform: uppercase;
-  color: var(--muted);
-  margin: 0 0 1rem;
-}
+.two { grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr)); }
+.stack { display: grid; align-content: start; gap: var(--space-2); }
+.stack > p { color: var(--color-text-secondary); }
 
-.intro { max-width: 40rem; margin: 1.2rem 0 0; color: var(--muted); text-wrap: pretty; }
+.tag { justify-self: start; padding: 0.3rem 0.6rem; border: var(--rule-thin) solid var(--color-rule); background: var(--color-bg-raised); font-family: var(--font-mono); font-size: 0.75rem; line-height: 1.4; letter-spacing: 0.05em; text-transform: uppercase; }
 
-.ideas {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: clamp(2rem, 5vw, 3.5rem);
-  margin-top: clamp(2rem, 5vw, 3.2rem);
-}
-.ideas article { border-top: 2px solid var(--flame); padding-top: 1.1rem; }
-.ideas article > p { margin: 0.8rem 0 0; color: var(--muted); }
+.mock { display: grid; gap: var(--space-2); padding: var(--space-2); border: var(--rule) solid var(--color-rule); background: var(--color-bg-raised); }
 
-.mock {
-  margin-top: 1.3rem;
-  background: var(--ink-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 1.1rem;
-}
-.searchbar {
-  display: flex;
-  align-items: center;
-  gap: 0.45rem;
-  padding: 0.6rem 0.9rem;
-  border: 1px solid var(--line);
-  border-radius: 99px;
-  background: var(--ink-3);
-  font-size: 0.85rem;
-  color: var(--dim);
-}
-.searchbar span { margin-right: 0.3rem; }
-.searchbar b { height: 0.6rem; border-radius: 2px; background: var(--other); }
+.searchbar { display: flex; align-items: center; gap: 0.45rem; padding: 0.65rem 0.9rem; border: var(--rule-thin) solid var(--color-rule); font-size: 0.9375rem; color: var(--color-text-secondary); }
+.searchbar span { margin-inline-end: 0.3rem; }
+.searchbar b { flex-shrink: 0; height: 0.7rem; background: var(--color-rule); }
 .searchbar b:nth-of-type(1) { width: 3.2rem; }
 .searchbar b:nth-of-type(2) { width: 1.8rem; }
 .searchbar b:nth-of-type(3) { width: 2.6rem; }
-.searchbar i { width: 1px; height: 1rem; background: var(--paper); }
-.interrupt {
-  display: grid;
-  gap: 0.35rem;
-  margin-top: 0.8rem;
-  padding: 0.9rem 1rem;
-  border: 1px solid var(--flame);
-  border-radius: 8px;
-  background: rgba(242, 180, 65, 0.07);
-  font-size: 0.93rem;
-  color: var(--muted);
-}
-.interrupt strong { color: var(--paper); font-weight: 550; }
-.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-top: 0.4rem; }
-.chips span { padding: 0.3rem 0.75rem; border: 1px solid var(--line); border-radius: 99px; font-size: 0.82rem; color: var(--paper); }
-.chips span:first-child { background: var(--flame); border-color: var(--flame); color: #1a1405; }
-.wire { margin: 0.9rem 0 0; font-family: var(--mono); font-size: 0.76rem; color: var(--dim); }
-.wire em { font-style: normal; color: var(--social); }
+.searchbar i { flex-shrink: 0; width: 2px; height: 1.1rem; background: var(--color-rule); }
 
-.evidence { margin: 0; font-family: var(--mono); font-size: 0.84rem; }
-.evidence div { display: flex; justify-content: space-between; gap: 1rem; padding-block: 0.5rem; border-bottom: 1px solid var(--line); }
-.evidence dt { color: var(--muted); }
-.evidence dd { margin: 0; color: var(--paper); }
-.finding { margin: 0.9rem 0 0; padding-left: 0.85rem; border-left: 2px solid var(--alarm); font-size: 0.93rem; color: var(--muted); }
-.finding em { font-style: normal; color: var(--alarm); }
+.interrupt { display: grid; gap: 0.35rem; padding: var(--space-2); background: var(--color-bg-inverse); color: var(--color-text-inverse); font-size: 1rem; line-height: 1.4; }
+.interrupt strong { font-size: 1.125rem; font-weight: 700; }
+.chips { display: flex; flex-wrap: wrap; gap: 0.5rem; margin-block-start: 0.5rem; }
+.chips span { padding: 0.35rem 0.8rem; border: var(--rule-thin) solid var(--color-text-inverse); font-size: 0.875rem; font-weight: 600; white-space: nowrap; }
+.chips span:first-child { background: var(--color-text-inverse); color: var(--color-text); }
 
-.split {
-  display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(min(100%, 22rem), 1fr));
-  gap: clamp(2rem, 6vw, 4.5rem);
-  align-items: start;
-}
+.wire { font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.5; color: var(--color-text-secondary); }
+.wire em { font-style: normal; font-weight: 700; color: var(--color-text); }
 
-.tag {
-  display: inline-block;
-  margin-top: 1.4rem;
-  padding: 0.25rem 0.6rem;
-  border: 1px solid var(--line);
-  border-radius: 99px;
-  font-family: var(--mono);
-  font-size: 0.74rem;
-  color: var(--flame);
-}
+.evidence { margin: 0; font-family: var(--font-mono); font-size: 0.875rem; }
+.evidence div { display: flex; justify-content: space-between; gap: var(--space-2); padding-block: 0.55rem; border-block-end: var(--rule-thin) solid var(--color-rule); }
+.evidence dt { color: var(--color-text-secondary); }
+.evidence dd { margin: 0; font-weight: 700; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.finding { padding-inline-start: 0.9rem; border-inline-start: var(--rule) solid var(--color-alarm-solid); font-size: 1rem; line-height: 1.45; }
+.finding em { font-style: normal; font-weight: 700; color: var(--color-alarm-text); }
 
-.week {
-  background: var(--ink-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: clamp(1.1rem, 3vw, 1.6rem);
-  font-family: var(--mono);
-  font-size: 0.82rem;
-}
-.week-title { display: flex; justify-content: space-between; color: var(--muted); margin-bottom: 1rem; }
-.week ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.55rem; }
-.week li { display: grid; grid-template-columns: 2.4rem 1fr 3.6rem; align-items: center; gap: 0.7rem; color: var(--muted); }
-.week .stack { display: flex; height: 1.15rem; background: var(--ink-3); border-radius: 3px; overflow: hidden; }
-.week .stack span { width: calc(var(--h) / 12 * 100%); }
-.week .tot { text-align: right; }
-.week li.flag { color: var(--paper); }
-.week li.flag .tot { color: var(--flame); }
-.week .callout {
-  margin: 1.1rem 0 0;
-  padding-top: 1rem;
-  border-top: 1px dashed var(--line);
-  color: var(--paper);
-  font-family: var(--sans);
-  font-size: 0.95rem;
-}
-.week .callout span { color: var(--social); font-family: var(--mono); }
+.cells > .week { background: var(--color-bg-raised); font-family: var(--font-mono); font-size: 0.875rem; }
+.week-title { display: flex; justify-content: space-between; gap: var(--space-2); color: var(--color-text-secondary); }
+.week ol { list-style: none; margin: 0; padding: 0; display: grid; gap: 0.5rem; }
+.week li { display: grid; grid-template-columns: 2.5rem minmax(0, 1fr) 4rem; align-items: center; gap: 0.75rem; }
+.week .rows { display: flex; gap: var(--rule-thin); height: 1.4rem; }
+.week .rows span { width: calc(var(--h) / 12 * 100%); border: var(--rule-thin) solid var(--color-rule); }
+.week .tot { text-align: end; font-variant-numeric: tabular-nums; white-space: nowrap; }
+.week li.flag { font-weight: 700; }
+.week li.flag .tot { color: var(--color-alarm-text); }
+.week .callout { padding-block-start: var(--space-2); border-block-start: var(--rule-thin) solid var(--color-rule); font-family: var(--font-sans); font-size: 1.0625rem; line-height: 1.45; color: var(--color-text); }
+.week .callout b { font-weight: 700; }
 
-.keys { display: grid; gap: 0.9rem; }
-.key {
-  display: grid;
-  grid-template-columns: 2.6rem 1fr;
-  gap: 0.2rem 1rem;
-  align-items: center;
-  background: var(--ink-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 1rem 1.2rem;
-}
-.key svg { grid-row: span 2; width: 2.2rem; height: 2.2rem; }
-.key b { font-weight: 550; }
-.key small { color: var(--muted); font-size: 0.9rem; }
-.plus { text-align: center; font-family: var(--mono); color: var(--dim); }
-.release {
-  border: 1px dashed var(--flame);
-  border-radius: 10px;
-  padding: 0.9rem 1.2rem;
-  font-family: var(--mono);
-  font-size: 0.84rem;
-  color: var(--flame);
-  text-align: center;
+.cells > .keys { align-content: center; background: var(--color-bg-raised); }
+.key { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 0.1rem var(--space-2); align-items: center; padding: var(--space-2); border: var(--rule) solid var(--color-rule); background: var(--color-bg); }
+.key svg { flex-shrink: 0; grid-row: span 2; width: 2.75rem; height: 2.75rem; }
+.key b { font-weight: 700; line-height: 1.3; }
+.key small { font-size: 0.9375rem; line-height: 1.4; color: var(--color-text-secondary); }
+.join { text-align: center; font-size: 1.5rem; font-weight: 700; line-height: 1; }
+.release { padding: 0.9rem var(--space-2); background: var(--color-bg-inverse); color: var(--color-text-inverse); font-family: var(--font-mono); font-size: 0.8125rem; line-height: 1.5; letter-spacing: 0.05em; text-transform: uppercase; text-align: center; }
+
+ol.steps { margin: 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 0.9rem; max-width: 34rem; }
+ol.steps li { counter-increment: s; display: grid; grid-template-columns: 2.5rem minmax(0, 1fr); align-items: baseline; color: var(--color-text-secondary); }
+ol.steps li::before { content: counter(s); font-size: 1.5rem; font-weight: 700; line-height: 1; color: var(--color-text); }
+
+.tiers { margin: 0; grid-template-columns: minmax(0, 1fr); }
+.tiers div { display: grid; grid-template-columns: minmax(9rem, 15rem) minmax(0, 1fr); gap: 0.25rem var(--space-4); align-items: baseline; padding: clamp(1rem, 2.5vw, 1.5rem) clamp(1.25rem, 3.5vw, 2.25rem); }
+.tiers dt { font-size: 1.375rem; font-weight: 700; line-height: 1.2; }
+.tiers dd { margin: 0; color: var(--color-text-secondary); }
+
+.facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.75rem; color: var(--color-text-secondary); }
+.facts li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); align-items: baseline; }
+.facts li::before { content: ""; width: 0.6rem; height: 0.6rem; background: var(--color-rule); }
+.facts b { color: var(--color-text); font-weight: 700; }
+
+.cells > .term { background: var(--color-bg-inverse); color: var(--color-text-inverse); }
+pre { margin: 0; overflow-x: auto; overscroll-behavior-x: contain; font-family: var(--font-mono); font-size: 0.875rem; line-height: 1.75; tab-size: 2; }
+pre .c { color: var(--color-text-inverse-tertiary); }
+pre .p { color: var(--color-highlight); user-select: none; }
+.term > p.fine { color: var(--color-text-inverse-secondary); }
+.term > p.hosted { padding: var(--space-2); border: var(--rule-thin) solid var(--color-text-inverse); font-size: 1rem; line-height: 1.5; color: var(--color-text-inverse); }
+.hosted b { font-weight: 700; }
+.term :focus-visible { outline-color: var(--color-focus-inverse); }
+
+.status h3 { display: flex; align-items: center; gap: 0.7rem; }
+.status h3 i { flex-shrink: 0; width: 0.9rem; height: 0.9rem; border: var(--rule) solid var(--color-rule); background: var(--color-rule); }
+.status .next h3 i { background: transparent; }
+.status ul { margin: 0; padding: 0; list-style: none; display: grid; color: var(--color-text-secondary); }
+.status li { padding-block: 0.65rem; border-block-start: var(--rule-thin) solid var(--color-rule); }
+
+.close { margin-block-start: var(--space-6); padding-block: var(--space-6); background: var(--color-bg-inverse); color: var(--color-text-inverse); }
+.close .wrap { display: grid; gap: var(--space-3); justify-items: start; }
+.close p { max-width: 34rem; font-size: clamp(1.125rem, 2.1vw, 1.375rem); color: var(--color-text-inverse-secondary); }
+.close .btn { border-color: var(--color-text-inverse); background: transparent; color: var(--color-text-inverse); }
+.close .btn.primary { background: var(--color-text-inverse); color: var(--color-text); }
+.close :focus-visible { outline-color: var(--color-focus-inverse); }
+
+footer { padding-block: var(--space-4); border-block-start: var(--rule-thin) solid var(--color-rule-inverse); background: var(--color-bg-inverse); color: var(--color-text-inverse-secondary); font-size: 0.9375rem; }
+footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.5rem var(--space-4); }
+
+@media (hover: hover) {
+  nav.links a:hover { background: var(--color-action-solid); color: var(--color-action-text); }
+  .btn:hover { box-shadow: 5px 5px 0 var(--color-rule); }
+  .btn.primary:hover { background: var(--color-action-solid-hover); box-shadow: 5px 5px 0 var(--color-highlight); }
+  .close .btn:hover { box-shadow: 5px 5px 0 var(--color-highlight); }
 }
 
-ol.steps { margin: 1.6rem 0 0; padding: 0; list-style: none; counter-reset: s; display: grid; gap: 0.9rem; max-width: 34rem; }
-ol.steps li { counter-increment: s; display: grid; grid-template-columns: 2rem 1fr; color: var(--muted); }
-ol.steps li::before { content: counter(s, decimal-leading-zero); font-family: var(--mono); font-size: 0.8rem; color: var(--flame); padding-top: 0.25rem; }
-
-.tiers { margin-top: clamp(2rem, 5vw, 3rem); border-top: 1px solid var(--line); }
-.tiers div {
-  display: grid;
-  grid-template-columns: minmax(8rem, 13rem) 1fr;
-  gap: 0.3rem 2rem;
-  padding-block: 1rem;
-  border-bottom: 1px solid var(--line);
-}
-.tiers dt { font-family: var(--serif); font-size: 1.2rem; }
-.tiers dd { margin: 0; color: var(--muted); }
-
-.facts { margin: 1.6rem 0 0; padding: 0; list-style: none; display: grid; gap: 0.7rem; color: var(--muted); }
-.facts li { padding-left: 1.3rem; position: relative; }
-.facts li::before { content: ""; position: absolute; left: 0; top: 0.7em; width: 0.5rem; height: 1px; background: var(--flame); }
-.facts b { color: var(--paper); font-weight: 550; }
-
-pre {
-  margin: 0;
-  background: var(--ink-2);
-  border: 1px solid var(--line);
-  border-radius: 10px;
-  padding: 1.2rem 1.3rem;
-  overflow-x: auto;
-  font-family: var(--mono);
-  font-size: 0.86rem;
-  line-height: 1.75;
-  color: var(--paper);
-}
-.hosted { margin: 1.4rem 0 0; padding: 1rem 1.2rem; border: 1px solid var(--line); border-left: 2px solid var(--flame); border-radius: 6px; color: var(--muted); font-size: 0.95rem; }
-.hosted b { color: var(--paper); font-weight: 550; }
-pre .c { color: var(--dim); }
-pre .p { color: var(--flame); user-select: none; }
-
-.status { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 20rem), 1fr)); gap: clamp(1.5rem, 4vw, 3rem); margin-top: clamp(2rem, 5vw, 3rem); }
-.status h3 { display: flex; align-items: center; gap: 0.6rem; }
-.status h3 i { width: 0.55rem; height: 0.55rem; border-radius: 50%; background: var(--social); }
-.status .next h3 i { background: transparent; box-shadow: inset 0 0 0 1.5px var(--flame); }
-.status ul { margin: 1rem 0 0; padding: 0; list-style: none; display: grid; gap: 0.55rem; color: var(--muted); }
-.status li { padding-bottom: 0.55rem; border-bottom: 1px solid var(--line); }
-
-.close { text-align: center; }
-.close .lede { margin-inline: auto; }
-.close .actions { justify-content: center; }
-
-footer { border-top: 1px solid var(--line); padding-block: 2rem 3rem; font-size: 0.88rem; color: var(--dim); }
-footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 0.6rem 2rem; }
-
-@keyframes beat {
-  0% { box-shadow: 0 0 0 0 rgba(242, 180, 65, 0.55); }
-  70%, 100% { box-shadow: 0 0 0 0.6rem rgba(242, 180, 65, 0); }
+@media (min-width: 60rem) {
+  .hero { grid-template-columns: minmax(0, 2.4fr) minmax(0, 1fr); }
+  .hero .day { grid-column: 1 / -1; }
+  .hero .art { grid-template: "a a" 3fr "b c" 1.6fr "b d" 1fr / 1.5fr 1fr; }
 }
 
-@media (max-width: 40rem) {
+@media (max-width: 44rem) {
   nav.links a:not(.keep) { display: none; }
-  .tiers div { grid-template-columns: 1fr; }
-  .bar { height: 2.4rem; }
+  .tiers div { grid-template-columns: minmax(0, 1fr); }
+  .bar { height: 3rem; gap: 1px; }
 }
 
 @media (prefers-reduced-motion: reduce) {
   html { scroll-behavior: auto; }
-  .mark i { animation: none; }
 }
 </style>
 </head>
@@ -432,7 +316,10 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <a class="skip" href="#main">Skip to content</a>
 
 <header class="top wrap">
-  <a class="mark" href="#top" id="top"><i aria-hidden="true"></i>Vigil</a>
+  <a class="mark" href="#top" id="top">
+    <svg viewBox="0 0 24 24" aria-hidden="true"><rect width="24" height="24" fill="#111111"/><rect x="2" y="2" width="11" height="20" fill="#f4f1e8"/><rect x="15" y="2" width="7" height="8" fill="#f5c400"/><rect x="15" y="12" width="7" height="10" fill="#d42b1e"/></svg>
+    Vigil
+  </a>
   <nav class="links" aria-label="Sections">
     <a href="#ideas">How it works</a>
     <a href="#two-keys">Two keys</a>
@@ -443,59 +330,64 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 </header>
 
 <main id="main">
-  <div class="hero wrap">
-    <p class="eyebrow">Open source · self-hosted · v0.2.0</p>
-    <h1>Silence is a&nbsp;signal.</h1>
-    <p class="lede">Vigil is accountability software that understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. <strong>When the record goes quiet, that gets reported too.</strong></p>
-    <div class="actions">
-      <a class="btn primary" href="#self-host">Host it yourself</a>
-      <a class="btn" href="https://github.com/exokomodo/vigil">Read the source</a>
-    </div>
-
-    <figure class="day" aria-labelledby="day-cap">
-      <div class="day-head">
-        <span><b>Tuesday</b> · one phone</span>
-        <span>check-ins expected <b>288</b> · received <b>270</b></span>
-      </div>
-      <div class="track" role="img" aria-label="A 24 hour timeline of one device. Most of the day is accounted for as work, social, video or idle time. Between 14:05 and 15:35 the device sent no check-ins, and that span is marked as a gap.">
-        <div class="bar">
-          <span class="idle" style="--m:400"></span>
-          <span class="social" style="--m:50"></span>
-          <span class="other" style="--m:30"></span>
-          <span class="work" style="--m:240"></span>
-          <span class="video" style="--m:50"></span>
-          <span class="work" style="--m:75"></span>
-          <span class="gap" style="--m:90"></span>
-          <span class="work" style="--m:115"></span>
-          <span class="other" style="--m:90"></span>
-          <span class="social" style="--m:130"></span>
-          <span class="video" style="--m:90"></span>
-          <span class="social" style="--m:30"></span>
-          <span class="idle" style="--m:50"></span>
+  <div class="wrap">
+    <div class="hero cells">
+      <div class="hero-main">
+        <p class="label">Open source · self-hosted · v0.2.0</p>
+        <h1>Silence is a&nbsp;signal.</h1>
+        <p class="lede">Vigil is accountability software that understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. <strong>When the record goes quiet, that gets reported too.</strong></p>
+        <div class="actions">
+          <a class="btn primary" href="#self-host">Host it yourself</a>
+          <a class="btn" href="https://github.com/exokomodo/vigil">Read the source</a>
         </div>
-        <div class="beats"></div>
       </div>
-      <div class="hours" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
-      <p class="gap-note"><em>14:05 → 15:35 · no signal</em><br>18 check-ins missed · ally notified 14:20 · logged permanently</p>
-      <ul class="legend">
-        <li><i style="background:var(--work)"></i>Work</li>
-        <li><i style="background:var(--social)"></i>Social</li>
-        <li><i style="background:var(--video)"></i>Video</li>
-        <li><i style="background:var(--other)"></i>Other</li>
-        <li><i style="background:var(--ink-3);box-shadow:inset 0 0 0 1px var(--line)"></i>Idle, still checking in</li>
-        <li><i style="background:var(--alarm)"></i>Dark</li>
-      </ul>
-      <figcaption class="fine" id="day-cap">Illustration. Missed check-in alerts work today. The per-app time breakdown is in development.</figcaption>
-    </figure>
+      <div class="art" aria-hidden="true"><i class="a"></i><i class="b"></i><i class="c"></i><i class="d"></i></div>
+      <figure class="day pad" aria-labelledby="day-cap">
+        <div class="day-head label">
+          <span><b>Tuesday</b> · one phone</span>
+          <span>check-ins expected <b>288</b> · received <b>270</b></span>
+        </div>
+        <div role="img" aria-label="A 24 hour timeline of one device. Most of the day is accounted for as work, social, other or idle time. Between 14:05 and 15:35 the device sent no check-ins, and that span is marked as dark.">
+          <div class="bar">
+            <span class="idle" style="--m:400"></span>
+            <span class="social" style="--m:50"></span>
+            <span class="other" style="--m:30"></span>
+            <span class="work" style="--m:240"></span>
+            <span class="other" style="--m:50"></span>
+            <span class="work" style="--m:75"></span>
+            <span class="gap" style="--m:90"></span>
+            <span class="work" style="--m:115"></span>
+            <span class="other" style="--m:90"></span>
+            <span class="social" style="--m:130"></span>
+            <span class="other" style="--m:90"></span>
+            <span class="social" style="--m:30"></span>
+            <span class="idle" style="--m:50"></span>
+          </div>
+          <div class="beats"></div>
+          <div class="hours" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
+        </div>
+        <p class="gap-note"><em>14:05 → 15:35 · no signal</em><br>18 check-ins missed · ally notified 14:20 · logged permanently</p>
+        <ul class="legend">
+          <li><i style="background:var(--color-cat-work)"></i>Work</li>
+          <li><i style="background:var(--color-cat-social)"></i>Social</li>
+          <li><i style="background:var(--color-cat-other)"></i>Other</li>
+          <li><i style="background:var(--color-bg-raised)"></i>Idle, still checking in</li>
+          <li><i style="background:var(--color-alarm-solid)"></i>Dark</li>
+        </ul>
+        <figcaption class="fine" id="day-cap">Illustration. Missed check-in alerts work today. The per-app time breakdown is in development.</figcaption>
+      </figure>
+    </div>
   </div>
 
   <section id="ideas">
     <div class="wrap">
-      <p class="kicker">What makes it different</p>
-      <h2>It understands what’s on the screen, and it notices what’s missing.</h2>
-      <p class="intro">Most accountability tools watch one thing, usually a list of web addresses, and assume that no data means no problem. Vigil is built on two ideas that close those gaps.</p>
-      <div class="ideas">
-        <article>
+      <div class="head">
+        <p class="label">What makes it different</p>
+        <h2>It understands what’s on the screen, and it notices what’s missing.</h2>
+        <p class="intro">Most accountability tools watch one thing, usually a list of web addresses, and assume that no data means no problem. Vigil is built on two ideas that close those gaps.</p>
+      </div>
+      <div class="cells two">
+        <article class="stack pad">
           <h3>Seen on the device, interrupted in the moment</h3>
           <p>A model running on your own device reads what is on screen: the search being typed, the page, the image. When it recognises trouble it steps in right then, before the habit finishes the sentence.</p>
           <div class="mock" aria-hidden="true">
@@ -510,7 +402,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           <p>Only that label leaves the device. The screenshot and the words you typed never do.</p>
           <span class="tag">In development</span>
         </article>
-        <article>
+        <article class="stack pad">
           <h3>Several witnesses, compared</h3>
           <p>No single signal is trusted alone. Vigil lines up what each one says about the same stretch of time and reports where they disagree, with the evidence side by side.</p>
           <div class="mock" aria-hidden="true">
@@ -523,73 +415,83 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             <p class="finding"><em>These don’t add up.</em> Two hours of use the filter never saw. Flagged for your ally.</p>
           </div>
           <p>A switched-off filter, a deleted app, or a second route to the internet shows up as a contradiction instead of a clean report.</p>
-          <span class="tag">Missed check-ins work today · cross-checking in development</span>
+          <span class="tag">Check-in alerts work today · cross-checking in development</span>
         </article>
       </div>
     </div>
   </section>
 
   <section id="time">
-    <div class="wrap split">
-      <div>
-        <p class="kicker">Time, not only content</p>
+    <div class="wrap">
+      <div class="head">
+        <p class="label">Time, not only content</p>
         <h2>The whole week, not just the worst moment.</h2>
-        <p class="intro">“Did you look at porn?” is one question. The Tuesday that vanished into seven hours of scrolling is another, and it deserves a conversation too.</p>
-        <p class="intro">Vigil is being built to report time by category across every enrolled device, so you and your ally can talk about the week you really had.</p>
-        <span class="tag">In development</span>
       </div>
-      <div class="week" aria-label="Example weekly report">
-        <div class="week-title"><span>Week of 14 Dec</span><span>hours on screen</span></div>
-        <ol>
-          <li><span>Mon</span><span class="stack"><span style="--h:7.5;background:var(--work)"></span><span style="--h:1.2;background:var(--social)"></span><span style="--h:0.8;background:var(--video)"></span></span><span class="tot">9h 30m</span></li>
-          <li class="flag"><span>Tue</span><span class="stack"><span style="--h:3.1;background:var(--work)"></span><span style="--h:7.2;background:var(--social)"></span><span style="--h:1;background:var(--video)"></span></span><span class="tot">11h 18m</span></li>
-          <li><span>Wed</span><span class="stack"><span style="--h:7.8;background:var(--work)"></span><span style="--h:0.9;background:var(--social)"></span><span style="--h:1.1;background:var(--video)"></span></span><span class="tot">9h 48m</span></li>
-          <li><span>Thu</span><span class="stack"><span style="--h:8.1;background:var(--work)"></span><span style="--h:1.4;background:var(--social)"></span><span style="--h:0.5;background:var(--video)"></span></span><span class="tot">10h 00m</span></li>
-          <li><span>Fri</span><span class="stack"><span style="--h:6.2;background:var(--work)"></span><span style="--h:1.8;background:var(--social)"></span><span style="--h:2;background:var(--video)"></span></span><span class="tot">10h 00m</span></li>
-          <li><span>Sat</span><span class="stack"><span style="--h:0.5;background:var(--work)"></span><span style="--h:2.1;background:var(--social)"></span><span style="--h:3.2;background:var(--video)"></span></span><span class="tot">5h 48m</span></li>
-          <li><span>Sun</span><span class="stack"><span style="--h:1;background:var(--social)"></span><span style="--h:1.6;background:var(--video)"></span></span><span class="tot">2h 36m</span></li>
-        </ol>
-        <p class="callout">Nothing blocked this week. <span>Tuesday: 7h 12m social.</span> Worth a conversation.</p>
+      <div class="cells two">
+        <div class="stack pad">
+          <p>“Did you look at porn?” is one question. The Tuesday that vanished into seven hours of scrolling is another, and it deserves a conversation too.</p>
+          <p>Vigil is being built to report time by category across every enrolled device, with limits you can set on anything, so you and your ally can talk about the week you really had.</p>
+          <span class="tag">In development</span>
+        </div>
+        <div class="week stack pad" aria-label="Example weekly report">
+          <div class="week-title"><span>Week of 14 Dec</span><span>hours on screen</span></div>
+          <ol>
+            <li><span>Mon</span><span class="rows"><span style="--h:7.5;background:var(--color-cat-work)"></span><span style="--h:1.2;background:var(--color-cat-social)"></span><span style="--h:0.8;background:var(--color-cat-other)"></span></span><span class="tot">9h 30m</span></li>
+            <li class="flag"><span>Tue</span><span class="rows"><span style="--h:3.1;background:var(--color-cat-work)"></span><span style="--h:7.2;background:var(--color-cat-social)"></span><span style="--h:1;background:var(--color-cat-other)"></span></span><span class="tot">11h 18m</span></li>
+            <li><span>Wed</span><span class="rows"><span style="--h:7.8;background:var(--color-cat-work)"></span><span style="--h:0.9;background:var(--color-cat-social)"></span><span style="--h:1.1;background:var(--color-cat-other)"></span></span><span class="tot">9h 48m</span></li>
+            <li><span>Thu</span><span class="rows"><span style="--h:8.1;background:var(--color-cat-work)"></span><span style="--h:1.4;background:var(--color-cat-social)"></span><span style="--h:0.5;background:var(--color-cat-other)"></span></span><span class="tot">10h 00m</span></li>
+            <li><span>Fri</span><span class="rows"><span style="--h:6.2;background:var(--color-cat-work)"></span><span style="--h:1.8;background:var(--color-cat-social)"></span><span style="--h:2;background:var(--color-cat-other)"></span></span><span class="tot">10h 00m</span></li>
+            <li><span>Sat</span><span class="rows"><span style="--h:0.5;background:var(--color-cat-work)"></span><span style="--h:2.1;background:var(--color-cat-social)"></span><span style="--h:3.2;background:var(--color-cat-other)"></span></span><span class="tot">5h 48m</span></li>
+            <li><span>Sun</span><span class="rows"><span style="--h:1;background:var(--color-cat-social)"></span><span style="--h:1.6;background:var(--color-cat-other)"></span></span><span class="tot">2h 36m</span></li>
+          </ol>
+          <p class="callout">Nothing blocked this week. <b>Tuesday: 7h 12m social.</b> Worth a conversation.</p>
+        </div>
       </div>
     </div>
   </section>
 
   <section id="two-keys">
-    <div class="wrap split">
-      <div>
-        <p class="kicker">Turning it off</p>
+    <div class="wrap">
+      <div class="head">
+        <p class="label">Turning it off</p>
         <h2>You hold one key. Someone else holds the other.</h2>
-        <p class="intro">The rules on your device are signed by a key that never lives on your device. Changing them, pausing them, or releasing the device goes through the people you chose.</p>
-        <ol class="steps">
-          <li>Someone asks to release a device and says why.</li>
-          <li>A second person reviews the request and signs it.</li>
-          <li>The device gets a signed release, and everyone involved is told.</li>
-        </ol>
       </div>
-      <div class="keys" aria-hidden="true">
-        <div class="key">
-          <svg viewBox="0 0 36 36" fill="none" stroke="#f2b441" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="18" r="6"/><path d="M17 18h15M27 18v5M22 18v3"/></svg>
-          <b>First signature</b>
-          <small>Requests the release, with a reason</small>
+      <div class="cells two">
+        <div class="stack pad">
+          <p>The rules on your device are signed by a key that never lives on your device. Changing them, pausing them, or releasing the device goes through the people you chose.</p>
+          <ol class="steps">
+            <li>Someone asks to release a device and says why.</li>
+            <li>A second person reviews the request and signs it.</li>
+            <li>The device gets a signed release, and everyone involved is told.</li>
+          </ol>
         </div>
-        <div class="plus">+</div>
-        <div class="key">
-          <svg viewBox="0 0 36 36" fill="none" stroke="#56b6a6" stroke-width="2" stroke-linecap="round"><circle cx="11" cy="18" r="6"/><path d="M17 18h15M27 18v5M22 18v3"/></svg>
-          <b>Second signature</b>
-          <small>A different person, on a different device</small>
+        <div class="keys stack pad" aria-hidden="true">
+          <div class="key">
+            <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><circle cx="22" cy="22" r="17"/></svg>
+            <b>First signature</b>
+            <small>Requests the release, with a reason</small>
+          </div>
+          <div class="join">+</div>
+          <div class="key">
+            <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><rect x="5" y="5" width="34" height="34"/></svg>
+            <b>Second signature</b>
+            <small>A different person, on a different device</small>
+          </div>
+          <div class="join">↓</div>
+          <div class="release">Signed release · logged · everyone notified</div>
         </div>
-        <div class="plus">↓</div>
-        <div class="release">signed release · logged · everyone notified</div>
       </div>
     </div>
   </section>
 
   <section id="platforms">
     <div class="wrap">
-      <p class="kicker">Honest protection levels</p>
-      <h2>Loud where it can’t be impossible.</h2>
-      <p class="intro">No software can make a device you fully control impossible to tamper with. Vigil tells you and your ally which protection level each device is really at, and where it can’t stop tampering, it makes tampering obvious.</p>
-      <dl class="tiers">
+      <div class="head">
+        <p class="label">Honest protection levels</p>
+        <h2>Loud where it can’t be impossible.</h2>
+        <p class="intro">No software can make a device you fully control impossible to tamper with. Vigil tells you and your ally which protection level each device is really at, and where it can’t stop tampering, it makes tampering obvious.</p>
+      </div>
+      <dl class="cells tiers">
         <div><dt>iPhone and iPad</dt><dd>Supervised devices managed by Vigil’s built-in MDM server, or Screen Time controls for devices that can’t be supervised.</dd></div>
         <div><dt>Android</dt><dd>Device Owner mode with an always-on VPN in lockdown, so traffic can’t route around the filter.</dd></div>
         <div><dt>macOS</dt><dd>A network system extension, a watchdog that restarts the daemon, and a configuration profile that locks browser DNS settings.</dd></div>
@@ -600,20 +502,23 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   </section>
 
   <section id="self-host">
-    <div class="wrap split">
-      <div>
-        <p class="kicker">For churches and groups</p>
+    <div class="wrap">
+      <div class="head">
+        <p class="label">For churches and groups</p>
         <h2>One binary. One database file. Your hardware.</h2>
         <p class="intro">A church, a small group, or two friends can run Vigil on a machine they own. Nobody’s browsing history sits on a company’s servers.</p>
-        <ul class="facts">
-          <li><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen.</li>
-          <li><b>One server to run.</b> The web console, database, DNS gateway, and iOS device management ship in a single program.</li>
-          <li><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook.</li>
-          <li><b>Public domain.</b> MIT-0 code and CC0 docs. Fork it, audit it, rebrand it for your congregation.</li>
-        </ul>
       </div>
-      <div>
-        <pre><span class="c"># build and start the server</span>
+      <div class="cells two">
+        <div class="stack pad">
+          <ul class="facts">
+            <li><span><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen.</span></li>
+            <li><span><b>One server to run.</b> The web console, database, DNS gateway, and iOS device management ship in a single program.</span></li>
+            <li><span><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook.</span></li>
+            <li><span><b>Public domain.</b> MIT-0 code and CC0 docs. Fork it, audit it, rebrand it for your congregation.</span></li>
+          </ul>
+        </div>
+        <div class="term stack pad">
+<pre tabindex="0" aria-label="Quickstart commands"><span class="c"># build and start the server</span>
 <span class="p">$ </span>git clone https://github.com/exokomodo/vigil
 <span class="p">$ </span>cd vigil
 <span class="p">$ </span>cargo run -p vigil-server
@@ -625,19 +530,22 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <span class="c"># start from a ready-made profile</span>
 <span class="p">$ </span>vigilctl init-policy --profile standard \
     --user-id usr_123 --out policy.toml</pre>
-        <p class="fine">Needs a Rust toolchain. Setup guides for each platform are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
-        <p class="hosted"><b>Rather not run a server?</b> A hosted Vigil is planned. It will be a paid service. Running it yourself stays free, and the code stays in the public domain.</p>
+          <p class="fine">Needs a Rust toolchain. Setup guides for each platform are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
+          <p class="hosted"><b>Rather not run a server?</b> A hosted Vigil is planned. It will be a paid service. Running it yourself stays free, and the code stays in the public domain.</p>
+        </div>
       </div>
     </div>
   </section>
 
   <section id="status">
     <div class="wrap">
-      <p class="kicker">Where it stands</p>
-      <h2>What works today, and what doesn’t yet.</h2>
-      <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished.</p>
-      <div class="status">
-        <div>
+      <div class="head">
+        <p class="label">Where it stands</p>
+        <h2>What works today, and what doesn’t yet.</h2>
+        <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished.</p>
+      </div>
+      <div class="cells two status">
+        <div class="stack pad">
           <h3><i aria-hidden="true"></i>Working in v0.2.0</h3>
           <ul>
             <li>Signed rules that a device can’t roll back</li>
@@ -648,7 +556,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             <li>Daily digest, streaks, and check-ins between you and your ally</li>
           </ul>
         </div>
-        <div class="next">
+        <div class="stack pad next">
           <h3><i aria-hidden="true"></i>In development</h3>
           <ul>
             <li>On-device understanding of screen content, with interruptions in the moment</li>
@@ -664,22 +572,22 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
     </div>
   </section>
 
-  <section class="close">
+  <div class="close">
     <div class="wrap">
       <h2>Keep watch with someone.</h2>
-      <p class="lede">Run it for yourself and one friend, or for a whole congregation.</p>
+      <p>Run it for yourself and one friend, or for a whole congregation.</p>
       <div class="actions">
         <a class="btn primary" href="https://github.com/exokomodo/vigil#vigilctl--control-plane-quickstart">Start with the quickstart</a>
         <a class="btn" href="https://github.com/exokomodo/vigil/issues">Ask a question</a>
       </div>
     </div>
-  </section>
+  </div>
 </main>
 
 <footer>
   <div class="wrap">
     <span>Vigil is a public-domain project by ExoKomodo. MIT-0 code, CC0 docs.</span>
-    <span>This page loads nothing from third parties. No trackers, no fonts, no scripts.</span>
+    <span>No trackers and no third-party requests. The one font is served from this site.</span>
   </div>
 </footer>
 </body>
