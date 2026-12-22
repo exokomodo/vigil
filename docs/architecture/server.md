@@ -96,7 +96,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user |
+| Any role, including `viewer` | Read the digest, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
@@ -107,6 +107,27 @@ still sends the former `auto_assign_primary` option has it ignored.
 [assignment rules](./trust-and-keys.md#assignment-rules), and returns 403 when the caller may not make
 the change and 409 when it would leave nobody who may act for the user. No route removes an assignment,
 and no route can assign a moderator to a user who has none with an acting role.
+
+#### Fields withheld from a viewer
+
+A `viewer` sees that a release request or an MDM command exists, its state and its timestamps, but not
+signed or secret contents. The fields are left out of the response, not set to null, because null already
+means that no grant was attached or no response has arrived.
+
+| Route | Left out for a `viewer` |
+| --- | --- |
+| `GET /api/v1/mod/quorum` | `grant_payload_jcs` and `signature_b64` in each approval |
+| `GET /api/v1/mod/mdm/devices/{udid}` | `payload_plist` and `response_plist` in each command, and the enrollment's `push_magic` and `push_token_b64` |
+
+The quorum list applies the role that the caller holds for each entry's user.
+
+#### Alert channel ownership
+
+Alert channels belong to a moderator, not to a user, so assignments do not matter.
+`GET /api/v1/mod/alerts/channels` lists the caller's own. `PUT` without an `id` creates a channel, and the
+server chooses its ID. `PUT` with an `id` updates one of the caller's own channels. Any other ID returns 404,
+whether it is unknown or belongs to another moderator. There is no route that deletes a channel. Set
+`enabled` to false instead.
 
 ### User sessions
 
@@ -265,6 +286,8 @@ no secret, so the server refuses the device's requests. That includes the `Check
 is removed, so **removal is not reported until the device is enrolled again** with a newly generated
 profile. A device enrolled again under the same device record keeps its history and queued commands. An old
 enrollment that had no device record is linked to the new one, and its undelivered commands are cancelled.
+Until then no moderator can read it or queue commands for it: both `/api/v1/mod/mdm/devices/{udid}` routes
+return 403, because nothing says whose device it is.
 
 A `CheckOut` stores an `MDM_PROFILE_REMOVED` event, marks the linked device `degraded` and alerts.
 

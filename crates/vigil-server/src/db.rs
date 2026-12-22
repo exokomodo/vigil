@@ -2107,24 +2107,18 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Upsert an alert channel configuration (encrypted at rest).
+    /// Store a new alert channel configuration (encrypted at rest).
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use.
     #[allow(clippy::missing_panics_doc)]
-    pub fn upsert_alert_channel(&self, channel: &AlertChannelRecord) -> Result<(), DbError> {
+    pub fn create_alert_channel(&self, channel: &AlertChannelRecord) -> Result<(), DbError> {
         let config_enc = encrypt_secret(&self.master_key, channel.config_json.as_bytes());
         let conn = self.conn.lock().expect("db lock");
         conn.execute(
             "INSERT INTO alert_channels (id, moderator_id, kind, config_enc, min_severity, digest_mode, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
-             ON CONFLICT(id) DO UPDATE SET
-               kind = excluded.kind,
-               config_enc = excluded.config_enc,
-               min_severity = excluded.min_severity,
-               digest_mode = excluded.digest_mode,
-               enabled = excluded.enabled",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
             params![
                 channel.id,
                 channel.moderator_id,
@@ -2135,6 +2129,40 @@ impl Database {
                 i64::from(channel.enabled),
             ],
         )?;
+        Ok(())
+    }
+
+    /// Replace the settings of the alert channel that has `channel.id` and belongs to
+    /// `channel.moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::NotFound`] if that moderator has no channel with this ID, whether or not
+    /// another moderator does, or [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn update_alert_channel(&self, channel: &AlertChannelRecord) -> Result<(), DbError> {
+        let config_enc = encrypt_secret(&self.master_key, channel.config_json.as_bytes());
+        let conn = self.conn.lock().expect("db lock");
+        let updated = conn.execute(
+            "UPDATE alert_channels
+             SET kind = ?3, config_enc = ?4, min_severity = ?5, digest_mode = ?6, enabled = ?7
+             WHERE id = ?1 AND moderator_id = ?2",
+            params![
+                channel.id,
+                channel.moderator_id,
+                channel.kind,
+                config_enc,
+                channel.min_severity,
+                channel.digest_mode,
+                i64::from(channel.enabled),
+            ],
+        )?;
+        if updated == 0 {
+            return Err(DbError::NotFound(format!(
+                "alert channel {} not found",
+                channel.id
+            )));
+        }
         Ok(())
     }
 

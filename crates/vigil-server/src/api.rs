@@ -1238,14 +1238,57 @@ async fn mod_approve_quorum(
     }))
 }
 
+/// One entry of `GET /api/v1/mod/quorum`. The caller's role for the entry's user decides its form.
+#[derive(Debug, Serialize)]
+#[serde(untagged)]
+enum QuorumListEntry {
+    /// For a role that may act for the user.
+    Full(QuorumRequestWithApprovals),
+    /// For a `viewer`.
+    ReadOnly {
+        request: QuorumRequestRecord,
+        approvals: Vec<QuorumApprovalSummary>,
+    },
+}
+
+/// A quorum approval without the signed grant that may be attached to it.
+#[derive(Debug, Serialize)]
+struct QuorumApprovalSummary {
+    quorum_id: String,
+    moderator_id: String,
+    moderator_key_id: String,
+    approved_at: u64,
+}
+
+impl From<QuorumApprovalRecord> for QuorumApprovalSummary {
+    fn from(approval: QuorumApprovalRecord) -> Self {
+        Self {
+            quorum_id: approval.quorum_id,
+            moderator_id: approval.moderator_id,
+            moderator_key_id: approval.moderator_key_id,
+            approved_at: approval.approved_at,
+        }
+    }
+}
+
 async fn mod_list_quorum(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<QuorumRequestWithApprovals>>, ApiError> {
+) -> Result<Json<Vec<QuorumListEntry>>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    Ok(Json(
-        state.db.list_quorum_requests_for_moderator(&moderator.id)?,
-    ))
+    let mut entries = Vec::new();
+    for item in state.db.list_quorum_requests_for_moderator(&moderator.id)? {
+        let may_act = moderator_may_act(&state, &moderator.id, &item.request.user_id)?;
+        entries.push(if may_act {
+            QuorumListEntry::Full(item)
+        } else {
+            QuorumListEntry::ReadOnly {
+                request: item.request,
+                approvals: item.approvals.into_iter().map(Into::into).collect(),
+            }
+        });
+    }
+    Ok(Json(entries))
 }
 
 fn verify_unenroll_grant_envelope(
@@ -1348,6 +1391,7 @@ const fn default_true() -> bool {
 
 #[derive(Debug, Deserialize)]
 struct UpsertAlertChannelReq {
+    /// One of the caller's own channels to update. Omit it to create a channel.
     id: Option<String>,
     kind: String,
     config: serde_json::Value,
@@ -1385,6 +1429,7 @@ async fn mod_upsert_alert_channel(
         ApiError::BadRequest(format!("invalid min_severity '{}'", req.min_severity))
     })?;
 
+    let is_new = req.id.is_none();
     let record = AlertChannelRecord {
         id: req
             .id
@@ -1401,7 +1446,11 @@ async fn mod_upsert_alert_channel(
     // Validate channel config (supports webhook, ntfy, email/smtp, matrix, signal).
     let _notifier = build_notifier_from_channel(&record).map_err(ApiError::BadRequest)?;
 
-    state.db.upsert_alert_channel(&record)?;
+    if is_new {
+        state.db.create_alert_channel(&record)?;
+    } else {
+        state.db.update_alert_channel(&record)?;
+    }
     Ok(Json(record))
 }
 
@@ -2294,6 +2343,17 @@ pub(crate) fn ensure_moderator_assigned(
         )));
     }
     Ok(())
+}
+
+/// Whether `moderator_id` holds a role that may act for `user_id`, as [`is_acting_role`] defines it.
+/// Read routes use this to leave signed or secret fields out of the response to anyone else.
+pub(crate) fn moderator_may_act(
+    state: &AppState,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<bool, ApiError> {
+    let assignment = state.db.get_moderator_assignment(moderator_id, user_id)?;
+    Ok(assignment.is_some_and(|a| is_acting_role(&a.role)))
 }
 
 /// Require an assignment to `user_id` whose role may act for that user, as [`is_acting_role`]

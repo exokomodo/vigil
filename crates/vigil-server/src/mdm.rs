@@ -26,7 +26,7 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
-    generate_random_token,
+    generate_random_token, moderator_may_act,
 };
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
@@ -79,7 +79,7 @@ pub struct EnqueueMdmCommandReq {
     pub command: MdmCommand,
 }
 
-/// Response body for `GET /api/v1/mod/mdm/devices/{udid}`.
+/// Response body for `GET /api/v1/mod/mdm/devices/{udid}`, for a role that may act for the user.
 #[derive(Debug, Serialize)]
 pub struct MdmDeviceStatusResp {
     /// Enrollment metadata (unlock token redacted).
@@ -88,6 +88,109 @@ pub struct MdmDeviceStatusResp {
     pub has_unlock_token: bool,
     /// Recent MDM command history for this UDID (newest first).
     pub commands: Vec<MdmCommandRecord>,
+}
+
+/// Response body for `GET /api/v1/mod/mdm/devices/{udid}`, for a `viewer`.
+#[derive(Debug, Serialize)]
+pub struct MdmDeviceSummaryResp {
+    /// Enrollment metadata without push credentials.
+    pub enrollment: MdmEnrollmentSummary,
+    /// Whether an `UnlockToken` was captured during `TokenUpdate`.
+    pub has_unlock_token: bool,
+    /// Recent MDM command history for this UDID (newest first), without contents.
+    pub commands: Vec<MdmCommandSummary>,
+}
+
+/// An [`MdmEnrollmentRecord`] without its push credentials and unlock token.
+#[derive(Debug, Serialize)]
+pub struct MdmEnrollmentSummary {
+    /// Apple hardware device UDID.
+    pub udid: String,
+    /// Linked Vigil `devices.id`.
+    pub device_id: Option<String>,
+    /// APNs MDM push certificate topic.
+    pub topic: String,
+    /// Enrollment lifecycle state.
+    pub status: String,
+    /// First `Authenticate` Unix timestamp.
+    pub enrolled_at: u64,
+    /// Most recent check-in or connect Unix timestamp.
+    pub last_checkin_at: u64,
+    /// When `CheckOut` was received, if any.
+    pub checked_out_at: Option<u64>,
+}
+
+impl From<MdmEnrollmentRecord> for MdmEnrollmentSummary {
+    fn from(enrollment: MdmEnrollmentRecord) -> Self {
+        Self {
+            udid: enrollment.udid,
+            device_id: enrollment.device_id,
+            topic: enrollment.topic,
+            status: enrollment.status,
+            enrolled_at: enrollment.enrolled_at,
+            last_checkin_at: enrollment.last_checkin_at,
+            checked_out_at: enrollment.checked_out_at,
+        }
+    }
+}
+
+/// An [`MdmCommandRecord`] without the command's payload and the device's response.
+#[derive(Debug, Serialize)]
+pub struct MdmCommandSummary {
+    /// Unique Apple MDM `CommandUUID`.
+    pub command_uuid: String,
+    /// Target Apple device UDID.
+    pub udid: String,
+    /// Apple MDM `RequestType`.
+    pub request_type: String,
+    /// Lifecycle status.
+    pub status: String,
+    /// Moderator ID who queued this command, if any.
+    pub queued_by: Option<String>,
+    /// Creation timestamp.
+    pub created_at: u64,
+    /// Timestamp when delivered to the device.
+    pub sent_at: Option<u64>,
+    /// Timestamp when `Acknowledged` or `Error` was received.
+    pub completed_at: Option<u64>,
+}
+
+impl From<MdmCommandRecord> for MdmCommandSummary {
+    fn from(command: MdmCommandRecord) -> Self {
+        Self {
+            command_uuid: command.command_uuid,
+            udid: command.udid,
+            request_type: command.request_type,
+            status: command.status,
+            queued_by: command.queued_by,
+            created_at: command.created_at,
+            sent_at: command.sent_at,
+            completed_at: command.completed_at,
+        }
+    }
+}
+
+/// Find an MDM enrollment and the user whose device it is linked to.
+///
+/// Only that user's moderators may use it, so an enrollment with no linked device is refused for everyone.
+fn find_linked_enrollment(
+    state: &AppState,
+    udid: &str,
+) -> Result<(MdmEnrollmentRecord, String), ApiError> {
+    let enrollment = state
+        .db
+        .get_mdm_enrollment(udid)?
+        .ok_or_else(|| ApiError::NotFound(format!("MDM enrollment for UDID '{udid}' not found")))?;
+    let device = match enrollment.device_id.as_deref() {
+        Some(device_id) => state.db.get_device(device_id)?,
+        None => None,
+    };
+    let device = device.ok_or_else(|| {
+        ApiError::Forbidden(format!(
+            "MDM enrollment for UDID '{udid}' is not linked to a device; enroll it again with a new profile"
+        ))
+    })?;
+    Ok((enrollment, device.user_id))
 }
 
 /// Find the enrollment secret presented by an MDM request.
@@ -417,7 +520,7 @@ pub async fn mdm_connect(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if unauthorized, unknown UDID, or persistence fails.
+/// Returns [`ApiError`] if unauthorized, the UDID is unknown or has no linked device, or persistence fails.
 pub async fn mod_enqueue_mdm_command(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -425,16 +528,8 @@ pub async fn mod_enqueue_mdm_command(
     Json(req): Json<EnqueueMdmCommandReq>,
 ) -> Result<(StatusCode, Json<MdmCommandRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let enrollment = state
-        .db
-        .get_mdm_enrollment(&udid)?
-        .ok_or_else(|| ApiError::NotFound(format!("MDM enrollment for UDID '{udid}' not found")))?;
-
-    if let Some(ref dev_id) = enrollment.device_id
-        && let Some(device) = state.db.get_device(dev_id)?
-    {
-        ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
-    }
+    let (_, user_id) = find_linked_enrollment(&state, &udid)?;
+    ensure_moderator_signing_role(&state, &moderator.id, &user_id)?;
 
     let command_uuid = req
         .command_uuid
@@ -470,33 +565,36 @@ pub async fn mod_enqueue_mdm_command(
 
 /// Moderator endpoint: inspect an Apple MDM enrollment and command queue (`GET /api/v1/mod/mdm/devices/{udid}`).
 ///
+/// A role that may act for the user gets [`MdmDeviceStatusResp`]. A `viewer` gets [`MdmDeviceSummaryResp`].
+///
 /// # Errors
 ///
-/// Returns [`ApiError`] if unauthorized, unknown UDID, or DB query fails.
+/// Returns [`ApiError`] if unauthorized, the UDID is unknown or has no linked device, or a DB query fails.
 pub async fn mod_get_mdm_device(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(udid): Path<String>,
-) -> Result<Json<MdmDeviceStatusResp>, ApiError> {
+) -> Result<Response, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let enrollment = state
-        .db
-        .get_mdm_enrollment(&udid)?
-        .ok_or_else(|| ApiError::NotFound(format!("MDM enrollment for UDID '{udid}' not found")))?;
-
-    if let Some(ref dev_id) = enrollment.device_id
-        && let Some(device) = state.db.get_device(dev_id)?
-    {
-        ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
-    }
+    let (enrollment, user_id) = find_linked_enrollment(&state, &udid)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
 
     let has_unlock_token = enrollment.unlock_token_b64.is_some();
     let commands = state.db.list_mdm_commands(&udid, 100)?;
+    if !moderator_may_act(&state, &moderator.id, &user_id)? {
+        return Ok(Json(MdmDeviceSummaryResp {
+            enrollment: enrollment.into(),
+            has_unlock_token,
+            commands: commands.into_iter().map(Into::into).collect(),
+        })
+        .into_response());
+    }
     Ok(Json(MdmDeviceStatusResp {
         enrollment,
         has_unlock_token,
         commands,
-    }))
+    })
+    .into_response())
 }
 
 /// Moderator endpoint: download a `com.apple.mdm` enrollment `.mobileconfig`
