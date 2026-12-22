@@ -177,6 +177,14 @@ After this the device has pinned **one** moderator key. It is the only key whose
 it accepts. The server key is accepted as delivered in the response, not checked against a separate
 copy.
 
+The server records which key it returned in `device_moderator_pins`, and refuses a grant signed by any
+other key, because the device would reject it. For a device enrolled before that table existed, the
+server fills in the record at start from the enrollment token consumed at the moment the device
+enrolled. If tokens from two moderators were consumed for the same user in that second, the pin stays
+unknown. For such a device the server stores a grant from any moderator with an acting role, as it did
+before, and writes `GRANT_PINNED_KEY_UNKNOWN` to the audit log. If the device then rejects the grant, it
+reports that, and the pinned moderator has to sign one.
+
 The tier in the token (`expected_tier`) is stored but not compared with the tier the device reports.
 
 ## Release today
@@ -187,7 +195,8 @@ paths.
 ### One moderator
 
 `POST /api/v1/mod/devices/{id}/unenroll` takes one signed grant with scope `unenroll` from an assigned
-moderator other than a `viewer`. The device receives it after its next heartbeat.
+moderator other than a `viewer`. If the server knows that the device pinned another moderator's key, it
+refuses the grant. The device receives an accepted grant after its next heartbeat.
 
 ### Two moderators
 
@@ -195,19 +204,35 @@ moderator other than a `viewer`. The device receives it after its next heartbeat
    `POST /api/v1/mod/devices/{id}/unenroll-quorum`. This counts as the first approval. The request
    expires after 24 hours by default, and after 7 days at most.
 2. A different moderator with such a role approves it with `POST /api/v1/mod/quorum/{id}/approve`.
-3. At least one of the two must attach a signed `unenroll` grant. The server prefers the final
-   approver's grant and otherwise uses an earlier one.
-4. The server stores that single grant, and the device picks it up as usual.
+3. One of the two must be the moderator whose key the device pinned, and must attach a signed `unenroll`
+   grant when they open or approve the request, because each moderator approves only once. The server uses
+   the final approver's grant if it is signed by the pinned key, and otherwise the one attached earlier.
+4. If the approval would complete the request but no such grant can be used, or the pinned moderator
+   approves without one, the server refuses the approval and says what has to happen next. The approval is
+   not recorded and the request stays pending.
+5. The server stores that single grant, and the device picks it up as usual. The server does not accept or use an
+   expired grant for a two-person release.
 
 An approval, and the grant attached to it, counts only if its moderator still has an acting role for the
-user when the request is completed. Otherwise the new approval is recorded, the request stays pending,
-and another moderator with an acting role can complete it before it expires.
+user when the request is completed. If too few approvals count, the new one is recorded, the request stays
+pending, and another moderator with an acting role can complete it before it expires.
+
+Three situations need more than another approval:
+
+- **The pinned moderator has no acting role.** No release through the server can complete until they have
+  one again. Any moderator with an acting role can give them `backup`. Without the pinned moderator, the
+  device can be released only with an [offline code](#offline-code).
+- **The pinned moderator's grant expired while the request was open.** They open a new request with a new
+  grant.
+- **Everyone has already approved**, for example because a role lapsed and was then restored. Nobody can
+  approve twice, so one of them opens a new request.
 
 The second approval is a server rule. The device sees one grant with one signature and verifies it
 against its one pinned key. It follows that:
 
 - the device cannot tell a two-person release from a one-person release,
-- the grant must be signed by the pinned moderator, or the device rejects it.
+- the grant must be signed by the pinned moderator, or the device rejects it. If the server does not
+  know the pin, it cannot check this, and the response has `pinned_key_known` set to false.
 
 Making the device require two signatures, and removing the single-key paths, is #28.
 

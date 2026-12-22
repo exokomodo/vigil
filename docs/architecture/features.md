@@ -96,7 +96,7 @@ the crate named in the section heading.
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
 | F-090 | Release checked against a stored grant or a generated offline code | Implemented | `crates/vigil-server/src/api.rs` (`release_basis`). Codes made with `vigilctl` are not recognized |
-| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role |
+| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role. The stored grant must be signed by the key the device pinned |
 | F-092 | Two signatures checked by the device | Planned | #28 |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
 | F-094 | Key generation, and policy and grant signing | Implemented | `crates/vigil-cli/src/main.rs` |

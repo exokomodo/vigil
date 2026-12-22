@@ -53,6 +53,7 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `moderator_assignments` | Which moderator is assigned to which user, and in what role |
 | `enrollment_tokens` | Hashes of single-use device enrollment tokens |
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
+| `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
 | `policies` | Every published signed policy version |
 | `unlock_grants` | Signed grants, including releases |
 | `access_requests` | Exceptions requested from a device, and their outcome |
@@ -552,7 +553,8 @@ Entries that an earlier version wrote are kept as they are.
 
 A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
 not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
-counted and those whose role had lapsed.
+counted and those whose role had lapsed. A grant stored for a device whose pinned moderator key the server does
+not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
