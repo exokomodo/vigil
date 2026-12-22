@@ -142,7 +142,13 @@ cargo build --release -p vigil-daemon
 - `MacosWatchdog` in `crates/vigil-daemon/src/macos.rs` detects removed extensions and profiles, but
   only tests use it.
 - `VigilXPCProtocol.swift` declares the link between daemon and extension. Nothing implements it, so the
-  extension never receives a policy.
+  extension never receives a policy. Without one the filter and the DNS proxy drop all external traffic and
+  report it once, in the system log and to an optional hook that nothing sets. Turning the filter on today would
+  therefore cut the Mac off the network. Only loopback traffic is unaffected, because macOS does not pass it to
+  the filter.
+- The filter makes no exception for the daemon's own connections. The daemon has to hand over a policy it saved
+  earlier, and it saves none yet (#23).
+- The filter does not examine inbound connections.
 - The generated `LaunchDaemon` starts the daemon with `--config`, an option the daemon does not have.
 - The repository has no Xcode project, extension target or entitlements.
 
@@ -189,7 +195,10 @@ cargo build --release -p vigil-daemon
 **Known limits today.**
 
 - Nothing reads the saved provisioning settings, so the app does not enroll.
-- Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops packets.
+- Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops all packets and
+  reports it. The way in, `applySignedPolicy`, has Rust verify the signature against the moderator key pinned at
+  provisioning. It takes no grants, because the C ABI cannot verify one (#28).
+- The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
 - The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
 - Tamper events go to a local preferences file and an optional listener, not to the server.
 - There is no app screen and no usage reporting (#31).
@@ -206,11 +215,14 @@ which compiles but cannot call Rust. See the [Android guide](../android-hardenin
 - `VigilFamilyControlsBridge.swift` applies Screen Time shields, the adult-content filter, app-removal
   prevention, and registers curfew schedules. No code acts when a curfew starts.
 - `VigilPacketTunnelProvider.swift` is a local VPN that asks Rust about DNS and connections.
+- `VigilFilterDataProvider.swift` also builds for iOS. There it asks Rust about the host and the URL of each browser
+  flow, and drops a flow that has neither.
 - For supervised devices, `vigil-server` acts as an MDM server. See [server.md](./server.md#apple-mdm).
 
 **Known limits today.**
 
-- No code enrolls the device, fetches a policy, verifies it or sends heartbeats.
+- No code enrolls the device, fetches a policy, verifies it or sends heartbeats. Without a policy the tunnel and
+  the filter drop all traffic and report it once.
 - The packet tunnel answers blocked DNS queries but has no code to forward allowed traffic.
 - There is no app target, extension target or entitlements in the repository.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.

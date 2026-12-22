@@ -28,7 +28,14 @@ Swift.
   on the error path too. A new function changes the header and both bridges, as
   [`crates/vigil-ffi/AGENTS.md`](../crates/vigil-ffi/AGENTS.md) lists.
 - **Block when Rust cannot answer.** An error envelope or a failed decode means dropping the traffic, as the
-  existing error paths do.
+  existing error paths do. So does a flow type the shim does not know, a missing endpoint or URL, and an action
+  that is not on the list. Compare with `allow` and drop the rest.
+- **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,
+  through `VigilMissingPolicySignal` in Swift or `VigilTelemetryBridge` in Kotlin.
+- **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
+  `VigilRuntimeState.applySignedPolicy`. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
+  no grants until `vigil-ffi` can verify one (#28).
+- **The moderator key is pinned once.** `VigilProvisioning.persistBootstrapConfig` refuses and reports a second call.
 - **Release needs proof that Rust has checked.** Never clear Device Owner, remove a shield or disable the VPN on
   the strength of a string or a flag passed in by other code.
 - **Report lost protection.** When the system revokes a permission, stops the VPN or unbinds a service, emit a
