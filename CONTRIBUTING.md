@@ -17,11 +17,11 @@ question form.
 
 ## Building and running locally
 
-You need Rust through [rustup](https://rustup.rs). The toolchain and components are pinned in
-`rust-toolchain.toml`. Run `make help` to list every target.
+You need Rust through [rustup](https://rustup.rs) and the Node.js version in `.nvmrc`. The toolchain
+and components are pinned in `rust-toolchain.toml`. Run `make help` to list every target.
 
 ```sh
-make setup                  # install rustup if missing, and the pinned toolchain
+make setup                  # Rust toolchain, git hooks and Node.js (through nvm)
 make build                  # release build; use `make build PROFILE=debug` for a debug build
 cargo run -p vigil-server   # control plane and web console on http://127.0.0.1:8080
 ./target/release/vigilctl --help
@@ -33,20 +33,17 @@ platform hardening guides.
 
 ### TypeScript
 
-The browser extension tests need Node.js (CI uses version 22):
+Run the browser extension tests with:
 
 ```sh
-node --test browser-ext/tests/*.test.mjs
+make test/unit/browser-ext
 ```
 
 The JavaScript compiled into `web/dist/` and `browser-ext/dist/` is committed, and `vigil-server`
-embeds `web/dist/` in its binary. After changing TypeScript sources, rebuild in that directory and
-commit the result:
+embeds `web/dist/` in its binary. After changing TypeScript sources, rebuild and commit the result:
 
 ```sh
-cd web            # or browser-ext
-npm install
-npm run build
+make generate
 ```
 
 ## Sending a change
@@ -56,12 +53,11 @@ npm run build
 3. Before pushing, run:
 
    ```sh
-   make check   # clippy with warnings denied, and a rustfmt check
-   make test    # Rust unit and integration tests
+   make check   # rustfmt, clippy with warnings denied, TypeScript types, the Swift package on macOS
+   make test    # unit, documentation, browser extension and integration tests
    ```
 
-   `make format` fixes formatting. If you touched `browser-ext/`, also run its tests (above);
-   `make test` does not include them.
+   `make format` fixes formatting.
 4. Open a pull request against `main` and fill in the template. Put `Closes #N` in the body to
    link the issue it resolves.
 

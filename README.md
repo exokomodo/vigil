@@ -38,7 +38,7 @@ vigil/
 │   ├── vigil-daemon/          # Cross-platform desktop daemon (Linux nftables, macOS LaunchDaemon watchdog,
 │   │                          # Windows WFP sublayer/filter compiler & DACL/GPO templates, DNS proxy, heartbeats)
 │   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, compile-lists,
-│                              # offline-code, mobileconfig, mdm-enroll-profile)
+│                              # offline-code, mobileconfig, android-qr)
 ├── shims/
 │   ├── apple/                 # Razor-thin Swift shims: macOS NetExt + iOS Tier 1 FamilyControls / Tier 2 MDM
 │   └── android/               # Razor-thin Kotlin shims: DeviceAdminReceiver (DO), Always-On VpnService, Accessibility

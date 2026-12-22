@@ -225,11 +225,11 @@ This is the one client that does not call Rust. `filter.ts` reimplements the log
 Running the tests needs only Node.js 22:
 
 ```sh
-node --test browser-ext/tests/*.test.mjs
+make test/unit/browser-ext
 ```
 
-With the TypeScript version `package.json` asks for (5.9.3 when tested), `npm run build` fails with a type
-error in `src/content.ts`. Checking generated files in CI is part of #77.
+After changing the TypeScript, run `make generate` and commit the output. CI type-checks the extension and
+fails if the committed scripts differ from a fresh build.
 
 ## On-device AI
 
