@@ -105,7 +105,13 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
             case "block":
                 return .drop()
             case "need_more_data":
-                return .needRules()
+                // needRules() exists only on iOS. Asking to peek further holds the flow and
+                // calls back with more bytes on both platforms. A flow that never becomes
+                // decidable is dropped once the cap is reached.
+                guard readBytes.count < Self.maxPeekBytes else {
+                    return .drop()
+                }
+                return NEFilterDataVerdict(passBytes: 0, peekBytes: readBytes.count + Self.peekStepBytes)
             default:
                 return .allow()
             }
@@ -113,6 +119,9 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
             return .drop()
         }
     }
+
+    private static let peekStepBytes = 2048
+    private static let maxPeekBytes = 16384
 
     private func extractEndpoint(_ endpoint: NWEndpoint?) -> (String?, UInt16) {
         guard let hostEndpoint = endpoint as? NWHostEndpoint else {
