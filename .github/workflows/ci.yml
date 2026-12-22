@@ -86,6 +86,44 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         run: make test/integration
 
+  # The ci job above covers Linux.
+  platform-tests:
+    name: Rust Tests (${{ matrix.platform }})
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.rust != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - platform: macOS
+            os: macos-15
+          - platform: Windows
+            os: windows-latest
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          rustflags: ""
+
+      - name: Run tests
+        if: runner.os != 'Windows'
+        run: make test/unit/rust test/integration
+
+      # The commands behind those two targets. They are not called through make because the
+      # Makefile's bash recipes are not supported on the Windows runner.
+      - name: Run tests (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: |
+          cargo test --workspace --lib --bins
+          cargo test --workspace --doc
+          cargo test --workspace --test '*'
+
   browser-ext:
     name: Browser WebExtension Tests
     needs: changes
