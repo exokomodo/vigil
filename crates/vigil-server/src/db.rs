@@ -1,5 +1,7 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod gaps;
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -12,10 +14,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 
+use crate::gaps::{GapPage, SilenceSummary};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Closed gaps that a digest lists.
+const DIGEST_GAPS: usize = 10;
 
 /// Database and persistence errors.
 #[derive(Debug, thiserror::Error)]
@@ -379,6 +385,10 @@ pub struct AccountabilityDigest {
     pub protection_score: u8,
     /// Trailing lookback window metrics.
     pub window: WindowSummary,
+    /// Silent periods within the window.
+    pub silence: SilenceSummary,
+    /// The latest entries of the gap ledger, from before the window as well.
+    pub gaps: GapPage,
     /// Prioritized plain-English diagnostics for any degraded or unhardened device.
     pub triage: Vec<TriageItem>,
     /// Most recent mutual check-in notes.
@@ -956,6 +966,7 @@ impl Database {
 
     #[allow(clippy::too_many_lines)]
     fn init_connection(conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
+        conn.execute_batch(gaps::SCHEMA)?;
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -1093,6 +1104,8 @@ impl Database {
                 health_flags_json     TEXT NOT NULL,
                 counters_json         TEXT NOT NULL
             );
+
+            CREATE INDEX IF NOT EXISTS idx_heartbeats_device_seq ON heartbeats (device_id, seq);
 
             CREATE TABLE IF NOT EXISTS tamper_events (
                 id              TEXT PRIMARY KEY,
@@ -3548,6 +3561,8 @@ impl Database {
                 check_in_count,
                 request_count,
             },
+            silence: self.summarize_gaps(user_id, window_start, now_ts)?,
+            gaps: self.list_gaps_for_user(user_id, None, DIGEST_GAPS, now_ts)?,
             triage,
             recent_check_ins,
         }))

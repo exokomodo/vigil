@@ -19,8 +19,10 @@ statements that runs at every start. There is no migration framework and no sche
 - **Test the upgrade.** Create a database file with the old schema, open it with `Database::open`, and use it.
 - **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
   They are the record that people rely on.
+- **`gaps` and `server_outages` have triggers** that refuse deletes and later changes. Never drop or loosen them. A new
+  column on `gaps` that is set when a gap opens belongs in `gaps_only_closed_once`.
 
-SQL stays in `src/db.rs`, with values bound through `params!` and never formatted into the statement. Store tokens
+SQL stays in `src/db.rs` and its submodules in `src/db/`, with values bound through `params!` and never formatted into the statement. Store tokens
 and login codes as hashes only, as `moderator_sessions` does. The master key changes at every start (#44), so
 anything encrypted with `encrypt_secret` is unreadable after a restart.
 

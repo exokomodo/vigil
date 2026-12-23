@@ -56,6 +56,15 @@ pub fn retry_delay(failures: u32, interval: Duration) -> Duration {
         .min(interval)
 }
 
+/// How often to send a heartbeat: as often as the active policy asks, or every `longest` if that is more
+/// often. The server counts a longer wait than the policy's as silence.
+#[must_use]
+pub fn heartbeat_interval(policy: Option<&PolicyBundle>, longest: Duration) -> Duration {
+    policy.map_or(longest, |p| {
+        Duration::from_secs(p.enforcement.heartbeat_interval_sec.max(1)).min(longest)
+    })
+}
+
 /// Errors produced by [`DaemonAgent`].
 #[derive(Debug, thiserror::Error)]
 pub enum DaemonError {
@@ -1380,6 +1389,27 @@ fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_can_shorten_the_heartbeat_interval_but_not_lengthen_it() {
+        let longest = Duration::from_mins(15);
+        let mut policy = vigil_core::build_starter_policy(
+            vigil_core::StarterProfileKind::Standard,
+            "pol_1",
+            "usr_1",
+            None,
+            0,
+            30,
+        );
+        for (asked, expected) in [(300, 300), (900, 900), (3_600, 900), (0, 1)] {
+            policy.enforcement.heartbeat_interval_sec = asked;
+            assert_eq!(
+                heartbeat_interval(Some(&policy), longest),
+                Duration::from_secs(expected)
+            );
+        }
+        assert_eq!(heartbeat_interval(None, longest), longest);
+    }
 
     #[test]
     fn retries_back_off_but_never_wait_longer_than_a_heartbeat() {
