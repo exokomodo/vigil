@@ -95,7 +95,7 @@ fn seed(db: &Database) {
         MODERATOR,
         "ally@example.test",
         "Ally",
-        "correct horse battery",
+        &ModeratorKeypair::generate().secret_base64url(),
         &moderator.public_key().to_base64url(),
         moderator.public_key().key_id(),
         T0,

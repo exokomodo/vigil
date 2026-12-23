@@ -134,9 +134,7 @@ impl AppState {
 /// Generate a fresh 32-byte random master key for encrypting secrets at rest.
 #[must_use]
 pub fn generate_master_key() -> [u8; 32] {
-    let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
-    key
+    std::array::from_fn(|_| OsRng.next_u32().to_le_bytes()[0])
 }
 
 /// Build the Axum [`Router`] backed by `state`.
