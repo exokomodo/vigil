@@ -17,8 +17,9 @@ use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
     ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, SignedHeartbeat,
     StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    compute_response_code, derive_offline_secret, render_mobileconfig, sign_server_time,
-    starter_profile_catalog, verify_device_request, verify_grant, verify_heartbeat, verify_policy,
+    compute_response_code, derive_offline_secret, device_short_id, render_mobileconfig,
+    sign_server_time, starter_profile_catalog, verify_device_request, verify_grant,
+    verify_heartbeat, verify_policy,
 };
 
 use crate::AppState;
@@ -29,12 +30,12 @@ use crate::db::{
     ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, OfflineReleaseCode,
     PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals,
     TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
-    is_acting_role, sha256_hex,
+    is_acting_role,
 };
 use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
 use crate::grant_limits::check_grant_limits;
-use crate::login::check_new_password;
+use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::rate_limit::RateLimit;
@@ -68,17 +69,10 @@ const USER_CHECK_IN_LIMIT: RateLimit = RateLimit {
     window_secs: 3_600,
 };
 
-/// Failed sign-ins per email address. Nothing tells the server who is asking, so someone else's failures
-/// also make the account's owner wait. The window is short for that reason.
-const MOD_LOGIN_LIMIT: RateLimit = RateLimit {
-    max_requests: 10,
-    window_secs: 300,
-};
-
 /// Audit entries of one kind that failed sign-ins to one account may cause.
 const MOD_LOGIN_AUDIT_LIMIT: RateLimit = RateLimit {
     max_requests: 1,
-    window_secs: MOD_LOGIN_LIMIT.window_secs,
+    window_secs: SIGN_IN_LIMIT.window_secs,
 };
 
 /// How long after a moderator generated an offline release code the server accepts it as the reason for a
@@ -162,6 +156,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Moderator auth & administration
         .route("/api/v1/mod/register", post(mod_register))
         .route("/api/v1/mod/login", post(mod_login))
+        .route("/api/v1/mod/logout", post(mod_logout))
+        .route("/api/v1/mod/logout-all", post(mod_logout_all))
         .route(
             "/api/v1/mod/users",
             post(mod_create_user).get(mod_list_users),
@@ -238,6 +234,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         // Transparent User Portal
         .route("/api/v1/user/login", post(user_login))
+        .route("/api/v1/user/logout", post(user_logout))
+        .route("/api/v1/user/logout-all", post(user_logout_all))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
         .route(
             "/api/v1/user/{user_id}/check-ins",
@@ -326,7 +324,7 @@ async fn mod_register(
         &mod_id,
         "MODERATOR_REGISTERED",
         Some(&mod_id),
-        &serde_json::json!({ "email": moderator.email, "key_id": moderator.signing_key_id }),
+        &serde_json::json!({ "key_id": moderator.signing_key_id }),
         now,
     )?;
 
@@ -357,35 +355,34 @@ async fn mod_login(
     let now = state.clock.now_unix_ts();
     let found = state.db.get_moderator_by_email(&req.email)?;
 
-    // Everything up to the answer is the same for an address without an account. The attempt counts
-    // before the check, so that simultaneous attempts cannot exceed the limit.
-    let account = sha256_hex(req.email.trim().to_ascii_lowercase().as_bytes());
-    if !state
-        .rate_limiter
-        .allow("mod_login", &account, MOD_LOGIN_LIMIT, now)
-    {
-        record_refused_login(&state, found, "MODERATOR_LOGIN_LIMITED", now);
-        return Err(ApiError::TooManyRequests(format!(
-            "too many failed sign-ins for this email; try again within {} minutes",
-            MOD_LOGIN_LIMIT.window_secs / 60
-        )));
-    }
+    // Everything up to the answer is the same for an address without an account.
     let password_hash = found.as_ref().map(|m| m.password_hash.as_str());
-    let matches = state
+    let outcome = state
         .password_checker
-        .verify(req.password, password_hash)
+        .attempt(
+            state.clock.as_ref(),
+            &req.email,
+            req.password,
+            password_hash,
+        )
         .await
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let moderator = match found {
-        Some(moderator) if matches => moderator,
-        found => {
+    let moderator = match (outcome, found) {
+        (SignInOutcome::Accepted, Some(moderator)) => moderator,
+        (SignInOutcome::Limited, found) => {
+            record_refused_login(&state, found, "MODERATOR_LOGIN_LIMITED", now);
+            return Err(ApiError::TooManyRequests(format!(
+                "too many failed sign-ins for this email; try again within {} minutes",
+                SIGN_IN_LIMIT.window_secs / 60
+            )));
+        }
+        (_, found) => {
             record_refused_login(&state, found, "MODERATOR_LOGIN_FAILED", now);
             return Err(ApiError::Unauthorized(
                 "invalid email or password".to_owned(),
             ));
         }
     };
-    state.rate_limiter.refund("mod_login", &account);
 
     let expires_at = now.saturating_add(SESSION_TTL_SECS);
     let token = generate_random_token();
@@ -408,6 +405,58 @@ async fn mod_login(
     )) {
         resp.headers_mut().insert(header::SET_COOKIE, cookie);
     }
+    Ok(resp)
+}
+
+#[derive(Debug, Serialize)]
+struct LogoutResp {
+    sessions_ended: usize,
+}
+
+/// End the session that the request was made with.
+async fn mod_logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let token = extract_header_token(&headers);
+    end_moderator_sessions(&state, &moderator.id, token.as_deref())
+}
+
+/// End every session of the signed-in moderator.
+async fn mod_logout_all(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    end_moderator_sessions(&state, &moderator.id, None)
+}
+
+/// End the session with `token`, or every session without one, and have the browser drop the cookie.
+fn end_moderator_sessions(
+    state: &AppState,
+    moderator_id: &str,
+    token: Option<&str>,
+) -> Result<Response, ApiError> {
+    let sessions_ended = state.db.in_transaction(|tx| {
+        let ended = tx.end_moderator_sessions(moderator_id, token)?;
+        tx.append_audit_log(
+            "moderator",
+            moderator_id,
+            "MODERATOR_LOGOUT",
+            Some(moderator_id),
+            &serde_json::json!({ "sessions_ended": ended, "all": token.is_none() }),
+            state.clock.now_unix_ts(),
+        )?;
+        Ok::<_, DbError>(ended)
+    })?;
+    let mut resp = Json(LogoutResp { sessions_ended }).into_response();
+    resp.headers_mut().insert(
+        header::SET_COOKIE,
+        HeaderValue::from_static(
+            "vigil_session=; Max-Age=0; HttpOnly; Secure; SameSite=Strict; Path=/",
+        ),
+    );
     Ok(resp)
 }
 
@@ -490,7 +539,7 @@ async fn mod_list_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<UserRecord>>, ApiError> {
-    let _moderator = authenticate_moderator(&state, &headers)?;
+    let _moderator = authenticate_moderator_to_read(&state, &headers)?;
     Ok(Json(state.db.list_users()?))
 }
 
@@ -712,7 +761,7 @@ async fn mod_dashboard(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<DashboardResp>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     let users = state.db.list_users_for_moderator(&moderator.id)?;
     let devices = state.db.list_devices(Some(&moderator.id))?;
     let pending_requests = state.db.list_pending_requests(&moderator.id)?;
@@ -759,7 +808,7 @@ async fn mod_user_digest(
     Path(user_id): Path<String>,
     Query(query): Query<DigestQuery>,
 ) -> Result<Json<AccountabilityDigest>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let now = state.clock.now_unix_ts();
     let digest = state
@@ -809,7 +858,7 @@ async fn mod_list_user_check_ins(
     headers: HeaderMap,
     Path(user_id): Path<String>,
 ) -> Result<Json<Vec<CheckInRecord>>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let _user = state
         .db
@@ -848,7 +897,7 @@ async fn mod_list_devices(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<DeviceRecord>>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     Ok(Json(state.db.list_devices(Some(&moderator.id))?))
 }
 
@@ -857,7 +906,7 @@ async fn mod_get_device(
     headers: HeaderMap,
     Path(device_id): Path<String>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     let device = state
         .db
         .get_device(&device_id)?
@@ -909,7 +958,6 @@ async fn mod_mdm_profile(
         "MDM_PROFILE_GENERATED",
         Some(&device.id),
         &serde_json::json!({
-            "team_identifier": opts.team_identifier,
             "payload_removal_disallowed": opts.payload_removal_disallowed,
         }),
         now,
@@ -943,7 +991,7 @@ async fn mod_list_requests(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AccessRequestRecord>>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     Ok(Json(state.db.list_pending_requests(&moderator.id)?))
 }
 
@@ -1041,12 +1089,15 @@ async fn mod_issue_grant(
 
     let now = state.clock.now_unix_ts();
     let record = verify_and_store_grant(&state, &moderator, &device_id, envelope, now)?;
+    // The kind of scope only. Its value can name a domain or an app.
+    let scope: serde_json::Value =
+        serde_json::from_str(&record.scope_json).map_err(|e| ApiError::Internal(e.to_string()))?;
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
         "GRANT_ISSUED",
         Some(&record.id),
-        &serde_json::json!({ "device_id": device_id, "scope": record.scope_json }),
+        &serde_json::json!({ "device_id": device_id, "scope": scope["type"] }),
         now,
     )?;
     Ok((StatusCode::CREATED, Json(record)))
@@ -1173,7 +1224,6 @@ async fn mod_create_unenroll_quorum(
         &serde_json::json!({
             "device_id": device.id,
             "required_approvals": quorum.required_approvals,
-            "reason": quorum.reason,
         }),
         now,
     )?;
@@ -1395,7 +1445,7 @@ async fn mod_list_quorum(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<QuorumListEntry>>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     let mut entries = Vec::new();
     for item in state.db.list_quorum_requests_for_moderator(&moderator.id)? {
         let may_act = moderator_may_act(&state, &moderator.id, &item.request.user_id)?;
@@ -1464,6 +1514,11 @@ async fn mod_offline_code(
 
     let challenge = Challenge::parse(&req.challenge)
         .map_err(|e| ApiError::BadRequest(format!("invalid offline challenge: {e}")))?;
+    if challenge.device_short_id != device_short_id(&device.id) {
+        return Err(ApiError::BadRequest(
+            "the challenge was not issued by this device".to_owned(),
+        ));
+    }
     let action: OfflineAction = req
         .action
         .parse()
@@ -1531,7 +1586,7 @@ async fn mod_list_events(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     let events = visible_events(&state, &moderator.id, 200)?;
     Ok((
         [
@@ -1549,7 +1604,7 @@ async fn mod_list_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
-    let _moderator = authenticate_moderator(&state, &headers)?;
+    let _moderator = authenticate_moderator_to_read(&state, &headers)?;
     Ok(Json(state.db.list_audit_log(200)?))
 }
 
@@ -1603,7 +1658,7 @@ async fn mod_list_alert_channels(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AlertChannelEntry>>, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     let policy = state.dispatcher.destinations();
     let entries = state
         .db
@@ -1781,6 +1836,55 @@ async fn user_login(
     }))
 }
 
+/// End the session that the request was made with.
+async fn user_logout(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<LogoutResp>, ApiError> {
+    let (token, user_id) = authenticate_user(&state, &headers)?;
+    end_user_sessions(&state, &user_id, Some(&token))
+}
+
+/// End every session of the signed-in user.
+async fn user_logout_all(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<LogoutResp>, ApiError> {
+    let (_, user_id) = authenticate_user(&state, &headers)?;
+    end_user_sessions(&state, &user_id, None)
+}
+
+fn end_user_sessions(
+    state: &AppState,
+    user_id: &str,
+    token: Option<&str>,
+) -> Result<Json<LogoutResp>, ApiError> {
+    let sessions_ended = state.db.in_transaction(|tx| {
+        let ended = tx.end_user_sessions(user_id, token)?;
+        tx.append_audit_log(
+            "user",
+            user_id,
+            "USER_LOGOUT",
+            Some(user_id),
+            &serde_json::json!({ "sessions_ended": ended, "all": token.is_none() }),
+            state.clock.now_unix_ts(),
+        )?;
+        Ok::<_, DbError>(ended)
+    })?;
+    Ok(Json(LogoutResp { sessions_ended }))
+}
+
+/// Require a user session, and return its token and the user's ID.
+fn authenticate_user(state: &AppState, headers: &HeaderMap) -> Result<(String, String), ApiError> {
+    let token = extract_bearer_token(headers)
+        .ok_or_else(|| ApiError::Unauthorized("missing user session token".to_owned()))?;
+    let user_id = state
+        .db
+        .authenticate_user_session(&token, state.clock.now_unix_ts())?
+        .ok_or_else(|| ApiError::Unauthorized("invalid or expired user session".to_owned()))?;
+    Ok((token, user_id))
+}
+
 struct UserActor {
     actor_type: &'static str,
     actor_id: String,
@@ -1807,12 +1911,7 @@ fn authenticate_user_access(
             },
         )
     } else {
-        let token = extract_bearer_token(headers)
-            .ok_or_else(|| ApiError::Unauthorized("missing user session token".to_owned()))?;
-        let session_user_id = state
-            .db
-            .authenticate_user_session(&token, state.clock.now_unix_ts())?
-            .ok_or_else(|| ApiError::Unauthorized("invalid or expired user session".to_owned()))?;
+        let (_, session_user_id) = authenticate_user(state, headers)?;
         (
             session_user_id.clone(),
             UserActor {
@@ -2169,7 +2268,7 @@ async fn device_heartbeat(
         .map(Some)
     })?;
     let Some(alerts) = accepted else {
-        return Err(refuse_stale_heartbeat(&state, &device.id, signed_hb.payload.seq, now).await?);
+        return Err(refuse_heartbeat(&state, &device.id, signed_hb.payload.seq, now).await?);
     };
     send_alerts(&state, &device.user_id, &alerts).await;
 
@@ -2190,8 +2289,25 @@ async fn device_heartbeat(
     }))
 }
 
-/// Record a heartbeat whose sequence number did not increase, alert, and build the response.
-async fn refuse_stale_heartbeat(
+/// Record that a released device sent a heartbeat or events, and build the response. Only enrolling again
+/// brings a device back.
+fn refuse_released_device(
+    state: &AppState,
+    device_id: &str,
+    now: u64,
+) -> Result<ApiError, ApiError> {
+    let refusal = Refusal::ReleasedDevice {
+        device_id: device_id.to_owned(),
+    };
+    state.refusals.record(&state.db, &refusal, now)?;
+    Ok(ApiError::Forbidden(
+        "device is unenrolled; enroll it again to report".to_owned(),
+    ))
+}
+
+/// Record a heartbeat that the database did not accept, alert, and build the response. Its sequence
+/// number did not increase, unless the device was released.
+async fn refuse_heartbeat(
     state: &AppState,
     device_id: &str,
     incoming_seq: u64,
@@ -2201,6 +2317,9 @@ async fn refuse_stale_heartbeat(
         .db
         .get_device(device_id)?
         .ok_or_else(|| ApiError::Internal("device missing".to_owned()))?;
+    if device.unenrolled_at.is_some() {
+        return refuse_released_device(state, device_id, now);
+    }
     let last_heartbeat_seq = device.last_heartbeat_seq;
     let meta = serde_json::json!({
         "incoming_seq": incoming_seq,
@@ -2258,9 +2377,15 @@ async fn device_submit_events(
         serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let now = state.clock.now_unix_ts();
 
-    let alerts = state.db.in_transaction(|tx| {
-        ingest_device_events(tx, &device, device.last_heartbeat_seq, &req.events, now)
+    let accepted = state.db.in_transaction(|tx| {
+        if tx.is_device_released(&device.id)? {
+            return Ok::<_, ApiError>(None);
+        }
+        ingest_device_events(tx, &device, device.last_heartbeat_seq, &req.events, now).map(Some)
     })?;
+    let Some(alerts) = accepted else {
+        return Err(refuse_released_device(&state, &device.id, now)?);
+    };
     send_alerts(&state, &device.user_id, &alerts).await;
 
     Ok(Json(SubmitEventsResp {
@@ -2517,15 +2642,6 @@ fn ingest_device_event(
     event.severity = event.severity.max(reported.kind.report_rule().min_severity);
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
 
-    // A release that took effect stays in effect when the device repeats its report, even if the
-    // grant no longer counts.
-    if release_claim
-        && device.unenrolled_at.is_some()
-        && tx.has_device_event(&device_event_record(device, seq, &event, now))?
-    {
-        return Ok(None);
-    }
-
     let mut release = None;
     let mut rejection = None;
     if !event.kind.report_rule().device_may_report {
@@ -2661,16 +2777,41 @@ fn authenticate_bootstrap(state: &AppState, headers: &HeaderMap) -> Result<(), A
     ))
 }
 
+/// Require a moderator session, sent in a header.
+///
+/// A browser adds the session cookie to a request by itself, also to one that a page on a sibling
+/// subdomain starts, but only a client that holds the token can send it in a header. A route that
+/// changes something or creates a credential therefore calls this, whatever its method. A route that
+/// only reads may call [`authenticate_moderator_to_read`].
 pub(crate) fn authenticate_moderator(
     state: &AppState,
     headers: &HeaderMap,
 ) -> Result<ModeratorRecord, ApiError> {
-    let token = extract_moderator_token(headers)
+    let token = extract_header_token(headers).ok_or_else(|| {
+        ApiError::Unauthorized(
+            "missing moderator session token in the Authorization header".to_owned(),
+        )
+    })?;
+    moderator_of_session(state, &token)
+}
+
+/// Require a moderator session, sent in a header or in the cookie. Only for routes that change nothing
+/// and create no credential: another page can cause such a request, but not read the response.
+pub(crate) fn authenticate_moderator_to_read(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<ModeratorRecord, ApiError> {
+    let token = extract_header_token(headers)
+        .or_else(|| extract_cookie_token(headers))
         .ok_or_else(|| ApiError::Unauthorized("missing moderator session token".to_owned()))?;
+    moderator_of_session(state, &token)
+}
+
+fn moderator_of_session(state: &AppState, token: &str) -> Result<ModeratorRecord, ApiError> {
     let now = state.clock.now_unix_ts();
     state
         .db
-        .authenticate_session(&token, now)?
+        .authenticate_session(token, now)?
         .ok_or_else(|| ApiError::Unauthorized("invalid or expired moderator session".to_owned()))
 }
 
@@ -2682,25 +2823,22 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
         .map(|bearer| bearer.trim().to_owned())
 }
 
-fn extract_moderator_token(headers: &HeaderMap) -> Option<String> {
-    if let Some(bearer) = extract_bearer_token(headers) {
-        return Some(bearer);
-    }
-    if let Some(tok) = headers
-        .get("x-moderator-token")
-        .and_then(|v| v.to_str().ok())
-    {
-        return Some(tok.trim().to_owned());
-    }
-    if let Some(cookie_hdr) = headers.get(header::COOKIE).and_then(|v| v.to_str().ok()) {
-        for part in cookie_hdr.split(';') {
-            let trimmed = part.trim();
-            if let Some(val) = trimmed.strip_prefix("vigil_session=") {
-                return Some(val.trim().to_owned());
-            }
-        }
-    }
-    None
+/// The moderator session token in the `Authorization` or `X-Moderator-Token` header.
+fn extract_header_token(headers: &HeaderMap) -> Option<String> {
+    extract_bearer_token(headers).or_else(|| {
+        headers
+            .get("x-moderator-token")
+            .and_then(|v| v.to_str().ok())
+            .map(|token| token.trim().to_owned())
+    })
+}
+
+fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
+    let cookies = headers.get(header::COOKIE)?.to_str().ok()?;
+    cookies
+        .split(';')
+        .find_map(|cookie| cookie.trim().strip_prefix("vigil_session="))
+        .map(|token| token.trim().to_owned())
 }
 
 /// Require any assignment to `user_id`. This permits reading that user's data and nothing else: a

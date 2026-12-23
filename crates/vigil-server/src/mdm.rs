@@ -25,8 +25,8 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::api::{
-    ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
-    generate_random_token, moderator_may_act,
+    ApiError, authenticate_moderator, authenticate_moderator_to_read, ensure_moderator_assigned,
+    ensure_moderator_signing_role, generate_random_token, moderator_may_act,
 };
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
@@ -583,7 +583,7 @@ pub async fn mod_get_mdm_device(
     headers: HeaderMap,
     Path(udid): Path<String>,
 ) -> Result<Response, ApiError> {
-    let moderator = authenticate_moderator(&state, &headers)?;
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
     let (enrollment, user_id) = find_linked_enrollment(&state, &udid)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
 
@@ -609,7 +609,7 @@ pub async fn mod_get_mdm_device(
 /// (`GET /api/v1/mdm/enroll-profile/{device_id}`).
 ///
 /// Each download mints a new enrollment secret and carries it in the profile's URLs. The profile is therefore
-/// a credential. Unused secrets from earlier downloads for the same device stop working.
+/// a credential, and the session has to be sent in a header. Unused secrets from earlier downloads for the same device stop working.
 ///
 /// # Errors
 ///
@@ -660,17 +660,13 @@ pub async fn mod_mdm_enroll_profile(
     state
         .db
         .create_mdm_enrollment_secret(&enrollment_secret, &device.id, &moderator.id, now)?;
-    // `opts.checkin_url` and `opts.server_url` contain the secret, so only the base URL is recorded.
+    // The URLs in `opts` contain the secret, and the moderator typed the base URL and the topic.
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
         "MDM_ENROLL_PROFILE_GENERATED",
         Some(&device.id),
-        &serde_json::json!({
-            "server_url": server_url,
-            "topic": opts.topic,
-            "access_rights": opts.access_rights,
-        }),
+        &serde_json::json!({ "access_rights": opts.access_rights }),
         now,
     )?;
 

@@ -200,7 +200,7 @@ async fn the_session_cookie_has_every_protective_attribute() {
 }
 
 #[tokio::test]
-async fn the_cookie_signs_in_and_a_form_post_with_it_changes_nothing() {
+async fn the_cookie_reads_and_a_post_with_it_alone_changes_nothing() {
     let h = harness();
     let cookie = h.session_cookie().await;
     let create_user = |content_type| {
@@ -225,5 +225,13 @@ async fn the_cookie_signs_in_and_a_form_post_with_it_changes_nothing() {
     assert_eq!(h.state.db.list_users().expect("users").len(), 0);
 
     let status = h.send(create_user("application/json")).await.status();
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    assert_eq!(h.state.db.list_users().expect("users").len(), 0);
+
+    let read = Request::builder()
+        .uri("/api/v1/mod/users")
+        .header(header::COOKIE, pair(&cookie))
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(h.send(read).await.status(), StatusCode::OK);
 }

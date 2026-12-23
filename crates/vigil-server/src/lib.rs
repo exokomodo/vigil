@@ -30,10 +30,10 @@ use vigil_core::ServerKeypair;
 use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
-use crate::dns_gateway::DnsGateway;
+use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
 use crate::login::PasswordChecker;
 use crate::notify::AlertDispatcher;
-use crate::rate_limit::RateLimiter;
+use crate::rate_limit::{RateLimiter, SharedCounters};
 use crate::refusals::RefusalLog;
 
 /// Shared application state injected into Axum handlers and background schedulers.
@@ -48,11 +48,13 @@ pub struct AppState {
     pub dispatcher: AlertDispatcher,
     /// Optional self-hosted `DoH`/`DoT` enforcing DNS gateway.
     pub gateway: Arc<DnsGateway>,
-    /// Request counters for user routes and moderator sign-in.
+    /// Request counters for user routes, and for audit entries about refused sign-ins.
     pub rate_limiter: RateLimiter,
+    /// Counters for DNS queries from each source address.
+    pub dns_limiter: SharedCounters,
     /// Bounded records of refused requests from callers who are not signed in.
     pub refusals: RefusalLog,
-    /// Checks moderator passwords.
+    /// Limits and checks moderator sign-ins.
     pub password_checker: PasswordChecker,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
     pub bootstrap_token: Option<BootstrapToken>,
@@ -69,6 +71,7 @@ impl AppState {
             dispatcher: AlertDispatcher::new(),
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
@@ -90,6 +93,7 @@ impl AppState {
             dispatcher,
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
@@ -100,6 +104,13 @@ impl AppState {
     #[must_use]
     pub fn with_gateway(mut self, gateway: Arc<DnsGateway>) -> Self {
         self.gateway = gateway;
+        self
+    }
+
+    /// Answer at most `per_minute` DNS queries a minute from one source address.
+    #[must_use]
+    pub fn with_dns_queries_per_minute(mut self, per_minute: u32) -> Self {
+        self.dns_limiter = query_limiter(per_minute);
         self
     }
 
@@ -120,6 +131,9 @@ pub fn generate_master_key() -> [u8; 32] {
 }
 
 /// Build the Axum [`Router`] backed by `state`.
+///
+/// Serve it with the address of each client, as [`spawn_http_server`] does. Without that, all clients
+/// share one DNS query limit.
 pub fn build_app(state: Arc<AppState>) -> Router {
     api::build_router(state)
 }
@@ -136,7 +150,7 @@ pub async fn spawn_http_server(
 ) -> Result<(SocketAddr, tokio::task::JoinHandle<()>), std::io::Error> {
     let listener = TcpListener::bind(addr).await?;
     let bound = listener.local_addr()?;
-    let app = build_app(state);
+    let app = build_app(state).into_make_service_with_connect_info::<SocketAddr>();
     let handle = tokio::spawn(async move {
         if let Err(err) = axum::serve(listener, app).await {
             tracing::error!(error = %err, "vigil-server HTTP serve error");

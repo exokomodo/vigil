@@ -3,6 +3,15 @@
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
+// What to say once the page has been loaded again after signing out.
+const SIGNED_OUT_NOTICE = "vigil_signed_out_notice";
+class HttpError extends Error {
+    status;
+    constructor(status, body) {
+        super(`HTTP ${status}: ${body}`);
+        this.status = status;
+    }
+}
 function byId(id) {
     const el = document.getElementById(id);
     if (!el) {
@@ -61,7 +70,7 @@ async function apiFetch(path, init = {}, token = sessionToken) {
     const resp = await fetch(path, { ...init, headers });
     if (!resp.ok) {
         const body = await resp.text();
-        throw new Error(`HTTP ${resp.status}: ${body}`);
+        throw new HttpError(resp.status, body);
     }
     return (await resp.json());
 }
@@ -96,7 +105,7 @@ async function loadProfiles() {
         grid.innerHTML = `<p class="muted">Could not load starter profiles (${escapeHtml(String(err))}).</p>`;
     }
 }
-async function loadDashboard() {
+async function loadDashboard(notice) {
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
         renderModeratorKpis(data);
@@ -105,7 +114,7 @@ async function loadDashboard() {
         renderDevices(data.devices);
         renderRequests(data.pending_requests);
         renderEvents(data);
-        setStatus(`Connected as moderator ${data.moderator_id}`);
+        setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
         setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
@@ -301,6 +310,34 @@ function renderUserSummary(summary) {
     }
     byId("user-portal-output").textContent = JSON.stringify(summary, null, 2);
 }
+function showSessionControls() {
+    byId("mod-session").hidden = sessionToken === null;
+    byId("user-session").hidden = userToken === null;
+}
+// End the session on the server first. If that fails, the token still works, so the page keeps it and
+// says so. Loading the page again removes everything that the session showed.
+async function handleLogout(view, everywhere) {
+    const path = `/api/v1/${view}/${everywhere ? "logout-all" : "logout"}`;
+    const token = view === "mod" ? sessionToken : userToken;
+    let notice = everywhere
+        ? "Signed out here and on every other device"
+        : "Signed out. The session no longer works";
+    try {
+        await apiFetch(path, { method: "POST" }, token);
+    }
+    catch (err) {
+        if (!(err instanceof HttpError && err.status === 401)) {
+            setStatus(`You are still signed in. Could not sign out: ${String(err)}`, true);
+            return;
+        }
+        notice = everywhere
+            ? "This session had already ended, so other sessions were not ended. Sign in again to end them"
+            : "This session had already ended";
+    }
+    localStorage.removeItem(view === "mod" ? "vigil_mod_token" : "vigil_user_token");
+    sessionStorage.setItem(SIGNED_OUT_NOTICE, notice);
+    window.location.replace(`/?tab=${view}`);
+}
 async function handleLogin(ev) {
     ev.preventDefault();
     const email = byId("login-email").value.trim();
@@ -312,6 +349,7 @@ async function handleLogin(ev) {
         });
         sessionToken = res.token;
         localStorage.setItem("vigil_mod_token", sessionToken);
+        showSessionControls();
         setStatus(`Signed in as ${res.moderator_id}`);
         await loadDashboard();
     }
@@ -351,6 +389,7 @@ async function handleUserLogin(ev) {
         }, null);
         userToken = res.token;
         localStorage.setItem("vigil_user_token", userToken);
+        showSessionControls();
         codeEl.value = "";
         byId("user-portal-id").value = res.user_id;
         await fetchUserSummary(res.user_id);
@@ -462,9 +501,19 @@ window.addEventListener("DOMContentLoaded", () => {
         void loadModeratorCheckIns(target.value);
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
+    for (const view of ["mod", "user"]) {
+        byId(`${view}-logout-btn`).addEventListener("click", () => void handleLogout(view, false));
+        byId(`${view}-logout-all-btn`).addEventListener("click", () => void handleLogout(view, true));
+    }
+    showSessionControls();
+    const notice = sessionStorage.getItem(SIGNED_OUT_NOTICE) ?? undefined;
+    sessionStorage.removeItem(SIGNED_OUT_NOTICE);
+    if (notice) {
+        setStatus(notice);
+    }
     void loadProfiles();
     if (sessionToken) {
-        void loadDashboard();
+        void loadDashboard(notice);
     }
     const params = new URLSearchParams(window.location.search);
     const requestedTab = params.get("tab");

@@ -17,7 +17,8 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 
 Moderators also have a password for the console, stored as an Argon2id hash. The password and the
 signing key are separate: signing in does not let the server sign for the moderator. A new password needs
-[at least 15 characters](./server.md#passwords).
+[at least 15 characters](./server.md#passwords). Moderators and users can
+[end their sessions](./server.md#ending-sessions), which works at once and does not touch the signing key.
 
 ### Moderator signing key
 
@@ -213,7 +214,8 @@ Making the device require two signatures, and removing the single-key paths, is 
 ### Offline code
 
 Action 9 releases the device locally without the server. See
-[protocol.md](./protocol.md#offline-codes). When a moderator generates such a code on the server, the server
+[protocol.md](./protocol.md#offline-codes). The server generates a code only for a challenge that the named device
+issued. When a moderator generates a release code on the server, the server
 remembers the device, the challenge counter, the moderator and the time, but not the code.
 
 ### What the server records
@@ -235,6 +237,9 @@ a release without a valid grant.
 the device, as it does for a grant. A code made with `vigilctl offline-code` leaves no record on the server, and
 neither does one from before the server kept these records, so a release by either is recorded as an
 `UNINSTALL_ATTEMPT`. So is one that reaches the server more than 24 hours after the code was generated.
+
+Once it has accepted a release, the server
+[refuses further reports from that device](./server.md#device-states). Only a new enrollment brings it back.
 
 A way for a user to leave on their own, slowly and with notice to their moderators, is planned in #29.
 It does not exist today.

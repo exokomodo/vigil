@@ -129,9 +129,13 @@ impl Harness {
     }
 
     async fn report(&self, device: &str, events: &[TelemetryEvent]) {
-        let body = serde_json::to_vec(&json!({ "events": events })).expect("body");
-        let status = self.post(device, "/api/v1/events", body).await;
+        let status = self.report_status(device, events).await;
         assert_eq!(status, StatusCode::OK);
+    }
+
+    async fn report_status(&self, device: &str, events: &[TelemetryEvent]) -> StatusCode {
+        let body = serde_json::to_vec(&json!({ "events": events })).expect("body");
+        self.post(device, "/api/v1/events", body).await
     }
 
     async fn heartbeat(&self, seq: u64, events: &[TelemetryEvent]) {
@@ -427,7 +431,9 @@ async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
         .db
         .assign_moderator(ALLY, "usr_sam", "viewer", T0)
         .expect("assign");
-    h.report(LAPTOP, &[release]).await;
+    // Nothing that the device reports after its release is stored or changes its state.
+    let status = h.report_status(LAPTOP, &[release]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
     assert_eq!(h.device_state(), "unenrolled");
     assert_eq!(h.stored_kinds(), [pair("CLEAN_UNENROLL", "INFO")]);
 
@@ -437,9 +443,9 @@ async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
         TelemetrySeverity::Info,
         json!({ "grant_id": "grt_1" }),
     );
-    h.report(LAPTOP, &[other]).await;
-    assert_eq!(
-        h.stored_kinds()[1],
-        pair("UNINSTALL_ATTEMPT", "HIGH_TAMPER")
-    );
+    let status = h.report_status(LAPTOP, &[other]).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(h.device_state(), "unenrolled");
+    assert_eq!(h.stored_kinds(), [pair("CLEAN_UNENROLL", "INFO")]);
+    assert_eq!(h.audited("RELEASED_DEVICE_REFUSED").len(), 1);
 }

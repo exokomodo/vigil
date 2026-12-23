@@ -5,7 +5,7 @@ use std::sync::Mutex;
 
 use crate::db::{Database, DbError};
 
-/// Refusals of one kind that are recorded individually in each window.
+/// Refusals of one kind that are recorded individually in each window, for most kinds.
 pub const RECORDED_PER_WINDOW: u64 = 5;
 
 /// Window length in seconds. It starts with the first refusal.
@@ -26,6 +26,30 @@ pub enum Refusal {
         /// Why the request was refused.
         reason: &'static str,
     },
+    /// A heartbeat or events from a device that was released. Goes to the audit log.
+    ReleasedDevice {
+        /// The released device.
+        device_id: String,
+    },
+    /// A DNS query above the limit for its source address. Goes to the server log.
+    DnsQueryLimit,
+}
+
+impl Refusal {
+    /// How many are recorded individually in each window. A released client that still runs, or one that
+    /// asks for too many names, repeats itself, so the first says it all.
+    const fn recorded_per_window(&self) -> u64 {
+        match self {
+            Self::BootstrapToken | Self::MdmCredentials | Self::MdmRequest { .. } => {
+                RECORDED_PER_WINDOW
+            }
+            Self::ReleasedDevice { .. } | Self::DnsQueryLimit => 1,
+        }
+    }
+
+    const fn unrecorded(&self, window: &Window) -> u64 {
+        window.refused.saturating_sub(self.recorded_per_window())
+    }
 }
 
 #[derive(Debug)]
@@ -34,13 +58,7 @@ struct Window {
     refused: u64,
 }
 
-impl Window {
-    const fn unrecorded(&self) -> u64 {
-        self.refused.saturating_sub(RECORDED_PER_WINDOW)
-    }
-}
-
-/// Records the first [`RECORDED_PER_WINDOW`] refusals of each kind, and the number of the others once
+/// Records the first few refusals of each kind, and the number of the others once
 /// the window has ended. The counts are in memory.
 #[derive(Debug, Default)]
 pub struct RefusalLog {
@@ -60,7 +78,7 @@ impl RefusalLog {
             let earlier = windows
                 .get(refusal)
                 .filter(|window| window.ends_at <= now)
-                .map(Window::unrecorded);
+                .map(|window| refusal.unrecorded(window));
             if earlier.is_some() {
                 windows.remove(refusal);
             }
@@ -69,7 +87,7 @@ impl RefusalLog {
                 refused: 0,
             });
             window.refused += 1;
-            (earlier.unwrap_or(0), window.unrecorded() == 0)
+            (earlier.unwrap_or(0), refusal.unrecorded(window) == 0)
         };
         if earlier > 0 {
             write_count(db, refusal, earlier, now)?;
@@ -90,7 +108,7 @@ impl RefusalLog {
             .extract_if(|_, window| window.ends_at <= now)
             .collect();
         for (refusal, window) in ended {
-            let count = window.unrecorded();
+            let count = refusal.unrecorded(&window);
             if count == 0 {
                 continue;
             }
@@ -113,7 +131,14 @@ fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbErr
         }
         Refusal::MdmRequest { device_id, reason } => {
             let details = serde_json::json!({ "reason": reason });
-            audit_mdm(db, device_id, &details, now)?;
+            audit(db, device_id, "MDM_REQUEST_REFUSED", &details, now)?;
+        }
+        Refusal::ReleasedDevice { device_id } => {
+            let details = serde_json::json!({});
+            audit(db, device_id, "RELEASED_DEVICE_REFUSED", &details, now)?;
+        }
+        Refusal::DnsQueryLimit => {
+            tracing::warn!("refused a DNS query: too many from one source address");
         }
     }
     Ok(())
@@ -135,24 +160,28 @@ fn write_count(db: &Database, refusal: &Refusal, count: u64, now: u64) -> Result
         }
         Refusal::MdmRequest { device_id, reason } => {
             let details = serde_json::json!({ "reason": reason, "further_refusals": count });
-            audit_mdm(db, device_id, &details, now)?;
+            audit(db, device_id, "MDM_REQUEST_REFUSED", &details, now)?;
+        }
+        Refusal::ReleasedDevice { device_id } => {
+            let details = serde_json::json!({ "further_refusals": count });
+            audit(db, device_id, "RELEASED_DEVICE_REFUSED", &details, now)?;
+        }
+        Refusal::DnsQueryLimit => {
+            tracing::warn!(
+                count,
+                "refused further DNS queries: too many from one source address"
+            );
         }
     }
     Ok(())
 }
 
-fn audit_mdm(
+fn audit(
     db: &Database,
     device_id: &str,
+    action: &str,
     details: &serde_json::Value,
     now: u64,
 ) -> Result<(), DbError> {
-    db.append_audit_log(
-        "device",
-        device_id,
-        "MDM_REQUEST_REFUSED",
-        Some(device_id),
-        details,
-        now,
-    )
+    db.append_audit_log("device", device_id, action, Some(device_id), details, now)
 }

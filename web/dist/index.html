@@ -55,6 +55,13 @@
               <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
             </div>
           </form>
+          <div id="mod-session" hidden>
+            <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
+            <div class="actions">
+              <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
+              <button id="mod-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
+            </div>
+          </div>
         </div>
 
         <div class="card">
@@ -174,6 +181,13 @@
           <input id="user-portal-id" type="text" required placeholder="usr_..." />
           <button type="submit" class="btn btn-primary">Load My Summary</button>
         </form>
+        <div id="user-session" hidden>
+          <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
+          <div class="actions">
+            <button id="user-logout-btn" type="button" class="btn">Sign Out</button>
+            <button id="user-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
+          </div>
+        </div>
       </div>
 
       <div id="user-kpi-strip" class="kpi-grid">

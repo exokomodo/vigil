@@ -5,13 +5,13 @@
 //! `HTTPS`/`SVCB` ECH stripping, Layer 4 anti-bypass, and optional compiled `lists.blk`).
 
 use std::collections::HashMap;
-use std::net::{IpAddr, SocketAddr};
+use std::net::{IpAddr, Ipv6Addr, SocketAddr};
 use std::sync::{Arc, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{ConnectInfo, Extension, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use base64::Engine as _;
@@ -32,9 +32,37 @@ use crate::AppState;
 use crate::api::ApiError;
 use crate::db::{Database, DbError, GatewayWitnessRecord, TamperEventRecord};
 use crate::notify::{AlertDetails, AlertMessage};
+use crate::rate_limit::{RateLimit, SharedCounters};
+use crate::refusals::Refusal;
 
 /// RFC 8484 MIME media type for binary DNS wire messages.
 pub const DOH_CONTENT_TYPE: &str = "application/dns-message";
+
+/// Queries answered per minute for one source address, unless the operator chooses another number. A
+/// busy household behind one address stays well below it.
+pub const DEFAULT_QUERIES_PER_MINUTE: u32 = 3_000;
+
+/// The connection a query came from. Missing only if the router is served without client addresses.
+type Client = Option<Extension<ConnectInfo<SocketAddr>>>;
+
+/// Counters that allow each source address `per_minute` queries a minute.
+#[must_use]
+pub fn query_limiter(per_minute: u32) -> SharedCounters {
+    SharedCounters::new(RateLimit {
+        max_requests: per_minute,
+        window_secs: 60,
+    })
+}
+
+/// The address that queries are counted for. One IPv6 customer usually has a whole /64, so the rest of
+/// the address is ignored.
+fn query_source(client: &Client) -> Option<IpAddr> {
+    let Extension(ConnectInfo(address)) = client.as_ref()?;
+    Some(match address.ip().to_canonical() {
+        IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),
+        v4 @ IpAddr::V4(_) => v4,
+    })
+}
 
 /// Errors produced by the self-hosted DNS gateway (`DoH` / `DoT`).
 #[derive(Debug, thiserror::Error)]
@@ -409,10 +437,11 @@ pub struct DohGetQuery {
 /// Returns [`ApiError`] on unsupported media type, malformed DNS packet, or upstream error.
 pub async fn doh_post(
     State(state): State<Arc<AppState>>,
+    client: Client,
     headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    handle_doh_post_inner(&state, &headers, None, &body).await
+    handle_doh_post_inner(&state, &client, &headers, None, &body).await
 }
 
 /// RFC 8484 `GET /dns-query?dns=<base64url>` handler.
@@ -422,9 +451,10 @@ pub async fn doh_post(
 /// Returns [`ApiError`] on invalid base64url, malformed DNS packet, or upstream error.
 pub async fn doh_get(
     State(state): State<Arc<AppState>>,
+    client: Client,
     Query(query): Query<DohGetQuery>,
 ) -> Result<Response, ApiError> {
-    handle_doh_get_inner(&state, None, &query.dns).await
+    handle_doh_get_inner(&state, &client, None, &query.dns).await
 }
 
 /// RFC 8484 `POST /dns-query/{profile_id}` handler.
@@ -434,11 +464,12 @@ pub async fn doh_get(
 /// Returns [`ApiError`] on unknown profile, unsupported media type, or malformed DNS packet.
 pub async fn doh_post_profile(
     State(state): State<Arc<AppState>>,
+    client: Client,
     headers: HeaderMap,
     Path(profile_id): Path<String>,
     body: Bytes,
 ) -> Result<Response, ApiError> {
-    handle_doh_post_inner(&state, &headers, Some(&profile_id), &body).await
+    handle_doh_post_inner(&state, &client, &headers, Some(&profile_id), &body).await
 }
 
 /// RFC 8484 `GET /dns-query/{profile_id}?dns=<base64url>` handler.
@@ -448,14 +479,16 @@ pub async fn doh_post_profile(
 /// Returns [`ApiError`] on unknown profile, invalid base64url, or malformed DNS packet.
 pub async fn doh_get_profile(
     State(state): State<Arc<AppState>>,
+    client: Client,
     Path(profile_id): Path<String>,
     Query(query): Query<DohGetQuery>,
 ) -> Result<Response, ApiError> {
-    handle_doh_get_inner(&state, Some(&profile_id), &query.dns).await
+    handle_doh_get_inner(&state, &client, Some(&profile_id), &query.dns).await
 }
 
 async fn handle_doh_post_inner(
     state: &AppState,
+    client: &Client,
     headers: &HeaderMap,
     profile_id: Option<&str>,
     body: &[u8],
@@ -473,11 +506,12 @@ async fn handle_doh_post_inner(
                 .into_response());
         }
     }
-    execute_doh_query(state, profile_id, body).await
+    execute_doh_query(state, client, profile_id, body).await
 }
 
 async fn handle_doh_get_inner(
     state: &AppState,
+    client: &Client,
     profile_id: Option<&str>,
     dns_b64: &str,
 ) -> Result<Response, ApiError> {
@@ -485,15 +519,24 @@ async fn handle_doh_get_inner(
     let wire_query = URL_SAFE_NO_PAD
         .decode(trimmed)
         .map_err(|e| ApiError::BadRequest(format!("invalid base64url 'dns' query param: {e}")))?;
-    execute_doh_query(state, profile_id, &wire_query).await
+    execute_doh_query(state, client, profile_id, &wire_query).await
 }
 
 async fn execute_doh_query(
     state: &AppState,
+    client: &Client,
     profile_id: Option<&str>,
     wire_query: &[u8],
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_unix_ts();
+    if !state.dns_limiter.allow(query_source(client), now) {
+        state
+            .refusals
+            .record(&state.db, &Refusal::DnsQueryLimit, now)?;
+        return Err(ApiError::TooManyRequests(
+            "too many DNS queries from this address; try again in a minute".to_owned(),
+        ));
+    }
     let outcome = state
         .gateway
         .handle_query(profile_id, wire_query, now)
@@ -753,8 +796,6 @@ impl GatewayWitness {
                 continue;
             }
 
-            state.db.mark_gateway_witness_alerted(&device.id, now)?;
-
             let metadata = serde_json::json!({
                 "last_heartbeat_at": last_hb,
                 "last_dns_query_at": w.last_dns_query_at,
@@ -763,25 +804,29 @@ impl GatewayWitness {
             });
             let metadata_json = serde_json::to_string(&metadata)?;
 
-            state.db.insert_tamper_event(&TamperEventRecord {
-                id: format!("evt_{}", Uuid::new_v4().simple()),
-                device_id: device.id.clone(),
-                seq: device.last_heartbeat_seq,
-                event_ts: now,
-                received_at: now,
-                severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
-                kind: TamperEventKind::GatewayWitnessMissing.as_str().to_owned(),
-                metadata_json,
+            // A device that is marked is not looked at again, so the mark must not be stored without the
+            // event.
+            state.db.in_transaction(|tx| {
+                tx.mark_gateway_witness_alerted(&device.id, now)?;
+                tx.insert_tamper_event(&TamperEventRecord {
+                    id: format!("evt_{}", Uuid::new_v4().simple()),
+                    device_id: device.id.clone(),
+                    seq: device.last_heartbeat_seq,
+                    event_ts: now,
+                    received_at: now,
+                    severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
+                    kind: TamperEventKind::GatewayWitnessMissing.as_str().to_owned(),
+                    metadata_json,
+                })?;
+                tx.append_audit_log(
+                    "system",
+                    "gateway-witness",
+                    "GATEWAY_WITNESS_MISSING",
+                    Some(&device.id),
+                    &metadata,
+                    now,
+                )
             })?;
-
-            state.db.append_audit_log(
-                "system",
-                "gateway-witness",
-                "GATEWAY_WITNESS_MISSING",
-                Some(&device.id),
-                &metadata,
-                now,
-            )?;
 
             let alert = AlertMessage::new(
                 TelemetrySeverity::HighTamper,

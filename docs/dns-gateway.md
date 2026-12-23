@@ -31,6 +31,14 @@ The DNS gateway compiled directly into `vigil-server` reuses `vigil-core` so net
 
 All DoH responses return `Content-Type: application/dns-message` and `Cache-Control: no-store, max-age=0`.
 
+**These paths need no sign-in, so anyone who can reach them can resolve names through your server.** `vigil-server` answers at most 3,000 queries a minute for one source address and refuses the rest with `429`. `--dns-queries-per-minute` changes the number, and `0` switches the resolver off. Behind a reverse proxy every query comes from the proxy's address, so the number is the total for everyone. It keeps the server from being overloaded or misused at a high rate, but it does not keep strangers out, and one busy stranger can use up the minute for your household.
+
+If the server is reachable from the internet, let the proxy decide who may use the path:
+
+- Not using the gateway: do not forward `/dns-query`.
+- Using it at home only: allow `/dns-query` from your own network's addresses.
+- Using it on the move: use the [WireGuard tunnel](#23-wireguard-dns-only-split-tunnel), or limit requests per client address in the proxy, which sees the real one.
+
 ### 2.2 DNS-over-TLS (RFC 7858)
 
 `vigil_server::dns_gateway::handle_dot_stream` implements RFC 7858 2-byte big-endian length-prefixed framing over any `AsyncRead + AsyncWrite` stream (such as `tokio_rustls::TlsStream` listening on TCP port `853`), supporting sequential and pipelined queries on a single TLS session.

@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, PolicyBundle,
-    ServerKeypair, UnlockGrant, sign_grant, sign_policy,
+    ServerKeypair, UnlockGrant, device_short_id, sign_grant, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{
@@ -241,7 +241,7 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
         random_bytes[2],
         random_bytes[3],
     ];
-    let challenge = Challenge::new([1; 4], 1, nonce).encode();
+    let challenge = Challenge::new(device_short_id(DEVICE), 1, nonce).encode();
     let device = format!("mod/devices/{DEVICE}");
     vec![
         post("enroll/start".to_owned(), json!({ "user_id": SAM })),

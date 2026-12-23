@@ -1,5 +1,5 @@
-//! Rules for new passwords, and password checks that take the same work whether or not the account
-//! exists.
+//! Rules for new passwords, and sign-in attempts that are limited and take the same work whether or not
+//! the account exists.
 
 use std::sync::Arc;
 
@@ -7,7 +7,16 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinError;
 
 use crate::api::generate_random_token;
+use crate::clock::ServerClock;
 use crate::db::{hash_password, verify_password};
+use crate::rate_limit::{RateLimit, SharedCounters};
+
+/// Failed sign-ins per email address. Nothing tells the server who is asking, so someone else's failures
+/// also make the account's owner wait. The window is short for that reason.
+pub const SIGN_IN_LIMIT: RateLimit = RateLimit {
+    max_requests: 10,
+    window_secs: 300,
+};
 
 /// Password hashes computed at the same time. Anyone can ask for one, and each takes a processor core
 /// and about 19 MiB of memory for a moment. Further requests wait their turn.
@@ -45,11 +54,23 @@ pub fn check_new_password(password: &str, email: &str) -> Result<(), PasswordRef
     Ok(())
 }
 
-/// Verifies sign-in passwords.
+/// What came of a sign-in attempt.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SignInOutcome {
+    /// The password matches the account.
+    Accepted,
+    /// The password does not match, or there is no account.
+    Refused,
+    /// Too many attempts for this email address have failed. The password was not checked.
+    Limited,
+}
+
+/// Limits sign-in attempts and verifies their passwords.
 pub struct PasswordChecker {
     /// Hash of a random password that nobody knows, checked when there is no account.
     decoy_hash: String,
     permits: Arc<Semaphore>,
+    attempts: SharedCounters,
 }
 
 impl Default for PasswordChecker {
@@ -58,37 +79,53 @@ impl Default for PasswordChecker {
             decoy_hash: hash_password(&generate_random_token())
                 .expect("Argon2id accepts a random token"),
             permits: Arc::new(Semaphore::new(MAX_CONCURRENT_CHECKS)),
+            attempts: SharedCounters::new(SIGN_IN_LIMIT),
         }
     }
 }
 
 impl PasswordChecker {
-    /// Whether `password` matches `stored_hash`. Without a hash it does the same work and says no.
+    /// Check `password` for the account with `email` against `stored_hash`. Without a hash it does the
+    /// same work and refuses.
     ///
     /// # Errors
     ///
     /// Returns [`JoinError`] if the check did not finish.
-    pub async fn verify(
+    pub async fn attempt(
         &self,
+        clock: &dyn ServerClock,
+        email: &str,
         password: String,
         stored_hash: Option<&str>,
-    ) -> Result<bool, JoinError> {
+    ) -> Result<SignInOutcome, JoinError> {
         let exists = stored_hash.is_some();
         let hash = stored_hash.unwrap_or(&self.decoy_hash).to_owned();
+        let account = email.trim().to_ascii_lowercase();
         let permit = Arc::clone(&self.permits).acquire_owned().await;
+        // Counted before the check, so that simultaneous attempts cannot exceed the limit, and with the
+        // permit, so that nobody can count attempts faster than passwords are checked.
+        let now = clock.now_unix_ts();
+        if !self.attempts.allow(&account, now) {
+            return Ok(SignInOutcome::Limited);
+        }
         let matches = tokio::task::spawn_blocking(move || {
             // Held here, because the check carries on if the caller goes away.
             let _permit = permit;
             verify_password(&password, &hash)
         })
         .await?;
-        Ok(exists && matches)
+        if !(exists && matches) {
+            return Ok(SignInOutcome::Refused);
+        }
+        self.attempts.refund(&account, now);
+        Ok(SignInOutcome::Accepted)
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::clock::ManualServerClock;
 
     /// The algorithm, version and cost parameters of a hash, without its salt and digest.
     fn cost(hash: &str) -> Vec<&str> {
@@ -103,12 +140,21 @@ mod tests {
         assert_eq!(cost(&checker.decoy_hash), cost(&stored));
 
         for (candidate, hash, expected) in [
-            (password.clone(), Some(stored.as_str()), true),
-            (generate_random_token(), Some(stored.as_str()), false),
-            (password, None, false),
+            (
+                password.clone(),
+                Some(stored.as_str()),
+                SignInOutcome::Accepted,
+            ),
+            (
+                generate_random_token(),
+                Some(stored.as_str()),
+                SignInOutcome::Refused,
+            ),
+            (password, None, SignInOutcome::Refused),
         ] {
-            let matches = checker.verify(candidate, hash).await.expect("check");
-            assert_eq!(matches, expected);
+            let clock = ManualServerClock::new(0);
+            let outcome = checker.attempt(&clock, "ally", candidate, hash).await;
+            assert_eq!(outcome.expect("check"), expected);
         }
     }
 }

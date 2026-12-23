@@ -15,7 +15,7 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
-use sha2::Sha256;
+use sha2::{Digest, Sha256};
 
 /// Domain separation label for offline key derivation and HMAC tags.
 pub const OFFLINE_DOMAIN: &[u8] = b"exokomodo-vigil-v1-offline";
@@ -234,11 +234,18 @@ pub fn derive_offline_secret(
     Ok(OfflineSecret(okm))
 }
 
+/// The 4-byte identifier that the challenges of the device with `device_id` carry.
+#[must_use]
+pub fn device_short_id(device_id: &str) -> [u8; 4] {
+    let digest = Sha256::digest(device_id.as_bytes());
+    [digest[0], digest[1], digest[2], digest[3]]
+}
+
 /// Compact 12-byte offline unlock challenge:
 /// `device_short_id[4B] || challenge_counter[4B] || random_nonce[4B]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Challenge {
-    /// 4-byte short device identifier prefix.
+    /// 4-byte short device identifier. See [`device_short_id`].
     pub device_short_id: [u8; 4],
     /// Strictly monotonic per-device challenge counter (big-endian on wire).
     pub counter: u32,
@@ -643,6 +650,12 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    // Devices put this ID in their challenges, and the server checks it.
+    #[test]
+    fn known_answer_device_short_id() {
+        assert_eq!(device_short_id("dev_01KAT"), [0xd2, 0x28, 0xe3, 0x7f]);
+    }
 
     #[test]
     fn hkdf_secret_derivation_is_deterministic_and_device_scoped() {
