@@ -413,6 +413,7 @@ fn cli_init_policy_and_sign_grant_round_trips() {
                 "1797532800",
                 "--ttl-days",
                 "30",
+                "--accept-unenforced-categories",
                 "--out",
                 out_file.to_str().expect("out_file utf8"),
             ])
@@ -432,6 +433,7 @@ fn cli_init_policy_and_sign_grant_round_trips() {
             policy_path.to_str().expect("policy path utf8"),
             "--key",
             key_path.to_str().expect("key path utf8"),
+            "--accept-unenforced-categories",
             "--out",
             envelope_path.to_str().expect("envelope path utf8"),
         ])
@@ -495,6 +497,80 @@ fn cli_init_policy_and_sign_grant_round_trips() {
         GrantScope::AllowDomain("docs.example.test".to_owned())
     );
     assert!(verified_grant.grant.single_use);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_requires_acknowledgement_for_categories_that_no_blocklist_defines() {
+    const FLAG: &str = "--accept-unenforced-categories";
+    let dir = unique_temp_dir("unenforced-categories");
+    let key_path = dir.join("moderator.json");
+    let policy_path = dir.join("policy.toml");
+    let envelope_path = dir.join("policy.signed.json");
+    let utf8 = |path: &std::path::Path| path.to_str().expect("path utf8").to_owned();
+    let run = |args: &[&str]| {
+        Command::new(vigilctl_bin())
+            .args(args)
+            .output()
+            .expect("run vigilctl")
+    };
+    let keygen = run(&["keygen", "--out", &utf8(&key_path)]);
+    assert!(keygen.status.success());
+
+    let policy_arg = utf8(&policy_path);
+    let key_arg = utf8(&key_path);
+    let envelope_arg = utf8(&envelope_path);
+    let init = [
+        "init-policy",
+        "--profile",
+        "standard",
+        "--user-id",
+        "usr_01CLI",
+        "--out",
+        &policy_arg,
+    ];
+    let sign = [
+        "sign-policy",
+        "--policy",
+        &policy_arg,
+        "--key",
+        &key_arg,
+        "--out",
+        &envelope_arg,
+    ];
+
+    // Without the flag nothing is written. With it, the warning still names the categories.
+    for (command, output_path) in [
+        (init.as_slice(), &policy_path),
+        (sign.as_slice(), &envelope_path),
+    ] {
+        let refused = run(command);
+        assert!(!refused.status.success());
+        let stderr = String::from_utf8_lossy(&refused.stderr);
+        assert!(stderr.contains("explicit-video"));
+        assert!(stderr.contains(FLAG));
+        assert!(!output_path.exists());
+
+        let accepted = run(&[command, &[FLAG]].concat());
+        assert!(accepted.status.success());
+        let stderr = String::from_utf8_lossy(&accepted.stderr);
+        assert!(stderr.contains("WARNING"));
+        assert!(stderr.contains("explicit-video"));
+        assert!(output_path.exists());
+    }
+
+    // A policy that names a list needs no acknowledgement.
+    let draft = fs::read_to_string(&policy_path).expect("read policy");
+    let named = draft.replace(
+        "[categories]",
+        &format!("[categories]\nlist_bundle_sha256 = \"{}\"", "0".repeat(64)),
+    );
+    assert_ne!(named, draft);
+    fs::write(&policy_path, named).expect("write policy");
+    let signed = run(&sign);
+    assert!(signed.status.success());
+    assert_eq!(signed.stderr.len(), 0);
 
     let _ = fs::remove_dir_all(&dir);
 }

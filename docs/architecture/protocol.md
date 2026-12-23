@@ -70,7 +70,23 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 2. An explicit deny blocks.
 3. An explicit allow permits.
 4. A denied category blocks.
-5. Everything else is allowed.
+5. If the denied categories cannot be checked, the domain is blocked or the gap is reported, as below.
+6. Everything else is allowed.
+
+Two fields make up `categories`: `deny`, a list of category names, and the optional `list_bundle_sha256`, the
+SHA-256 digest of the compiled blocklist (`lists.blk`) that says which domains belong to them. The digest is all the
+policy says about the list. It gives no URL, and no route or message carries the list itself.
+
+`PolicyEvaluator::category_rules` checks the list a client holds against the policy, for every enforcement point:
+
+| The policy denies categories and | Undecided domains | Reason | Event |
+| --- | --- | --- | --- |
+| the named list is valid | Allowed | `default_allow` | None |
+| names a list the client does not have | Blocked | `blocklist_missing` | `FIREWALL_RULE_TAMPER`, `HIGH_TAMPER` |
+| the list is damaged or has another digest | Blocked | `blocklist_invalid` | `FIREWALL_RULE_TAMPER`, `HIGH_TAMPER` |
+| names no list | Allowed | `categories_unenforced` | `FIREWALL_RULE_TAMPER`, `HIGH_TAMPER` |
+
+An undecided domain is one that steps 1 to 4 do not decide.
 
 ### Anti-rollback
 

@@ -95,6 +95,7 @@ pub struct DnsProxy {
     safesearch_map: SafeSearchMap,
     upstream: Arc<dyn UpstreamResolver>,
     metrics: Mutex<ProxyMetrics>,
+    server_host: Option<String>,
 }
 
 impl DnsProxy {
@@ -106,6 +107,9 @@ impl DnsProxy {
         upstream: Arc<dyn UpstreamResolver>,
     ) -> Self {
         let antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
+        let events = category_gap_event(&policy, clock_health)
+            .into_iter()
+            .collect();
         let evaluator = PolicyEvaluator::new(policy);
         Self {
             runtime: RwLock::new(EnforcementRuntime {
@@ -118,18 +122,53 @@ impl DnsProxy {
             upstream,
             metrics: Mutex::new(ProxyMetrics {
                 counters: TelemetryCounters::default(),
-                events: Vec::new(),
+                events,
                 ech_stripped: 0,
             }),
+            server_host: None,
         }
     }
 
+    /// Name the `vigil-server` host, which a [`vigil_core::CategoryGap`] does not block.
+    ///
+    /// Without this, a policy whose blocklist is missing would also cut the daemon off from the
+    /// server that it reports the problem to and gets a corrected policy from. An explicit deny
+    /// still blocks the host.
+    #[must_use]
+    pub fn with_server_host(mut self, host: &str) -> Self {
+        self.server_host = Some(normalize_domain(host));
+        self
+    }
+
+    fn is_server_host(&self, domain: &str) -> bool {
+        self.server_host
+            .as_deref()
+            .is_some_and(|host| domain.trim_end_matches('.').eq_ignore_ascii_case(host))
+    }
+
     /// Atomically replace the active [`PolicyBundle`] while preserving active grants and clock state.
+    ///
+    /// Queues an event when the denied categories of a new policy cannot be checked.
     #[allow(clippy::missing_panics_doc)]
     pub fn update_policy(&self, policy: PolicyBundle, grants: Vec<UnlockGrant>) {
-        let mut rt = self.runtime.write().expect("dns runtime write lock");
-        rt.antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
-        rt.evaluator = PolicyEvaluator::new(policy).with_grants(grants);
+        let gap_event = {
+            let mut rt = self.runtime.write().expect("dns runtime write lock");
+            let gap_event = if policy == *rt.evaluator.policy() {
+                None
+            } else {
+                category_gap_event(&policy, rt.clock_health)
+            };
+            rt.antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
+            rt.evaluator = PolicyEvaluator::new(policy).with_grants(grants);
+            gap_event
+        };
+        if let Some(event) = gap_event {
+            self.metrics
+                .lock()
+                .expect("dns metrics lock")
+                .events
+                .push(event);
+        }
     }
 
     /// Replace the active [`UnlockGrant`] set on the current policy evaluator.
@@ -238,7 +277,8 @@ impl DnsProxy {
         }
 
         // 2. Policy allow/deny & category evaluation (honoring active grants unless clock tampered).
-        if matches!(decision, Decision::Deny(_)) {
+        let is_server_host = self.is_server_host(&question.name);
+        if blocks(&decision, is_server_host) {
             self.metrics
                 .lock()
                 .expect("dns metrics lock")
@@ -272,9 +312,10 @@ impl DnsProxy {
                             .cloned()
                             .unwrap_or_default();
                         let cat_refs: Vec<&str> = cats_owned.iter().map(String::as_str).collect();
-                        rt.evaluator
-                            .evaluate_domain(target, &cat_refs, rt.clock_health)
-                            .is_denied()
+                        let decision =
+                            rt.evaluator
+                                .evaluate_domain(target, &cat_refs, rt.clock_health);
+                        blocks(&decision, is_server_host)
                     })
                 };
                 if cname_blocked {
@@ -341,6 +382,33 @@ impl DnsProxy {
     }
 }
 
+/// Whether `decision` blocks a query. A gap in the category rules does not block the server's host.
+const fn blocks(decision: &Decision, is_server_host: bool) -> bool {
+    decision.is_denied() && !(is_server_host && decision.reason().category_gap().is_some())
+}
+
+/// The event to report when the daemon, which holds no compiled blocklist, cannot check the
+/// categories that `policy` denies. Raised once for each policy, not for each query.
+fn category_gap_event(policy: &PolicyBundle, clock: ClockHealth) -> Option<TelemetryEvent> {
+    let gap = policy.categories.gap_without_list()?;
+    let (kind, severity) = gap.tamper_signal();
+    tracing::error!(
+        policy_version = policy.policy_version,
+        reason = gap.as_str(),
+        "cannot check the categories that the policy denies"
+    );
+    Some(TelemetryEvent {
+        event_id: format!("evt_{}", Uuid::new_v4().simple()),
+        ts: clock.trusted_now(),
+        severity,
+        kind,
+        metadata: serde_json::json!({
+            "reason": gap.as_str(),
+            "policy_version": policy.policy_version,
+        }),
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -348,7 +416,7 @@ mod tests {
         AntiBypassConfig, AppsConfig, CLASS_IN, CategoriesConfig, DnsHeader, DnsQuestion,
         DnsRecord, DomainsConfig, EnforcementConfig, KeywordsConfig, LocalAiConfig, RCODE_NOERROR,
         RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchConfig, SafeSearchLevel, TYPE_A, TYPE_CNAME,
-        TYPE_HTTPS, TamperEventKind, build_query,
+        TYPE_HTTPS, TamperEventKind, TelemetrySeverity, build_query,
     };
 
     struct TestUpstream {
@@ -546,7 +614,65 @@ mod tests {
         assert_eq!(counters.dns_queries_total, 5);
         assert_eq!(counters.dns_blocked, 3);
         assert_eq!(counters.bypass_attempts_blocked, 1);
+        // The policy denies a category without naming a list, which is reported first.
+        assert_eq!(events.len(), 2);
+        assert_eq!(events[0].kind, TamperEventKind::FirewallRuleTamper);
+        assert_eq!(events[0].severity, TelemetrySeverity::HighTamper);
+        assert_eq!(events[0].metadata["reason"], "categories_unenforced");
+        assert_eq!(events[1].kind, TamperEventKind::BypassDohAttempt);
+    }
+
+    async fn rcode(proxy: &DnsProxy, domain: &str) -> u16 {
+        let query = build_query(20, domain, TYPE_A).expect("q");
+        let response = proxy.handle_query(&query, 2_000).await.expect("handle");
+        DnsMessage::parse(&response).expect("parse").header.rcode()
+    }
+
+    #[tokio::test]
+    async fn missing_named_blocklist_blocks_undecided_domains_and_is_reported_once_per_policy() {
+        let mut policy = make_policy();
+        policy.categories.list_bundle_sha256 = Some("0".repeat(64));
+        let proxy = DnsProxy::new(
+            policy.clone(),
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(TestUpstream {
+                responses: HashMap::new(),
+            }),
+        )
+        .with_server_host("Vigil.Example.Test");
+
+        for (domain, expected) in [
+            ("undecided.test", RCODE_NXDOMAIN),
+            ("also-undecided.test", RCODE_NXDOMAIN),
+            ("blocked.example.test", RCODE_NXDOMAIN),
+            ("docs.rs", RCODE_NOERROR),
+            // The daemon must still reach its server to report this and to get another policy.
+            ("vigil.example.test", RCODE_NOERROR),
+            ("other.vigil.example.test", RCODE_NXDOMAIN),
+        ] {
+            assert_eq!(rcode(&proxy, domain).await, expected);
+        }
+
+        let (counters, events) = proxy.drain_telemetry();
+        assert_eq!(counters.dns_blocked, 4);
         assert_eq!(events.len(), 1);
-        assert_eq!(events[0].kind, TamperEventKind::BypassDohAttempt);
+        assert_eq!(events[0].kind, TamperEventKind::FirewallRuleTamper);
+        assert_eq!(events[0].severity, TelemetrySeverity::HighTamper);
+        assert_eq!(events[0].metadata["reason"], "blocklist_missing");
+
+        // Applying the same policy again is not news. A new one with the same gap is.
+        proxy.update_policy(policy.clone(), Vec::new());
+        assert_eq!(proxy.drain_telemetry().1.len(), 0);
+        policy.policy_version = 2;
+        policy.domains.deny.push("vigil.example.test".to_owned());
+        proxy.update_policy(policy.clone(), Vec::new());
+        assert_eq!(proxy.drain_telemetry().1.len(), 1);
+        assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);
+
+        // Without denied categories there is nothing to check.
+        policy.categories.deny.clear();
+        proxy.update_policy(policy, Vec::new());
+        assert_eq!(proxy.drain_telemetry().1.len(), 0);
+        assert_eq!(rcode(&proxy, "undecided.test").await, RCODE_NOERROR);
     }
 }

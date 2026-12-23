@@ -73,6 +73,10 @@ printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
 sudo chattr +i /etc/resolv.conf
 ```
 
+### Content Categories
+
+The daemon cannot load a compiled blocklist yet, so it does not block sites by category. A policy that denies categories without naming a list blocks nothing by category. A policy that names a list blocks every site that it does not allow by name, except the `vigil-server` host. Either one reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER`. List the sites to block under `domains.deny` instead. See [platforms.md](./architecture/platforms.md#category-rules).
+
 ### Managed Browser Policies (Disable Built-In DoH)
 
 Install the bundled managed policies so Chromium, Google Chrome, and Firefox cannot silently bypass the local DNS resolver via built-in DNS-over-HTTPS:

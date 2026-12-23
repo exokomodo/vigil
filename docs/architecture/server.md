@@ -324,7 +324,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
-| Reported events, releases and MDM removal | None |
+| Reported events, releases, MDM removal and category gaps on the DNS gateway | None |
 
 Failures are logged and not retried. The log names the channel by ID and kind, and its destination by scheme
 and host. It leaves out the rest of the address, which can hold a token, and the other server's reply. The `digest_mode` setting is stored but nothing reads it, so every
@@ -334,7 +334,9 @@ alert is sent immediately.
 
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
-check-ins. It is calculated on request and is not sent on a schedule. It contains no time-use data
+check-ins. The next steps include a warning for each active device whose latest policy denies categories without
+naming a blocklist. `POST /api/v1/mod/policies` accepts such a policy, returns `categories_unenforced` in
+`warnings`, and stores it in the `POLICY_PUBLISHED` audit entry. It is calculated on request and is not sent on a schedule. It contains no time-use data
 (#35).
 
 ## DNS gateway
@@ -346,6 +348,10 @@ In the shipped binary:
 
 - `/dns-query` uses a built-in profile: anti-bypass, SafeSearch and ECH stripping, forwarding to
   `9.9.9.9:53`. That profile has no blocklist, denied domains or denied categories.
+- No profile can be given a blocklist except from Rust code. When a profile's
+  [denied categories cannot be checked](./protocol.md#policy), the gateway writes a
+  `CATEGORY_RULES_NOT_ENFORCED` audit entry. If the profile is bound to a device, it also stores the event
+  and alerts that device's moderators. This happens once for each registration of the profile.
 - `/dns-query/{profile_id}` returns 404, because profiles can be registered only from Rust code
   (`DnsGateway::register_profile`). There is no route, flag or file for them.
 - DNS over TLS is a stream handler (`handle_dot_stream`) with no listener.

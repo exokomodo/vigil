@@ -251,11 +251,14 @@ impl DaemonAgent {
         let initial_dns_policy = active_policy
             .clone()
             .unwrap_or_else(|| default_placeholder_policy(&enrolled.device_id));
-        let dns_proxy = Arc::new(DnsProxy::new(
-            initial_dns_policy,
-            clock_health,
-            upstream_resolver,
-        ));
+        let mut dns_proxy = DnsProxy::new(initial_dns_policy, clock_health, upstream_resolver);
+        if let Some(host) = reqwest::Url::parse(&opts.server_url)
+            .ok()
+            .as_ref()
+            .and_then(reqwest::Url::host_str)
+        {
+            dns_proxy = dns_proxy.with_server_host(host);
+        }
 
         Ok(Self {
             server_url: opts.server_url.trim_end_matches('/').to_owned(),
@@ -272,7 +275,7 @@ impl DaemonAgent {
             clock_guard,
             nft_config: opts.nft_config,
             firewall,
-            dns_proxy,
+            dns_proxy: Arc::new(dns_proxy),
             active_policy,
             active_policy_sha256,
             active_grants: Vec::new(),

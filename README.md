@@ -86,6 +86,8 @@ cargo build --workspace
 
 Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separated Ed25519 (`"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`). Rollbacks (`policy_version < min_version`) are rejected.
 
+A policy that denies categories needs a compiled blocklist, named by its digest in `categories.list_bundle_sha256`, to say which sites belong to them. Without one, `init-policy` and `sign-policy` refuse until you pass `--accept-unenforced-categories`. No client can receive a blocklist yet, so a policy that names one blocks every site it does not allow by name. See [platforms.md](./docs/architecture/platforms.md#category-rules).
+
 ### 3. Compute an Offline Break-Glass Code
 
 ```sh
@@ -104,7 +106,7 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 
 ### 5. Daily Accountability Digest, Starter Profiles & macOS Companion
 
-- **Starter Profiles (`standard`, `strict`, `focus`):** Zero-friction policy generation via `vigilctl init-policy --profile strict --user-id usr_...` and signed human grant issuance via `vigilctl sign-grant` (plus `CC0-1.0` templates in `data/profiles/`).
+- **Starter Profiles (`standard`, `strict`, `focus`):** Zero-friction policy generation via `vigilctl init-policy --profile strict --user-id usr_... --accept-unenforced-categories` and signed human grant issuance via `vigilctl sign-grant` (plus `CC0-1.0` templates in `data/profiles/`).
 - **Daily Accountability & Mutual Check-Ins:** Clean-day streak tracking, `0–100` protection score, plain-English triage diagnostics (`GET /api/v1/mod/users/{id}/digest`), shared check-ins (`POST /api/v1/user/{id}/check-ins`, `POST /api/v1/mod/users/{id}/check-ins`), and upgraded Moderator & Transparent User web portal (`web/src/app.ts` -> `web/dist/app.js`).
 - **User Portal Sign-In:** `GET /api/v1/user/{id}/summary` and `POST /api/v1/user/{id}/check-ins` require a user session or a device-signed request for that user. An assigned moderator who is not a `viewer` creates a single-use code with `POST /api/v1/mod/users/{id}/login-code`, and the user exchanges it at `POST /api/v1/user/login` for a 30-day session.
 - **macOS Companion (`vigil-daemon` + `vigil-menubar`):** Self-service posture inspection (`vigil-daemon status`), turnkey hardening bundle generation (`vigil-daemon macos-bundle`), and thin Swift menu bar companion (`shims/apple/Sources/VigilMenuBar`).
@@ -114,7 +116,8 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 ```sh
 # 1. Generate a signed starter policy and run server + portal
 vigilctl keygen --out moderator.json --pub-out moderator.pub
-vigilctl init-policy --profile standard --user-id usr_123 --out policy.toml
+vigilctl init-policy --profile standard --user-id usr_123 \
+  --accept-unenforced-categories --out policy.toml
 cargo run -p vigil-server   # prints the token that registers the first moderator
 
 # 2. Generate macOS LaunchDaemon + browser DoH plists + .mobileconfig bundle

@@ -14,7 +14,7 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
+    CategoryGap, Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
     ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, SignedHeartbeat,
     StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
     compute_response_code, derive_offline_secret, render_mobileconfig, sign_server_time,
@@ -621,6 +621,8 @@ fn requested_ttl(requested: Option<u64>, default: u64, max: u64) -> Result<u64, 
 #[derive(Debug, Serialize)]
 struct PublishPolicyResp {
     policy: PolicyRecord,
+    /// Rules in the policy that no client can enforce, by `CategoryGap` label.
+    warnings: Vec<&'static str>,
 }
 
 async fn mod_publish_policy(
@@ -645,6 +647,14 @@ async fn mod_publish_policy(
         }
     }
 
+    let warnings: Vec<&'static str> = verified
+        .policy
+        .categories
+        .gap_without_list()
+        .filter(|gap| *gap == CategoryGap::NoListNamed)
+        .map(CategoryGap::as_str)
+        .into_iter()
+        .collect();
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
         id: verified.policy.policy_id.clone(),
@@ -669,13 +679,17 @@ async fn mod_publish_policy(
             "device_id": record.device_id,
             "version": record.version,
             "sha256": record.payload_sha256,
+            "warnings": warnings,
         }),
         now,
     )?;
 
     Ok((
         StatusCode::CREATED,
-        Json(PublishPolicyResp { policy: record }),
+        Json(PublishPolicyResp {
+            policy: record,
+            warnings,
+        }),
     ))
 }
 

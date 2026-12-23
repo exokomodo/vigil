@@ -9,10 +9,10 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, MobileConfigOptions, ModeratorKeypair,
-    ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyVersionGuard,
-    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, compute_response_code,
-    render_mobileconfig, sign_grant, sign_policy,
+    BlocklistBuilder, BlocklistRef, CategoryGap, Challenge, GrantScope, MobileConfigOptions,
+    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
+    PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
+    compute_response_code, render_mobileconfig, sign_grant, sign_policy,
 };
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -62,6 +62,10 @@ enum Commands {
         /// Output format (`toml` or `json`).
         #[arg(long, default_value = "toml")]
         format: String,
+
+        /// Write the policy although it denies categories that no blocklist defines.
+        #[arg(long)]
+        accept_unenforced_categories: bool,
 
         /// Write rendered policy to this path instead of stdout.
         #[arg(long)]
@@ -131,6 +135,10 @@ enum Commands {
         /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
         #[arg(long)]
         key: PathBuf,
+
+        /// Sign the policy although it denies categories that no blocklist defines.
+        #[arg(long)]
+        accept_unenforced_categories: bool,
 
         /// Write the signed envelope JSON to this path instead of stdout.
         #[arg(long)]
@@ -346,6 +354,7 @@ fn run(cli: Cli) -> Result<(), String> {
             ttl_days,
             issued_at,
             format,
+            accept_unenforced_categories,
             out,
         } => cmd_init_policy(&InitPolicyArgs {
             profile: &profile,
@@ -355,6 +364,7 @@ fn run(cli: Cli) -> Result<(), String> {
             ttl_days,
             issued_at,
             format: &format,
+            accept_unenforced_categories,
             out: out.as_deref(),
         }),
         Commands::SignGrant {
@@ -381,7 +391,12 @@ fn run(cli: Cli) -> Result<(), String> {
             out: out.as_deref(),
         }),
         Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
-        Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
+        Commands::SignPolicy {
+            policy,
+            key,
+            accept_unenforced_categories,
+            out,
+        } => cmd_sign_policy(&policy, &key, accept_unenforced_categories, out.as_deref()),
         Commands::VerifyPolicy {
             envelope,
             pubkey,
@@ -460,7 +475,32 @@ struct InitPolicyArgs<'a> {
     ttl_days: u64,
     issued_at: Option<u64>,
     format: &'a str,
+    accept_unenforced_categories: bool,
     out: Option<&'a Path>,
+}
+
+/// Refuse a policy that denies categories without naming a blocklist, or warn once the caller has
+/// accepted that they are not enforced.
+fn check_categories(policy: &PolicyBundle, accepted: bool) -> Result<(), String> {
+    if policy.categories.gap_without_list() != Some(CategoryGap::NoListNamed) {
+        return Ok(());
+    }
+    let problem = format!(
+        "these denied categories will NOT be blocked, because the policy names no blocklist \
+         (categories.list_bundle_sha256): {}",
+        policy.categories.deny.join(", ")
+    );
+    if accepted {
+        eprintln!("WARNING: {problem}");
+        return Ok(());
+    }
+    Err(format!(
+        "{problem}\n\
+         To go on without them, pass --accept-unenforced-categories. Everything else in the policy \
+         still applies.\n\
+         No client can receive a blocklist yet. If you name one, clients block every site that the \
+         policy does not allow by name."
+    ))
 }
 
 fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
@@ -477,6 +517,7 @@ fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
         issued_at,
         args.ttl_days,
     );
+    check_categories(&bundle, args.accept_unenforced_categories)?;
 
     let rendered = match args.format.trim().to_ascii_lowercase().as_str() {
         "toml" => toml::to_string_pretty(&bundle)
@@ -626,10 +667,16 @@ fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>) -> Result<(), String> 
     Ok(())
 }
 
-fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> Result<(), String> {
+fn cmd_sign_policy(
+    policy_path: &Path,
+    key_path: &Path,
+    accept_unenforced_categories: bool,
+    out: Option<&Path>,
+) -> Result<(), String> {
     let policy_raw = fs::read_to_string(policy_path)
         .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
     let policy = parse_policy_file(policy_path, &policy_raw)?;
+    check_categories(&policy, accept_unenforced_categories)?;
 
     let key_raw = fs::read_to_string(key_path)
         .map_err(|e| format!("failed to read key {}: {e}", key_path.display()))?;

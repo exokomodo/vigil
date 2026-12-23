@@ -2,6 +2,10 @@
 //!
 //! Provides ready-to-apply [`PolicyBundle`] presets (`standard`, `strict`, `focus`) and
 //! structured [`StarterProfileMetadata`] for `vigilctl init-policy` and `/api/v1/profiles`.
+//!
+//! Every preset denies content categories and names no compiled blocklist, because the project ships
+//! none and delivers none. Those rules therefore block nothing, and every client, the
+//! server and `vigilctl` say so ([`crate::CategoryGap::NoListNamed`]).
 
 use std::fmt;
 use std::str::FromStr;
@@ -18,7 +22,7 @@ use crate::policy::{
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum StarterProfileKind {
-    /// Balanced everyday accountability: `adult` & `explicit-video` categories blocked, strict
+    /// Balanced everyday accountability: `adult` & `explicit-video` categories denied, strict
     /// `SafeSearch`, anti-bypass enabled, `TIER_2_HARDENED`, and balanced heartbeat intervals.
     Standard,
     /// High-accountability preset: stricter category blocks (`proxy-bypass`, `anonymizer`),
@@ -87,7 +91,7 @@ pub struct StarterProfileMetadata {
     pub heartbeat_grace_sec: u64,
     /// Whether this preset includes an evening app curfew schedule.
     pub has_curfew: bool,
-    /// Denied blocklist categories active by default.
+    /// Blocklist categories the preset denies. They have no effect until the policy names a list.
     pub denied_categories: Vec<String>,
 }
 
@@ -99,7 +103,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "standard".to_owned(),
             name: "Standard Accountability".to_owned(),
             tagline: "Balanced everyday protection with anti-bypass DNS/QUIC controls".to_owned(),
-            summary: "Blocks adult & explicit-video categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace).".to_owned(),
+            summary: "Enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Names adult, explicit-video and proxy-bypass categories, which are not blocked, because Vigil has no blocklist for them yet.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate".to_owned(),
             heartbeat_interval_sec: 900,
             heartbeat_grace_sec: 14_400,
@@ -114,7 +118,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and dating-hookup categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes.".to_owned(),
+            summary: "Enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Names adult, explicit-video, proxy-bypass, anonymizer and explicit-forums categories, which are not blocked, because Vigil has no blocklist for them yet.".to_owned(),
             safesearch_summary: "Strict All Providers + Explicit Search Screening".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -131,7 +135,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "focus".to_owned(),
             name: "Focus & Rest Curfew".to_owned(),
             tagline: "Standard filtering plus a nightly 22:00–07:00 distraction curfew".to_owned(),
-            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered.".to_owned(),
+            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Its content categories are not blocked, because Vigil has no blocklist for them yet.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate + Nightly Curfew".to_owned(),
             heartbeat_interval_sec: 600,
             heartbeat_grace_sec: 7_200,

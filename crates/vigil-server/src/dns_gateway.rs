@@ -4,9 +4,9 @@
 //! Backed directly by `vigil-core` (`PolicyEvaluator`, `SafeSearchMap`, CNAME cloaking,
 //! `HTTPS`/`SVCB` ECH stripping, Layer 4 anti-bypass, and optional compiled `lists.blk`).
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::net::{IpAddr, SocketAddr};
-use std::sync::{Arc, RwLock};
+use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
 use async_trait::async_trait;
@@ -21,9 +21,9 @@ use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt};
 use tokio::net::UdpSocket;
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassConfig, AntiBypassDetector, AppsConfig, BlocklistError, CategoriesConfig,
-    ClockHealth, Decision, DnsMessage, DomainsConfig, EnforcementConfig, KeywordsConfig,
-    LocalAiConfig, PolicyBundle, PolicyEvaluator, SafeSearchConfig, SafeSearchMap, TamperEventKind,
+    AntiBypassConfig, AntiBypassDetector, AppsConfig, CategoriesConfig, CategoryGap, ClockHealth,
+    Decision, DnsMessage, DomainsConfig, EnforcementConfig, KeywordsConfig, LocalAiConfig,
+    PolicyBundle, PolicyEvaluator, SafeSearchConfig, SafeSearchMap, TamperEventKind,
     TelemetrySeverity, build_nxdomain_response, build_safesearch_cname_response,
     extract_cname_targets, normalize_domain, parse_query, strip_ech_from_response,
 };
@@ -42,10 +42,6 @@ pub enum DnsGatewayError {
     /// Failed to parse or construct DNS wire-format packet.
     #[error("DNS wire error: {0}")]
     Wire(#[from] vigil_core::DnsError),
-
-    /// Compiled `lists.blk` validation failed.
-    #[error("blocklist error: {0}")]
-    Blocklist(#[from] BlocklistError),
 
     /// Referenced profile ID is not registered on this gateway.
     #[error("unknown DNS gateway profile '{0}'")]
@@ -162,6 +158,9 @@ pub struct DnsGatewayOutcome {
     pub safesearch_rewritten: bool,
     /// `true` if RFC 9460 ECH parameters were stripped from `HTTPS`/`SVCB` records.
     pub ech_stripped: bool,
+    /// Why the profile's denied categories could not be checked, if they could not. The caller must
+    /// report it, because [`DnsGateway`] has no store or alert channel of its own.
+    pub category_gap: Option<CategoryGap>,
 }
 
 /// Self-hosted enforcing DNS gateway (`DoH` RFC 8484 + `DoT` RFC 7858).
@@ -170,6 +169,8 @@ pub struct DnsGateway {
     profiles: RwLock<HashMap<String, GatewayProfile>>,
     safesearch_map: SafeSearchMap,
     upstream: RwLock<Arc<dyn GatewayUpstreamResolver>>,
+    /// Profiles whose [`CategoryGap`] has been reported. The default profile is the empty string.
+    reported_gaps: Mutex<HashSet<String>>,
 }
 
 impl DnsGateway {
@@ -184,6 +185,7 @@ impl DnsGateway {
             profiles: RwLock::new(HashMap::new()),
             safesearch_map: SafeSearchMap::bundled(),
             upstream: RwLock::new(upstream),
+            reported_gaps: Mutex::new(HashSet::new()),
         }
     }
 
@@ -226,15 +228,32 @@ impl DnsGateway {
     #[allow(clippy::missing_panics_doc)]
     pub fn set_default_profile(&self, profile: GatewayProfile) {
         *self.default_profile.write().expect("gateway default lock") = profile;
+        self.release_gap_report("");
     }
 
     /// Register or update a named [`GatewayProfile`] served on `/dns-query/{profile_id}`.
     #[allow(clippy::missing_panics_doc)]
     pub fn register_profile(&self, profile_id: impl Into<String>, profile: GatewayProfile) {
+        let profile_id = profile_id.into();
         self.profiles
             .write()
             .expect("gateway profiles lock")
-            .insert(profile_id.into(), profile);
+            .insert(profile_id.clone(), profile);
+        self.release_gap_report(&profile_id);
+    }
+
+    /// Returns `true` for the first caller that is to report the gap of `profile_id`.
+    fn claim_gap_report(&self, profile_id: &str) -> bool {
+        let mut reported = self.reported_gaps.lock().expect("gateway gaps lock");
+        !reported.contains(profile_id) && reported.insert(profile_id.to_owned())
+    }
+
+    /// Let the gap of `profile_id` be reported again: its profile changed, or the report failed.
+    fn release_gap_report(&self, profile_id: &str) {
+        self.reported_gaps
+            .lock()
+            .expect("gateway gaps lock")
+            .remove(profile_id);
     }
 
     /// Evaluate and resolve a raw DNS wire query under `profile_id` (or the default profile).
@@ -248,8 +267,9 @@ impl DnsGateway {
     ///
     /// # Errors
     ///
-    /// Returns [`DnsGatewayError`] if the query packet is malformed, the profile ID is unknown,
-    /// `lists.blk` fails checksum/digest validation, or upstream forwarding fails.
+    /// Returns [`DnsGatewayError`] if the query packet is malformed, the profile ID is unknown, or
+    /// upstream forwarding fails. A `lists.blk` that is missing or fails validation is not an error:
+    /// see [`DnsGatewayOutcome::category_gap`].
     #[allow(clippy::missing_panics_doc, clippy::too_many_lines)]
     pub async fn handle_query(
         &self,
@@ -276,6 +296,7 @@ impl DnsGateway {
                 blocked: true,
                 safesearch_rewritten: false,
                 ech_stripped: false,
+                category_gap: None,
             });
         }
 
@@ -286,12 +307,10 @@ impl DnsGateway {
             .cloned()
             .unwrap_or_default();
         let cat_refs: Vec<&str> = cats_owned.iter().map(String::as_str).collect();
-        let decision = evaluator.evaluate_domain_with_blocklist_bytes(
-            &question.name,
-            &cat_refs,
-            profile.blocklist_bytes.as_deref(),
-            clock,
-        )?;
+        let rules = evaluator.category_rules(profile.blocklist_bytes.as_deref());
+        let category_gap = rules.gap();
+        let decision =
+            evaluator.evaluate_domain_with_rules(&question.name, &cat_refs, &rules, clock);
         if matches!(decision, Decision::Deny(_)) {
             return Ok(DnsGatewayOutcome {
                 response_packet: build_nxdomain_response(query_packet)?,
@@ -300,6 +319,7 @@ impl DnsGateway {
                 blocked: true,
                 safesearch_rewritten: false,
                 ech_stripped: false,
+                category_gap,
             });
         }
 
@@ -315,6 +335,7 @@ impl DnsGateway {
                 blocked: false,
                 safesearch_rewritten: true,
                 ech_stripped: false,
+                category_gap,
             });
         }
 
@@ -331,12 +352,8 @@ impl DnsGateway {
                     .cloned()
                     .unwrap_or_default();
                 let target_cat_refs: Vec<&str> = target_cats.iter().map(String::as_str).collect();
-                let cname_dec = evaluator.evaluate_domain_with_blocklist_bytes(
-                    target,
-                    &target_cat_refs,
-                    profile.blocklist_bytes.as_deref(),
-                    clock,
-                )?;
+                let cname_dec =
+                    evaluator.evaluate_domain_with_rules(target, &target_cat_refs, &rules, clock);
                 if cname_dec.is_denied() {
                     return Ok(DnsGatewayOutcome {
                         response_packet: build_nxdomain_response(query_packet)?,
@@ -345,6 +362,7 @@ impl DnsGateway {
                         blocked: true,
                         safesearch_rewritten: false,
                         ech_stripped: false,
+                        category_gap,
                     });
                 }
             }
@@ -361,6 +379,7 @@ impl DnsGateway {
                 blocked: false,
                 safesearch_rewritten: false,
                 ech_stripped: stripped,
+                category_gap,
             });
         }
 
@@ -371,6 +390,7 @@ impl DnsGateway {
             blocked: false,
             safesearch_rewritten: false,
             ech_stripped: false,
+            category_gap,
         })
     }
 
@@ -453,7 +473,7 @@ pub async fn doh_get_profile(
 }
 
 async fn handle_doh_post_inner(
-    state: &AppState,
+    state: &Arc<AppState>,
     headers: &HeaderMap,
     profile_id: Option<&str>,
     body: &[u8],
@@ -475,7 +495,7 @@ async fn handle_doh_post_inner(
 }
 
 async fn handle_doh_get_inner(
-    state: &AppState,
+    state: &Arc<AppState>,
     headers: &HeaderMap,
     profile_id: Option<&str>,
     dns_b64: &str,
@@ -488,7 +508,7 @@ async fn handle_doh_get_inner(
 }
 
 async fn execute_doh_query(
-    state: &AppState,
+    state: &Arc<AppState>,
     headers: &HeaderMap,
     profile_id: Option<&str>,
     wire_query: &[u8],
@@ -499,6 +519,21 @@ async fn execute_doh_query(
         .handle_query(profile_id, wire_query, now)
         .await
         .map_err(map_gateway_error)?;
+
+    // Reported once per profile, off the data path.
+    if let Some(gap) = outcome.category_gap
+        && state
+            .gateway
+            .claim_gap_report(profile_id.unwrap_or_default())
+    {
+        tokio::spawn(report_category_gap(
+            Arc::clone(state),
+            profile_id.unwrap_or_default().to_owned(),
+            outcome.matched_device_id.clone(),
+            gap,
+            now,
+        ));
+    }
 
     // Record GatewayWitness timestamp if profile is bound to a device or X-Vigil-Device-Id is sent.
     let witness_device_id = outcome.matched_device_id.as_deref().or_else(|| {
@@ -522,6 +557,81 @@ async fn execute_doh_query(
         HeaderValue::from_static("no-store, max-age=0"),
     );
     Ok(resp)
+}
+
+/// Record that a gateway profile cannot check its denied categories, and alert the moderators of the
+/// device it is bound to. If the record cannot be stored, a later query tries again.
+async fn report_category_gap(
+    state: Arc<AppState>,
+    profile_id: String,
+    device_id: Option<String>,
+    gap: CategoryGap,
+    now: u64,
+) {
+    tracing::error!(
+        profile_id,
+        reason = gap.as_str(),
+        "DNS gateway cannot check the categories that a profile denies"
+    );
+    if let Err(err) = record_category_gap(&state, &profile_id, device_id.as_deref(), gap, now).await
+    {
+        tracing::error!(profile_id, error = %err, "failed to record a DNS gateway category gap");
+        state.gateway.release_gap_report(&profile_id);
+    }
+}
+
+async fn record_category_gap(
+    state: &AppState,
+    profile_id: &str,
+    device_id: Option<&str>,
+    gap: CategoryGap,
+    now: u64,
+) -> Result<(), DbError> {
+    let metadata = serde_json::json!({
+        "reason": gap.as_str(),
+        "source": "dns_gateway",
+        "profile_id": profile_id,
+    });
+    let device = match device_id {
+        Some(id) => state.db.get_device(id)?,
+        None => None,
+    };
+    let (kind, severity) = gap.tamper_signal();
+    if let Some(ref device) = device {
+        state.db.insert_tamper_event(&TamperEventRecord {
+            id: format!("evt_{}", Uuid::new_v4().simple()),
+            device_id: device.id.clone(),
+            seq: device.last_heartbeat_seq,
+            event_ts: now,
+            received_at: now,
+            severity: severity.as_str().to_owned(),
+            kind: kind.as_str().to_owned(),
+            metadata_json: serde_json::to_string(&metadata)?,
+        })?;
+    }
+    state.db.append_audit_log(
+        "system",
+        "dns-gateway",
+        "CATEGORY_RULES_NOT_ENFORCED",
+        device_id,
+        &metadata,
+        now,
+    )?;
+    if let Some(device) = device {
+        let alert = AlertMessage::new(
+            severity,
+            kind,
+            device.id,
+            device.user_id.clone(),
+            now,
+            &AlertDetails::None,
+        );
+        let _ = state
+            .dispatcher
+            .dispatch_for_user(&state.db, &device.user_id, &alert)
+            .await;
+    }
+    Ok(())
 }
 
 fn map_gateway_error(err: DnsGatewayError) -> ApiError {
@@ -556,6 +666,7 @@ where
 {
     let mut handled = 0usize;
     let mut len_buf = [0u8; 2];
+    let mut gap_logged = false;
 
     loop {
         match stream.read_exact(&mut len_buf).await {
@@ -575,6 +686,16 @@ where
         stream.read_exact(&mut query).await?;
 
         let outcome = gateway.handle_query(profile_id, &query, now_ts).await?;
+        if let Some(gap) = outcome.category_gap
+            && !gap_logged
+        {
+            // This handler has no store to record it in.
+            tracing::error!(
+                reason = gap.as_str(),
+                "DNS gateway cannot check the categories that a profile denies"
+            );
+            gap_logged = true;
+        }
         let resp_len = u16::try_from(outcome.response_packet.len()).map_err(|_| {
             DnsGatewayError::InvalidFraming(
                 "DNS response exceeds 65535-byte TCP/DoT limit".to_owned(),

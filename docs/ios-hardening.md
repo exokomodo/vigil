@@ -26,7 +26,7 @@ Apple terminates `NEPacketTunnelProvider`, `NEFilterDataProvider`, and `NEDNSPro
 
 1. **Zero policy/blocklist structures in Swift:** All Swift shims in [`shims/apple/Sources/VigilAppleShims/`](../shims/apple/Sources/VigilAppleShims/) are stateless marshalers forwarding raw packets to Rust (`libvigil_ffi.a`).
 2. **Compact Binary Blocklist (`lists.blk`, magic `VBLK0001`):** Compiled offline by `vigilctl compile-lists` into a sorted reverse-label table with 14-byte fixed entries and a deduplicated string pool. A **100,000-domain** list compiles to **`< 5 MB`** and is queried via zero-allocation binary search directly over a memory-mapped `&[u8]` slice (`BlocklistRef`).
-3. **SHA-256 Policy Binding:** `PolicyBundle.categories.list_bundle_sha256` binds the exact `lists.blk` payload digest so tampered or truncated lists are rejected before lookup.
+3. **SHA-256 Policy Binding:** `PolicyBundle.categories.list_bundle_sha256` binds the exact `lists.blk` payload digest so tampered or truncated lists are rejected before lookup. When the named list is missing or rejected, Rust blocks every domain that no explicit rule decides and returns a tamper kind with the decision. No app delivers a list to the extension yet: see [platforms.md](./architecture/platforms.md#category-rules).
 
 ```sh
 # Compile domain lists into a compact lists.blk artifact

@@ -33,8 +33,10 @@ char *vigil_ffi_verify_policy(const char *request_json);
  * Evaluate a DNS wire-format query or response packet (base64) for anti-bypass,
  * domain policy, compiled lists.blk categories, CNAME cloaking, SafeSearch rewrite,
  * and HTTPS/SVCB ECH stripping.
- * Without lists_blk_b64, a policy that denies categories and names a list blocks every domain that no
- * other rule decides, with reason "blocklist_missing" and a tamper_kind. The same holds for
+ * When a policy denies categories and names a list, and lists_blk_b64 is absent, damaged or another
+ * list, every domain that no other rule decides is blocked, with reason "blocklist_missing" or
+ * "blocklist_invalid" and a tamper_kind. A policy that denies categories and names no list allows
+ * those domains, also with a tamper_kind. Report it whatever the action is. The same holds for
  * vigil_ffi_evaluate_sni and vigil_ffi_evaluate_url.
  * Request JSON: { policy, grants?, packet_b64, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
  */

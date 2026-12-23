@@ -19,12 +19,13 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, Decision,
-    DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle,
-    PolicyEvaluator, PolicyVersionGuard, QuicInspectResult, SafeSearchMap, SignedEnvelope,
-    SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator,
-    build_nxdomain_response, build_safesearch_cname_response, extract_client_hello_sni,
-    extract_cname_targets, inspect_quic_initial, parse_query, strip_ech_from_response,
+    AntiBypassDetector, BlocklistRef, CategoryGap, Challenge, ClockHealth, ClockTamperReason,
+    Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
+    PolicyBundle, PolicyEvaluator, PolicyVersionGuard, QuicInspectResult, SafeSearchMap,
+    SignedEnvelope, SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant,
+    UrlFilterEvaluator, build_nxdomain_response, build_safesearch_cname_response,
+    extract_client_hello_sni, extract_cname_targets, inspect_quic_initial, parse_query,
+    strip_ech_from_response,
 };
 
 #[derive(Debug, Serialize)]
@@ -335,7 +336,9 @@ fn decision_reason_label(reason: &DecisionReason) -> String {
         DecisionReason::CategoryDeny { category } => format!("category_deny:{category}"),
         DecisionReason::ScheduleCurfew { schedule_id } => format!("schedule_curfew:{schedule_id}"),
         DecisionReason::ClockTamperFailClosed => "clock_tamper_fail_closed".to_owned(),
-        DecisionReason::BlocklistMissing => "blocklist_missing".to_owned(),
+        DecisionReason::BlocklistMissing => CategoryGap::ListMissing.as_str().to_owned(),
+        DecisionReason::BlocklistInvalid => CategoryGap::ListInvalid.as_str().to_owned(),
+        DecisionReason::CategoriesUnenforced => CategoryGap::NoListNamed.as_str().to_owned(),
         DecisionReason::DefaultAllow => "default_allow".to_owned(),
     }
 }
@@ -354,22 +357,13 @@ fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse
     })
 }
 
-fn decode_optional_blocklist(
-    lists_blk_b64: Option<&str>,
-    expected_sha256: Option<&str>,
-) -> Result<Option<Vec<u8>>, String> {
-    let Some(raw_b64) = lists_blk_b64.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let bytes = BASE64_STANDARD
-        .decode(raw_b64)
-        .map_err(|e| format!("invalid base64 lists.blk: {e}"))?;
-    let bl = BlocklistRef::parse(&bytes).map_err(|e| format!("invalid lists.blk: {e}"))?;
-    if let Some(expected) = expected_sha256 {
-        bl.verify_expected_sha256(expected)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(Some(bytes))
+/// The bytes of the caller's `lists.blk`, or `None` if it passed none.
+///
+/// Text that is not base64 becomes an empty list, which `PolicyEvaluator::category_rules` refuses
+/// like any other damaged one. The caller then gets a decision to act on and an event to report.
+fn decode_optional_blocklist(lists_blk_b64: Option<&str>) -> Option<Vec<u8>> {
+    let raw_b64 = lists_blk_b64.map(str::trim).filter(|s| !s.is_empty())?;
+    Some(BASE64_STANDARD.decode(raw_b64).unwrap_or_default())
 }
 
 #[allow(clippy::too_many_lines)]
@@ -377,20 +371,13 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     let raw_packet = BASE64_STANDARD
         .decode(req.packet_b64.trim())
         .map_err(|e| format!("invalid base64 DNS packet: {e}"))?;
-    let blocklist_bytes = decode_optional_blocklist(
-        req.lists_blk_b64.as_deref(),
-        req.policy.categories.list_bundle_sha256.as_deref(),
-    )?;
-    let blocklist_ref = blocklist_bytes
-        .as_deref()
-        .map(BlocklistRef::parse)
-        .transpose()
-        .map_err(|e| format!("invalid lists.blk: {e}"))?;
+    let blocklist_bytes = decode_optional_blocklist(req.lists_blk_b64.as_deref());
 
     let msg = DnsMessage::parse(&raw_packet).map_err(|e| format!("malformed DNS packet: {e}"))?;
     let clock = make_clock_health(req.trusted_now, req.clock_tampered);
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
     let evaluator = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants);
+    let rules = evaluator.category_rules(blocklist_bytes.as_deref());
     let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
 
     if msg.header.is_response() {
@@ -409,12 +396,9 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                     tamper_severity: Some(finding.severity),
                 });
             }
-            if let Decision::Deny(reason) = evaluator.evaluate_domain_requiring_blocklist(
-                &target,
-                &cat_refs,
-                blocklist_ref.as_ref(),
-                clock,
-            ) {
+            if let Decision::Deny(reason) =
+                evaluator.evaluate_domain_with_rules(&target, &cat_refs, &rules, clock)
+            {
                 let blocked = build_nxdomain_response(&raw_packet).ok();
                 return Ok(EvaluateDnsResponse {
                     action: "block".to_owned(),
@@ -476,12 +460,13 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     }
 
     // 2. Policy domain evaluation (active grants -> explicit deny -> explicit allow -> categories/lists.blk)
-    match evaluator.evaluate_domain_requiring_blocklist(
-        &domain,
-        &cat_refs,
-        blocklist_ref.as_ref(),
-        clock,
-    ) {
+    let decision = evaluator.evaluate_domain_with_rules(&domain, &cat_refs, &rules, clock);
+    let signal = decision.reason().tamper_signal();
+    let allow_reason = decision
+        .reason()
+        .category_gap()
+        .map_or("default_allow", CategoryGap::as_str);
+    match decision {
         Decision::Deny(reason) => {
             let nx = build_nxdomain_response(&raw_packet)
                 .map_err(|e| format!("failed to build NXDOMAIN: {e}"))?;
@@ -491,8 +476,8 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                 reason: decision_reason_label(&reason),
                 response_packet_b64: Some(BASE64_STANDARD.encode(nx)),
                 ech_stripped: false,
-                tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
-                tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
+                tamper_kind: signal.map(|(kind, _)| kind),
+                tamper_severity: signal.map(|(_, severity)| severity),
             });
         }
         Decision::Allow(DecisionReason::ActiveGrant { grant_id }) => {
@@ -520,19 +505,19 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
             reason: format!("safesearch_cname:{target_cname}"),
             response_packet_b64: Some(BASE64_STANDARD.encode(rewritten)),
             ech_stripped: false,
-            tamper_kind: None,
-            tamper_severity: None,
+            tamper_kind: signal.map(|(kind, _)| kind),
+            tamper_severity: signal.map(|(_, severity)| severity),
         });
     }
 
     Ok(EvaluateDnsResponse {
         action: "allow".to_owned(),
         queried_domain: Some(domain),
-        reason: "default_allow".to_owned(),
+        reason: allow_reason.to_owned(),
         response_packet_b64: None,
         ech_stripped: false,
-        tamper_kind: None,
-        tamper_severity: None,
+        tamper_kind: signal.map(|(kind, _)| kind),
+        tamper_severity: signal.map(|(_, severity)| severity),
     })
 }
 
@@ -613,25 +598,13 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
 
     // Evaluate SNI hostname against Layer 2 domain policy + lists.blk + UnlockGrants.
     if let Some(ref sni) = extracted_sni {
-        let blocklist_bytes = decode_optional_blocklist(
-            req.lists_blk_b64.as_deref(),
-            req.policy.categories.list_bundle_sha256.as_deref(),
-        )?;
-        let blocklist_ref = blocklist_bytes
-            .as_deref()
-            .map(BlocklistRef::parse)
-            .transpose()
-            .map_err(|e| format!("invalid lists.blk: {e}"))?;
+        let blocklist_bytes = decode_optional_blocklist(req.lists_blk_b64.as_deref());
 
         let clock = make_clock_health(req.trusted_now, req.clock_tampered);
         let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
         let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
-        match evaluator.evaluate_domain_requiring_blocklist(
-            sni,
-            &cat_refs,
-            blocklist_ref.as_ref(),
-            clock,
-        ) {
+        let rules = evaluator.category_rules(blocklist_bytes.as_deref());
+        match evaluator.evaluate_domain_with_rules(sni, &cat_refs, &rules, clock) {
             Decision::Deny(reason) => {
                 return Ok(EvaluateSniResponse {
                     action: "block".to_owned(),
@@ -648,8 +621,8 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
                     sni: extracted_sni,
                     is_quic_initial,
                     reason: decision_reason_label(&reason),
-                    tamper_kind: None,
-                    tamper_severity: None,
+                    tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
+                    tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
                 });
             }
         }
@@ -670,34 +643,26 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
     let clock = make_clock_health(req.trusted_now, req.clock_tampered);
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
 
-    let blocklist_bytes = decode_optional_blocklist(
-        req.lists_blk_b64.as_deref(),
-        req.policy.categories.list_bundle_sha256.as_deref(),
-    )?;
-    let blocklist_ref = blocklist_bytes
-        .as_deref()
-        .map(BlocklistRef::parse)
-        .transpose()
-        .map_err(|e| format!("invalid lists.blk: {e}"))?;
+    let blocklist_bytes = decode_optional_blocklist(req.lists_blk_b64.as_deref());
 
     // 1. Check domain policy first (so blocked domains are also blocked at URL layer).
     let domain_eval = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants.clone());
-    if !parsed.host.is_empty()
-        && let Decision::Deny(reason) = domain_eval.evaluate_domain_requiring_blocklist(
-            &parsed.host,
-            &cat_refs,
-            blocklist_ref.as_ref(),
-            clock,
-        )
-    {
-        return Ok(EvaluateUrlResponse {
-            allowed: false,
-            host: parsed.host,
-            normalized_path: parsed.normalized_path,
-            reason: decision_reason_label(&reason),
-            tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
-            tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
-        });
+    let mut signal = None;
+    if !parsed.host.is_empty() {
+        let rules = domain_eval.category_rules(blocklist_bytes.as_deref());
+        let decision =
+            domain_eval.evaluate_domain_with_rules(&parsed.host, &cat_refs, &rules, clock);
+        signal = decision.reason().tamper_signal();
+        if let Decision::Deny(reason) = decision {
+            return Ok(EvaluateUrlResponse {
+                allowed: false,
+                host: parsed.host,
+                normalized_path: parsed.normalized_path,
+                reason: decision_reason_label(&reason),
+                tamper_kind: signal.map(|(kind, _)| kind),
+                tamper_severity: signal.map(|(_, severity)| severity),
+            });
+        }
     }
 
     // 2. Check Layer 3 URL-path & search-query keyword rules.
@@ -711,8 +676,8 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
         host: parsed.host,
         normalized_path: parsed.normalized_path,
         reason,
-        tamper_kind: None,
-        tamper_severity: None,
+        tamper_kind: signal.map(|(kind, _)| kind),
+        tamper_severity: signal.map(|(_, severity)| severity),
     })
 }
 
@@ -1471,23 +1436,39 @@ mod tests {
             assert!(data["tamper_kind"].is_null());
         }
 
-        // A list with another digest is an error, never an allow.
-        policy.categories.list_bundle_sha256 = Some("0".repeat(64));
-        let mismatch = call_ffi(
-            vigil_ffi_evaluate_url,
-            &serde_json::json!({
-                "policy": policy,
-                "url": "https://undecided.test/",
-                "lists_blk_b64": list_b64,
-                "trusted_now": 2_000,
-            }),
-        );
-        assert_eq!(mismatch["ok"], false);
+        // A list with another digest, or one that cannot be read, blocks and is flagged.
+        let damaged_b64 = BASE64_STANDARD.encode(&bytes[..bytes.len() - 1]);
+        let mut other_digest = policy.clone();
+        other_digest.categories.list_bundle_sha256 = Some("0".repeat(64));
+        for (policy, list) in [
+            (&other_digest, list_b64.as_str()),
+            (&policy, damaged_b64.as_str()),
+            (&policy, "not base64"),
+        ] {
+            for (allowed, data) in evaluate_everywhere(policy, "undecided.test", Some(list)) {
+                assert!(!allowed);
+                assert_eq!(data["reason"], "blocklist_invalid");
+                assert_eq!(data["tamper_kind"], "FIREWALL_RULE_TAMPER");
+                assert_eq!(data["tamper_severity"], "HIGH_TAMPER");
+            }
+            for (allowed, data) in evaluate_everywhere(policy, "docs.rs", Some(list)) {
+                assert!(allowed);
+                assert!(data["tamper_kind"].is_null());
+            }
+        }
     }
 
     #[test]
-    fn ffi_policy_without_a_named_blocklist_is_unchanged() {
+    fn ffi_flags_denied_categories_without_a_named_blocklist() {
         for (allowed, data) in evaluate_everywhere(&sample_policy(), "undecided.test", None) {
+            assert!(allowed);
+            assert_eq!(data["tamper_kind"], "FIREWALL_RULE_TAMPER");
+            assert_eq!(data["tamper_severity"], "HIGH_TAMPER");
+        }
+
+        let mut no_categories = sample_policy();
+        no_categories.categories.deny.clear();
+        for (allowed, data) in evaluate_everywhere(&no_categories, "undecided.test", None) {
             assert!(allowed);
             assert!(data["tamper_kind"].is_null());
         }

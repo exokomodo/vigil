@@ -81,14 +81,20 @@ Create, sign, verify and publish a policy:
 
 ```sh
 ./target/debug/vigilctl init-policy --profile standard --user-id "$USER_ID" \
-  --out target/dev/policy.toml
+  --accept-unenforced-categories --out target/dev/policy.toml
 ./target/debug/vigilctl sign-policy --policy target/dev/policy.toml \
-  --key target/dev/moderator.key.json --out target/dev/policy.signed.json
+  --key target/dev/moderator.key.json --accept-unenforced-categories \
+  --out target/dev/policy.signed.json
 ./target/debug/vigilctl verify-policy --envelope target/dev/policy.signed.json \
   --pubkey target/dev/moderator.pub
 curl -fsS $VIGIL/api/v1/mod/policies -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d @target/dev/policy.signed.json | jq '.policy | {id, version}'
 ```
+
+The starter profiles deny content categories but name no blocklist, so nothing enforces those categories. Both
+commands refuse such a policy without `--accept-unenforced-categories`, and the server answers with
+`"warnings": ["categories_unenforced"]`. See
+[platforms.md](./architecture/platforms.md#category-rules).
 
 You can sign in to the console with the same email and password. To see the user's view, create a
 sign-in code, which lasts 15 minutes and works once:
