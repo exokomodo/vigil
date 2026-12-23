@@ -1,0 +1,318 @@
+//! A real server, one moderator with one user, and a connection to the server that can be broken.
+
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use uuid::Uuid;
+use vigil_core::{
+    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ServerKeypair, StarterProfileKind,
+    UnlockGrant, build_starter_policy, sign_grant, sign_policy,
+};
+use vigil_daemon::{
+    DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
+    NftablesConfig, StateStore, UpstreamResolver,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::{Database, DeviceRecord, PolicyRecord, UnlockGrantRecord};
+use vigil_server::notify::AlertDispatcher;
+use vigil_server::{AppState, generate_master_key, spawn_http_server};
+
+pub const T0: u64 = 1_797_600_000;
+
+/// Reading of the device's monotonic clock at enrollment.
+pub const UPTIME: u64 = 100;
+
+const ALLY: &str = "mod_ally";
+const USER: &str = "usr_sam";
+
+pub fn random() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+struct NoUpstream;
+
+#[async_trait]
+impl UpstreamResolver for NoUpstream {
+    async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsProxyError> {
+        Ok(query.to_vec())
+    }
+}
+
+/// What happens to requests on their way to the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Link {
+    Up,
+    /// Nothing listens, as when the server is stopped.
+    Down,
+    /// The server gets the request, and its answer is lost.
+    LosesAnswers,
+    /// Only `/api/v1/events` cannot be reached.
+    LosesEvents,
+    /// Only the answers from `/api/v1/events` are lost.
+    LosesEventAnswers,
+}
+
+/// Forwards connections from `listener` to `server` until the link goes down.
+async fn relay(listener: TcpListener, server: SocketAddr, link: watch::Receiver<Link>) {
+    loop {
+        let Ok((client, _)) = listener.accept().await else {
+            return;
+        };
+        let Ok(upstream) = TcpStream::connect(server).await else {
+            return;
+        };
+        tokio::spawn(forward(client, upstream, link.clone()));
+    }
+}
+
+async fn forward(mut client: TcpStream, mut server: TcpStream, link: watch::Receiver<Link>) {
+    let mut changes = link.clone();
+    let mut down = std::pin::pin!(async move {
+        let _ = changes.wait_for(|link| *link == Link::Down).await.is_ok();
+    });
+    // The daemon makes one connection for each request.
+    let mut for_events = false;
+    let (mut request, mut answer) = (vec![0; 65_536], vec![0; 65_536]);
+    loop {
+        tokio::select! {
+            () = &mut down => return,
+            read = client.read(&mut request) => {
+                let Ok(n @ 1..) = read else { return };
+                for_events |= request[..n].starts_with(b"POST /api/v1/events");
+         let lost = for_events && *link.borrow() == Link::LosesEvents;
+         if lost || server.write_all(&request[..n]).await.is_err() {
+             return;
+                }
+            }
+            read = server.read(&mut answer) => {
+                let Ok(n @ 1..) = read else { return };
+                let lost = match *link.borrow() {
+             Link::LosesAnswers => true,
+             Link::LosesEventAnswers => for_events,
+             _ => false,
+         };
+                if lost || client.write_all(&answer[..n]).await.is_err() {
+                    return;
+                }
+            }
+        }
+    }
+}
+
+pub struct World {
+    pub state: Arc<AppState>,
+    pub clock: Arc<ManualServerClock>,
+    pub moderator: ModeratorKeypair,
+    pub firewall: Arc<InMemoryFirewallBackend>,
+    server: SocketAddr,
+    server_task: JoinHandle<()>,
+    link_addr: SocketAddr,
+    link: watch::Sender<Link>,
+    link_task: Option<JoinHandle<()>>,
+}
+
+impl Drop for World {
+    fn drop(&mut self) {
+        self.server_task.abort();
+        if let Some(task) = &self.link_task {
+            task.abort();
+        }
+    }
+}
+
+impl World {
+    pub async fn new() -> Self {
+        let db = Database::open_in_memory(generate_master_key()).expect("db");
+        let moderator = ModeratorKeypair::generate();
+        let public_key = moderator.public_key();
+        db.create_moderator(
+            ALLY,
+            ALLY,
+            ALLY,
+            &random(),
+            &public_key.to_base64url(),
+            public_key.key_id(),
+            T0,
+        )
+        .expect("moderator");
+        db.create_user_with_primary(USER, USER, None, ALLY, T0)
+            .expect("user");
+        let clock = Arc::new(ManualServerClock::new(T0));
+        let state = Arc::new(AppState::with_components(
+            db,
+            ServerKeypair::generate(),
+            clock.clone(),
+            AlertDispatcher::new(),
+        ));
+        let loopback = "127.0.0.1:0".parse().expect("address");
+        let (server, server_task) = spawn_http_server(Arc::clone(&state), loopback)
+            .await
+            .expect("server");
+        let listener = TcpListener::bind(loopback).await.expect("link");
+        let link_addr = listener.local_addr().expect("address");
+        let (link, _) = watch::channel(Link::Up);
+        let mut world = Self {
+            state,
+            clock,
+            moderator,
+            firewall: Arc::new(InMemoryFirewallBackend::new()),
+            server,
+            server_task,
+            link_addr,
+            link,
+            link_task: None,
+        };
+        world.link_task = Some(world.serve_link(listener));
+        world
+    }
+
+    fn serve_link(&self, listener: TcpListener) -> JoinHandle<()> {
+        tokio::spawn(relay(listener, self.server, self.link.subscribe()))
+    }
+
+    pub async fn set_link(&mut self, link: Link) {
+        self.link.send_replace(link);
+        if link == Link::Down {
+            if let Some(task) = self.link_task.take() {
+                task.abort();
+                let _ = task.await;
+            }
+        } else if self.link_task.is_none() {
+            let listener = TcpListener::bind(self.link_addr).await.expect("link");
+            self.link_task = Some(self.serve_link(listener));
+        }
+    }
+
+    pub fn publish_policy(&self, version: u64) {
+        let policy = PolicyBundle {
+            policy_version: version,
+            ..build_starter_policy(StarterProfileKind::Standard, "pol", USER, None, T0, 10)
+        };
+        let envelope = sign_policy(&policy, &self.moderator).expect("sign");
+        self.state
+            .db
+            .insert_policy(&PolicyRecord {
+                id: format!("pol_{version}"),
+                user_id: USER.to_owned(),
+                device_id: None,
+                version,
+                payload_jcs: envelope.payload_jcs,
+                payload_sha256: String::new(),
+                moderator_key_id: envelope.moderator_key_id,
+                signature_b64: envelope.signature_ed25519,
+                created_at: T0,
+            })
+            .expect("policy");
+    }
+
+    /// Store a grant on the server, as if the moderator had sent it.
+    pub fn grant(&self, device_id: &str, id: &str, scope: GrantScope) {
+        let grant = UnlockGrant {
+            grant_id: id.to_owned(),
+            device_id: device_id.to_owned(),
+            issued_by_moderator_id: ALLY.to_owned(),
+            scope,
+            reason: String::new(),
+            not_before: T0,
+            expires_at: T0 + 100_000,
+            single_use: false,
+        };
+        let envelope = sign_grant(&grant, &self.moderator).expect("sign");
+        let record = UnlockGrantRecord {
+            id: grant.grant_id,
+            device_id: grant.device_id,
+            moderator_id: ALLY.to_owned(),
+            scope_json: serde_json::to_string(&grant.scope).expect("scope"),
+            reason: grant.reason,
+            not_before: grant.not_before,
+            expires_at: grant.expires_at,
+            payload_jcs: envelope.payload_jcs,
+            moderator_key_id: envelope.moderator_key_id,
+            signature_b64: envelope.signature_ed25519,
+            revoked_at: None,
+            created_at: T0,
+        };
+        self.state.db.insert_unlock_grant(&record).expect("grant");
+    }
+
+    pub fn options(&self, enrollment_token: String) -> EnrollOptions {
+        EnrollOptions {
+            server_url: format!("http://{}", self.link_addr),
+            enrollment_token,
+            device_name: "laptop".to_owned(),
+            platform: "linux".to_owned(),
+            os_version: "6.12".to_owned(),
+            protection_tier: ProtectionTier::Tier2Hardened,
+            pinned_moderator_pk: self.moderator.public_key().clone(),
+            nft_config: NftablesConfig::default(),
+        }
+    }
+
+    /// Start a daemon as `vigil-daemon run` does.
+    pub async fn start_with(
+        &self,
+        dir: &Path,
+        options: EnrollOptions,
+        uptime: u64,
+        now: u64,
+    ) -> Result<DaemonAgent, DaemonError> {
+        DaemonAgent::start(
+            StateStore::open(dir)?,
+            options,
+            uptime,
+            now,
+            self.firewall.clone(),
+            Arc::new(NoUpstream),
+        )
+        .await
+    }
+
+    pub async fn enroll(&self, dir: &Path) -> DaemonAgent {
+        let token = random();
+        self.state
+            .db
+            .create_enrollment_token(&token, USER, ALLY, "TIER_2_HARDENED", T0 + 600)
+            .expect("token");
+        self.start_with(dir, self.options(token), UPTIME, T0)
+            .await
+            .expect("enroll")
+    }
+
+    /// Start again without a token, as after a restart.
+    pub async fn restart(&self, dir: &Path, now: u64) -> Result<DaemonAgent, DaemonError> {
+        self.start_with(dir, self.options(String::new()), 0, now)
+            .await
+    }
+
+    pub fn device(&self, device_id: &str) -> DeviceRecord {
+        let device = self.state.db.get_device(device_id).expect("db");
+        device.expect("device")
+    }
+
+    /// Kinds and metadata of everything the server stored, oldest first.
+    pub fn events(&self) -> Vec<(String, serde_json::Value)> {
+        let mut events = self
+            .state
+            .db
+            .list_tamper_events_for_user(USER, 10_000)
+            .expect("events");
+        events.reverse();
+        events
+            .into_iter()
+            .map(|e| {
+                let metadata = serde_json::from_str(&e.metadata_json).expect("metadata");
+                (e.kind, metadata)
+            })
+            .collect()
+    }
+
+    pub fn event_kinds(&self) -> Vec<String> {
+        self.events().into_iter().map(|(kind, _)| kind).collect()
+    }
+}

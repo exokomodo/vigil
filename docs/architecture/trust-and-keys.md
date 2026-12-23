@@ -8,11 +8,11 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 | Key | Generated | Stored today | Authorizes |
 | --- | --- | --- | --- |
 | Moderator signing key (Ed25519) | `vigilctl keygen` on the moderator's machine | A JSON file, mode 0600 on Unix. The server stores only the public key | Policies, grants and releases |
-| Device key (Ed25519) | On the device at enrollment | Daemon memory. The server stores the public key | That device's requests and heartbeats |
+| Device key (Ed25519) | On the device at enrollment | Daemon state directory. The server stores the public key | That device's requests and heartbeats |
 | Server key (Ed25519) | At every server start | Server memory | Time anchors |
 | Master key (32 random bytes) | At every server start | Server memory | Encrypts secrets in the database |
 | Bootstrap token | By the operator, or at server start while no moderator exists | Server memory, as a SHA-256 hash | Registering the first moderator, once |
-| Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in daemon memory | Offline codes for that device |
+| Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in the daemon state directory | Offline codes for that device |
 | MDM enrollment secret (256-bit, per profile) | On the server when a moderator downloads an enrollment profile | A SHA-256 hash in `mdm_enrollment_secrets`, and in the profile on the Apple device | MDM check-in and connect requests for one device and UDID |
 
 Moderators also have a password for the console, stored as an Argon2id hash. The password and the
@@ -31,9 +31,9 @@ a password manager (#69), and rotation and recovery (#71). There is no rotation 
 
 ### Device key
 
-`DaemonAgent::enroll` in `crates/vigil-daemon/src/agent.rs` generates it. The daemon accepts
-`--state-dir` but does not use it, so the key is lost when the process exits (#23). Running the daemon
-again needs a new enrollment token and creates a new device.
+`DaemonAgent::enroll` in `crates/vigil-daemon/src/agent.rs` generates it. The daemon saves
+it unencrypted in its [state directory](./platforms.md#linux), in a file that only its own user can read, and
+deletes it after a reported release. Whoever can read that file can report as the device.
 
 ### Server key and master key
 

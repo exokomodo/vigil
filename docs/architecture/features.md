@@ -20,12 +20,12 @@ the crate named in the section heading.
 | F-002 | Moderator-signed policies | Implemented | `src/crypto.rs` |
 | F-003 | Moderator-signed grants with scopes and expiry | Implemented | `src/crypto.rs`, `src/policy.rs` |
 | F-004 | Single-use grants | Partial | `src/policy.rs`. The field exists but nothing enforces it |
-| F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The daemon does not save the last version |
+| F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The Linux daemon saves the last version. The shims do not |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
 | F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
 | F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). No client calls it |
 | F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
-| F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. State is held in memory |
+| F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. The Linux daemon saves the latest trusted time |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
 | F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
 | F-013 | Configurable limits for any app or category | Planned | #34 |
@@ -42,7 +42,7 @@ the crate named in the section heading.
 | F-025 | Firewall tamper detection and repair | Implemented | `src/firewall.rs`. Checked at each heartbeat. Covers the `inet vigil` table only |
 | F-026 | Signed heartbeats | Implemented | `src/agent.rs` |
 | F-027 | Measured health flags | Partial | `src/agent.rs`. Only the clock flag is measured (#22) |
-| F-028 | State that survives a restart | Planned | #23 |
+| F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Planned | #25 |
 | F-030 | Hardening templates for systemd, Polkit and browsers | Partial | `templates/`. The systemd unit lacks required arguments |
 

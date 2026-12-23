@@ -80,8 +80,8 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 - the same version with a different payload hash,
 - a policy outside its validity window.
 
-The daemon reports a rollback as a `POLICY_ROLLBACK_ATTEMPT` event. It holds the guard in memory, so
-the version floor does not survive a daemon restart today.
+The daemon reports a rollback as a `POLICY_ROLLBACK_ATTEMPT` event. It saves
+the policy in force, so the version floor survives a restart. The other clients hold the guard in memory.
 
 The server also refuses to store a version that is not higher than the latest for the same user and
 device (`insert_policy` in `crates/vigil-server/src/db.rs`).
@@ -172,8 +172,31 @@ server records for anything else is in [server.md](./server.md#reported-events).
 If `seq` does not increase, the server stores a `CLOCK_TAMPER` event, sets the device to
 `tamper_suspected`, alerts and returns 409. It does not detect skipped numbers today (#24).
 
-The daemon starts its counter at zero on each run and does not persist it (#23). It also removes
-events and counters from its queue before sending, so a failed heartbeat loses them (#23).
+The daemon saves the number before it sends it, so a restart never uses one twice. What happens after a
+failure depends on whether the server can have stored the heartbeat:
+
+| Failure | Next number |
+| --- | --- |
+| No connection, or a 4xx answer other than 408 and 409 | The same one |
+| Connection lost, timeout, 5xx, 409, or an answer with a wrong signature | One higher |
+
+The server does not recognize an exact repeat of a heartbeat, only of an event. Repeating the number after an
+answer was lost would therefore be recorded as a replay.
+
+### Unacknowledged events
+
+The daemon forgets events and counters only when a heartbeat that carried them is answered with a valid server
+time signature. Until then they are sent again, with the same event IDs, so the server stores each event once.
+Counters have no ID, so if only the answer was lost, they are counted twice.
+
+After a failure the daemon waits 5 seconds before the next heartbeat, then twice as long each time, up to 5
+minutes or the normal interval if that is shorter. One heartbeat carries up to 250 queued events, and the rest
+follows a second later.
+
+The queue holds 2,000 events of up to 4 KiB. When it is full, the oldest event of the most frequent kind at the
+lowest severity makes room. `CLEAN_UNENROLL` and `OFFLINE_UNLOCK_USED` rank with `HIGH_TAMPER` for this. For
+each kind that lost events, the next heartbeat carries one more event of that kind, with the number in
+`dropped_events` and the reason `events_dropped_from_full_queue`.
 
 ### Health flags
 
@@ -198,8 +221,12 @@ anchor plus the monotonic clock. It reports tampering when:
 - the monotonic clock goes backwards,
 - trusted time falls below the highest value seen.
 
-Once tampered, the guard stays that way until a valid server anchor arrives. The highest value seen is
-designed to be persisted, but the daemon keeps it in memory today.
+Once tampered, the guard stays that way until a valid server anchor arrives. The daemon saves
+the highest value seen. After a restart it takes the wall clock as its anchor until the first answer from the
+server, and reports tampering if that clock is behind the saved value.
+
+Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding and the
+time the request took never put trusted time ahead of the server's.
 
 ## Offline codes
 

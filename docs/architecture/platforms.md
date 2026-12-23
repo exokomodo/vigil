@@ -138,10 +138,28 @@ The daemon does not redirect DNS traffic. The system resolver has to be pointed 
 [Linux guide](../linux-hardening.md) describes. Forwarded DNS is rejected, not redirected to the proxy, so a
 container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
 
+**State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
+private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
+time, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
+heartbeat, and every 15 seconds if something happened. A lock lets only one daemon use the directory.
+
+A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
+`DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
+daemon does not start, because enrolling again would leave the old device looking as if it went silent.
+
+**Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
+times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
+directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it deletes the saved
+device and exits. The server compares the report with
+[grants that are active when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
+the grant expired is recorded as `UNINSTALL_ATTEMPT`.
+
 **Known limits today.**
 
-- The daemon re-enrolls on every start and saves no state, so a restart needs a new token (#23).
-- A failed heartbeat ends the process with an error instead of retrying.
+- Active grants are not saved. After a restart they apply again from the first heartbeat on.
+- The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
+  enforcing and sending, but forgets no event, and gets no new policy, grant or release.
 - The systemd unit in `crates/vigil-daemon/templates/` does not pass `--server-url`,
   `--enrollment-token` or `--moderator-pk`, which `run` requires. It needs editing before it starts.
 
@@ -175,8 +193,8 @@ cargo build --release -p vigil-daemon
   the filter.
 - What Rust flags along with a decision goes to the system log and to the same optional hook, so it does not reach
   the server.
-- The filter makes no exception for the daemon's own connections. The daemon has to hand over a policy it saved
-  earlier, and it saves none yet (#23).
+- The filter makes no exception for the daemon's own connections. The daemon has to hand over the policy it saved
+  earlier, and nothing does that yet.
 - The filter does not examine inbound connections.
 - The generated `LaunchDaemon` starts the daemon with `--config`, an option the daemon does not have.
 - The repository has no Xcode project, extension target or entitlements.

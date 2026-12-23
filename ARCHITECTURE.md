@@ -45,8 +45,8 @@ their own machine.
    offline secret. See [trust-and-keys.md](./docs/architecture/trust-and-keys.md).
 2. **Heartbeats are signed and numbered.** Each device signs its heartbeats and increments a sequence
    number. The server rejects a number that does not increase and records it as tampering.
-   The daemon keeps its counter in memory only today (#23), and some of its health flags are
-   constants rather than measurements (#22).
+   The daemon saves its counter, and keeps events until the server acknowledges them. Some of its
+   health flags are constants rather than measurements (#22).
 3. **Silence is a signal.** The server marks a device `missing` and alerts its moderators when no
    heartbeat arrives within the grace window, 4 hours unless the policy says otherwise. This works
    even if the client was removed.

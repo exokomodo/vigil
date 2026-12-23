@@ -146,6 +146,7 @@ ENROLL=$(curl -fsS $VIGIL/api/v1/mod/enrollment-tokens -H "Authorization: Bearer
   -H 'Content-Type: application/json' -d "{\"user_id\":\"$USER_ID\"}" | jq -r .enrollment_token)
 ./target/debug/vigil-daemon run --server-url $VIGIL --enrollment-token "$ENROLL" \
   --moderator-pk "$(cat target/dev/moderator.pub)" --heartbeat-secs 10 \
+  --state-dir target/dev/state \
   > target/dev/daemon.log 2>&1 &
 sleep 12
 cat target/dev/daemon.log
@@ -197,7 +198,10 @@ exit
 
 - A heartbeat logs `tamper=true` and stores a `FIREWALL_RULE_TAMPER` event only after something changed the
   `inet vigil` table. Try `nft delete table inet vigil`: the next heartbeat reports it and restores the table.
-- Stopping and restarting the daemon needs a new enrollment token and creates a new device (#23).
+- After a restart the daemon continues as the same device, and `--enrollment-token` is not needed. The next
+  heartbeat carries a `DAEMON_KILLED_RESTARTED` event. To enroll a new device, remove the state directory.
+- If the server cannot be reached, the daemon logs `heartbeat failed` and tries again after 5 seconds or more.
+  Restarting the server itself is different, because it creates new keys (#44).
 
 ## 6. Change the console
 

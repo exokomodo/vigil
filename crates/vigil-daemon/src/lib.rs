@@ -9,16 +9,20 @@
 //!   Service DACL SDDL, and Chrome/Edge/Firefox Group Policy templates (`windows`);
 //! - Signed heartbeat, clock-tamper, grant verification, offline break-glass, and clean unenroll
 //!   agent (`agent`);
+//! - The queue of unacknowledged reports (`outbox`) and the state directory that keeps it, the
+//!   device's identity and its sequence number across restarts (`state`);
 //! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
 
 pub mod agent;
 pub mod dns_proxy;
 pub mod firewall;
 pub mod macos;
+pub mod outbox;
+pub mod state;
 pub mod templates;
 pub mod windows;
 
-pub use agent::{DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport};
+pub use agent::{DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, retry_delay};
 pub use dns_proxy::{DnsProxy, DnsProxyError, UdpUpstreamResolver, UpstreamResolver};
 pub use firewall::{
     FirewallBackend, FirewallError, FirewallWatchdog, InMemoryFirewallBackend, NftablesBackend,
@@ -31,6 +35,7 @@ pub use macos::{
     render_macos_firefox_doh_plist, render_macos_install_script,
     render_macos_safari_restrictions_plist,
 };
+pub use state::{StateError, StateStore};
 pub use windows::{
     InMemoryWfpBackend, VIGIL_WFP_SUBLAYER_GUID, VIGIL_WFP_SUBLAYER_NAME,
     WINDOWS_DEFAULT_SERVICE_SID, WINDOWS_SERVICE_NAME, WfpAction, WfpBackend, WfpChangeCallback,
