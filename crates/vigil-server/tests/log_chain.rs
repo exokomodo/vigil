@@ -1,6 +1,6 @@
 //! The log chain advances only with the row it covers, and its signed head is in every digest.
 
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::Router;
@@ -9,6 +9,7 @@ use axum::http::{Request, StatusCode, header};
 use rusqlite::Connection;
 use serde_json::{Value, json};
 use tower::ServiceExt;
+use uuid::Uuid;
 use vigil_core::{
     LogCheckpoint, OfflineSecret, ServerKeypair, SignedLogCheckpoint, verify_log_checkpoint,
 };
@@ -16,16 +17,16 @@ use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, TamperEventRecord};
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::notify::AlertDispatcher;
-use vigil_server::{AppState, build_app};
+use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
-const MASTER_KEY: [u8; 32] = [7; 32];
+static MASTER_KEY: LazyLock<[u8; 32]> = LazyLock::new(generate_master_key);
 const SAM: &str = "usr_sam";
 const MOD: &str = "mod_primary";
 const LAPTOP: &str = "dev_laptop";
 
 fn memory() -> Database {
-    Database::open_in_memory(MASTER_KEY).expect("db")
+    Database::open_in_memory(*MASTER_KEY).expect("db")
 }
 
 fn audit(db: &Database) {
@@ -64,7 +65,8 @@ fn event(id: &str) -> TamperEventRecord {
 
 fn seed(db: &Database) {
     db.create_user(SAM, SAM, None, T0).expect("user");
-    db.create_moderator(MOD, MOD, MOD, "password", "pk", "kid", T0)
+    let password = Uuid::new_v4().to_string();
+    db.create_moderator(MOD, MOD, MOD, &password, "pk", "kid", T0)
         .expect("moderator");
     db.assign_moderator(MOD, SAM, "primary", T0)
         .expect("assign");
@@ -139,13 +141,13 @@ fn checkpoints_are_signed_at_most_once_per_interval_and_only_when_the_log_grew()
 fn a_database_whose_chain_record_is_gone_is_not_opened() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("vigil.db");
-    audit(&Database::open(&path, MASTER_KEY).expect("open"));
+    audit(&Database::open(&path, *MASTER_KEY).expect("open"));
     Connection::open(&path)
         .expect("second connection")
         .execute_batch("DROP TABLE log_chain")
         .expect("drop");
     assert!(matches!(
-        Database::open(&path, MASTER_KEY),
+        Database::open(&path, *MASTER_KEY),
         Err(DbError::LogChainLost)
     ));
 }

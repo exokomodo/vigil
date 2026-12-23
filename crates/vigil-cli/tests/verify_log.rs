@@ -3,7 +3,7 @@
 use std::fs;
 use std::path::PathBuf;
 use std::process::{Command, Output};
-use std::sync::Barrier;
+use std::sync::{Barrier, LazyLock};
 use std::thread;
 
 use rusqlite::Connection;
@@ -12,11 +12,12 @@ use vigil_core::{
     LogCheckpoint, OfflineSecret, ServerKeypair, ServerPublicKey, SignedLogCheckpoint,
 };
 use vigil_server::db::{CHECKPOINT_INTERVAL_SECS, Database, DbError, NewDevice, TamperEventRecord};
+use vigil_server::generate_master_key;
 
 const T0: u64 = 1_797_600_000;
 const SAM: &str = "usr_sam";
 const LAPTOP: &str = "dev_laptop";
-const MASTER_KEY: [u8; 32] = [7; 32];
+static MASTER_KEY: LazyLock<[u8; 32]> = LazyLock::new(generate_master_key);
 
 /// The two tables as version 0.2.0 created them, each with rows.
 const VERSION_0_2_0: &str = "
@@ -61,7 +62,7 @@ impl Server {
     }
 
     fn open(dir: tempfile::TempDir) -> Self {
-        let db = Database::open(&dir.path().join("vigil.db"), MASTER_KEY).expect("open");
+        let db = Database::open(&dir.path().join("vigil.db"), *MASTER_KEY).expect("open");
         db.create_user(SAM, SAM, None, T0).expect("user");
         db.create_device(&NewDevice {
             id: LAPTOP,
@@ -400,7 +401,7 @@ fn an_existing_database_keeps_its_rows_and_says_that_they_are_not_covered() {
         .db
         .insert_tamper_event(&event("evt_new"))
         .expect("event");
-    drop(Database::open(&server.path(), MASTER_KEY).expect("open again"));
+    drop(Database::open(&server.path(), *MASTER_KEY).expect("open again"));
 
     let log = server.db.list_audit_log(10).expect("audit log");
     let rows: Vec<_> = log.iter().map(|r| (r.id, r.action.as_str())).collect();
@@ -428,7 +429,7 @@ fn writers_on_two_connections_extend_one_chain() {
     const WRITERS: usize = 6;
     const ROUNDS: usize = 25;
     let server = Server::new();
-    let second = Database::open(&server.path(), MASTER_KEY).expect("second connection");
+    let second = Database::open(&server.path(), *MASTER_KEY).expect("second connection");
     let barrier = Barrier::new(WRITERS);
     thread::scope(|scope| {
         for writer in 0..WRITERS {
