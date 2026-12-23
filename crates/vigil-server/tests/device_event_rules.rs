@@ -7,12 +7,13 @@ use axum::Router;
 use axum::body::Body;
 use axum::http::{Request, StatusCode, header};
 use serde_json::{Value, json};
+use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier,
-    ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    sign_device_request, sign_heartbeat,
+    DeviceKeypair, GrantScope, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HeartbeatPayload,
+    OfflineSecret, ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters,
+    TelemetryEvent, TelemetrySeverity, canonicalize_value, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice, TamperEventRecord, UnlockGrantRecord};
@@ -448,4 +449,128 @@ async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
     assert_eq!(h.device_state(), "unenrolled");
     assert_eq!(h.stored_kinds(), [pair("CLEAN_UNENROLL", "INFO")]);
     assert_eq!(h.audited("RELEASED_DEVICE_REFUSED").len(), 1);
+}
+
+/// Put `events` in a heartbeat and sign the JSON, as a device does that knows more kinds.
+fn newer_heartbeat(h: &Harness, seq: u64, events: &Value) -> Value {
+    let mut payload = json!({
+        "device_id": LAPTOP,
+        "seq": seq,
+        "device_unix_ts": T0,
+        "monotonic_uptime_sec": 100,
+        "active_policy_version": 0,
+        "active_policy_sha256": "",
+        "platform": "linux",
+        "os_version": "6.12",
+        "client_version": "9.0.0",
+        "protection_tier": "TIER_2_HARDENED",
+        "health_flags": HealthFlags::default(),
+        "counters_since_last": TelemetryCounters::default(),
+        "events": events,
+    });
+    let canonical = canonicalize_value(&payload).expect("canonical");
+    let mut message = HEARTBEAT_DOMAIN_PREFIX.to_vec();
+    message.extend_from_slice(&Sha256::digest(canonical.as_bytes()));
+    payload["signature_ed25519"] = h.keypair.sign_raw(&message).into();
+    payload
+}
+
+fn future_event(id: &str, kind: &str, severity: &str) -> Value {
+    json!({ "event_id": id, "ts": T0, "severity": severity, "kind": kind, "metadata": { "n": 1 } })
+}
+
+#[tokio::test]
+async fn an_unknown_kind_is_stored_as_received_and_the_batch_is_kept() {
+    for by_heartbeat in [true, false] {
+        let h = harness();
+        let events = json!([
+            doh("evt_1", "first.example"),
+            future_event("evt_2", "KIND_FROM_THE_FUTURE", "INFO"),
+            doh("evt_3", "last.example"),
+        ]);
+        // The second time is a retry.
+        for seq in 1..=2 {
+            let (path, body) = if by_heartbeat {
+                ("/api/v1/heartbeat", newer_heartbeat(&h, seq, &events))
+            } else {
+                ("/api/v1/device/events", json!({ "events": events }))
+            };
+            let status = h.post(LAPTOP, path, body.to_string().into_bytes()).await;
+            assert_eq!(status, StatusCode::OK);
+        }
+
+        assert_eq!(
+            h.stored_kinds(),
+            [
+                pair("BYPASS_DOH_ATTEMPT", "WARN"),
+                pair("KIND_FROM_THE_FUTURE", "HIGH_TAMPER"),
+                pair("BYPASS_DOH_ATTEMPT", "WARN"),
+            ]
+        );
+        assert_eq!(
+            metadata(&h.stored()[1]),
+            json!({
+                "unknown_kind": true,
+                "reported_severity": "INFO",
+                "reported_metadata": { "n": 1 },
+            })
+        );
+        assert_eq!(h.alerted().len(), 3);
+        assert_eq!(
+            h.alerted()[1],
+            ("UNKNOWN_EVENT_KIND", TelemetrySeverity::HighTamper)
+        );
+        assert_eq!(h.device_state(), "healthy");
+    }
+}
+
+#[tokio::test]
+async fn an_unknown_kind_under_a_used_id_is_recorded_and_visible() {
+    let h = harness();
+    h.report(LAPTOP, &[doh("evt_1", "one.example")]).await;
+    let events = json!([future_event("evt_1", "KIND_FROM_THE_FUTURE", "WARN")]);
+    let body = newer_heartbeat(&h, 1, &events).to_string().into_bytes();
+    assert_eq!(
+        h.post(LAPTOP, "/api/v1/heartbeat", body).await,
+        StatusCode::OK
+    );
+    let details = metadata(&h.stored()[1]);
+    assert_eq!(details["reason"], "event_id_already_used");
+    assert_eq!(details["reported_event_id"], "evt_1");
+    assert_eq!(h.audited("EVENT_ID_CONFLICT").len(), 1);
+}
+
+#[tokio::test]
+async fn an_unknown_kind_does_not_get_around_any_check() {
+    let h = harness();
+    let events = json!([future_event("evt_1", "KIND_FROM_THE_FUTURE", "INFO")]);
+
+    let mut altered = newer_heartbeat(&h, 1, &events);
+    altered["events"][0]["kind"] = "ANOTHER_KIND".into();
+    let mut unsigned = newer_heartbeat(&h, 1, &events);
+    unsigned["signature_ed25519"] = Value::Null;
+    for body in [altered, unsigned] {
+        let body = body.to_string().into_bytes();
+        let status = h.post(LAPTOP, "/api/v1/heartbeat", body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+
+    // A heartbeat of one device sent as another. Both have the same key here.
+    let body = newer_heartbeat(&h, 1, &events).to_string().into_bytes();
+    let status = h.post(PHONE, "/api/v1/heartbeat", body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    // Not the name of a kind, or a known kind with something else wrong.
+    for event in [
+        future_event("evt_1", "clock_tamper", "INFO"),
+        future_event("evt_1", "<b>KIND</b>", "INFO"),
+        future_event("evt_1", "", "INFO"),
+        future_event("evt_1", &"K".repeat(65), "INFO"),
+        future_event("evt_1", "CLOCK_TAMPER", "NONE"),
+    ] {
+        let body = newer_heartbeat(&h, 1, &json!([event])).to_string();
+        let status = h.post(LAPTOP, "/api/v1/heartbeat", body.into_bytes()).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(h.stored().len(), 0);
 }

@@ -6,15 +6,15 @@
 use std::fmt::Write as _;
 use std::io::Write as _;
 use std::net::IpAddr;
-use std::process::{Command, Stdio};
+use std::process::{Command, Output, Stdio};
 use std::sync::{Arc, Mutex};
 
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, DIRECT_DNS_PORTS, DOH_PORTS, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS,
-    PolicyBundle, TamperEventKind, TelemetryEvent, TelemetrySeverity, known_doh_ipv4,
-    known_doh_ipv6,
+    AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS, KNOWN_TOR_PORTS,
+    KNOWN_VPN_PORTS, PolicyBundle, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    known_doh_ipv4, known_doh_ipv6,
 };
 
 /// Errors produced when applying, inspecting, or flushing firewall rules.
@@ -52,6 +52,15 @@ impl Default for NftablesConfig {
         }
     }
 }
+
+/// First line of the table as `nft` lists it, and as [`render_nftables_ruleset`] opens it.
+const TABLE_HEADER: &str = "table inet vigil {";
+
+/// Header of the reference table that [`NftablesBackend::expected_listing`] loads for a moment.
+const REFERENCE_HEADER: &str = "table inet vigil_expected {";
+
+/// Marks a table whose chains see no packets. `nft` prints it on a line of its own.
+const DORMANT_FLAG: &str = "flags dormant";
 
 /// Render a deterministic, atomic `nftables` (`table inet vigil`) ruleset from a verified [`PolicyBundle`].
 #[must_use]
@@ -239,6 +248,55 @@ fn write_vpn_rules(out: &mut String, allowed_vpn_endpoints: &[String]) {
     );
 }
 
+/// `ruleset` as the reference table: the same sets, chains and rules in a table that filters nothing.
+fn reference_ruleset(ruleset: &str) -> String {
+    ruleset
+        .replace(
+            TABLE_HEADER,
+            &format!("{REFERENCE_HEADER}\n    {DORMANT_FLAG};"),
+        )
+        .replace(
+            "table inet vigil\n",
+            &format!("{}\n", REFERENCE_HEADER.trim_end_matches(" {")),
+        )
+}
+
+/// The listing of a reference table as if it had been loaded as the live one.
+fn listing_as_live(reference_listing: &str) -> String {
+    reference_listing
+        .replacen(REFERENCE_HEADER, TABLE_HEADER, 1)
+        .lines()
+        .filter(|line| line.trim() != DORMANT_FLAG)
+        .fold(String::new(), |out, line| out + line + "\n")
+}
+
+/// Reduce a ruleset listing to what it means: indentation, blank lines, line breaks inside a set and
+/// the order of a set's elements are dropped. Everything else is kept, in order.
+fn canonical_listing(listing: &str) -> String {
+    let mut out = String::with_capacity(listing.len());
+    let mut lines = listing.lines().map(str::trim).filter(|l| !l.is_empty());
+    while let Some(line) = lines.next() {
+        let Some(first) = line.strip_prefix("elements = {") else {
+            let _ = writeln!(out, "{line}");
+            continue;
+        };
+        let mut body = first.to_owned();
+        while !body.contains('}') {
+            let Some(next) = lines.next() else { break };
+            body.push_str(next);
+        }
+        let (elements, rest) = body.split_once('}').unwrap_or((&body, ""));
+        let mut elements: Vec<&str> = elements.split(',').map(str::trim).collect();
+        elements.sort_unstable();
+        let _ = writeln!(out, "elements = {{ {} }}{rest}", elements.join(", "));
+    }
+    out
+}
+
+fn listing_fingerprint(listing: &str) -> String {
+    ruleset_fingerprint(&canonical_listing(listing))
+}
+
 /// Deterministic SHA-256 fingerprint of a normalized ruleset string.
 #[must_use]
 pub fn ruleset_fingerprint(ruleset: &str) -> String {
@@ -266,6 +324,15 @@ pub trait FirewallBackend: Send + Sync {
     /// Returns [`FirewallError`] on inspection failure.
     fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError>;
 
+    /// What [`Self::read_active_ruleset`] returns after `ruleset` was applied and nobody changed it,
+    /// apart from formatting that [`FirewallWatchdog`] ignores. Must not read the live table, or a
+    /// changed table would be taken for the expected one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`FirewallError`] if the backend cannot tell.
+    fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError>;
+
     /// Cleanly delete the `inet vigil` table (used strictly during verified clean unenrollment).
     ///
     /// # Errors
@@ -278,57 +345,74 @@ pub trait FirewallBackend: Send + Sync {
 #[derive(Debug, Default, Clone, Copy)]
 pub struct NftablesBackend;
 
+/// Run `nft` with `args`, feeding it `input`.
+fn run_nft(args: &[&str], input: &str) -> Result<Output, FirewallError> {
+    let failed = |e: std::io::Error| FirewallError::CommandFailed(e.to_string());
+    let mut child = Command::new("nft")
+        .args(args)
+        // `is_missing_table` reads the error text.
+        .env("LC_ALL", "C")
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .map_err(failed)?;
+    if let Some(mut stdin) = child.stdin.take() {
+        stdin.write_all(input.as_bytes()).map_err(failed)?;
+    }
+    child.wait_with_output().map_err(failed)
+}
+
+fn nft_stdout(output: &Output) -> Result<String, FirewallError> {
+    if !output.status.success() {
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        return Err(FirewallError::NftError(stderr.trim().to_owned()));
+    }
+    Ok(String::from_utf8_lossy(&output.stdout).into_owned())
+}
+
+fn is_missing_table(output: &Output) -> bool {
+    !output.status.success()
+        && String::from_utf8_lossy(&output.stderr).contains("No such file or directory")
+}
+
 impl FirewallBackend for NftablesBackend {
     fn apply_ruleset(&self, ruleset: &str) -> Result<(), FirewallError> {
-        let mut child = Command::new("nft")
-            .arg("-f")
-            .arg("-")
-            .stdin(Stdio::piped())
-            .stdout(Stdio::piped())
-            .stderr(Stdio::piped())
-            .spawn()
-            .map_err(|e| FirewallError::CommandFailed(e.to_string()))?;
-
-        if let Some(mut stdin) = child.stdin.take() {
-            stdin
-                .write_all(ruleset.as_bytes())
-                .map_err(|e| FirewallError::CommandFailed(e.to_string()))?;
-        }
-
-        let output = child
-            .wait_with_output()
-            .map_err(|e| FirewallError::CommandFailed(e.to_string()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            return Err(FirewallError::NftError(stderr.trim().to_owned()));
-        }
-        Ok(())
+        nft_stdout(&run_nft(&["-f", "-"], ruleset)?).map(drop)
     }
 
     fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError> {
-        let output = Command::new("nft")
-            .args(["list", "table", "inet", "vigil"])
-            .output()
-            .map_err(|e| FirewallError::CommandFailed(e.to_string()))?;
-        if !output.status.success() {
-            // Table missing (e.g., after `nft flush ruleset` or `nft delete table inet vigil`).
+        // `-s` leaves out packet counters. The text format is used because the JSON format of
+        // nftables 1.0.9 does not show that a table is dormant.
+        let output = run_nft(&["-s", "list", "table", "inet", "vigil"], "")?;
+        if is_missing_table(&output) {
             return Ok(None);
         }
-        Ok(Some(String::from_utf8_lossy(&output.stdout).into_owned()))
+        nft_stdout(&output).map(Some)
+    }
+
+    /// `nft` rewrites rules when it lists them, so the generated text never equals a listing. The
+    /// kernel and `nft` therefore produce the expected listing as well, from a second table that is
+    /// dormant, so it filters nothing.
+    fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError> {
+        self.apply_ruleset(&reference_ruleset(ruleset))?;
+        let reference = ["table", "inet", "vigil_expected"];
+        let listing = run_nft(&[&["-s", "list"], &reference[..]].concat(), "");
+        // Listed or not, the reference has served its purpose. The next load replaces a leftover.
+        if let Err(err) = run_nft(&[&["delete"], &reference[..]].concat(), "")
+            .and_then(|output| nft_stdout(&output))
+        {
+            tracing::warn!(error = %err, "could not remove the nftables reference table");
+        }
+        nft_stdout(&listing?).map(|listing| listing_as_live(&listing))
     }
 
     fn flush_vigil_table(&self) -> Result<(), FirewallError> {
-        let output = Command::new("nft")
-            .args(["delete", "table", "inet", "vigil"])
-            .output()
-            .map_err(|e| FirewallError::CommandFailed(e.to_string()))?;
-        if !output.status.success() {
-            let stderr = String::from_utf8_lossy(&output.stderr);
-            if !stderr.contains("No such file or directory") {
-                return Err(FirewallError::NftError(stderr.trim().to_owned()));
-            }
+        let output = run_nft(&["delete", "table", "inet", "vigil"], "")?;
+        if is_missing_table(&output) {
+            return Ok(());
         }
-        Ok(())
+        nft_stdout(&output).map(drop)
     }
 }
 
@@ -399,12 +483,22 @@ impl FirewallBackend for InMemoryFirewallBackend {
         Ok(self.inner.lock().expect("fw lock").active_ruleset.clone())
     }
 
+    fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError> {
+        Ok(ruleset.to_owned())
+    }
+
     fn flush_vigil_table(&self) -> Result<(), FirewallError> {
         let mut guard = self.inner.lock().expect("fw lock");
         guard.active_ruleset = None;
         guard.flush_count += 1;
         Ok(())
     }
+}
+
+/// A difference between the live and the expected rules.
+struct Drift {
+    finding: BypassFinding,
+    observed_fingerprint: Option<String>,
 }
 
 /// Stateful firewall enforcer & drift watchdog.
@@ -427,6 +521,9 @@ impl FirewallWatchdog {
 
     /// Render and atomically apply the `inet vigil` ruleset for `policy`.
     ///
+    /// If this fails, the ruleset is still the expected one, and [`Self::verify_and_reconcile`] reports
+    /// that it is not in force and tries again.
+    ///
     /// # Errors
     ///
     /// Returns [`FirewallError`] if applying the ruleset fails.
@@ -436,53 +533,81 @@ impl FirewallWatchdog {
         cfg: &NftablesConfig,
     ) -> Result<(), FirewallError> {
         let ruleset = render_nftables_ruleset(policy, cfg);
-        let fp = ruleset_fingerprint(&ruleset);
-        self.backend.apply_ruleset(&ruleset)?;
-        self.expected_ruleset = Some(ruleset);
-        self.expected_fingerprint = Some(fp);
-        Ok(())
+        self.expected_fingerprint = None;
+        let ruleset = self.expected_ruleset.insert(ruleset);
+        self.backend.apply_ruleset(ruleset)
     }
 
     /// Inspect active firewall state; if flushed or drifted, atomically re-apply the expected
-    /// ruleset and return a `FIREWALL_RULE_TAMPER` [`TelemetryEvent`].
+    /// ruleset and return a `FIREWALL_RULE_TAMPER` [`TelemetryEvent`]. Its `reapplied` field says
+    /// whether that worked.
     ///
     /// # Errors
     ///
-    /// Returns [`FirewallError`] if inspecting or re-applying fails.
+    /// Returns [`FirewallError`] if it cannot tell whether the expected rules are in force. It then
+    /// loads them again, in case they are not.
     pub fn verify_and_reconcile(
-        &self,
+        &mut self,
         now_ts: u64,
     ) -> Result<Option<TelemetryEvent>, FirewallError> {
-        let (Some(expected_rules), Some(expected_fp)) =
-            (&self.expected_ruleset, &self.expected_fingerprint)
-        else {
+        let Some(expected_rules) = self.expected_ruleset.clone() else {
             return Ok(None);
         };
 
+        let finding = match self.find_drift(&expected_rules) {
+            Ok(None) => return Ok(None),
+            Ok(Some(finding)) => finding,
+            Err(err) => {
+                if let Err(err) = self.backend.apply_ruleset(&expected_rules) {
+                    tracing::error!(error = %err, "could not load the firewall rules again");
+                }
+                return Err(err);
+            }
+        };
+        // Atomically re-apply ruleset before emitting tamper telemetry.
+        let reapplied = self.backend.apply_ruleset(&expected_rules);
+        Ok(Some(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::FirewallRuleTamper,
+            metadata: serde_json::json!({
+                "target": finding.finding.target,
+                "reason": finding.finding.reason,
+                "expected_fingerprint": self.expected_fingerprint,
+                "observed_fingerprint": finding.observed_fingerprint,
+                "reapplied": reapplied.is_ok(),
+                "reapply_error": reapplied.err().map(|err| err.to_string()),
+            }),
+        }))
+    }
+
+    /// Whether the rules of a policy are in force right now. False if there is no policy yet, or if
+    /// nobody can tell.
+    #[must_use]
+    pub fn is_enforced(&mut self) -> bool {
+        let expected_rules = self.expected_ruleset.clone();
+        expected_rules.is_some_and(|rules| matches!(self.find_drift(&rules), Ok(None)))
+    }
+
+    /// Compare the live rules with `expected_rules`.
+    fn find_drift(&mut self, expected_rules: &str) -> Result<Option<Drift>, FirewallError> {
         let observed = self.backend.read_active_ruleset()?;
-        let observed_fp = observed.as_deref().map(ruleset_fingerprint);
-
-        if let Some(finding) =
-            AntiBypassDetector::check_firewall_tamper(expected_fp, observed_fp.as_deref())
+        let observed_fingerprint = observed.as_deref().map(listing_fingerprint);
+        if let Some(observed) = &observed_fingerprint
+            && self.expected_fingerprint.as_ref() != Some(observed)
         {
-            // Atomically re-apply ruleset before emitting tamper telemetry.
-            self.backend.apply_ruleset(expected_rules)?;
-            return Ok(Some(TelemetryEvent {
-                event_id: format!("evt_{}", Uuid::new_v4().simple()),
-                ts: now_ts,
-                severity: TelemetrySeverity::HighTamper,
-                kind: TamperEventKind::FirewallRuleTamper,
-                metadata: serde_json::json!({
-                    "target": finding.target,
-                    "reason": finding.reason,
-                    "expected_fingerprint": expected_fp,
-                    "observed_fingerprint": observed_fp,
-                    "reapplied": true,
-                }),
-            }));
+            // The expected listing is not known yet, or an upgraded `nft` prints rules differently.
+            let expected = self.backend.expected_listing(expected_rules)?;
+            self.expected_fingerprint = Some(listing_fingerprint(&expected));
         }
-
-        Ok(None)
+        let expected = self.expected_fingerprint.as_deref().unwrap_or_default();
+        let finding =
+            AntiBypassDetector::check_firewall_tamper(expected, observed_fingerprint.as_deref());
+        Ok(finding.map(|finding| Drift {
+            finding,
+            observed_fingerprint,
+        }))
     }
 
     /// Cleanly flush the `inet vigil` table during Moderator-authorized unenrollment.
@@ -518,6 +643,7 @@ mod tests {
     use super::*;
     use std::collections::BTreeSet;
     use std::net::Ipv4Addr;
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use vigil_core::{
         AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
         KeywordsConfig, LocalAiConfig, SafeSearchConfig,
@@ -798,6 +924,150 @@ mod tests {
         watchdog.clean_teardown().expect("clean teardown");
         assert_eq!(backend.flush_count(), 1);
         assert!(backend.active_ruleset().is_none());
+    }
+
+    /// Listings that nftables 1.0.9 printed for the rules of one policy: from the dormant reference
+    /// table, from the live table, and from the live table after each of the changes named.
+    mod captured {
+        pub const REFERENCE: &str = include_str!("../testdata/nft/reference.txt");
+        pub const UNCHANGED: &str = include_str!("../testdata/nft/unchanged.txt");
+        pub const RULE_REMOVED: &str = include_str!("../testdata/nft/rule_removed.txt");
+        pub const ACCEPT_ADDED: &str = include_str!("../testdata/nft/accept_added.txt");
+        pub const ELEMENT_CHANGED: &str = include_str!("../testdata/nft/element_changed.txt");
+        pub const DORMANT: &str = include_str!("../testdata/nft/dormant.txt");
+    }
+
+    /// Prints rules the way `nft` does, or fails.
+    #[derive(Default)]
+    struct ListingBackend {
+        live: Mutex<Option<String>>,
+        unreadable: AtomicBool,
+        load_fails: AtomicBool,
+        loads: AtomicUsize,
+    }
+
+    impl FirewallBackend for ListingBackend {
+        fn apply_ruleset(&self, _: &str) -> Result<(), FirewallError> {
+            self.loads.fetch_add(1, Ordering::Relaxed);
+            if self.load_fails.load(Ordering::Relaxed) {
+                return Err(FirewallError::NftError("load".to_owned()));
+            }
+            *self.live.lock().expect("live") = Some(captured::UNCHANGED.to_owned());
+            Ok(())
+        }
+
+        fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError> {
+            if self.unreadable.load(Ordering::Relaxed) {
+                return Err(FirewallError::NftError("list".to_owned()));
+            }
+            Ok(self.live.lock().expect("live").clone())
+        }
+
+        fn expected_listing(&self, _: &str) -> Result<String, FirewallError> {
+            Ok(listing_as_live(captured::REFERENCE))
+        }
+
+        fn flush_vigil_table(&self) -> Result<(), FirewallError> {
+            *self.live.lock().expect("live") = None;
+            Ok(())
+        }
+    }
+
+    fn listing_watchdog() -> (Arc<ListingBackend>, FirewallWatchdog) {
+        let backend = Arc::new(ListingBackend::default());
+        let mut watchdog = FirewallWatchdog::new(backend.clone());
+        watchdog
+            .apply_policy(&sample_policy(), &NftablesConfig::default())
+            .expect("apply policy");
+        (backend, watchdog)
+    }
+
+    #[test]
+    fn rules_as_nft_lists_them_are_not_reported_as_changed() {
+        let (backend, mut watchdog) = listing_watchdog();
+        for now in 0..3 {
+            let event = watchdog.verify_and_reconcile(now).expect("reconcile");
+            assert_eq!(event, None);
+        }
+        assert_eq!(backend.loads.load(Ordering::Relaxed), 1);
+    }
+
+    #[test]
+    fn every_change_to_the_listed_rules_is_reported_and_undone() {
+        for live in [
+            None,
+            Some(captured::RULE_REMOVED),
+            Some(captured::ACCEPT_ADDED),
+            Some(captured::ELEMENT_CHANGED),
+            Some(captured::DORMANT),
+        ] {
+            let (backend, mut watchdog) = listing_watchdog();
+            *backend.live.lock().expect("live") = live.map(str::to_owned);
+            let event = watchdog.verify_and_reconcile(1).expect("reconcile");
+            let event = event.expect("tamper event");
+            assert_eq!(event.kind, TamperEventKind::FirewallRuleTamper);
+            assert_eq!(event.metadata["reapplied"], true);
+            assert_eq!(watchdog.verify_and_reconcile(2).expect("reconcile"), None);
+        }
+    }
+
+    #[test]
+    fn element_order_and_line_breaks_do_not_matter_but_elements_do() {
+        let listing = "set s {\n\telements = { 1.1.1.1, 1.0.0.1,\n\t\t     8.8.8.8 }\n}\n";
+        let same = "set s {\n  elements = { 8.8.8.8, 1.0.0.1, 1.1.1.1 }\n}";
+        let fewer = "set s {\n  elements = { 8.8.8.8, 1.0.0.1 }\n}";
+        assert_eq!(canonical_listing(listing), canonical_listing(same));
+        assert_ne!(canonical_listing(listing), canonical_listing(fewer));
+        // A listing that was cut short is not an endless loop, and not the same rules.
+        let cut = "set s {\n  elements = { 8.8.8.8, 1.0.0.1,";
+        assert_ne!(canonical_listing(listing), canonical_listing(cut));
+    }
+
+    #[test]
+    fn the_reference_table_holds_the_same_rules_and_never_touches_the_live_one() {
+        let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
+        let reference = reference_ruleset(&rendered);
+        assert_eq!(reference.matches("table inet vigil_expected").count(), 3);
+        assert_eq!(reference.matches("table inet vigil").count(), 3);
+        assert_eq!(reference.matches(DORMANT_FLAG).count(), 1);
+        for chain in CHAINS {
+            assert_eq!(
+                chain_rules(&reference, chain),
+                chain_rules(&rendered, chain)
+            );
+        }
+    }
+
+    #[test]
+    fn rules_that_cannot_be_read_are_an_error_and_are_loaded_again() {
+        let (backend, mut watchdog) = listing_watchdog();
+        assert!(watchdog.is_enforced());
+        backend.unreadable.store(true, Ordering::Relaxed);
+        assert!(watchdog.verify_and_reconcile(1).is_err());
+        assert!(!watchdog.is_enforced());
+        assert_eq!(backend.loads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn rules_that_cannot_be_loaded_are_reported_until_they_are() {
+        let (backend, mut watchdog) = listing_watchdog();
+        *backend.live.lock().expect("live") = None;
+        backend.load_fails.store(true, Ordering::Relaxed);
+        for now in 1..3 {
+            let event = watchdog.verify_and_reconcile(now).expect("reconcile");
+            assert_eq!(event.expect("tamper event").metadata["reapplied"], false);
+            assert!(!watchdog.is_enforced());
+        }
+
+        // The same holds when the first load for a policy fails.
+        let mut fresh = FirewallWatchdog::new(backend.clone());
+        fresh
+            .apply_policy(&sample_policy(), &NftablesConfig::default())
+            .expect_err("load fails");
+        backend.load_fails.store(false, Ordering::Relaxed);
+        let event = fresh.verify_and_reconcile(3).expect("reconcile");
+        assert_eq!(event.expect("tamper event").metadata["reapplied"], true);
+        assert_eq!(fresh.verify_and_reconcile(4).expect("reconcile"), None);
     }
 
     #[test]

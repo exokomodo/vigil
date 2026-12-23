@@ -576,12 +576,18 @@ fn make_event(
     }
 }
 
+/// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell does
+/// and then becomes the daemon. `$0` is the daemon binary and `$1` the settings file, which has the format
+/// of a systemd `EnvironmentFile`.
+const LAUNCH_SCRIPT: &str = r#". "$1" && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --enrollment-token "$VIGIL_ENROLLMENT_TOKEN" --state-dir /var/db/vigil"#;
+
 /// Render hardened root-owned macOS `LaunchDaemon` plist (`/Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist`)
 /// with `KeepAlive = true`, `RunAtLoad = true`, `UserName = root`, and XPC `MachServices`.
 #[must_use]
 pub fn render_launchdaemon_plist(binary_path: &str, config_path: &str) -> String {
     let bin = xml_escape(binary_path);
     let cfg = xml_escape(config_path);
+    let script = xml_escape(LAUNCH_SCRIPT);
     format!(
         r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -595,8 +601,10 @@ pub fn render_launchdaemon_plist(binary_path: &str, config_path: &str) -> String
 	<string>wheel</string>
 	<key>ProgramArguments</key>
 	<array>
+		<string>/bin/sh</string>
+		<string>-c</string>
+		<string>{script}</string>
 		<string>{bin}</string>
-		<string>--config</string>
 		<string>{cfg}</string>
 	</array>
 	<key>MachServices</key>
@@ -867,6 +875,14 @@ PLIST_LABEL="{MACOS_LAUNCHDAEMON_LABEL}"
 
 if [[ ! -x "$DAEMON_BIN" ]]; then
   echo "Warning: expected vigil-daemon binary at $DAEMON_BIN" >&2
+fi
+
+if [[ ! -f "$CONFIG_PATH" ]]; then
+  echo "Missing $CONFIG_PATH. Create it, readable by root only, with these lines:" >&2
+  echo "  VIGIL_SERVER_URL=<address of the server>" >&2
+  echo "  VIGIL_MODERATOR_PK=<the moderator's public key>" >&2
+  echo "  VIGIL_ENROLLMENT_TOKEN=<enrollment token, needed for the first start only>" >&2
+  exit 1
 fi
 
 mkdir -p "$(dirname "$CONFIG_PATH")" /var/db/vigil /var/log/vigil "/Library/Managed Preferences"

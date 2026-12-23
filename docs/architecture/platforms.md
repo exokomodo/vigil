@@ -44,8 +44,9 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 Limits of these labels:
 
 - The client reports its own tier. The server does not verify it.
-- `vigil-daemon run` always reports `TIER_2_HARDENED`. It does not check whether the user has `sudo`
-  or whether a profile is installed. Measuring this is part of #22.
+- `vigil-daemon run` always reports `TIER_2_HARDENED`, whatever it finds. On Linux, the separate
+  [health flag](./protocol.md#health-flags) `device_owner_or_mdm_active` says whether it could confirm that
+  nobody who uses the device can become root. On other platforms that flag is always false.
 - `min_protection_tier` in the policy and `expected_tier` in the enrollment token are stored, but
   nothing compares them with the reported tier.
 - `vigil-daemon status` on macOS and `inspectDeviceOwnerPosture` on Android do work out a tier from
@@ -125,19 +126,50 @@ do not notice that the wall clock was changed.
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 
+Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
+when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`
+print both sides: it loads the expected rules into a second table, `inet vigil_expected`, lists that and deletes
+it. The second table has the `dormant` flag, so it filters nothing. Packet counters, line breaks and the order
+of a set's elements are ignored, and any other difference is reported as `FIREWALL_RULE_TAMPER` and undone. That
+includes a missing table, a removed, added or moved rule, a changed set element and a table switched to dormant.
+The event says whether loading the rules again worked. If the table cannot be read at all, that is reported once
+until it can. Other tables are not checked.
+
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
 [Linux guide](../linux-hardening.md) describes. Forwarded DNS is rejected, not redirected to the proxy, so a
 container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
 
+**State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
+private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
+time, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
+heartbeat, and every 15 seconds if something happened. A lock lets only one daemon use the directory.
+
+A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
+`DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
+daemon does not start, because enrolling again would leave the old device looking as if it went silent.
+
+**Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
+times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
+directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it deletes the saved
+device and exits. The server compares the report with
+[grants that are active when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
+the grant expired is recorded as `UNINSTALL_ATTEMPT`.
+
+**Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
+
+**Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
+key and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
+macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported
+release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
+`WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
+
 **Known limits today.**
 
-- The daemon re-enrolls on every start and saves no state, so a restart needs a new token (#23).
-- A failed heartbeat ends the process with an error instead of retrying.
-- The systemd unit in `crates/vigil-daemon/templates/` does not pass `--server-url`,
-  `--enrollment-token` or `--moderator-pk`, which `run` requires. It needs editing before it starts.
-- Each heartbeat reports `FIREWALL_RULE_TAMPER` even when nothing changed. The check compares a hash of
-  the generated ruleset with a hash of `nft list` output, and `nft` prints rules in a different format.
-  This was observed with `nftables` 1.0.9.
+- That the DNS proxy answers does not show that the system sends its lookups there.
+- Active grants are not saved. After a restart they apply again from the first heartbeat on.
+- The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
+  enforcing and sending, but forgets no event, and gets no new policy, grant or release.
 
 **Build.**
 
@@ -169,10 +201,11 @@ cargo build --release -p vigil-daemon
   the filter.
 - What Rust flags along with a decision goes to the system log and to the same optional hook, so it does not reach
   the server.
-- The filter makes no exception for the daemon's own connections. The daemon has to hand over a policy it saved
-  earlier, and it saves none yet (#23).
+- The filter makes no exception for the daemon's own connections. The daemon has to hand over the policy it saved
+  earlier, and nothing does that yet.
 - The filter does not examine inbound connections.
-- The generated `LaunchDaemon` starts the daemon with `--config`, an option the daemon does not have.
+- The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. Because of the
+  first point above, it loads no firewall rules, and it reports that.
 - The repository has no Xcode project, extension target or entitlements.
 
 **Build.** On a Mac with Swift:

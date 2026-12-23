@@ -3,15 +3,25 @@ Description=Vigil Linux Enforcement Daemon & Watchdog
 Documentation=https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md
 After=network-online.target nftables.service
 Wants=network-online.target
+# Never give up on a daemon that keeps failing to start
+StartLimitIntervalSec=0
 
 [Service]
 Type=simple
 User=_vigil
 Group=_vigil
-ExecStart=/usr/local/bin/vigil-daemon run --state-dir /var/lib/vigil --dns-bind 127.0.0.1:53
+# VIGIL_SERVER_URL, VIGIL_MODERATOR_PK and, for the first start only, VIGIL_ENROLLMENT_TOKEN
+EnvironmentFile=/etc/vigil/daemon.env
+ExecStart=/usr/local/bin/vigil-daemon run --server-url ${VIGIL_SERVER_URL} --moderator-pk ${VIGIL_MODERATOR_PK} --enrollment-token ${VIGIL_ENROLLMENT_TOKEN} --state-dir /var/lib/vigil --dns-bind 127.0.0.1:53
+# Status 0 means that a moderator released the device. Being told to stop ends with status 143, so that
+# a daemon that something else stopped is started again
 Restart=always
+RestartPreventExitStatus=0
+SuccessExitStatus=143
 RestartSec=2
+# The daemon reports twice in this time that it is running
 WatchdogSec=30
+NotifyAccess=main
 
 # Minimal Linux capabilities required for nftables (`inet vigil`) and binding local port 53
 AmbientCapabilities=CAP_NET_ADMIN CAP_NET_BIND_SERVICE

@@ -78,7 +78,8 @@ pub use protocol::{
     DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey, HEARTBEAT_DOMAIN_PREFIX,
     HealthFlags, HeartbeatPayload, HeartbeatResponse, SERVER_TIME_DOMAIN_PREFIX, ServerKeypair,
     ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent, sign_device_request,
-    sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat, verify_server_time,
+    sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat,
+    verify_heartbeat_json, verify_server_time,
 };
 pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,

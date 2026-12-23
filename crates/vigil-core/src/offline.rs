@@ -427,6 +427,15 @@ impl OfflineVerifier {
         self
     }
 
+    /// Continue after a restart, where `last_issued` is the counter of the last challenge issued before
+    /// it. Neither that challenge nor an earlier one is accepted any more.
+    #[must_use]
+    pub const fn resuming_after(mut self, last_issued: u32) -> Self {
+        self.issued_counter = last_issued;
+        self.last_consumed_counter = last_issued;
+        self
+    }
+
     /// Issue a fresh challenge by incrementing the monotonic `challenge_counter`.
     #[must_use]
     pub fn issue_challenge(&mut self, nonce: [u8; 4]) -> Challenge {

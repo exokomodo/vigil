@@ -17,6 +17,7 @@ pub mod mdm;
 pub mod notify;
 pub mod rate_limit;
 pub mod refusals;
+pub mod reported;
 pub mod web;
 
 use std::net::SocketAddr;

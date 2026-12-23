@@ -1,0 +1,106 @@
+//! Reading what a device reports when it runs a newer version than this server.
+
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer};
+use serde_json::Value;
+use vigil_core::{
+    CryptoError, DevicePublicKey, HeartbeatPayload, SignedHeartbeat, TamperEventKind,
+    TelemetryEvent, TelemetrySeverity, verify_heartbeat, verify_heartbeat_json,
+};
+
+/// Longest name of an unknown event kind that is accepted.
+const MAX_KIND_LEN: usize = 64;
+
+/// An event as a device reported it.
+#[derive(Debug, Clone, Deserialize)]
+#[serde(untagged)]
+pub enum ReportedEvent {
+    /// An event of a kind this server knows.
+    Known(TelemetryEvent),
+    /// An event of any other kind.
+    Unknown(UnknownEvent),
+}
+
+/// An event whose kind this server does not know.
+#[derive(Debug, Clone, Deserialize)]
+pub struct UnknownEvent {
+    /// ID that the device chose.
+    pub event_id: String,
+    /// When it happened, by the device's clock.
+    pub ts: u64,
+    /// Severity that the device chose.
+    pub severity: TelemetrySeverity,
+    /// The kind as received: up to 64 uppercase letters, digits and underscores.
+    #[serde(deserialize_with = "unknown_kind")]
+    pub kind: String,
+    /// Metadata as received.
+    #[serde(default)]
+    pub metadata: Value,
+}
+
+/// Accept the name of a kind only if it could be one and is not one this server knows. An event of a
+/// known kind that is malformed in another way must not pass as unknown.
+fn unknown_kind<'de, D: Deserializer<'de>>(deserializer: D) -> Result<String, D::Error> {
+    let kind = String::deserialize(deserializer)?;
+    let plausible = (1..=MAX_KIND_LEN).contains(&kind.len())
+        && kind
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit() || b == b'_');
+    let known = TamperEventKind::deserialize(Value::from(kind.as_str())).is_ok();
+    if plausible && !known {
+        Ok(kind)
+    } else {
+        Err(D::Error::custom("not the name of an unknown event kind"))
+    }
+}
+
+/// Why a heartbeat was refused.
+#[derive(Debug, thiserror::Error)]
+pub enum HeartbeatError {
+    /// The body is not a heartbeat.
+    #[error("{0}")]
+    Malformed(#[from] serde_json::Error),
+    /// The device did not sign it.
+    #[error("invalid heartbeat Ed25519 signature: {0}")]
+    Signature(#[from] CryptoError),
+}
+
+/// Read a heartbeat from the JSON that was received and verify that the owner of `device_pk` signed it.
+///
+/// Returns the events apart from the payload, whose own list is empty then.
+///
+/// # Errors
+///
+/// Returns [`HeartbeatError`] if `received` is not a heartbeat or the signature is wrong. An unknown event kind is
+/// not an error, because refusing the heartbeat would make the device look as if it went silent.
+pub fn read_heartbeat(
+    mut received: Value,
+    device_pk: &DevicePublicKey,
+) -> Result<(HeartbeatPayload, Vec<ReportedEvent>), HeartbeatError> {
+    let malformed = match serde_json::from_value::<SignedHeartbeat>(received.clone()) {
+        Ok(mut signed) => {
+            verify_heartbeat(&signed, device_pk)?;
+            let events = std::mem::take(&mut signed.payload.events);
+            let events = events.into_iter().map(ReportedEvent::Known).collect();
+            return Ok((signed.payload, events));
+        }
+        Err(err) => err,
+    };
+
+    // The typed form cannot hold an unknown kind, so the signature has to be checked over the JSON that
+    // was received.
+    let events = received.get("events").cloned().unwrap_or_default();
+    let Ok(events) = serde_json::from_value::<Vec<ReportedEvent>>(events) else {
+        return Err(malformed.into());
+    };
+    if !events
+        .iter()
+        .any(|e| matches!(e, ReportedEvent::Unknown(_)))
+    {
+        return Err(malformed.into());
+    }
+    verify_heartbeat_json(&received, device_pk)?;
+    received["events"] = Value::Array(Vec::new());
+    let signed: SignedHeartbeat = serde_json::from_value(received)?;
+    Ok((signed.payload, events))
+}

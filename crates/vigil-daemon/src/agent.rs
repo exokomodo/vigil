@@ -2,22 +2,59 @@
 //! monotonic heartbeats, clock-tamper checks, firewall drift reconciliation,
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
+use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use reqwest::Client;
+use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, ClockGuard, ClockHealth, CryptoError, DeviceKeypair, GrantScope, HealthFlags,
     HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard, ProtectionTier,
-    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, device_short_id, sign_device_request, sign_heartbeat, verify_grant,
-    verify_server_time,
+    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id, sign_device_request,
+    sign_heartbeat, verify_grant, verify_server_time,
 };
 
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
+use crate::health::people_lack_root;
+use crate::outbox::Outbox;
+use crate::state::{DaemonState, StateError, StateStore};
+
+/// Longest wait for a connection to the server.
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+/// Longest wait for the whole answer to a request.
+const REQUEST_TIMEOUT: Duration = Duration::from_secs(30);
+
+/// How often the report of a release is sent before enforcement ends without the server's answer.
+const FINAL_REPORT_ATTEMPTS: u32 = 4;
+
+/// Part of the server's answer to a device that it has recorded as released. Another 403, such as one from
+/// a proxy, does not have it.
+const RELEASED_DEVICE_ANSWER: &str = "device is unenrolled";
+
+/// Wait before the second attempt to send a report. It doubles with each further failure.
+const FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
+
+/// Longest wait between attempts to send a heartbeat. The shortest grace window of the starter profiles
+/// is 30 minutes.
+const MAX_RETRY_DELAY: Duration = Duration::from_secs(300);
+
+/// How long to wait before the next heartbeat after `failures` in a row, for a device that normally
+/// sends one every `interval`.
+#[must_use]
+pub fn retry_delay(failures: u32, interval: Duration) -> Duration {
+    let doublings = failures.saturating_sub(1).min(16);
+    FIRST_RETRY_DELAY
+        .saturating_mul(1 << doublings)
+        .min(MAX_RETRY_DELAY)
+        .min(interval)
+}
 
 /// Errors produced by [`DaemonAgent`].
 #[derive(Debug, thiserror::Error)]
@@ -37,6 +74,10 @@ pub enum DaemonError {
     /// Control-plane HTTP communication error.
     #[error("control-plane HTTP error: {0}")]
     Http(String),
+
+    /// The state directory cannot be used.
+    #[error("state error: {0}")]
+    State(#[from] StateError),
 
     /// JSON serialization/deserialization error.
     #[error("serialization error: {0}")]
@@ -83,7 +124,8 @@ struct EnrollApiResponse {
 
 #[derive(Debug, Deserialize)]
 struct ActiveGrantsApiResponse {
-    grants: Vec<SignedEnvelope>,
+    /// Read one by one, so that an entry this version does not understand spoils no other.
+    grants: Vec<serde_json::Value>,
     #[allow(dead_code)]
     server_unix_ts: u64,
 }
@@ -113,10 +155,51 @@ pub struct HeartbeatTickReport {
     pub clock_tamper_detected: bool,
     /// Whether a verified `Unenroll` grant triggered clean unenrollment.
     pub unenrolled: bool,
+    /// Whether the next heartbeat should follow at once: the queue holds more events than one heartbeat
+    /// can carry, or the clock was reported as unverified and the answer has just verified it.
+    pub more_to_report: bool,
+}
+
+/// A heartbeat that was not acknowledged.
+struct SendFailure {
+    error: DaemonError,
+    /// Whether the server may have recorded the heartbeat all the same, because only its answer is
+    /// missing. Sending that sequence number again would look like a replay.
+    maybe_recorded: bool,
+}
+
+impl From<DaemonError> for SendFailure {
+    fn from(error: DaemonError) -> Self {
+        Self {
+            error,
+            maybe_recorded: true,
+        }
+    }
+}
+
+/// What makes an agent one particular device.
+struct Identity {
+    device_id: String,
+    device_keypair: DeviceKeypair,
+    offline_secret: OfflineSecret,
+    server_pk: ServerPublicKey,
+}
+
+fn http_client() -> Client {
+    // Without a limit, a server that accepts a connection and never answers would end reporting.
+    Client::builder()
+        .connect_timeout(CONNECT_TIMEOUT)
+        .timeout(REQUEST_TIMEOUT)
+        // Requests are minutes apart. A connection kept from the last one has often been closed since, and
+        // a request that fails on it may or may not have arrived.
+        .pool_max_idle_per_host(0)
+        .build()
+        .expect("HTTP client")
 }
 
 /// Core runtime daemon enforcing signed policies, firewall rules, DNS proxy, heartbeats,
 /// clock tamper checks, and offline unlocks.
+#[allow(clippy::struct_excessive_bools)]
 pub struct DaemonAgent {
     server_url: String,
     http: Client,
@@ -127,18 +210,33 @@ pub struct DaemonAgent {
     device_keypair: DeviceKeypair,
     pinned_moderator_pk: ModeratorPublicKey,
     server_pk: ServerPublicKey,
+    offline_secret: OfflineSecret,
     offline_verifier: OfflineVerifier,
     policy_guard: PolicyVersionGuard,
     clock_guard: ClockGuard,
+    /// Reading of the monotonic clock before the server was asked for the time of the current anchor.
+    anchor_asked_at: u64,
+    /// Reading at which the current anchor is placed: at least when the answer arrived.
+    anchor_placed_at: u64,
+    /// Whether the server confirmed the time since this process started.
+    server_time_known: bool,
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
     active_policy: Option<PolicyBundle>,
     active_policy_sha256: String,
+    policy_envelope: Option<SignedEnvelope>,
     active_grants: Vec<UnlockGrant>,
+    /// Hashes of the grants last seen that were reported as unreadable.
+    unreadable_grants: BTreeSet<String>,
+    /// Highest sequence number the server may have seen.
     heartbeat_seq: u64,
-    pending_events: Vec<TelemetryEvent>,
+    offline_counter: u32,
+    pending_events: Outbox,
+    store: Option<StateStore>,
+    released: bool,
     unenrolled: bool,
+    firewall_unreadable: bool,
 }
 
 impl DaemonAgent {
@@ -146,10 +244,11 @@ impl DaemonAgent {
     /// verify the initial signed policy (if already published) and server timestamp anchor,
     /// and activate `nftables` + local DNS enforcement.
     ///
+    /// Nothing is saved, so a restart forgets the device. [`Self::start`] keeps it.
+    ///
     /// # Errors
     ///
     /// Returns [`DaemonError`] if enrollment, cryptographic verification, or firewall setup fails.
-    #[allow(clippy::too_many_lines)]
     pub async fn enroll(
         opts: EnrollOptions,
         monotonic_now_secs: u64,
@@ -157,8 +256,140 @@ impl DaemonAgent {
         firewall_backend: Arc<dyn FirewallBackend>,
         upstream_resolver: Arc<dyn UpstreamResolver>,
     ) -> Result<Self, DaemonError> {
+        Self::enroll_with_store(
+            opts,
+            monotonic_now_secs,
+            wall_now_unix_ts,
+            firewall_backend,
+            upstream_resolver,
+            None,
+        )
+        .await
+    }
+
+    /// Continue as the device saved in `store`, or [enroll](Self::enroll) and save the new device if
+    /// there is none.
+    ///
+    /// Continuing needs no server. The saved policy is enforced at once, the sequence number goes on
+    /// from the last one, and a `DAEMON_KILLED_RESTARTED` event is queued. The enrollment token is
+    /// ignored, and so is a moderator key other than the one pinned at enrollment.
+    ///
+    /// If [`Self::is_released`] is true afterwards, the device was released before the restart. Nothing
+    /// is enforced, and only [`Self::finish_release`] is left to do.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError`] if the saved state cannot be used, or if enrollment fails.
+    pub async fn start(
+        store: StateStore,
+        opts: EnrollOptions,
+        monotonic_now_secs: u64,
+        wall_now_unix_ts: u64,
+        firewall_backend: Arc<dyn FirewallBackend>,
+        upstream_resolver: Arc<dyn UpstreamResolver>,
+    ) -> Result<Self, DaemonError> {
+        let Some(state) = store.load()? else {
+            if opts.enrollment_token.is_empty() {
+                return Err(DaemonError::InvalidState(
+                    "no device is enrolled yet, so an enrollment token is needed".to_owned(),
+                ));
+            }
+            return Self::enroll_with_store(
+                opts,
+                monotonic_now_secs,
+                wall_now_unix_ts,
+                firewall_backend,
+                upstream_resolver,
+                Some(store),
+            )
+            .await;
+        };
+
+        let clock_guard =
+            ClockGuard::new(wall_now_unix_ts, monotonic_now_secs, state.clock_high_water);
+        let DaemonState {
+            last_seq,
+            offline_counter,
+            policy,
+            released,
+            stopped_cleanly,
+            saved_at,
+            ..
+        } = state;
+        let pinned_moderator_pk = ModeratorPublicKey::from_base64url(&state.moderator_pk_b64)?;
+        if pinned_moderator_pk != opts.pinned_moderator_pk {
+            tracing::error!(
+                pinned = pinned_moderator_pk.key_id(),
+                configured = opts.pinned_moderator_pk.key_id(),
+                "the configured moderator key is not the one pinned at enrollment and is ignored"
+            );
+        }
+        let mut agent = Self::assemble(
+            EnrollOptions {
+                pinned_moderator_pk,
+                ..opts
+            },
+            Identity {
+                device_id: state.device_id,
+                device_keypair: DeviceKeypair::from_secret_base64url(&state.device_key_b64)?,
+                offline_secret: OfflineSecret::parse_encoded(&state.offline_secret_b64)?,
+                server_pk: ServerPublicKey::from_base64url(&state.server_pk_b64)?,
+            },
+            clock_guard,
+            monotonic_now_secs,
+            firewall_backend,
+            upstream_resolver,
+        );
+        agent.store = Some(store);
+        agent.heartbeat_seq = last_seq;
+        agent.offline_counter = offline_counter;
+        agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
+        agent.pending_events = state.outbox;
+        agent.unreadable_grants = state.unreadable_grants;
+        agent.released = released;
+        if released {
+            return Ok(agent);
+        }
+
+        if let Some(envelope) = policy {
+            // Verified again, because the file is only as trustworthy as the disk. A policy whose
+            // validity ended stays in force until the next one, as it does without a restart.
+            let verified =
+                agent
+                    .policy_guard
+                    .verify_and_apply(&envelope, &agent.pinned_moderator_pk, None)?;
+            if let Err(err) = agent.adopt_policy(envelope, verified) {
+                // The watchdog reports this with the first heartbeat, and keeps trying.
+                tracing::error!(error = %err, "could not load the firewall rules");
+            }
+        }
+        let health = agent
+            .clock_guard
+            .sample(monotonic_now_secs, wall_now_unix_ts);
+        agent.dns_proxy.set_clock_health(health);
+        agent.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: health.trusted_now(),
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::DaemonKilledRestarted,
+            metadata: serde_json::json!({
+                "stopped_cleanly": stopped_cleanly,
+                "last_saved_at": saved_at,
+            }),
+        });
+        agent.save(false);
+        Ok(agent)
+    }
+
+    async fn enroll_with_store(
+        opts: EnrollOptions,
+        monotonic_now_secs: u64,
+        wall_now_unix_ts: u64,
+        firewall_backend: Arc<dyn FirewallBackend>,
+        upstream_resolver: Arc<dyn UpstreamResolver>,
+        store: Option<StateStore>,
+    ) -> Result<Self, DaemonError> {
         let device_keypair = DeviceKeypair::generate();
-        let http = Client::new();
         let url = format!("{}/api/v1/enroll", opts.server_url.trim_end_matches('/'));
 
         let body = serde_json::json!({
@@ -169,7 +400,8 @@ impl DaemonAgent {
             "protection_tier": opts.protection_tier,
         });
 
-        let resp = http
+        let asked = Instant::now();
+        let resp = http_client()
             .post(&url)
             .json(&body)
             .send()
@@ -187,6 +419,7 @@ impl DaemonAgent {
             .json()
             .await
             .map_err(|e| DaemonError::Http(e.to_string()))?;
+        let answered_after = asked.elapsed();
 
         // Verify the server's reported moderator key matches the out-of-band pinned key.
         let server_mod_pk = ModeratorPublicKey::from_base64url(&enrolled.moderator_pk_b64)?;
@@ -216,70 +449,215 @@ impl DaemonAgent {
             &enrolled.server_time_sig_ed25519,
         )?;
 
-        let mut clock_guard = ClockGuard::new(
+        let clock_guard = ClockGuard::new(
             enrolled.server_unix_ts,
             monotonic_now_secs,
             enrolled.server_unix_ts,
         );
-        let clock_health = clock_guard.resync_server_time(
+        let mut agent = Self::assemble(
+            opts,
+            Identity {
+                device_id: enrolled.device_id,
+                device_keypair,
+                offline_secret: OfflineSecret::parse_encoded(&enrolled.offline_secret_b64)?,
+                server_pk,
+            },
+            clock_guard,
+            monotonic_now_secs,
+            firewall_backend,
+            upstream_resolver,
+        );
+        let clock_health = agent.anchor_clock(
             enrolled.server_unix_ts,
             monotonic_now_secs,
+            answered_after,
             wall_now_unix_ts,
         );
-
-        let offline_secret = OfflineSecret::parse_encoded(&enrolled.offline_secret_b64)?;
-        let short_id = device_short_id(&enrolled.device_id);
-        let offline_verifier =
-            OfflineVerifier::new(enrolled.device_id.clone(), short_id, offline_secret);
-
-        let mut policy_guard = PolicyVersionGuard::default();
-        let mut firewall = FirewallWatchdog::new(firewall_backend);
-        let mut active_policy = None;
-        let mut active_policy_sha256 = String::new();
+        // The token is used up, so the device has to be saved before anything else can fail.
+        agent.store = store;
+        agent.try_save(false)?;
 
         if let Some(env) = enrolled.initial_policy {
-            let verified = policy_guard.verify_and_apply(
+            let verified = agent.policy_guard.verify_and_apply(
                 &env,
-                &opts.pinned_moderator_pk,
+                &agent.pinned_moderator_pk,
                 Some(clock_health.trusted_now()),
             )?;
-            firewall.apply_policy(&verified.policy, &opts.nft_config)?;
-            active_policy_sha256 = verified.payload_sha256_hex;
-            active_policy = Some(verified.policy);
+            agent.adopt_policy(env, verified)?;
         }
+        Ok(agent)
+    }
 
-        let initial_dns_policy = active_policy
-            .clone()
-            .unwrap_or_else(|| default_placeholder_policy(&enrolled.device_id));
-        let dns_proxy = Arc::new(DnsProxy::new(
-            initial_dns_policy,
-            clock_health,
-            upstream_resolver,
-        ));
-
-        Ok(Self {
+    /// An agent for a known device, without a policy and before its first heartbeat.
+    fn assemble(
+        opts: EnrollOptions,
+        identity: Identity,
+        clock_guard: ClockGuard,
+        monotonic_now_secs: u64,
+        firewall_backend: Arc<dyn FirewallBackend>,
+        upstream_resolver: Arc<dyn UpstreamResolver>,
+    ) -> Self {
+        let trusted_now = clock_guard.high_water_unix_ts();
+        Self {
             server_url: opts.server_url.trim_end_matches('/').to_owned(),
-            http,
-            device_id: enrolled.device_id,
+            http: http_client(),
             platform: opts.platform,
             os_version: opts.os_version,
             protection_tier: opts.protection_tier,
-            device_keypair,
+            device_keypair: identity.device_keypair,
             pinned_moderator_pk: opts.pinned_moderator_pk,
-            server_pk,
-            offline_verifier,
-            policy_guard,
+            server_pk: identity.server_pk,
+            offline_verifier: OfflineVerifier::new(
+                identity.device_id.clone(),
+                device_short_id(&identity.device_id),
+                identity.offline_secret.clone(),
+            ),
+            offline_secret: identity.offline_secret,
+            policy_guard: PolicyVersionGuard::default(),
             clock_guard,
+            anchor_asked_at: monotonic_now_secs,
+            anchor_placed_at: monotonic_now_secs,
+            server_time_known: false,
             nft_config: opts.nft_config,
-            firewall,
-            dns_proxy,
-            active_policy,
-            active_policy_sha256,
+            firewall: FirewallWatchdog::new(firewall_backend),
+            dns_proxy: Arc::new(DnsProxy::new(
+                default_placeholder_policy(&identity.device_id),
+                ClockHealth::Verified { trusted_now },
+                upstream_resolver,
+            )),
+            device_id: identity.device_id,
+            active_policy: None,
+            active_policy_sha256: String::new(),
+            policy_envelope: None,
             active_grants: Vec::new(),
+            unreadable_grants: BTreeSet::new(),
             heartbeat_seq: 0,
-            pending_events: Vec::new(),
+            offline_counter: 0,
+            pending_events: Outbox::default(),
+            store: None,
+            released: false,
             unenrolled: false,
-        })
+            firewall_unreadable: false,
+        }
+    }
+
+    /// Enforce `verified` and remember `envelope`, which it was read from.
+    fn adopt_policy(
+        &mut self,
+        envelope: SignedEnvelope,
+        verified: VerifiedPolicy,
+    ) -> Result<(), DaemonError> {
+        // The guard already counts this version as applied, so it is not fetched again. If its firewall
+        // rules cannot be loaded, the watchdog reports that and keeps trying.
+        let firewall = self
+            .firewall
+            .apply_policy(&verified.policy, &self.nft_config);
+        self.dns_proxy
+            .update_policy(verified.policy.clone(), self.active_grants.clone());
+        self.active_policy_sha256 = verified.payload_sha256_hex;
+        self.active_policy = Some(verified.policy);
+        self.policy_envelope = Some(envelope);
+        self.save(false);
+        Ok(firewall?)
+    }
+
+    /// Set trusted time to `server_unix_ts`, which answers a request made at `asked_at` after
+    /// `answered_after`.
+    ///
+    /// Clocks are read in whole seconds. Anchored at `asked_at`, trusted time could therefore run ahead
+    /// of the server by a second and more, and the next honest server time would look like a rollback.
+    /// The anchor is placed at the first whole second after the answer instead, so trusted time is never
+    /// ahead of the server.
+    fn anchor_clock(
+        &mut self,
+        server_unix_ts: u64,
+        asked_at: u64,
+        answered_after: Duration,
+        wall_unix_ts: u64,
+    ) -> ClockHealth {
+        self.anchor_asked_at = asked_at;
+        self.anchor_placed_at = asked_at
+            .saturating_add(answered_after.as_secs())
+            .saturating_add(2);
+        let health = self.clock_guard.resync_server_time(
+            server_unix_ts,
+            self.anchor_placed_at,
+            wall_unix_ts,
+        );
+        self.dns_proxy.set_clock_health(health);
+        self.server_time_known = true;
+        health
+    }
+
+    /// Save the state, or return why that failed.
+    fn try_save(&self, stopped_cleanly: bool) -> Result<(), StateError> {
+        let Some(store) = &self.store else {
+            return Ok(());
+        };
+        if self.unenrolled && self.pending_events.is_empty() {
+            // Nothing is left to remember. `forget_reported_release` removes the file.
+            return Ok(());
+        }
+        let mut state = DaemonState::new(
+            self.device_id.clone(),
+            self.device_keypair.secret_base64url(),
+            self.offline_secret.to_base64url(),
+            self.pinned_moderator_pk.to_base64url(),
+            self.server_pk.to_base64url(),
+        );
+        state.last_seq = self.heartbeat_seq;
+        state.offline_counter = self.offline_counter;
+        state.clock_high_water = self.clock_guard.high_water_unix_ts();
+        state.policy.clone_from(&self.policy_envelope);
+        state.outbox = self.pending_events.clone();
+        state.unreadable_grants.clone_from(&self.unreadable_grants);
+        state.released = self.released;
+        state.stopped_cleanly = stopped_cleanly;
+        state.saved_at = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .map_or(0, |d| d.as_secs());
+        store.save(&state)
+    }
+
+    /// Save the state. A failure is logged and does not stop the daemon: reporting goes on from memory.
+    fn save(&self, stopped_cleanly: bool) {
+        if let Err(err) = self.try_save(stopped_cleanly) {
+            tracing::error!(error = %err, "could not save the daemon's state");
+        }
+    }
+
+    /// Move what the DNS proxy recorded into the queue. Returns whether there was anything.
+    fn collect_telemetry(&mut self) -> bool {
+        let (counters, events) = self.dns_proxy.drain_telemetry();
+        let any = counters != TelemetryCounters::default() || !events.is_empty();
+        self.pending_events.add_counters(&counters);
+        self.pending_events.extend(events);
+        any
+    }
+
+    /// Save what happened since the last heartbeat, so that a sudden end loses little of it.
+    pub fn checkpoint(&mut self) {
+        if self.collect_telemetry() {
+            self.save(false);
+        }
+    }
+
+    /// Save everything because the daemon was asked to stop.
+    pub fn stop(&mut self) {
+        self.collect_telemetry();
+        self.save(true);
+    }
+
+    /// Whether a verified release ended enforcement, now or before a restart.
+    #[must_use]
+    pub const fn is_released(&self) -> bool {
+        self.released
+    }
+
+    /// Whether the server has yet to be told something.
+    #[must_use]
+    pub fn has_unsent_events(&self) -> bool {
+        !self.pending_events.is_empty()
     }
 
     /// Enrolled device identifier (`dev_...`).
@@ -320,7 +698,14 @@ impl DaemonAgent {
 
     /// Sample [`ClockGuard`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
     pub fn check_clock(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> ClockHealth {
-        let health = self.clock_guard.sample(monotonic_secs, wall_unix_ts);
+        // A reading taken after the server was asked is no regression, even if the anchor lies a moment
+        // ahead of it.
+        let reading = if monotonic_secs >= self.anchor_asked_at {
+            monotonic_secs.max(self.anchor_placed_at)
+        } else {
+            monotonic_secs
+        };
+        let health = self.clock_guard.sample(reading, wall_unix_ts);
         self.dns_proxy.set_clock_health(health);
         if let ClockHealth::Tampered {
             reason,
@@ -348,13 +733,33 @@ impl DaemonAgent {
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Firewall`] if re-application fails.
+    /// Returns [`DaemonError::Firewall`] if the rules cannot be checked.
     pub fn reconcile_firewall(&mut self, now_ts: u64) -> Result<bool, DaemonError> {
         if let Some(evt) = self.firewall.verify_and_reconcile(now_ts)? {
             self.pending_events.push(evt);
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Record that nobody can tell whether the firewall rules are in force, once until they can be read
+    /// again.
+    fn report_unreadable_firewall(&mut self, err: &DaemonError, now_ts: u64) {
+        tracing::error!(error = %err, "could not check the firewall rules");
+        if std::mem::replace(&mut self.firewall_unreadable, true) {
+            return;
+        }
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::FirewallRuleTamper,
+            metadata: serde_json::json!({
+                "target": "inet vigil",
+                "reason": "The firewall rules could not be checked",
+                "error": err.to_string(),
+            }),
+        });
     }
 
     /// Fetch the latest Moderator-signed policy from `vigil-server`, verify Ed25519 signature and
@@ -408,46 +813,56 @@ impl DaemonAgent {
             Err(err) => return Err(DaemonError::Crypto(err)),
         };
 
-        self.firewall
-            .apply_policy(&verified.policy, &self.nft_config)?;
-        self.dns_proxy
-            .update_policy(verified.policy.clone(), self.active_grants.clone());
-        self.active_policy_sha256 = verified.payload_sha256_hex;
-        self.active_policy = Some(verified.policy);
+        self.adopt_policy(envelope, verified)?;
         Ok(true)
     }
 
     /// Execute one full signed heartbeat cycle:
     /// 1. Check monotonic clock integrity & reconcile `nftables` drift.
-    /// 2. Drain DNS telemetry counters & queued events.
-    /// 3. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST `/api/v1/heartbeat`.
-    /// 4. Verify server-signed timestamp anchor & resync `ClockGuard`.
+    /// 2. Queue DNS telemetry behind the events that wait already, and save.
+    /// 3. Measure the health flags. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST `/api/v1/heartbeat`.
+    /// 4. Verify server-signed timestamp anchor & resync `ClockGuard`. Only now are the events and
+    ///    counters that were sent forgotten.
     /// 5. Pull newer signed policies and active signed `UnlockGrant`s (including `Unenroll`).
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError`] on HTTP, signature, or enforcement errors.
+    /// Returns [`DaemonError`] on HTTP, signature, or enforcement errors. Nothing is lost: the caller
+    /// sends the next heartbeat after [`retry_delay`], and it carries whatever was not acknowledged.
     pub async fn send_heartbeat(
         &mut self,
         monotonic_secs: u64,
         wall_unix_ts: u64,
     ) -> Result<HeartbeatTickReport, DaemonError> {
-        if self.unenrolled {
+        if self.unenrolled || self.released {
             return Err(DaemonError::InvalidState(
-                "device is already unenrolled".to_owned(),
+                "device is already released".to_owned(),
             ));
         }
 
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
         let clock_tamper_detected = clock_health.is_tampered();
-        let firewall_tamper_remediated = self.reconcile_firewall(clock_health.trusted_now())?;
+        let trusted_now = clock_health.trusted_now();
+        let firewall_tamper_remediated = match self.reconcile_firewall(trusted_now) {
+            Ok(remediated) => {
+                self.firewall_unreadable = false;
+                remediated
+            }
+            Err(err) => {
+                self.report_unreadable_firewall(&err, trusted_now);
+                false
+            }
+        };
 
-        let (counters, dns_events) = self.dns_proxy.drain_telemetry();
-        let mut events = std::mem::take(&mut self.pending_events);
-        events.extend(dns_events);
+        let health_flags = self.measure_health(clock_tamper_detected).await;
+        let clock_was_unknown = !self.server_time_known;
 
-        self.heartbeat_seq = self.heartbeat_seq.saturating_add(1);
-        let seq = self.heartbeat_seq;
+        self.collect_telemetry();
+        let batch = self.pending_events.next_batch();
+        let seq = self.heartbeat_seq.saturating_add(1);
+        // Saved before it is used, so that a restart never uses it a second time.
+        self.heartbeat_seq = seq;
+        self.save(false);
 
         let payload = HeartbeatPayload {
             device_id: self.device_id.clone(),
@@ -460,56 +875,39 @@ impl DaemonAgent {
             os_version: self.os_version.clone(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             protection_tier: self.protection_tier,
-            health_flags: HealthFlags {
-                dns_proxy_active: true,
-                network_filter_active: true,
-                device_owner_or_mdm_active: self.protection_tier == ProtectionTier::Tier2Hardened,
-                clock_verified: !clock_tamper_detected,
-                local_ai_state: "disabled".to_owned(),
-            },
-            counters_since_last: counters,
-            events,
+            health_flags,
+            counters_since_last: self.pending_events.counters().clone(),
+            events: batch.events.clone(),
         };
 
-        let signed_hb = sign_heartbeat(payload, &self.device_keypair)?;
-        let body_bytes = serde_json::to_vec(&signed_hb)?;
-        let resp = self
-            .signed_post("/api/v1/heartbeat", wall_unix_ts, body_bytes)
-            .await?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(DaemonError::Http(format!(
-                "POST /api/v1/heartbeat failed ({status}): {text}"
-            )));
-        }
-
-        let hb_resp: HeartbeatResponse = resp
-            .json()
-            .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
-
-        verify_server_time(
-            &self.server_pk,
-            &self.device_id,
-            hb_resp.server_unix_ts,
-            hb_resp.latest_policy_version,
-            &hb_resp.server_time_sig_ed25519,
-        )?;
-
-        let synced_health = self.clock_guard.resync_server_time(
+        let asked = Instant::now();
+        let hb_resp = match self.post_heartbeat(payload, wall_unix_ts).await {
+            Ok(response) => response,
+            Err(failure) => {
+                if !failure.maybe_recorded {
+                    self.heartbeat_seq = seq - 1;
+                    self.save(false);
+                }
+                return Err(failure.error);
+            }
+        };
+        self.pending_events.acknowledge(&batch);
+        self.pending_events.acknowledge_counters();
+        self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,
+            asked.elapsed(),
             wall_unix_ts,
         );
-        self.dns_proxy.set_clock_health(synced_health);
+        self.save(false);
 
+        // A policy that cannot be applied must not hold back the grants, so its error waits.
         let policy_updated =
             if hb_resp.latest_policy_version > self.policy_guard.last_applied_version() {
                 self.poll_and_apply_latest_policy(hb_resp.server_unix_ts)
-                    .await?
+                    .await
             } else {
-                false
+                Ok(false)
             };
 
         let mut unenrolled = false;
@@ -521,37 +919,117 @@ impl DaemonAgent {
             seq,
             server_unix_ts: hb_resp.server_unix_ts,
             latest_policy_version: hb_resp.latest_policy_version,
-            policy_updated,
+            policy_updated: match policy_updated {
+                // After a release, no policy matters any more.
+                Err(_) if unenrolled => false,
+                result => result?,
+            },
             active_grants_count: self.active_grants.len(),
             firewall_tamper_remediated,
             clock_tamper_detected,
             unenrolled,
+            more_to_report: self.has_unsent_events()
+                || (clock_was_unknown && self.server_time_known),
         })
     }
 
-    /// Flush queued events immediately to `POST /api/v1/events`.
+    /// Probe what this device enforces at this moment.
+    ///
+    /// The flags are booleans, so there is no value for "unknown". Whatever cannot be measured is false,
+    /// and the server treats the device as degraded.
+    async fn measure_health(&mut self, clock_tamper_detected: bool) -> HealthFlags {
+        HealthFlags {
+            dns_proxy_active: self.dns_proxy.answers_queries().await,
+            network_filter_active: self.firewall.is_enforced(),
+            device_owner_or_mdm_active: people_lack_root(),
+            // After a restart, the time is only what the wall clock says until the server confirms it.
+            clock_verified: self.server_time_known && !clock_tamper_detected,
+            local_ai_state: "disabled".to_owned(),
+        }
+    }
+
+    /// Send a heartbeat and check that the answer comes from the server this device enrolled with.
+    async fn post_heartbeat(
+        &self,
+        payload: HeartbeatPayload,
+        wall_unix_ts: u64,
+    ) -> Result<HeartbeatResponse, SendFailure> {
+        let not_sent = |error| SendFailure {
+            error,
+            maybe_recorded: false,
+        };
+        let signed_hb =
+            sign_heartbeat(payload, &self.device_keypair).map_err(|e| not_sent(e.into()))?;
+        let body_bytes = serde_json::to_vec(&signed_hb).map_err(|e| not_sent(e.into()))?;
+        let resp = self
+            .signed_post("/api/v1/heartbeat", wall_unix_ts, body_bytes)
+            .await
+            .map_err(|e| SendFailure {
+                maybe_recorded: !e.is_connect(),
+                error: DaemonError::Http(e.to_string()),
+            })?;
+        let status = resp.status();
+        if !status.is_success() {
+            let text = resp.text().await.unwrap_or_default();
+            return Err(SendFailure {
+                error: DaemonError::Http(format!(
+                    "POST /api/v1/heartbeat failed ({status}): {text}"
+                )),
+                // The server stores nothing when it refuses a request. A conflict means that it already
+                // has the number, and an error on its side may come after it stored the heartbeat.
+                maybe_recorded: !status.is_client_error()
+                    || matches!(status, StatusCode::CONFLICT | StatusCode::REQUEST_TIMEOUT),
+            });
+        }
+
+        let hb_resp: HeartbeatResponse = resp
+            .json()
+            .await
+            .map_err(|e| DaemonError::Http(e.to_string()))?;
+        verify_server_time(
+            &self.server_pk,
+            &self.device_id,
+            hb_resp.server_unix_ts,
+            hb_resp.latest_policy_version,
+            &hb_resp.server_time_sig_ed25519,
+        )
+        .map_err(DaemonError::from)?;
+        Ok(hb_resp)
+    }
+
+    /// Send the queued events now, to `POST /api/v1/events`. Counters wait for the next heartbeat.
+    /// Returns how many events were sent.
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Http`] on failure.
+    /// Returns [`DaemonError::Http`] on failure. Events that were not acknowledged stay queued.
     pub async fn flush_events(&mut self, wall_unix_ts: u64) -> Result<usize, DaemonError> {
-        let (_, dns_events) = self.dns_proxy.drain_telemetry();
-        let mut events = std::mem::take(&mut self.pending_events);
-        events.extend(dns_events);
-        if events.is_empty() {
-            return Ok(0);
-        }
-        let count = events.len();
-        let body = serde_json::to_vec(&serde_json::json!({ "events": events }))?;
-        let resp = self
-            .signed_post("/api/v1/events", wall_unix_ts, body)
-            .await?;
-        if !resp.status().is_success() {
-            let status = resp.status();
-            let text = resp.text().await.unwrap_or_default();
-            return Err(DaemonError::Http(format!(
-                "POST /api/v1/events failed ({status}): {text}"
-            )));
+        self.collect_telemetry();
+        let mut count = 0;
+        while !self.pending_events.is_empty() {
+            let batch = self.pending_events.next_batch();
+            let body = serde_json::to_vec(&serde_json::json!({ "events": batch.events }))?;
+            let resp = self
+                .signed_post("/api/v1/events", wall_unix_ts, body)
+                .await
+                .map_err(|e| DaemonError::Http(e.to_string()))?;
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let text = resp.text().await.unwrap_or_default();
+                // The server stored the release with everything before it, and only its answer was lost.
+                // It takes nothing more from a released device.
+                let already_released = self.released
+                    && status == StatusCode::FORBIDDEN
+                    && text.contains(RELEASED_DEVICE_ANSWER);
+                if !already_released {
+                    return Err(DaemonError::Http(format!(
+                        "POST /api/v1/events failed ({status}): {text}"
+                    )));
+                }
+            }
+            count += batch.events.len();
+            self.pending_events.acknowledge(&batch);
+            self.save(false);
         }
         Ok(count)
     }
@@ -575,7 +1053,8 @@ impl DaemonAgent {
         }))?;
         let resp = self
             .signed_post("/api/v1/access-requests", wall_unix_ts, body)
-            .await?;
+            .await
+            .map_err(|e| DaemonError::Http(e.to_string()))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -591,14 +1070,14 @@ impl DaemonAgent {
     }
 
     /// Pull active Moderator-signed [`UnlockGrant`] envelopes from `GET /api/v1/grants/active`,
-    /// verify every signature against the pinned Moderator public key, install valid grants,
-    /// and execute clean unenrollment if a valid [`GrantScope::Unenroll`] grant is present.
+    /// verify every signature against the pinned Moderator public key, install valid grants, report
+    /// each grant that cannot be verified or read once, and execute clean unenrollment if a valid [`GrantScope::Unenroll`] grant is present.
     ///
     /// Returns `true` if a verified `Unenroll` grant triggered clean unenrollment.
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError`] on HTTP or signature verification failure.
+    /// Returns [`DaemonError`] if the server cannot be reached or a release cannot be completed.
     pub async fn sync_active_grants(&mut self, wall_unix_ts: u64) -> Result<bool, DaemonError> {
         let path = "/api/v1/grants/active";
         let resp = self.signed_get(path, wall_unix_ts).await?;
@@ -618,8 +1097,24 @@ impl DaemonAgent {
         let mut verified_grants = Vec::new();
         let mut release_grant_id = None;
 
-        for env in payload.grants {
-            let verified = verify_grant(&env, &self.pinned_moderator_pk)?;
+        let mut unreadable = BTreeSet::new();
+        for entry in payload.grants {
+            let verified = match serde_json::from_value::<SignedEnvelope>(entry.clone()) {
+                Ok(envelope) => verify_grant(&envelope, &self.pinned_moderator_pk)
+                    .map_err(|err| (err.to_string(), signed_grant_id(&envelope, &err))),
+                Err(err) => Err((err.to_string(), None)),
+            };
+            let verified = match verified {
+                Ok(verified) => verified,
+                Err((error, grant_id)) => {
+                    let fingerprint = sha256_hex(entry.to_string().as_bytes());
+                    if !self.unreadable_grants.contains(&fingerprint) {
+                        self.report_unreadable_grant(&error, grant_id.as_deref(), wall_unix_ts);
+                    }
+                    unreadable.insert(fingerprint);
+                    continue;
+                }
+            };
             if verified.grant.device_id != self.device_id {
                 continue;
             }
@@ -631,6 +1126,11 @@ impl DaemonAgent {
                 release_grant_id = Some(verified.grant.grant_id.clone());
             }
             verified_grants.push(verified.grant);
+        }
+
+        if self.unreadable_grants != unreadable {
+            self.unreadable_grants = unreadable;
+            self.save(false);
         }
 
         self.active_grants.clone_from(&verified_grants);
@@ -651,10 +1151,33 @@ impl DaemonAgent {
         Ok(false)
     }
 
+    /// Record that the server handed over a grant that this device does not apply.
+    ///
+    /// No event kind names this. `POLICY_ROLLBACK_ATTEMPT` is the closest: rules arrived that the device
+    /// refused.
+    fn report_unreadable_grant(&mut self, error: &str, grant_id: Option<&str>, now_ts: u64) {
+        tracing::warn!(error, grant_id, "skipped a grant");
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::PolicyRollbackAttempt,
+            metadata: serde_json::json!({
+                "reason": "grant_not_applied",
+                "signed_by_moderator": grant_id.is_some(),
+                "grant_id": grant_id,
+                "error": error,
+            }),
+        });
+    }
+
     /// Issue a fresh monotonic offline break-glass challenge for Moderator entry.
     #[must_use]
     pub fn issue_offline_challenge(&mut self, nonce: [u8; 4]) -> Challenge {
-        self.offline_verifier.issue_challenge(nonce)
+        let challenge = self.offline_verifier.issue_challenge(nonce);
+        self.offline_counter = challenge.counter;
+        self.save(false);
+        challenge
     }
 
     /// Verify a Moderator-provided offline response code, apply the bounded local action,
@@ -707,6 +1230,7 @@ impl DaemonAgent {
             };
             self.active_grants.push(local_grant);
             self.dns_proxy.update_grants(self.active_grants.clone());
+            self.save(false);
         } else {
             self.execute_clean_unenroll(
                 now_secs,
@@ -723,7 +1247,6 @@ impl DaemonAgent {
         now_secs: u64,
         metadata: serde_json::Value,
     ) -> Result<(), DaemonError> {
-        self.firewall.clean_teardown()?;
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
             ts: now_secs,
@@ -731,8 +1254,51 @@ impl DaemonAgent {
             kind: TamperEventKind::CleanUnenroll,
             metadata,
         });
-        let _ = self.flush_events(now_secs).await;
+        self.released = true;
+        self.save(false);
+
+        // The report goes out first. Once enforcement has ended, a device whose release the server never
+        // heard of looks like one that went silent.
+        for attempt in 1..=FINAL_REPORT_ATTEMPTS {
+            match self.flush_events(now_secs).await {
+                Ok(_) => break,
+                Err(err) => tracing::warn!(error = %err, attempt, "could not report the release"),
+            }
+            if attempt < FINAL_REPORT_ATTEMPTS {
+                tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
+            }
+        }
+        self.firewall.clean_teardown()?;
         self.unenrolled = true;
+        self.forget_reported_release()
+    }
+
+    /// End enforcement after a restart that interrupted a release, and send the reports that are still
+    /// queued.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError`] if the device was not released, the firewall table cannot be removed or
+    /// the server cannot be reached. The reports stay on disk then, and this can be called again.
+    pub async fn finish_release(&mut self, wall_unix_ts: u64) -> Result<(), DaemonError> {
+        if !self.released {
+            return Err(DaemonError::InvalidState(
+                "device was not released".to_owned(),
+            ));
+        }
+        self.firewall.clean_teardown()?;
+        self.unenrolled = true;
+        self.flush_events(wall_unix_ts).await?;
+        self.forget_reported_release()
+    }
+
+    /// Delete the saved identity once the server knows about the release.
+    fn forget_reported_release(&self) -> Result<(), DaemonError> {
+        if let Some(store) = &self.store
+            && !self.has_unsent_events()
+        {
+            store.clear()?;
+        }
         Ok(())
     }
 
@@ -758,7 +1324,7 @@ impl DaemonAgent {
         path: &str,
         timestamp: u64,
         body: Vec<u8>,
-    ) -> Result<reqwest::Response, DaemonError> {
+    ) -> Result<reqwest::Response, reqwest::Error> {
         let sig = sign_device_request(&self.device_keypair, "POST", path, timestamp, &body);
         let url = format!("{}{path}", self.server_url);
         self.http
@@ -770,8 +1336,24 @@ impl DaemonAgent {
             .body(body)
             .send()
             .await
-            .map_err(|e| DaemonError::Http(e.to_string()))
     }
+}
+
+/// ID of a grant that the moderator signed and this version cannot read, such as one with a new scope.
+/// `None` if the signature is not known to be good, because then nothing in the grant is to be read.
+fn signed_grant_id(envelope: &SignedEnvelope, err: &CryptoError) -> Option<String> {
+    // `verify_grant` reads the payload last, so this error means that everything before it was right.
+    let CryptoError::InvalidPayloadJson(_) = err else {
+        return None;
+    };
+    let payload: serde_json::Value = serde_json::from_str(&envelope.payload_jcs).ok()?;
+    Some(payload["grant_id"].as_str().unwrap_or_default().to_owned())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
 }
 
 fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
@@ -792,5 +1374,24 @@ fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
         apps: vigil_core::AppsConfig::default(),
         keywords: vigil_core::KeywordsConfig::default(),
         local_ai: vigil_core::LocalAiConfig::default(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn retries_back_off_but_never_wait_longer_than_a_heartbeat() {
+        let interval = Duration::from_mins(15);
+        let delays: Vec<u64> = [1, 2, 3, 4, 7, 100, u32::MAX]
+            .into_iter()
+            .map(|failures| retry_delay(failures, interval).as_secs())
+            .collect();
+        assert_eq!(delays, [5, 10, 20, 40, 300, 300, 300]);
+        assert_eq!(
+            retry_delay(9, Duration::from_secs(10)),
+            Duration::from_secs(10)
+        );
     }
 }

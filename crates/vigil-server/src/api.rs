@@ -15,11 +15,10 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, SignedHeartbeat,
-    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    compute_response_code, derive_offline_secret, device_short_id, render_mobileconfig,
-    sign_server_time, starter_profile_catalog, verify_device_request, verify_grant,
-    verify_heartbeat, verify_policy,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, StarterProfileMetadata,
+    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
+    derive_offline_secret, device_short_id, render_mobileconfig, sign_server_time,
+    starter_profile_catalog, verify_device_request, verify_grant, verify_policy,
 };
 
 use crate::AppState;
@@ -40,6 +39,7 @@ use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
+use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
 use crate::web;
 
 /// Default session lifetime (24 hours).
@@ -2202,19 +2202,19 @@ async fn device_heartbeat(
     body: Bytes,
 ) -> Result<Json<HeartbeatResponse>, ApiError> {
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
-    let signed_hb: SignedHeartbeat =
-        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-
-    if signed_hb.payload.device_id != device.id {
+    let device_pk = DevicePublicKey::from_base64url(&device.device_pk_b64)
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
+        .map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let (payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
+        HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
+        HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
+    })?;
+    if payload.device_id != device.id {
         return Err(ApiError::Forbidden(
             "heartbeat device_id does not match authenticated device".to_owned(),
         ));
     }
-
-    let device_pk = DevicePublicKey::from_base64url(&device.device_pk_b64)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    verify_heartbeat(&signed_hb, &device_pk)
-        .map_err(|e| ApiError::Unauthorized(format!("invalid heartbeat Ed25519 signature: {e}")))?;
 
     let now = state.clock.now_unix_ts();
 
@@ -2227,25 +2227,25 @@ async fn device_heartbeat(
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
         .map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let new_state = if signed_hb.payload.health_flags.is_healthy() {
+    let new_state = if payload.health_flags.is_healthy() {
         "healthy"
     } else {
         "degraded"
     };
 
-    let health_json = serde_json::to_string(&signed_hb.payload.health_flags)
+    let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let counters_json = serde_json::to_string(&signed_hb.payload.counters_since_last)
+    let counters_json = serde_json::to_string(&payload.counters_since_last)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
     let heartbeat = NewHeartbeat {
         device_id: &device.id,
-        seq: signed_hb.payload.seq,
-        device_unix_ts: signed_hb.payload.device_unix_ts,
+        seq: payload.seq,
+        device_unix_ts: payload.device_unix_ts,
         received_at: now,
-        monotonic_uptime_sec: signed_hb.payload.monotonic_uptime_sec,
-        active_policy_version: signed_hb.payload.active_policy_version,
-        protection_tier: tier_to_str(signed_hb.payload.protection_tier),
+        monotonic_uptime_sec: payload.monotonic_uptime_sec,
+        active_policy_version: payload.active_policy_version,
+        protection_tier: tier_to_str(payload.protection_tier),
         health_flags_json: &health_json,
         counters_json: &counters_json,
         deadman_state: new_state,
@@ -2258,17 +2258,10 @@ async fn device_heartbeat(
         if !tx.record_heartbeat(&heartbeat)? {
             return Ok::<_, ApiError>(None);
         }
-        ingest_device_events(
-            tx,
-            &device,
-            signed_hb.payload.seq,
-            &signed_hb.payload.events,
-            now,
-        )
-        .map(Some)
+        ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
-        return Err(refuse_heartbeat(&state, &device.id, signed_hb.payload.seq, now).await?);
+        return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
     send_alerts(&state, &device.user_id, &alerts).await;
 
@@ -2357,7 +2350,7 @@ async fn refuse_heartbeat(
 
 #[derive(Debug, Deserialize)]
 struct SubmitEventsReq {
-    events: Vec<TelemetryEvent>,
+    events: Vec<ReportedEvent>,
 }
 
 #[derive(Debug, Serialize)]
@@ -2606,14 +2599,73 @@ fn ingest_device_events(
     tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
     seq: u64,
-    events: &[TelemetryEvent],
+    events: &[ReportedEvent],
     now: u64,
 ) -> Result<Vec<AlertMessage>, ApiError> {
     let mut alerts = Vec::new();
     for reported in events {
-        alerts.extend(ingest_device_event(tx, device, seq, reported, now)?);
+        alerts.extend(match reported {
+            ReportedEvent::Known(event) => ingest_device_event(tx, device, seq, event, now)?,
+            ReportedEvent::Unknown(event) => ingest_unknown_event(tx, device, seq, event, now)?,
+        });
     }
     Ok(alerts)
+}
+
+/// Record an event of a kind this server does not know, and return the alert it calls for.
+///
+/// The server cannot tell what it says, so it is treated like the most severe kinds a device may
+/// report.
+fn ingest_unknown_event(
+    tx: &WriteTransaction<'_>,
+    device: &DeviceRecord,
+    seq: u64,
+    reported: &UnknownEvent,
+    now: u64,
+) -> Result<Option<AlertMessage>, ApiError> {
+    let severity = reported.severity.max(TelemetrySeverity::HighTamper);
+    let mut metadata = serde_json::json!({
+        "unknown_kind": true,
+        "reported_severity": reported.severity,
+        "reported_metadata": reported.metadata,
+    });
+    let mut record = TamperEventRecord {
+        id: reported.event_id.clone(),
+        device_id: device.id.clone(),
+        seq,
+        event_ts: reported.ts,
+        received_at: now,
+        severity: severity.as_str().to_owned(),
+        kind: reported.kind.clone(),
+        metadata_json: metadata.to_string(),
+    };
+    match tx.record_device_event(&record)? {
+        DeviceEventOutcome::Stored => {}
+        DeviceEventOutcome::Repeated => return Ok(None),
+        DeviceEventOutcome::Conflict => {
+            metadata["reason"] = "event_id_already_used".into();
+            metadata["reported_event_id"] = reported.event_id.as_str().into();
+            record.id = new_event_id();
+            record.metadata_json = metadata.to_string();
+            tx.insert_tamper_event(&record)?;
+            tx.append_audit_log(
+                "device",
+                &device.id,
+                "EVENT_ID_CONFLICT",
+                Some(&device.id),
+                &serde_json::json!({ "event_id": record.id, "kind": record.kind }),
+                now,
+            )?;
+        }
+    }
+    Ok(Some(AlertMessage::new(
+        severity,
+        NoticeKind::UnknownEventKind,
+        device.id.clone(),
+        device.user_id.clone(),
+        now,
+        &AlertDetails::None,
+    )))
 }
 
 /// Send alerts about what is already stored.

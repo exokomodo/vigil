@@ -310,6 +310,29 @@ pub fn verify_heartbeat(
     public_key.verify_raw(&msg, &signed.signature_ed25519)
 }
 
+/// Verify a signed heartbeat over the JSON that was received, for one that [`SignedHeartbeat`] cannot
+/// hold because it carries an event of an unknown kind.
+///
+/// The message is the same as for [`verify_heartbeat`]: every field except the signature, whether this
+/// version knows it or not.
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] if `signed` has no signature, or if canonicalization or signature
+/// verification fails.
+pub fn verify_heartbeat_json(
+    signed: &serde_json::Value,
+    public_key: &DevicePublicKey,
+) -> Result<(), CryptoError> {
+    let mut payload = signed.clone();
+    let signature = payload
+        .as_object_mut()
+        .and_then(|fields| fields.remove("signature_ed25519"));
+    let signature = signature.as_ref().and_then(serde_json::Value::as_str);
+    let msg = build_heartbeat_signing_message(&payload)?;
+    public_key.verify_raw(&msg, signature.ok_or(CryptoError::InvalidSignature)?)
+}
+
 /// Sign an authenticated device HTTP request (`METHOD || PATH || TIMESTAMP || SHA256(BODY)`).
 #[must_use]
 pub fn sign_device_request(
@@ -368,7 +391,7 @@ pub fn verify_server_time(
     server_public_key.verify_raw(&msg, sig_b64)
 }
 
-fn build_heartbeat_signing_message(payload: &HeartbeatPayload) -> Result<Vec<u8>, CryptoError> {
+fn build_heartbeat_signing_message(payload: &impl Serialize) -> Result<Vec<u8>, CryptoError> {
     let jcs = to_canonical_string(payload)?;
     let digest = Sha256::digest(jcs.as_bytes());
     let mut msg = Vec::with_capacity(HEARTBEAT_DOMAIN_PREFIX.len() + digest.len());
@@ -515,17 +538,30 @@ mod tests {
 
     #[test]
     fn known_answer_signed_heartbeat() {
+        const STORED: &str = r#"{"active_policy_sha256":"abc","active_policy_version":7,"client_version":"0.2.0","counters_since_last":{"bypass_attempts_blocked":4,"dns_blocked":2,"dns_queries_total":100,"sni_blocked":3},"device_id":"dev_01KAT","device_unix_ts":1797533700,"events":[{"event_id":"evt_01KAT","kind":"POLICY_ROLLBACK_ATTEMPT","metadata":{"attempted_version":3},"severity":"HIGH_TAMPER","ts":1797533650}],"health_flags":{"clock_verified":true,"device_owner_or_mdm_active":false,"dns_proxy_active":true,"local_ai_state":"disabled","network_filter_active":true},"monotonic_uptime_sec":120,"os_version":"6.12","platform":"linux","protection_tier":"TIER_1_STANDARD","seq":9,"signature_ed25519":"g1QvGmUhxdPomN6xthLD_QVaOHR7E8i5IHh7qdibxI3s9S-8iwSOl7BAH9hif6l6yVSaqK9HfCAxKsLpBXJ5CQ"}"#;
         let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
-        let stored: SignedHeartbeat = serde_json::from_str(
-            r#"{"active_policy_sha256":"abc","active_policy_version":7,"client_version":"0.2.0","counters_since_last":{"bypass_attempts_blocked":4,"dns_blocked":2,"dns_queries_total":100,"sni_blocked":3},"device_id":"dev_01KAT","device_unix_ts":1797533700,"events":[{"event_id":"evt_01KAT","kind":"POLICY_ROLLBACK_ATTEMPT","metadata":{"attempted_version":3},"severity":"HIGH_TAMPER","ts":1797533650}],"health_flags":{"clock_verified":true,"device_owner_or_mdm_active":false,"dns_proxy_active":true,"local_ai_state":"disabled","network_filter_active":true},"monotonic_uptime_sec":120,"os_version":"6.12","platform":"linux","protection_tier":"TIER_1_STANDARD","seq":9,"signature_ed25519":"g1QvGmUhxdPomN6xthLD_QVaOHR7E8i5IHh7qdibxI3s9S-8iwSOl7BAH9hif6l6yVSaqK9HfCAxKsLpBXJ5CQ"}"#,
-        )
-        .expect("parse stored heartbeat");
+        let stored: SignedHeartbeat = serde_json::from_str(STORED).expect("parse stored heartbeat");
 
         verify_heartbeat(&stored, keypair.public_key()).expect("verify stored heartbeat");
         assert_eq!(
             sign_heartbeat(stored.payload.clone(), &keypair).expect("sign heartbeat"),
             stored
         );
+
+        // The same signature holds over the JSON as received, and for nothing else.
+        let received: serde_json::Value = serde_json::from_str(STORED).expect("json");
+        verify_heartbeat_json(&received, keypair.public_key()).expect("verify received JSON");
+        let changed = |field: &str, value: serde_json::Value| {
+            let mut changed = received.clone();
+            changed[field] = value;
+            verify_heartbeat_json(&changed, keypair.public_key())
+        };
+        assert!(changed("seq", 10.into()).is_err());
+        assert!(changed("unknown_field", 1.into()).is_err());
+        assert!(changed("signature_ed25519", serde_json::Value::Null).is_err());
+        assert!(verify_heartbeat_json(&serde_json::json!([]), keypair.public_key()).is_err());
+        let other = DeviceKeypair::generate();
+        assert!(verify_heartbeat_json(&received, other.public_key()).is_err());
     }
 
     #[test]

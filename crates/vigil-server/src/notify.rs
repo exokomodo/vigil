@@ -54,7 +54,7 @@ pub enum AlertKind {
     Notice(NoticeKind),
 }
 
-/// Notices the server raises without a tamper event behind them.
+/// Notices the server raises without a [`TamperEventKind`] behind them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "SCREAMING_SNAKE_CASE")]
 pub enum NoticeKind {
@@ -62,6 +62,9 @@ pub enum NoticeKind {
     AccessRequestSubmitted,
     /// A user posted a check-in that asks for attention.
     UserCheckInCreated,
+    /// A device reported an event of a kind this server does not know. The alert does not name the kind,
+    /// because the device chose the text.
+    UnknownEventKind,
 }
 
 impl AlertKind {
@@ -72,6 +75,7 @@ impl AlertKind {
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "ACCESS_REQUEST_SUBMITTED",
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
+            Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
         }
     }
 
@@ -85,6 +89,9 @@ impl AlertKind {
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
             Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
+            Self::Notice(NoticeKind::UnknownEventKind) => {
+                "Device reported something this server is too old to understand"
+            }
         }
     }
 }
