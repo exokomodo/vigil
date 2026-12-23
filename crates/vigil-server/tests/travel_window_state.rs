@@ -195,6 +195,9 @@ fn transition(from: &str, to: &str) -> Vec<(String, String)> {
 #[tokio::test]
 async fn healthy_heartbeats_and_sweeps_agree_on_travel() {
     let h = Harness::start().await;
+    let db = &h.state.db;
+    let changed = db.set_device_deadman_state(DEVICE, "healthy", None);
+    assert!(changed.expect("state"));
     assert_eq!(h.sweep().await, transition("healthy", "travel"));
     for seq in 1..=3 {
         h.clock.advance(900);
