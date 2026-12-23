@@ -213,7 +213,7 @@ impl Harness {
 
     fn assert_not_released(&self, id: &str) {
         let grants = self.state.db.list_active_grants(DEVICE, T0).expect("list");
-        assert!(grants.is_empty());
+        assert_eq!(grants.len(), 0);
         let request = self.state.db.get_quorum_request(id).expect("get");
         assert_eq!(request.expect("request").status, "pending");
     }
@@ -389,7 +389,7 @@ fn the_server_command_gives_a_primary_only_to_a_user_nobody_can_act_for() {
     for (user, moderator) in [("usr_unknown", PRIMARY), (SAM, "mod_unknown")] {
         assert!(!assign_primary(&path, user, moderator).status.success());
     }
-    assert!(db.list_audit_log(10).expect("audit").is_empty());
+    assert_eq!(db.list_audit_log(10).expect("audit").len(), 0);
 
     let output = assign_primary(&path, SAM, PRIMARY);
     assert!(output.status.success(), "{output:?}");
