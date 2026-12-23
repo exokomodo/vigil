@@ -66,7 +66,7 @@ reverse proxy that logs full URLs therefore logs the secret.
 | Party | Can | Cannot |
 | --- | --- | --- |
 | Moderator | Sign policy, grants and releases for assigned users, and assign other moderators to them | Sign for a device that pinned another moderator's key, or act for a user they are not assigned to |
-| Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, or get an offline code or login code |
+| Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, get an offline code or login code, or read signed grants and MDM command contents |
 | Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy or grant |
 | Device | Report its own state | Change policy, or mark itself released without a stored release grant |
 | User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
@@ -74,7 +74,8 @@ reverse proxy that logs full URLs therefore logs the secret.
 ### Assignment rules
 
 Assignment roles are `primary`, `backup`, `quorum_cosigner` and `viewer`. The first three are acting
-roles. They have the same authority on the server, except over who is `primary`. A `viewer` only reads.
+roles. They have the same authority on the server, except over who is `primary`. A `viewer` only reads,
+without [signed or secret fields](./server.md#fields-withheld-from-a-viewer).
 The routes for each role are listed in [server.md](./server.md#moderator-sessions).
 
 Only a moderator with an acting role for a user may add or change that user's assignments, and:
