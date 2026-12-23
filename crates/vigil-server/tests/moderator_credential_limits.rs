@@ -14,12 +14,16 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, PolicyBundle, ServerKeypair,
-    TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant, sign_policy,
+    SignedEnvelope, TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant, sign_policy,
 };
-use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice};
+use vigil_server::clock::{ManualServerClock, ServerClock};
+use vigil_server::db::{
+    AccessRequestRecord, Database, NewDevice, QuorumApprovalRecord, QuorumRequestRecord,
+    UnlockGrantRecord,
+};
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::destination::{DestinationPolicy, HostResolver};
+use vigil_server::grant_limits::{MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -176,32 +180,69 @@ impl Harness {
         self.call(Method::POST, None, "user/login", &body).await.0
     }
 
-    /// Issue a grant for Sam's device as `BACKUP`.
-    async fn issue_grant(&self, scope: GrantScope) {
+    /// A grant for Sam's device, valid from `window.0` to `window.1` and signed by `BACKUP`.
+    fn grant(&self, scope: GrantScope, window: (u64, u64)) -> SignedEnvelope {
         let grant = UnlockGrant {
             grant_id: format!("grt_{}", random()),
             device_id: SAM_LAPTOP.to_owned(),
             issued_by_moderator_id: BACKUP.to_owned(),
             scope,
             reason: "test".to_owned(),
-            not_before: T0,
-            expires_at: T0 + 10 * DAY,
+            not_before: window.0,
+            expires_at: window.1,
             single_use: true,
         };
-        let envelope = sign_grant(&grant, &self.moderators[BACKUP].0).expect("sign");
-        let body = serde_json::to_value(envelope).expect("envelope");
+        sign_grant(&grant, &self.moderators[BACKUP].0).expect("sign")
+    }
+
+    async fn submit_grant(&self, scope: GrantScope, window: (u64, u64)) -> StatusCode {
+        let body = serde_json::to_value(self.grant(scope, window)).expect("envelope");
         let path = format!("mod/devices/{SAM_LAPTOP}/grants");
-        assert_eq!(self.post(BACKUP, &path, &body).await.0, StatusCode::CREATED);
+        self.post(BACKUP, &path, &body).await.0
+    }
+
+    /// Issue a grant for Sam's device as `BACKUP`.
+    async fn issue_grant(&self, scope: GrantScope) {
+        let status = self.submit_grant(scope, (T0, T0 + DAY)).await;
+        assert_eq!(status, StatusCode::CREATED);
+    }
+
+    /// Store a grant as an earlier version did, without a limit.
+    fn store_earlier_grant(&self, scope: GrantScope, window: (u64, u64)) {
+        let scope_json = serde_json::to_string(&scope).expect("scope");
+        let envelope = self.grant(scope, window);
+        let record = UnlockGrantRecord {
+            id: format!("grt_{}", random()),
+            device_id: SAM_LAPTOP.to_owned(),
+            moderator_id: BACKUP.to_owned(),
+            scope_json,
+            reason: "test".to_owned(),
+            not_before: window.0,
+            expires_at: window.1,
+            payload_jcs: envelope.payload_jcs,
+            moderator_key_id: envelope.moderator_key_id,
+            signature_b64: envelope.signature_ed25519,
+            revoked_at: None,
+            created_at: window.0,
+        };
+        self.state.db.insert_unlock_grant(&record).expect("grant");
+    }
+
+    async fn state_after_sweep(&self) -> String {
+        sweep_deadman_switch(&self.state).await.expect("sweep");
+        let device = self.state.db.get_device(SAM_LAPTOP).expect("db");
+        device.expect("device").deadman_state
     }
 
     /// How many grants the server relays to Sam's device.
     async fn relayed_grants(&self) -> usize {
         let path = "/api/v1/grants/active";
-        let signature = sign_device_request(&self.device, "GET", path, T0, &[]);
+        let now = self.clock.now_unix_ts();
+        let signature = sign_device_request(&self.device, "GET", path, now, &[]);
         let request = Request::builder()
             .uri(path)
             .header("X-Device-Id", SAM_LAPTOP)
-            .header("X-Device-Timestamp", T0.to_string())
+            .header("X-Device-Timestamp", now.to_string())
             .header("X-Device-Signature", signature)
             .body(Body::empty())
             .expect("request");
@@ -330,6 +371,179 @@ async fn a_travel_window_holds_off_the_switch_only_while_its_issuer_may_act() {
     h.set_backup_role("viewer").await;
     sweep_deadman_switch(&h.state).await.expect("sweep");
     assert_eq!(state(), "missing");
+}
+
+#[tokio::test]
+async fn a_grant_lasts_no_longer_than_the_maximum_for_its_scope() {
+    let h = harness();
+    let scopes = [
+        (GrantScope::PauseFiltering, DAY),
+        (GrantScope::CaptivePortalBypass, DAY),
+        (GrantScope::TravelWindow, 7 * DAY),
+        (GrantScope::Unenroll, 14 * DAY),
+        (GrantScope::AllowDomain("docs.example".to_owned()), 30 * DAY),
+        (
+            GrantScope::AllowApp("org.example.chat".to_owned()),
+            30 * DAY,
+        ),
+    ];
+    for (accepted, (scope, max)) in scopes.into_iter().enumerate() {
+        for expires_at in [T0 + max + 1, u64::MAX] {
+            let status = h.submit_grant(scope.clone(), (T0, expires_at)).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST, "{scope:?}");
+        }
+        assert_eq!(h.relayed_grants().await, accepted);
+        let status = h.submit_grant(scope.clone(), (T0, T0 + max)).await;
+        assert_eq!(status, StatusCode::CREATED, "{scope:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_grant_starts_a_week_ahead_at_most() {
+    let h = harness();
+    let start = T0 + MAX_START_DELAY_SECS;
+    for (not_before, expected) in [
+        (start, StatusCode::CREATED),
+        (start + 1, StatusCode::BAD_REQUEST),
+    ] {
+        let window = (not_before, not_before + DAY);
+        let status = h.submit_grant(GrantScope::TravelWindow, window).await;
+        assert_eq!(status, expected);
+    }
+}
+
+#[tokio::test]
+async fn every_route_that_takes_a_grant_applies_the_limits() {
+    let h = harness();
+    let request = AccessRequestRecord {
+        id: "req_1".to_owned(),
+        device_id: SAM_LAPTOP.to_owned(),
+        user_id: SAM.to_owned(),
+        requested_scope: "pause_filtering".to_owned(),
+        requested_ttl_s: DAY,
+        user_reason: "test".to_owned(),
+        status: "pending".to_owned(),
+        resolved_by: None,
+        grant_id: None,
+        created_at: T0,
+        resolved_at: None,
+    };
+    h.state.db.create_access_request(&request).expect("request");
+    let quorum = format!("mod/devices/{SAM_LAPTOP}/unenroll-quorum");
+    let opened = h.post(PRIMARY, &quorum, &json!({ "reason": "test" })).await;
+    let id = opened.1["quorum"]["id"].as_str().expect("quorum id");
+
+    let resolve = "mod/requests/req_1/resolve";
+    let approve = format!("mod/quorum/{id}/approve");
+    let unenroll = format!("mod/devices/{SAM_LAPTOP}/unenroll");
+    for (days, expected) in [
+        (31, [StatusCode::BAD_REQUEST; 4]),
+        (
+            1,
+            [
+                StatusCode::CREATED,
+                StatusCode::CREATED,
+                StatusCode::OK,
+                StatusCode::OK,
+            ],
+        ),
+    ] {
+        let window = (T0, T0 + days * DAY);
+        let release = || h.grant(GrantScope::Unenroll, window);
+        let pause = h.grant(GrantScope::PauseFiltering, window);
+        let calls = [
+            (unenroll.as_str(), json!(release())),
+            (
+                &quorum,
+                json!({ "reason": "test", "grant_envelope": release() }),
+            ),
+            (&approve, json!({ "grant_envelope": release() })),
+            (resolve, json!({ "approve": true, "grant_envelope": pause })),
+        ];
+        for ((path, body), expected) in calls.iter().zip(expected) {
+            assert_eq!(h.post(BACKUP, path, body).await.0, expected, "{days} days");
+        }
+        // Opening a request stores the grant with the request and does not relay it.
+        let relayed = if days == 1 { 3 } else { 0 };
+        assert_eq!(h.relayed_grants().await, relayed);
+    }
+}
+
+#[tokio::test]
+async fn an_earlier_overlong_release_in_an_open_request_needs_a_new_grant() {
+    let h = harness();
+    let envelope = h.grant(GrantScope::Unenroll, (T0, T0 + 365 * DAY));
+    let quorum = QuorumRequestRecord {
+        id: "qrm_1".to_owned(),
+        device_id: SAM_LAPTOP.to_owned(),
+        user_id: SAM.to_owned(),
+        action: "unenroll".to_owned(),
+        reason: "test".to_owned(),
+        requested_by: BACKUP.to_owned(),
+        required_approvals: 2,
+        status: "pending".to_owned(),
+        grant_id: None,
+        created_at: T0,
+        expires_at: T0 + DAY,
+        resolved_at: None,
+    };
+    h.state.db.create_quorum_request(&quorum).expect("quorum");
+    h.state
+        .db
+        .add_quorum_approval(&QuorumApprovalRecord {
+            quorum_id: quorum.id,
+            moderator_id: BACKUP.to_owned(),
+            moderator_key_id: envelope.moderator_key_id,
+            grant_payload_jcs: Some(envelope.payload_jcs),
+            signature_b64: Some(envelope.signature_ed25519),
+            approved_at: T0,
+        })
+        .expect("approval");
+
+    let path = "mod/quorum/qrm_1/approve";
+    let (status, _) = h.post(PRIMARY, path, &json!({})).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(h.relayed_grants().await, 0);
+
+    // The refused approval was not recorded, so the same moderator can still give it.
+    let grant = UnlockGrant {
+        grant_id: format!("grt_{}", random()),
+        device_id: SAM_LAPTOP.to_owned(),
+        issued_by_moderator_id: PRIMARY.to_owned(),
+        scope: GrantScope::Unenroll,
+        reason: "test".to_owned(),
+        not_before: T0,
+        expires_at: T0 + DAY,
+        single_use: true,
+    };
+    let envelope = sign_grant(&grant, &h.moderators[PRIMARY].0).expect("sign");
+    let body = json!({ "grant_envelope": envelope });
+    assert_eq!(h.post(PRIMARY, path, &body).await.0, StatusCode::OK);
+    assert_eq!(h.relayed_grants().await, 1);
+}
+
+#[tokio::test]
+async fn an_earlier_overlong_travel_window_holds_off_the_switch_for_the_maximum_only() {
+    let h = harness();
+    h.store_earlier_grant(GrantScope::TravelWindow, (T0, T0 + 365 * DAY));
+    h.clock.advance(MAX_TRAVEL_WINDOW_SECS);
+    assert_eq!(h.state_after_sweep().await, "travel");
+    h.clock.advance(1);
+    assert_eq!(h.state_after_sweep().await, "missing");
+    let events = h.state.db.list_tamper_events_for_user(SAM, 10);
+    let events = events.expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "CRITICAL_DEADMAN");
+}
+
+#[tokio::test]
+async fn an_earlier_overlong_grant_is_relayed_until_it_expires() {
+    let h = harness();
+    h.store_earlier_grant(GrantScope::PauseFiltering, (T0, T0 + 60 * DAY));
+    h.clock.advance(60 * DAY);
+    assert_eq!(h.relayed_grants().await, 1);
+    h.clock.advance(1);
+    assert_eq!(h.relayed_grants().await, 0);
 }
 
 #[tokio::test]

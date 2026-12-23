@@ -1,4 +1,5 @@
-//! Password checks that take the same work whether or not the account exists.
+//! Rules for new passwords, and password checks that take the same work whether or not the account
+//! exists.
 
 use std::sync::Arc;
 
@@ -11,6 +12,38 @@ use crate::db::{hash_password, verify_password};
 /// Password hashes computed at the same time. Anyone can ask for one, and each takes a processor core
 /// and about 19 MiB of memory for a moment. Further requests wait their turn.
 const MAX_CONCURRENT_CHECKS: usize = 2;
+
+/// Fewest characters in a new moderator password. NIST SP 800-63B-4 asks for 15 where the password is the
+/// only factor, as it is here.
+pub const MIN_PASSWORD_CHARS: usize = 15;
+
+/// Why a new password was not accepted. Messages never contain the password.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum PasswordRefusal {
+    /// Fewer than [`MIN_PASSWORD_CHARS`] characters.
+    #[error("the password must have at least {MIN_PASSWORD_CHARS} characters")]
+    TooShort,
+
+    /// The same as the email address of the account.
+    #[error("the password must not be the email address of the account")]
+    IsEmail,
+}
+
+/// Check a password chosen for the account with `email`. Applies when a password is set, not at sign-in,
+/// so accounts with an older, shorter password keep working.
+///
+/// # Errors
+///
+/// Returns [`PasswordRefusal`] if the password is too short or is the email address.
+pub fn check_new_password(password: &str, email: &str) -> Result<(), PasswordRefusal> {
+    if password.chars().count() < MIN_PASSWORD_CHARS {
+        return Err(PasswordRefusal::TooShort);
+    }
+    if password.trim().to_lowercase() == email.trim().to_lowercase() {
+        return Err(PasswordRefusal::IsEmail);
+    }
+    Ok(())
+}
 
 /// Verifies sign-in passwords.
 pub struct PasswordChecker {

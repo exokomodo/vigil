@@ -32,9 +32,12 @@ use crate::db::{
 };
 use crate::destination::DestinationError;
 use crate::dns_gateway;
+use crate::grant_limits::check_grant_limits;
+use crate::login::check_new_password;
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::rate_limit::RateLimit;
+use crate::refusals::Refusal;
 use crate::web;
 
 /// Default session lifetime (24 hours).
@@ -290,6 +293,8 @@ async fn mod_register(
         authenticate_moderator(&state, &headers)?;
     }
 
+    check_new_password(&req.password, &req.email)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let pubkey = ModeratorPublicKey::from_base64url(&req.signing_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid moderator Ed25519 public key: {e}")))?;
     let now = state.clock.now_unix_ts();
@@ -390,9 +395,11 @@ async fn mod_login(
         expires_at,
     });
 
+    // `Secure` needs no exception for plain HTTP on loopback: the console, the demo and the
+    // documentation send the token in a header. `SameSite=Strict` keeps other sites from using the cookie.
     let mut resp = (StatusCode::OK, body).into_response();
     if let Ok(cookie) = HeaderValue::from_str(&format!(
-        "vigil_session={token}; HttpOnly; SameSite=Strict; Path=/"
+        "vigil_session={token}; HttpOnly; Secure; SameSite=Strict; Path=/"
     )) {
         resp.headers_mut().insert(header::SET_COOKIE, cookie);
     }
@@ -1109,8 +1116,9 @@ async fn mod_create_unenroll_quorum(
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
     let ttl = requested_ttl(req.ttl_secs, DEFAULT_QUORUM_TTL_SECS, MAX_QUORUM_TTL_SECS)?.max(60);
 
+    let now = state.clock.now_unix_ts();
     let (grant_payload_jcs, signature_b64) = if let Some(ref env) = req.grant_envelope {
-        verify_unenroll_grant_envelope(&moderator, &device.id, env)?;
+        verify_unenroll_grant_envelope(&moderator, &device.id, env, now)?;
         (
             Some(env.payload_jcs.clone()),
             Some(env.signature_ed25519.clone()),
@@ -1119,7 +1127,6 @@ async fn mod_create_unenroll_quorum(
         (None, None)
     };
 
-    let now = state.clock.now_unix_ts();
     let quorum = QuorumRequestRecord {
         id: format!("qrm_{}", Uuid::new_v4().simple()),
         device_id: device.id.clone(),
@@ -1201,7 +1208,7 @@ async fn mod_approve_quorum(
 
     // Validate caller's optional grant_envelope before mutating DB state.
     if let Some(ref env) = req.grant_envelope {
-        verify_unenroll_grant_envelope(&moderator, &quorum.device_id, env)?;
+        verify_unenroll_grant_envelope(&moderator, &quorum.device_id, env, now)?;
     }
 
     // Reject duplicate self-approval up front as well as via DB uniqueness.
@@ -1257,15 +1264,20 @@ async fn mod_approve_quorum(
                     (&prev.grant_payload_jcs, &prev.signature_b64)
                     && let Some(prev_mod) = state.db.get_moderator_by_id(&prev.moderator_id)?
                 {
-                    found = Some((
-                        prev_mod,
-                        SignedEnvelope {
-                            payload_jcs: payload_jcs.clone(),
-                            moderator_key_id: prev.moderator_key_id.clone(),
-                            signature_ed25519: sig_b64.clone(),
-                        },
-                    ));
-                    break;
+                    let env = SignedEnvelope {
+                        payload_jcs: payload_jcs.clone(),
+                        moderator_key_id: prev.moderator_key_id.clone(),
+                        signature_ed25519: sig_b64.clone(),
+                    };
+                    // One attached before the server limited lifetimes may not be acceptable. It is
+                    // passed over here, before this approval is recorded, so that this moderator can
+                    // still attach another.
+                    if verify_unenroll_grant_envelope(&prev_mod, &quorum.device_id, &env, now)
+                        .is_ok()
+                    {
+                        found = Some((prev_mod, env));
+                        break;
+                    }
                 }
             }
             if found.is_none() {
@@ -1390,6 +1402,7 @@ fn verify_unenroll_grant_envelope(
     moderator: &ModeratorRecord,
     expected_device_id: &str,
     envelope: &SignedEnvelope,
+    now: u64,
 ) -> Result<(), ApiError> {
     let mod_pk = ModeratorPublicKey::from_base64url(&moderator.signing_pk_b64)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1406,7 +1419,7 @@ fn verify_unenroll_grant_envelope(
             verified.grant.device_id
         )));
     }
-    Ok(())
+    check_grant_limits(&verified.grant, now).map_err(|e| ApiError::BadRequest(e.to_string()))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2480,6 +2493,8 @@ fn verify_and_store_grant(
         )));
     }
 
+    check_grant_limits(&verified.grant, now).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
     let scope_json = serde_json::to_string(&verified.grant.scope)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
@@ -2512,7 +2527,10 @@ fn authenticate_bootstrap(state: &AppState, headers: &HeaderMap) -> Result<(), A
     if accepted {
         return Ok(());
     }
-    tracing::warn!("refused to register a first moderator: missing or invalid bootstrap token");
+    let now = state.clock.now_unix_ts();
+    state
+        .refusals
+        .record(&state.db, &Refusal::BootstrapToken, now)?;
     Err(ApiError::Unauthorized(
         "missing or invalid bootstrap token".to_owned(),
     ))

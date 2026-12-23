@@ -28,7 +28,9 @@ keys: both server keys are regenerated on every start (#44). It is single-tenant
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
-| `login.rs` | Moderator password checks |
+| `login.rs` | Rules for new moderator passwords, and password checks |
+| `grant_limits.rs` | How long a grant may last |
+| `refusals.rs` | Bounded records of refused requests |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `rate_limit.rs` | In-memory limits for user routes and moderator sign-in |
@@ -93,6 +95,23 @@ that `/access-requests` becomes `/device/requests`.
 Sign-in returns a random token that lasts 24 hours. It is accepted as a bearer token, in
 `X-Moderator-Token`, or in the `vigil_session` cookie. The moderator, user and audit lists are not
 scoped per customer today (#46).
+
+The console sends the bearer token and does not use the cookie. User sessions have no cookie. The cookie is
+always set with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`, also on a loopback address. A client
+that relies on it therefore needs HTTPS, and one that sends the token in a header does not. No flag changes
+this.
+
+`SameSite=Strict` keeps a browser from sending the cookie with a request that another site starts, and no
+flow needs `Lax`. Routes that take a JSON body also refuse any other content type, and the server allows
+no cross-origin requests that need permission first. `SameSite` does not separate subdomains of one site, so
+do not host untrusted content on a sibling of the server's name.
+
+#### Passwords
+
+A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
+where a password is the only factor. It must not be the account's email address. There are no other rules.
+Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
+working. No route changes a password.
 
 #### Sign-in attempts
 
@@ -190,6 +209,26 @@ back.
 A longer one is refused with 400. The limits apply when the item is created, so one that an earlier version
 created with a longer lifetime keeps it. The lifetime of a login code cannot be chosen.
 
+The signer chooses the validity window of a grant. The server refuses one with 400 if the time from
+`not_before` to `expires_at` is above the maximum for its scope:
+
+| Grant scope | Maximum | Why |
+| --- | --- | --- |
+| `pause_filtering`, `captive_portal_bypass` | 24 hours | The longest pause an offline code gives |
+| `travel_window` | 7 days | It holds off the dead-man's switch, so a longer trip needs another decision |
+| `unenroll` | 14 days | A two-person request can take 7 days, and a switched-off device then has a week to fetch it |
+| `allow_domain`, `allow_app` | 30 days | An exception needed for longer belongs in the policy |
+
+It also refuses a grant whose `not_before` is more than 7 days ahead. `check_grant_limits` in
+`grant_limits.rs` applies both rules wherever a grant is submitted, including one attached to a two-person
+request.
+
+A grant stored by an earlier version stays valid until it expires, except that a longer travel window stops
+holding off the dead-man's switch 7 days after its `not_before`. An earlier grant attached to a two-person
+request that is still open is passed over if it breaks these rules, and the final approver has to attach
+another. The rules apply to the server only:
+[a device does not check them](./trust-and-keys.md#grants-that-last-too-long).
+
 ### Device requests
 
 Devices sign each request. See [protocol.md](./protocol.md#device-request-signing).
@@ -234,7 +273,8 @@ alone are kept as they are, and a repeat of one from the same device is still re
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
 2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only while the
-   moderator who issued it has an acting role, and only when its stored scope parses as `travel_window`.
+   moderator who issued it has an acting role, for 7 days at most, and only when its stored scope parses as
+   `travel_window`.
    A scope that does not parse does not count, and is logged as a warning.
 3. If the silence is longer than the device's grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
@@ -346,6 +386,7 @@ In the shipped binary:
 
 - `/dns-query` uses a built-in profile: anti-bypass, SafeSearch and ECH stripping, forwarding to
   `9.9.9.9:53`. That profile has no blocklist, denied domains or denied categories.
+- `/dns-query` never attributes a query to a device. A header that names one is ignored.
 - `/dns-query/{profile_id}` returns 404, because profiles can be registered only from Rust code
   (`DnsGateway::register_profile`). There is no route, flag or file for them.
 - DNS over TLS is a stream handler (`handle_dot_stream`) with no listener.
@@ -371,7 +412,7 @@ The server keeps only a hash. Check-in and connect requests need both values, an
   never used, when another profile is generated for the device. Unused secrets do not expire otherwise.
 - Refusals are `403`, never `401`, because an Apple device removes its MDM profile when it receives a
   `401`. A refusal that involves a known secret is written to the audit log as `MDM_REQUEST_REFUSED`.
-  Other refusals only produce a warning in the server log.
+  Other refusals only produce a warning in the server log. Both are [bounded](#repeated-refusals).
 
 The server does not verify the device's identity certificate or the `Mdm-Signature` header, so anyone who
 holds the profile and knows the UDID can act as the device.
@@ -408,3 +449,19 @@ Successful sign-ins by moderators and check-ins they post are not logged.
 
 The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
 checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.
+
+### Repeated refusals
+
+A caller who is not signed in can repeat a refused request without end, so `RefusalLog` in `refusals.rs`
+records the first five of each kind in an hour one by one. It counts the rest and records the number once
+the hour is over. The hour starts with the first refusal. The counts are in memory, so a restart loses those
+not yet recorded.
+
+| Refusal | Recorded in |
+| --- | --- |
+| Registering the first moderator without the bootstrap token | Server log |
+| An MDM request without a known enrollment secret | Server log |
+| An MDM request whose known secret is not valid for it, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
+
+[Refused sign-ins](#sign-in-attempts) have their own limit. Refused login codes, enrollment tokens, device
+signatures and DNS queries are answered with an error and recorded nowhere, and neither is `/api/v1/health`.

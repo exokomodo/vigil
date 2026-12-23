@@ -26,7 +26,7 @@ The DNS gateway compiled directly into `vigil-server` reuses `vigil-core` so net
 | --- | --- | --- |
 | `POST /dns-query` | `Content-Type: application/dns-message` (raw wire bytes) | Uses the gateway's default policy profile. |
 | `GET /dns-query?dns=<base64url>` | Unpadded RFC 4648 base64url DNS wire query | Uses the gateway's default policy profile. |
-| `POST /dns-query/{profile_id}` | `Content-Type: application/dns-message` | Evaluates a named per-user or per-device profile and records `GatewayWitness` timestamps when bound to an enrolled device. |
+| `POST /dns-query/{profile_id}` | `Content-Type: application/dns-message` | Evaluates a named per-user or per-device profile and records `GatewayWitness` timestamps when bound to an enrolled device (see [section 3](#3-independent-network-witness-gatewaywitness)). |
 | `GET /dns-query/{profile_id}?dns=<base64url>` | Unpadded base64url DNS wire query | Same per-profile evaluation and `GatewayWitness` tracking. |
 
 All DoH responses return `Content-Type: application/dns-message` and `Cache-Control: no-store, max-age=0`.
@@ -64,10 +64,12 @@ Because only DNS traffic traverses the WireGuard tunnel, full browsing bandwidth
 Even when a protected device's OS daemon is running, a user on a home network might attempt to bypass the router/gateway DNS while remaining online. `GatewayWitness` acts as an independent cross-check:
 
 1. Home-enrolled devices are registered in `SQLite` (`gateway_witness`) with a configurable `grace_sec` (e.g., `1800`–`3600` seconds).
-2. Each query to `/dns-query/{profile_id}` (when bound to a `device_id`) or carrying `X-Vigil-Device-Id` updates `last_dns_query_at`.
+2. Each query to `/dns-query/{profile_id}` updates `last_dns_query_at` when that profile is bound to a `device_id`. Queries to `/dns-query` are never attributed to a device, and a header that names one is ignored, because it proves nothing.
 3. `GatewayWitness::sweep` compares `last_dns_query_at` against active device heartbeats in `devices`:
    - If a device is offline, asleep, unenrolled, or in an approved `travel_window`, no witness alert fires.
    - If a home-enrolled device **continues sending active heartbeats** while silent on the DNS gateway for more than `grace_sec`, `vigil-server` records a `GATEWAY_WITNESS_MISSING` (`HIGH_TAMPER`) telemetry event + `audit_log` entry and fans out alerts to **all assigned moderators** (primary + backup across Matrix, Signal, `ntfy`, Webhook, and SMTP).
+
+The profile ID in the URL is the only thing that identifies the device, and whatever code registers the profile chooses it. A bound profile therefore needs a random ID that only its device knows: anyone who has the ID can make the device look active. The server does not check this. The shipped `vigil-server` registers no profiles and never runs the sweep, so it collects no such evidence today. Before the witness can be relied on, it needs a query that proves the device, such as a device-signed request.
 
 ---
 
