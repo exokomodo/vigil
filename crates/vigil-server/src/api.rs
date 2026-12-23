@@ -2204,7 +2204,9 @@ async fn device_heartbeat(
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
     let device_pk = DevicePublicKey::from_base64url(&device.device_pk_b64)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let (payload, events) = read_heartbeat(&body, &device_pk).map_err(|e| match e {
+    let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
+        .map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let (payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
         HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
         HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
     })?;

@@ -65,19 +65,19 @@ pub enum HeartbeatError {
     Signature(#[from] CryptoError),
 }
 
-/// Read a heartbeat and verify that the owner of `device_pk` signed it.
+/// Read a heartbeat from the JSON that was received and verify that the owner of `device_pk` signed it.
 ///
 /// Returns the events apart from the payload, whose own list is empty then.
 ///
 /// # Errors
 ///
-/// Returns [`HeartbeatError`] if `body` is malformed or the signature is wrong. An unknown event kind is
+/// Returns [`HeartbeatError`] if `received` is not a heartbeat or the signature is wrong. An unknown event kind is
 /// not an error, because refusing the heartbeat would make the device look as if it went silent.
 pub fn read_heartbeat(
-    body: &[u8],
+    mut received: Value,
     device_pk: &DevicePublicKey,
 ) -> Result<(HeartbeatPayload, Vec<ReportedEvent>), HeartbeatError> {
-    let malformed = match serde_json::from_slice::<SignedHeartbeat>(body) {
+    let malformed = match serde_json::from_value::<SignedHeartbeat>(received.clone()) {
         Ok(mut signed) => {
             verify_heartbeat(&signed, device_pk)?;
             let events = std::mem::take(&mut signed.payload.events);
@@ -89,7 +89,6 @@ pub fn read_heartbeat(
 
     // The typed form cannot hold an unknown kind, so the signature has to be checked over the JSON that
     // was received.
-    let mut received: Value = serde_json::from_slice(body)?;
     let events = received.get("events").cloned().unwrap_or_default();
     let Ok(events) = serde_json::from_value::<Vec<ReportedEvent>>(events) else {
         return Err(malformed.into());
