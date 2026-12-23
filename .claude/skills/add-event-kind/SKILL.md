@@ -16,7 +16,9 @@ sends the new kind. Say this in the pull request. See the `protocol-change` skil
    a doc comment, and its `SCREAMING_SNAKE_CASE` string to `TamperEventKind::as_str`. The serde name
    and the `as_str` value must match. Choose a `TelemetrySeverity`: `WARN` and above alerts
    moderators, `HIGH_TAMPER` and above also counts against the accountability digest
-   (`is_severe_severity` in `crates/vigil-server/src/db.rs`).
+   (`is_severe_severity` in `crates/vigil-server/src/db.rs`). Add the kind to
+   `TamperEventKind::report_rule`: whether a device may report it, and the lowest severity the server
+   records it at. Update the table in `docs/architecture/protocol.md` to match.
 
 2. **Producer.** Emit it from whichever side observes it.
    - Shared detection: a method on `AntiBypassDetector` returning a `BypassFinding`, in

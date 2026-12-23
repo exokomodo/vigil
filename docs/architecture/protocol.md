@@ -145,10 +145,24 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
 
-Each event has an ID, a timestamp, a severity, a kind and free-form JSON metadata. Kinds and
-severities are defined in `crates/vigil-core/src/antibypass.rs`.
-
 There are no usage or screen-time fields. The planned schema is #30.
+
+### Events
+
+Each event has an ID, a timestamp, a severity, a kind and free-form JSON metadata. Kinds and
+severities are defined in `crates/vigil-core/src/antibypass.rs`. A device chooses all five, so the server
+applies `TamperEventKind::report_rule` to what it receives:
+
+| Lowest severity | Kinds |
+| --- | --- |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `CLEAN_UNENROLL` |
+| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
+| `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
+| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
+
+A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
+for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
+server records for anything else is in [server.md](./server.md#reported-events).
 
 ### Sequence numbers
 

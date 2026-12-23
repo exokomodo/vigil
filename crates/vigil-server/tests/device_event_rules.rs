@@ -1,0 +1,445 @@
+//! What the server accepts from a device that reports events: which kinds, at what severity, and what
+//! it does with an event ID that is already in use.
+
+use std::sync::Arc;
+
+use axum::Router;
+use axum::body::Body;
+use axum::http::{Request, StatusCode, header};
+use serde_json::{Value, json};
+use tower::ServiceExt;
+use uuid::Uuid;
+use vigil_core::{
+    DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier,
+    ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
+    sign_device_request, sign_heartbeat,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::{Database, NewDevice, TamperEventRecord, UnlockGrantRecord};
+use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
+use vigil_server::{AppState, build_app, generate_master_key};
+
+const T0: u64 = 1_797_600_000;
+const ALLY: &str = "mod_ally";
+const LAPTOP: &str = "dev_laptop";
+const PHONE: &str = "dev_phone";
+
+struct Harness {
+    state: Arc<AppState>,
+    notifier: Arc<MemoryNotifier>,
+    keypair: DeviceKeypair,
+    app: Router,
+}
+
+fn random() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+/// One moderator, one user and two devices that share a key.
+fn seed(db: &Database, keypair: &DeviceKeypair) {
+    db.create_moderator(ALLY, ALLY, ALLY, &random(), &random(), &random(), T0)
+        .expect("moderator");
+    db.create_user("usr_sam", "Sam", None, T0).expect("user");
+    db.assign_moderator(ALLY, "usr_sam", "primary", T0)
+        .expect("assign");
+    for id in [LAPTOP, PHONE] {
+        db.create_device(&NewDevice {
+            id,
+            user_id: "usr_sam",
+            name: id,
+            platform: "linux",
+            device_pk_b64: &keypair.public_key().to_base64url(),
+            offline_secret: &OfflineSecret::parse_encoded(&(random() + &random())).expect("secret"),
+            protection_tier: "TIER_2_HARDENED",
+            heartbeat_grace_sec: 3_600,
+            enrolled_at: T0,
+        })
+        .expect("device");
+    }
+}
+
+fn serve(db: Database, keypair: DeviceKeypair) -> Harness {
+    let notifier = Arc::new(MemoryNotifier::new());
+    let dispatcher = AlertDispatcher::new();
+    dispatcher.add_notifier(TelemetrySeverity::Warn, notifier.clone());
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        Arc::new(ManualServerClock::new(T0)),
+        dispatcher,
+    ));
+    let app = build_app(Arc::clone(&state));
+    Harness {
+        state,
+        notifier,
+        keypair,
+        app,
+    }
+}
+
+fn harness() -> Harness {
+    let db = Database::open_in_memory(generate_master_key()).expect("db");
+    let keypair = DeviceKeypair::generate();
+    seed(&db, &keypair);
+    serve(db, keypair)
+}
+
+fn event(
+    id: &str,
+    kind: TamperEventKind,
+    severity: TelemetrySeverity,
+    metadata: Value,
+) -> TelemetryEvent {
+    TelemetryEvent {
+        event_id: id.to_owned(),
+        ts: T0,
+        severity,
+        kind,
+        metadata,
+    }
+}
+
+fn doh(id: &str, target: &str) -> TelemetryEvent {
+    event(
+        id,
+        TamperEventKind::BypassDohAttempt,
+        TelemetrySeverity::Warn,
+        json!({ "target": target }),
+    )
+}
+
+impl Harness {
+    async fn post(&self, device: &str, path: &str, body: Vec<u8>) -> StatusCode {
+        let signature = sign_device_request(&self.keypair, "POST", path, T0, &body);
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header(header::CONTENT_TYPE, "application/json")
+            .header("X-Device-Id", device)
+            .header("X-Device-Timestamp", T0.to_string())
+            .header("X-Device-Signature", signature)
+            .body(Body::from(body))
+            .expect("request");
+        self.app
+            .clone()
+            .oneshot(request)
+            .await
+            .expect("response")
+            .status()
+    }
+
+    async fn report(&self, device: &str, events: &[TelemetryEvent]) {
+        let body = serde_json::to_vec(&json!({ "events": events })).expect("body");
+        let status = self.post(device, "/api/v1/events", body).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    async fn heartbeat(&self, seq: u64, events: &[TelemetryEvent]) {
+        let payload = HeartbeatPayload {
+            device_id: LAPTOP.to_owned(),
+            seq,
+            device_unix_ts: T0,
+            monotonic_uptime_sec: 100,
+            active_policy_version: 0,
+            active_policy_sha256: String::new(),
+            platform: "linux".to_owned(),
+            os_version: "6.12".to_owned(),
+            client_version: "0.2.0".to_owned(),
+            protection_tier: ProtectionTier::Tier2Hardened,
+            health_flags: HealthFlags::default(),
+            counters_since_last: TelemetryCounters::default(),
+            events: events.to_vec(),
+        };
+        let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
+        let body = serde_json::to_vec(&signed).expect("body");
+        let status = self.post(LAPTOP, "/api/v1/heartbeat", body).await;
+        assert_eq!(status, StatusCode::OK);
+    }
+
+    /// Everything stored, oldest first.
+    fn stored(&self) -> Vec<TamperEventRecord> {
+        let mut events = self
+            .state
+            .db
+            .list_tamper_events_for_user("usr_sam", 100)
+            .expect("events");
+        events.reverse();
+        events
+    }
+
+    fn stored_kinds(&self) -> Vec<(String, String)> {
+        self.stored()
+            .into_iter()
+            .map(|e| (e.kind, e.severity))
+            .collect()
+    }
+
+    fn alerted(&self) -> Vec<(&'static str, TelemetrySeverity)> {
+        self.notifier
+            .snapshot()
+            .iter()
+            .map(|a| (a.kind.as_str(), a.severity))
+            .collect()
+    }
+
+    fn audited(&self, action: &str) -> Vec<Value> {
+        let entries = self.state.db.list_audit_log(100).expect("audit");
+        entries
+            .iter()
+            .filter(|e| e.action == action)
+            .map(|e| serde_json::from_str(&e.details_json).expect("details"))
+            .collect()
+    }
+
+    fn device_state(&self) -> String {
+        let device = self.state.db.get_device(LAPTOP).expect("db");
+        device.expect("device").deadman_state
+    }
+}
+
+fn metadata(record: &TamperEventRecord) -> Value {
+    serde_json::from_str(&record.metadata_json).expect("metadata")
+}
+
+fn pair(kind: &str, severity: &str) -> (String, String) {
+    (kind.to_owned(), severity.to_owned())
+}
+
+#[tokio::test]
+async fn a_server_only_kind_is_recorded_as_tampering_and_the_batch_is_kept() {
+    for (kind, by_heartbeat) in [
+        (TamperEventKind::CriticalDeadman, true),
+        (TamperEventKind::GatewayWitnessMissing, false),
+    ] {
+        let h = harness();
+        let batch = [
+            doh("evt_1", "first.example"),
+            event("evt_2", kind, TelemetrySeverity::Info, json!({})),
+            doh("evt_3", "last.example"),
+        ];
+        if by_heartbeat {
+            h.heartbeat(1, &batch).await;
+        } else {
+            h.report(LAPTOP, &batch).await;
+        }
+
+        assert_eq!(
+            h.stored_kinds(),
+            [
+                pair("BYPASS_DOH_ATTEMPT", "WARN"),
+                pair("UNINSTALL_ATTEMPT", "HIGH_TAMPER"),
+                pair("BYPASS_DOH_ATTEMPT", "WARN"),
+            ]
+        );
+        let details = metadata(&h.stored()[1]);
+        assert_eq!(details["reason"], "server_only_event_kind");
+        assert_eq!(details["reported_kind"], kind.as_str());
+        assert_eq!(details["reported_event_id"], "evt_2");
+        assert_eq!(
+            h.alerted()[1],
+            ("UNINSTALL_ATTEMPT", TelemetrySeverity::HighTamper)
+        );
+        assert_eq!(h.device_state(), "tamper_suspected");
+        let audited = h.audited("EVENT_KIND_REJECTED");
+        assert_eq!(audited.len(), 1);
+        assert_eq!(audited[0]["reported_kind"], kind.as_str());
+    }
+}
+
+#[tokio::test]
+async fn a_severity_below_the_minimum_of_the_kind_is_raised_and_alerted() {
+    let h = harness();
+    let low = |id, kind| event(id, kind, TelemetrySeverity::Info, json!({}));
+    let batch = [
+        low("evt_1", TamperEventKind::FirewallRuleTamper),
+        low("evt_2", TamperEventKind::OfflineUnlockUsed),
+        low("evt_3", TamperEventKind::BypassQuicAttempt),
+    ];
+    h.heartbeat(1, &batch).await;
+
+    assert_eq!(
+        h.stored_kinds(),
+        [
+            pair("FIREWALL_RULE_TAMPER", "HIGH_TAMPER"),
+            pair("OFFLINE_UNLOCK_USED", "WARN"),
+            pair("BYPASS_QUIC_ATTEMPT", "INFO"),
+        ]
+    );
+    assert_eq!(
+        h.alerted(),
+        [
+            ("FIREWALL_RULE_TAMPER", TelemetrySeverity::HighTamper),
+            ("OFFLINE_UNLOCK_USED", TelemetrySeverity::Warn),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_severity_above_the_minimum_of_the_kind_is_kept() {
+    let h = harness();
+    let raised = event(
+        "evt_1",
+        TamperEventKind::BypassQuicAttempt,
+        TelemetrySeverity::HighTamper,
+        json!({}),
+    );
+    h.report(LAPTOP, &[raised]).await;
+    assert_eq!(
+        h.stored_kinds(),
+        [pair("BYPASS_QUIC_ATTEMPT", "HIGH_TAMPER")]
+    );
+    assert_eq!(h.alerted().len(), 1);
+}
+
+#[tokio::test]
+async fn devices_may_use_the_same_event_id() {
+    let h = harness();
+    h.report(LAPTOP, &[doh("evt_1", "one.example")]).await;
+    h.report(PHONE, &[doh("evt_1", "one.example")]).await;
+
+    let stored = h.stored();
+    assert_eq!(stored.len(), 2);
+    assert_eq!(stored[0].device_id, LAPTOP);
+    assert_eq!(stored[1].device_id, PHONE);
+    assert_eq!(h.alerted().len(), 2);
+    assert_eq!(h.audited("EVENT_ID_CONFLICT").len(), 0);
+}
+
+#[tokio::test]
+async fn an_exact_retry_is_recorded_once() {
+    let h = harness();
+    let events = [doh("evt_1", "one.example")];
+    h.heartbeat(1, &events).await;
+    h.report(LAPTOP, &events).await;
+    h.heartbeat(2, &events).await;
+
+    assert_eq!(h.stored().len(), 1);
+    assert_eq!(h.alerted().len(), 1);
+    assert_eq!(h.audited("EVENT_ID_CONFLICT").len(), 0);
+}
+
+#[tokio::test]
+async fn a_different_event_under_a_used_id_is_recorded_and_visible() {
+    let h = harness();
+    let quiet = event(
+        "evt_1",
+        TamperEventKind::BypassQuicAttempt,
+        TelemetrySeverity::Info,
+        json!({ "n": 1 }),
+    );
+    let mut changed = quiet.clone();
+    changed.metadata = json!({ "n": 2 });
+    let tamper = event(
+        "evt_1",
+        TamperEventKind::FirewallRuleTamper,
+        TelemetrySeverity::HighTamper,
+        json!({ "missing_rules": 3 }),
+    );
+    h.report(LAPTOP, &[quiet, changed, tamper]).await;
+
+    assert_eq!(
+        h.stored_kinds(),
+        [
+            pair("BYPASS_QUIC_ATTEMPT", "INFO"),
+            pair("BYPASS_QUIC_ATTEMPT", "WARN"),
+            pair("FIREWALL_RULE_TAMPER", "HIGH_TAMPER"),
+        ]
+    );
+    let details = metadata(&h.stored()[2]);
+    assert_eq!(details["reason"], "event_id_already_used");
+    assert_eq!(details["reported_event_id"], "evt_1");
+    assert_eq!(details["reported_metadata"], json!({ "missing_rules": 3 }));
+    assert_eq!(h.alerted().len(), 2);
+    assert_eq!(h.audited("EVENT_ID_CONFLICT").len(), 2);
+}
+
+#[tokio::test]
+async fn an_existing_database_keeps_its_events_and_their_ids() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let master_key = generate_master_key();
+    let keypair = DeviceKeypair::generate();
+    seed(&Database::open(&path, master_key).expect("db"), &keypair);
+    // Earlier versions stored the ID exactly as the device sent it.
+    rusqlite::Connection::open(&path)
+        .expect("open")
+        .execute(
+            "INSERT INTO tamper_events
+                (id, device_id, seq, event_ts, received_at, severity, kind, metadata_json)
+             VALUES ('evt_1', ?1, 1, ?2, ?2, 'WARN', 'BYPASS_DOH_ATTEMPT', ?3)",
+            rusqlite::params![
+                LAPTOP,
+                T0.cast_signed() - 5,
+                json!({ "target": "one.example" }).to_string()
+            ],
+        )
+        .expect("insert");
+
+    let h = serve(Database::open(&path, master_key).expect("db"), keypair);
+    let mut retry = doh("evt_1", "one.example");
+    retry.ts = T0 - 5;
+    h.report(LAPTOP, std::slice::from_ref(&retry)).await;
+    assert_eq!(h.stored().len(), 1);
+
+    h.report(PHONE, &[retry]).await;
+    assert_eq!(h.stored().len(), 2);
+    assert_eq!(h.audited("EVENT_ID_CONFLICT").len(), 0);
+
+    h.report(LAPTOP, &[doh("evt_1", "two.example")]).await;
+    let stored = h.stored();
+    assert_eq!(stored.len(), 3);
+    assert_eq!(stored[0].id, "evt_1");
+    assert_eq!(h.audited("EVENT_ID_CONFLICT").len(), 1);
+}
+
+#[tokio::test]
+async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
+    let h = harness();
+    let grant = |id: &str, window: (u64, u64)| UnlockGrantRecord {
+        id: id.to_owned(),
+        device_id: LAPTOP.to_owned(),
+        moderator_id: ALLY.to_owned(),
+        scope_json: serde_json::to_string(&GrantScope::Unenroll).expect("scope"),
+        reason: "test".to_owned(),
+        not_before: window.0,
+        expires_at: window.1,
+        payload_jcs: "{}".to_owned(),
+        moderator_key_id: random(),
+        signature_b64: String::new(),
+        revoked_at: None,
+        created_at: T0,
+    };
+    h.state
+        .db
+        .insert_unlock_grant(&grant("grt_1", (T0, T0 + 600)))
+        .expect("grant");
+    let release = event(
+        "evt_1",
+        TamperEventKind::CleanUnenroll,
+        TelemetrySeverity::Info,
+        json!({ "grant_id": "grt_1" }),
+    );
+    h.report(LAPTOP, std::slice::from_ref(&release)).await;
+    assert_eq!(h.device_state(), "unenrolled");
+
+    // The issuer may no longer act for the user, so the grant no longer counts.
+    h.state
+        .db
+        .assign_moderator(ALLY, "usr_sam", "viewer", T0)
+        .expect("assign");
+    h.report(LAPTOP, &[release]).await;
+    assert_eq!(h.device_state(), "unenrolled");
+    assert_eq!(h.stored_kinds(), [pair("CLEAN_UNENROLL", "INFO")]);
+
+    let other = event(
+        "evt_2",
+        TamperEventKind::CleanUnenroll,
+        TelemetrySeverity::Info,
+        json!({ "grant_id": "grt_1" }),
+    );
+    h.report(LAPTOP, &[other]).await;
+    assert_eq!(
+        h.stored_kinds()[1],
+        pair("UNINSTALL_ATTEMPT", "HIGH_TAMPER")
+    );
+}

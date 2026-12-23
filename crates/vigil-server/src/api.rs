@@ -1,6 +1,5 @@
 //! Axum HTTP REST API for `vigil-server` (Design 0001 Section 4.5).
 
-use std::borrow::Cow;
 use std::sync::Arc;
 
 use axum::body::Bytes;
@@ -26,10 +25,10 @@ use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
-    AuditLogRecord, CheckInRecord, Database, DbError, DeviceRecord, ModeratorAssignment,
-    ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, QuorumApprovalRecord,
-    QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord, TriageItem,
-    UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, verify_password,
+    AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
+    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
+    QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord,
+    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, verify_password,
 };
 use crate::dns_gateway;
 use crate::mdm;
@@ -42,6 +41,10 @@ const SESSION_TTL_SECS: u64 = 86_400;
 
 /// Default enrollment token TTL (30 minutes).
 const DEFAULT_ENROLL_TTL_SECS: u64 = 1_800;
+
+/// Longest enrollment token TTL a moderator may ask for (24 hours). The token is used while someone
+/// sets the device up, on the same day.
+const MAX_ENROLL_TTL_SECS: u64 = 86_400;
 
 /// Maximum permitted clock skew on authenticated device HTTP request headers (15 minutes).
 const MAX_DEVICE_HEADER_SKEW_SECS: u64 = 900;
@@ -498,8 +501,9 @@ async fn mod_create_enrollment_token(
     let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_signing_role(&state, &moderator.id, &req.user_id)?;
 
+    let ttl = requested_ttl(req.ttl_secs, DEFAULT_ENROLL_TTL_SECS, MAX_ENROLL_TTL_SECS)?;
     let now = state.clock.now_unix_ts();
-    let expires_at = now.saturating_add(req.ttl_secs.unwrap_or(DEFAULT_ENROLL_TTL_SECS));
+    let expires_at = now.saturating_add(ttl);
     let expected_tier = tier_to_str(req.expected_tier).to_owned();
     let raw_token = format!("enr_{}", generate_random_token());
 
@@ -535,6 +539,18 @@ async fn mod_create_enrollment_token(
     ))
 }
 
+/// The lifetime a moderator asked for, or `default`. One above `max` is refused, not shortened, so
+/// nobody believes that something lasts longer than it does.
+fn requested_ttl(requested: Option<u64>, default: u64, max: u64) -> Result<u64, ApiError> {
+    let ttl = requested.unwrap_or(default);
+    if ttl > max {
+        return Err(ApiError::BadRequest(format!(
+            "ttl_secs must be at most {max}"
+        )));
+    }
+    Ok(ttl)
+}
+
 #[derive(Debug, Serialize)]
 struct PublishPolicyResp {
     policy: PolicyRecord,
@@ -553,6 +569,14 @@ async fn mod_publish_policy(
         .map_err(|e| ApiError::BadRequest(format!("invalid signed policy envelope: {e}")))?;
 
     ensure_moderator_signing_role(&state, &moderator.id, &verified.policy.user_id)?;
+    if let Some(device_id) = &verified.policy.device_id {
+        let device = state.db.get_device(device_id)?;
+        if device.is_none_or(|d| d.user_id != verified.policy.user_id) {
+            return Err(ApiError::Forbidden(
+                "the policy's device does not belong to the policy's user".to_owned(),
+            ));
+        }
+    }
 
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
@@ -981,6 +1005,10 @@ async fn mod_unenroll_device(
 /// Default expiration TTL for a pending 2-of-2 unenroll quorum request (24 hours).
 const DEFAULT_QUORUM_TTL_SECS: u64 = 86_400;
 
+/// Longest TTL a moderator may ask for on a pending unenroll quorum request (7 days). The second
+/// moderator may be away for some days, but an approval should reflect the present situation.
+const MAX_QUORUM_TTL_SECS: u64 = 7 * 86_400;
+
 #[derive(Debug, Deserialize)]
 struct CreateUnenrollQuorumReq {
     reason: String,
@@ -1012,6 +1040,7 @@ async fn mod_create_unenroll_quorum(
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
+    let ttl = requested_ttl(req.ttl_secs, DEFAULT_QUORUM_TTL_SECS, MAX_QUORUM_TTL_SECS)?.max(60);
 
     let (grant_payload_jcs, signature_b64) = if let Some(ref env) = req.grant_envelope {
         verify_unenroll_grant_envelope(&moderator, &device.id, env)?;
@@ -1024,7 +1053,6 @@ async fn mod_create_unenroll_quorum(
     };
 
     let now = state.clock.now_unix_ts();
-    let ttl = req.ttl_secs.unwrap_or(DEFAULT_QUORUM_TTL_SECS).max(60);
     let quorum = QuorumRequestRecord {
         id: format!("qrm_{}", Uuid::new_v4().simple()),
         device_id: device.id.clone(),
@@ -1446,11 +1474,30 @@ async fn mod_upsert_alert_channel(
     // Validate channel config (supports webhook, ntfy, email/smtp, matrix, signal).
     let _notifier = build_notifier_from_channel(&record).map_err(ApiError::BadRequest)?;
 
-    if is_new {
+    let action = if is_new {
         state.db.create_alert_channel(&record)?;
+        "ALERT_CHANNEL_CREATED"
     } else {
         state.db.update_alert_channel(&record)?;
-    }
+        if record.enabled {
+            "ALERT_CHANNEL_UPDATED"
+        } else {
+            "ALERT_CHANNEL_DISABLED"
+        }
+    };
+    // The settings hold the destination and its credentials, and `digest_mode` is free text.
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        action,
+        Some(&record.id),
+        &serde_json::json!({
+            "kind": record.kind,
+            "min_severity": record.min_severity,
+            "enabled": record.enabled,
+        }),
+        state.clock.now_unix_ts(),
+    )?;
     Ok(Json(record))
 }
 
@@ -2137,18 +2184,57 @@ fn has_valid_release_grant(
         }))
 }
 
-fn rejected_unenroll_event(event: &TelemetryEvent, now: u64) -> TelemetryEvent {
+fn new_event_id() -> String {
+    format!("evt_{}", Uuid::new_v4().simple())
+}
+
+/// The event recorded in place of a claim that the server does not accept from a device.
+fn rejected_claim_event(event: &TelemetryEvent, reason: &str, now: u64) -> TelemetryEvent {
     TelemetryEvent {
-        event_id: format!("evt_{}", Uuid::new_v4().simple()),
+        event_id: new_event_id(),
         ts: now,
         severity: TelemetrySeverity::HighTamper,
         kind: TamperEventKind::UninstallAttempt,
         metadata: serde_json::json!({
-            "reason": "clean_unenroll_without_valid_release_grant",
+            "reason": reason,
+            "reported_kind": event.kind,
             "reported_event_id": event.event_id,
             "reported_ts": event.ts,
             "reported_metadata": event.metadata,
         }),
+    }
+}
+
+/// `event` as recorded when the device already used its ID for a different event.
+fn id_conflict_event(event: &TelemetryEvent) -> TelemetryEvent {
+    TelemetryEvent {
+        event_id: new_event_id(),
+        ts: event.ts,
+        severity: event.severity.max(TelemetrySeverity::Warn),
+        kind: event.kind,
+        metadata: serde_json::json!({
+            "reason": "event_id_already_used",
+            "reported_event_id": event.event_id,
+            "reported_metadata": event.metadata,
+        }),
+    }
+}
+
+fn device_event_record(
+    device: &DeviceRecord,
+    seq: u64,
+    event: &TelemetryEvent,
+    now: u64,
+) -> TamperEventRecord {
+    TamperEventRecord {
+        id: event.event_id.clone(),
+        device_id: device.id.clone(),
+        seq,
+        event_ts: event.ts,
+        received_at: now,
+        severity: event.severity.as_str().to_owned(),
+        kind: event.kind.as_str().to_owned(),
+        metadata_json: serde_json::to_string(&event.metadata).unwrap_or_else(|_| "{}".to_owned()),
     }
 }
 
@@ -2160,73 +2246,139 @@ async fn ingest_device_events(
     now: u64,
 ) -> Result<(), ApiError> {
     for reported in events {
-        let released = reported.kind == TamperEventKind::CleanUnenroll
-            && has_valid_release_grant(state, &device.id, reported, now)?;
-        let rejected = reported.kind == TamperEventKind::CleanUnenroll && !released;
-        let event = if rejected {
-            Cow::Owned(rejected_unenroll_event(reported, now))
+        ingest_device_event(state, device, seq, reported, now).await?;
+    }
+    Ok(())
+}
+
+/// Why the server does not accept `event` as reported, with the audit action that records it.
+fn claim_rejection(
+    state: &AppState,
+    device: &DeviceRecord,
+    event: &TelemetryEvent,
+    now: u64,
+) -> Result<Option<(&'static str, &'static str)>, ApiError> {
+    if !event.kind.report_rule().device_may_report {
+        return Ok(Some(("server_only_event_kind", "EVENT_KIND_REJECTED")));
+    }
+    if event.kind == TamperEventKind::CleanUnenroll
+        && !has_valid_release_grant(state, &device.id, event, now)?
+    {
+        return Ok(Some((
+            "clean_unenroll_without_valid_release_grant",
+            "CLEAN_UNENROLL_REJECTED",
+        )));
+    }
+    Ok(None)
+}
+
+/// Record one event that a device reported, and alert on it.
+///
+/// [`TamperEventKind::report_rule`] decides whether the device may report the kind and how severe it
+/// is at least. A refused claim is recorded as a tamper event of its own and is not an error, because
+/// an error would refuse the whole heartbeat and the other events in it.
+async fn ingest_device_event(
+    state: &AppState,
+    device: &DeviceRecord,
+    seq: u64,
+    reported: &TelemetryEvent,
+    now: u64,
+) -> Result<(), ApiError> {
+    let mut event = reported.clone();
+    event.severity = event.severity.max(reported.kind.report_rule().min_severity);
+    let release_claim = event.kind == TamperEventKind::CleanUnenroll;
+
+    // A release that took effect stays in effect when the device repeats its report, even if the
+    // grant no longer counts.
+    if release_claim
+        && device.unenrolled_at.is_some()
+        && state
+            .db
+            .has_device_event(&device_event_record(device, seq, &event, now))?
+    {
+        return Ok(());
+    }
+
+    let rejection = claim_rejection(state, device, reported, now)?;
+    let released = release_claim && rejection.is_none();
+
+    if let Some((reason, audit_action)) = rejection {
+        event = rejected_claim_event(reported, reason, now);
+        state
+            .db
+            .insert_tamper_event(&device_event_record(device, seq, &event, now))?;
+        state
+            .db
+            .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
+        let details = if release_claim {
+            event.metadata.clone()
         } else {
-            Cow::Borrowed(reported)
+            serde_json::json!({ "event_id": event.event_id, "reported_kind": reported.kind })
         };
-
-        let metadata_json =
-            serde_json::to_string(&event.metadata).unwrap_or_else(|_| "{}".to_owned());
-        state.db.insert_tamper_event(&TamperEventRecord {
-            id: event.event_id.clone(),
-            device_id: device.id.clone(),
-            seq,
-            event_ts: event.ts,
-            received_at: now,
-            severity: event.severity.as_str().to_owned(),
-            kind: event.kind.as_str().to_owned(),
-            metadata_json,
-        })?;
-
-        if rejected {
-            state
-                .db
-                .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
-            state.db.append_audit_log(
-                "device",
-                &device.id,
-                "CLEAN_UNENROLL_REJECTED",
-                Some(&device.id),
-                &event.metadata,
-                now,
-            )?;
+        state.db.append_audit_log(
+            "device",
+            &device.id,
+            audit_action,
+            Some(&device.id),
+            &details,
+            now,
+        )?;
+    } else {
+        match state
+            .db
+            .record_device_event(&device_event_record(device, seq, &event, now))?
+        {
+            DeviceEventOutcome::Stored => {}
+            // The first report of a release may have failed before the device was marked released.
+            DeviceEventOutcome::Repeated if released => {}
+            DeviceEventOutcome::Repeated => return Ok(()),
+            DeviceEventOutcome::Conflict => {
+                event = id_conflict_event(&event);
+                state
+                    .db
+                    .insert_tamper_event(&device_event_record(device, seq, &event, now))?;
+                state.db.append_audit_log(
+                    "device",
+                    &device.id,
+                    "EVENT_ID_CONFLICT",
+                    Some(&device.id),
+                    &serde_json::json!({ "event_id": event.event_id, "kind": event.kind }),
+                    now,
+                )?;
+            }
         }
+    }
 
-        if released {
-            state
-                .db
-                .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
-            state.db.append_audit_log(
-                "device",
-                &device.id,
-                "CLEAN_UNENROLL",
-                Some(&device.id),
-                &event.metadata,
-                now,
-            )?;
-        }
+    if released {
+        state
+            .db
+            .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
+        state.db.append_audit_log(
+            "device",
+            &device.id,
+            "CLEAN_UNENROLL",
+            Some(&device.id),
+            &reported.metadata,
+            now,
+        )?;
+    }
 
-        if event.severity >= TelemetrySeverity::Warn || released {
-            let _ = state
-                .dispatcher
-                .dispatch_for_user(
-                    &state.db,
-                    &device.user_id,
-                    &AlertMessage::new(
-                        event.severity,
-                        event.kind,
-                        device.id.clone(),
-                        device.user_id.clone(),
-                        now,
-                        &AlertDetails::None,
-                    ),
-                )
-                .await;
-        }
+    if event.severity >= TelemetrySeverity::Warn || released {
+        let _ = state
+            .dispatcher
+            .dispatch_for_user(
+                &state.db,
+                &device.user_id,
+                &AlertMessage::new(
+                    event.severity,
+                    event.kind,
+                    device.id.clone(),
+                    device.user_id.clone(),
+                    now,
+                    &AlertDetails::None,
+                ),
+            )
+            .await;
     }
     Ok(())
 }

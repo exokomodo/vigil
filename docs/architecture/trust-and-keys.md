@@ -91,6 +91,23 @@ makes the change.
 
 These are server rules: a device does not know about roles, and accepts only what its pinned key signed.
 
+### Grants from a former moderator
+
+A grant is signed by the moderator and verified by the device, so the server cannot cancel one. When the
+issuer loses their acting role, the server only stops using the grant itself:
+
+- It no longer relays the grant, so a device that has not fetched it does not get it from the server.
+- It no longer accepts the grant as the reason for a release. A device that fetched a release grant just
+  before the change and reports afterwards is recorded as an `UNINSTALL_ATTEMPT`.
+- It no longer lets the grant hold off the dead-man's switch. This part needs nothing from the device.
+
+A device that already holds the grant can keep applying it until it expires. Nor does the change reach the
+moderator's key: a device that pinned it still accepts whatever it signs. To stop trusting the key, the
+device has to be enrolled again with another moderator. A device that was already released stays released.
+
+An offline code that was given out earlier also keeps working for the challenge it answers, because the
+device checks it without the server.
+
 ### A user without a moderator
 
 Every new user has a `primary`, and the rules above keep someone in charge. A database from an earlier
@@ -135,7 +152,8 @@ random token of the required length cannot be found by guessing.
 ## Enrollment and pinning
 
 1. A moderator assigned to the user, other than as `viewer`, creates an enrollment token
-   (`POST /api/v1/mod/enrollment-tokens`). It is single use and lasts 30 minutes by default.
+   (`POST /api/v1/mod/enrollment-tokens`). It is single use and lasts 30 minutes by default, and
+   [24 hours at most](./server.md#lifetimes-a-moderator-can-choose).
 2. The moderator passes the token and their public key to the device by some other route, such as a
    command line or a QR code.
 3. The device generates its key and posts the token and its public key to `/api/v1/enroll`.
@@ -164,7 +182,7 @@ moderator other than a `viewer`. The device receives it after its next heartbeat
 
 1. A moderator with a role other than `viewer` opens a request with
    `POST /api/v1/mod/devices/{id}/unenroll-quorum`. This counts as the first approval. The request
-   expires after 24 hours by default.
+   expires after 24 hours by default, and after 7 days at most.
 2. A different moderator with such a role approves it with `POST /api/v1/mod/quorum/{id}/approve`.
 3. At least one of the two must attach a signed `unenroll` grant. The server prefers the final
    approver's grant and otherwise uses an earlier one.
@@ -191,9 +209,9 @@ Action 9 releases the device locally without the server. See
 
 When a device finishes releasing, it sends a `CLEAN_UNENROLL` event with the grant ID. The server
 accepts it only if that ID is an active `unenroll` grant stored for that device
-(`has_valid_release_grant` in `crates/vigil-server/src/api.rs`). Otherwise it stores an
-`UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps the dead-man's
-switch armed.
+(`has_valid_release_grant` in `crates/vigil-server/src/api.rs`), issued by a moderator who still has an acting
+role. Otherwise it stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected`
+and keeps the dead-man's switch armed.
 
 A way for a user to leave on their own, slowly and with notice to their moderators, is planned in #29.
 It does not exist today.
