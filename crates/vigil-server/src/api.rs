@@ -1748,8 +1748,8 @@ struct UserSummaryResp {
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
-    clean_streak_days: u64,
-    protection_score: u8,
+    clean_streak_days: Option<u64>,
+    protection_score: Option<u8>,
     window: WindowSummary,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
@@ -2227,12 +2227,6 @@ async fn device_heartbeat(
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
         .map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let new_state = if payload.health_flags.is_healthy() {
-        "healthy"
-    } else {
-        "degraded"
-    };
-
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let counters_json = serde_json::to_string(&payload.counters_since_last)
@@ -2248,7 +2242,7 @@ async fn device_heartbeat(
         protection_tier: tier_to_str(payload.protection_tier),
         health_flags_json: &health_json,
         counters_json: &counters_json,
-        deadman_state: new_state,
+        deadman_state: payload.health_flags.state().as_str(),
         heartbeat_grace_sec: policy_grace_sec,
     };
 

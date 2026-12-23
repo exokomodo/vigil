@@ -291,14 +291,15 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 
 | State | Set when |
 | --- | --- |
-| `healthy` | At enrollment, or a heartbeat reports the core health flags as true |
+| `unknown` | At enrollment, until the first heartbeat, or a heartbeat leaves out a core health flag and reports none as false |
+| `healthy` | A heartbeat reports the core health flags as true |
 | `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
 | `travel` | A sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
 
-Any accepted heartbeat sets the state to `healthy` or `degraded` again. What the health flags mean is described
+Any accepted heartbeat sets the state to `healthy`, `degraded` or `unknown` again. What the health flags mean is described
 in [protocol.md](./protocol.md#health-flags).
 
 **`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
@@ -306,6 +307,9 @@ exact repeat, stores nothing from them and leaves the state alone. Neither a swe
 changes it. The refusals are recorded as `RELEASED_DEVICE_REFUSED`, [once an hour](#repeated-refusals). To
 protect the hardware again, enroll it again, which creates a new device. Earlier versions let a heartbeat
 revive a released device. At start, the server sets every such device back to `unenrolled`.
+
+Earlier versions called a device `healthy` from its enrollment. At start, the server sets every such device that
+has never sent a heartbeat to `unknown`.
 
 ## Reported events
 
@@ -465,8 +469,9 @@ address, which can hold a token, and the other server's reply.
 
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
-check-ins. Events are counted in the database without a limit. It is calculated on request and is not sent on a schedule. It contains no time-use data
-(#35).
+check-ins. Events are counted in the database without a limit. The streak and the score are `null` while no
+active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
+request and is not sent on a schedule. It contains no time-use data (#35).
 
 ## DNS gateway
 

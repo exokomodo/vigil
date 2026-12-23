@@ -36,12 +36,13 @@ Both can sign out in the console. **Sign Out Everywhere** also ends their sessio
 | Family desktop | `windows` | `degraded` | Reported its network filter as off, and runs at Tier 1 |
 | Old MacBook | `macos` | `tamper_suspected` | Replayed a heartbeat |
 | Traded-in phone | `android` | `unenrolled` | Redeemed a signed unenroll grant |
+| Spare laptop | `linux` | `unknown` | Enrolled, and never sent a heartbeat |
 | Travel tablet | `ios` | `travel` | Has a signed three-day travel window |
 | Pocket phone | `android` | `missing` | Has a signed policy with a one-second grace window, and went silent |
 
 The seed also creates tamper events of every severity, two pending access requests, one approved and one denied, check-ins from both sides, and a signed `standard` policy.
 
-The seeded devices send no further heartbeats. Those still in `healthy`, `degraded` or `tamper_suspected` become `missing` when the policy's four-hour grace window ends.
+The seeded devices send no further heartbeats. Those still in `healthy`, `degraded`, `unknown` or `tamper_suspected` become `missing` when the policy's four-hour grace window ends.
 
 ## Make a device go dark
 

@@ -159,39 +159,80 @@ pub type ServerPublicKey = DevicePublicKey;
 pub type ServerKeypair = DeviceKeypair;
 
 /// Enforcement health flags reported inside each device heartbeat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `None` means that the device did not report the flag. It is left out when serialized, so the signature
+/// of a heartbeat without the flag stays valid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct HealthFlags {
     /// Local DNS proxy is active and intercepting queries.
-    pub dns_proxy_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_proxy_active: Option<bool>,
     /// OS firewall / network filter is active and matches expected fingerprint.
-    pub network_filter_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_filter_active: Option<bool>,
     /// Device Owner / MDM / non-sudo root separation is active.
-    pub device_owner_or_mdm_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_owner_or_mdm_active: Option<bool>,
     /// Monotonic `ClockGuard` reports verified time.
-    pub clock_verified: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_verified: Option<bool>,
     /// Local AI screening state (`"disabled"` in Phase 1).
-    pub local_ai_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_ai_state: Option<String>,
 }
 
-impl Default for HealthFlags {
-    fn default() -> Self {
-        Self {
-            dns_proxy_active: true,
-            network_filter_active: true,
-            device_owner_or_mdm_active: true,
-            clock_verified: true,
-            local_ai_state: "disabled".to_owned(),
+/// What the core [`HealthFlags`] say about a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthState {
+    /// Every core component was reported as working.
+    Healthy,
+    /// At least one core component was reported as not working.
+    Degraded,
+    /// Nothing was reported as not working, but at least one core component was not reported.
+    Unknown,
+}
+
+impl HealthState {
+    /// The name used for the state of a device.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Unknown => "unknown",
         }
     }
 }
 
 impl HealthFlags {
-    /// Returns `true` if core enforcement components are healthy.
+    /// Flags that report every component as working.
     #[must_use]
-    pub const fn is_healthy(&self) -> bool {
-        self.dns_proxy_active && self.network_filter_active && self.clock_verified
+    pub fn healthy() -> Self {
+        Self {
+            dns_proxy_active: Some(true),
+            network_filter_active: Some(true),
+            device_owner_or_mdm_active: Some(true),
+            clock_verified: Some(true),
+            local_ai_state: Some("disabled".to_owned()),
+        }
+    }
+
+    /// Assess the core enforcement components: DNS proxy, network filter and clock.
+    #[must_use]
+    pub fn state(&self) -> HealthState {
+        let core = [
+            self.dns_proxy_active,
+            self.network_filter_active,
+            self.clock_verified,
+        ];
+        if core.contains(&Some(false)) {
+            HealthState::Degraded
+        } else if core.contains(&None) {
+            HealthState::Unknown
+        } else {
+            HealthState::Healthy
+        }
     }
 }
 
@@ -457,7 +498,7 @@ mod tests {
             os_version: "6.12".to_owned(),
             client_version: "0.1.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
         };
@@ -562,6 +603,45 @@ mod tests {
         assert!(verify_heartbeat_json(&serde_json::json!([]), keypair.public_key()).is_err());
         let other = DeviceKeypair::generate();
         assert!(verify_heartbeat_json(&received, other.public_key()).is_err());
+    }
+
+    #[test]
+    fn known_answer_signed_heartbeat_without_every_health_flag() {
+        const STORED: &str = r#"{"active_policy_sha256":"abc","active_policy_version":7,"client_version":"0.1.0","counters_since_last":{"bypass_attempts_blocked":0,"dns_blocked":0,"dns_queries_total":0,"sni_blocked":0},"device_id":"dev_01KAT","device_unix_ts":1797533700,"events":[],"health_flags":{"dns_proxy_active":true,"network_filter_active":true},"monotonic_uptime_sec":120,"os_version":"6.12","platform":"linux","protection_tier":"TIER_1_STANDARD","seq":9,"signature_ed25519":"k2QP1unC6VHPB-FQa-7VCMaHp-E0nOSjKd7lU8RA0STTK6y_ngAuzt1G4_zDNu2W2BgJ01qpJwHWmQucyJ2XBA"}"#;
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let stored: SignedHeartbeat = serde_json::from_str(STORED).expect("parse stored heartbeat");
+
+        verify_heartbeat(&stored, keypair.public_key()).expect("verify stored heartbeat");
+        assert_eq!(stored.payload.health_flags.clock_verified, None);
+        assert_eq!(stored.payload.health_flags.state(), HealthState::Unknown);
+        assert_eq!(to_canonical_string(&stored).expect("canonical"), STORED);
+
+        let mut filled_in = stored;
+        filled_in.payload.health_flags.clock_verified = Some(true);
+        assert!(verify_heartbeat(&filled_in, keypair.public_key()).is_err());
+    }
+
+    #[test]
+    fn only_flags_that_were_reported_as_true_are_healthy() {
+        type Flag = fn(&mut HealthFlags) -> &mut Option<bool>;
+        let core: [Flag; 3] = [
+            |flags| &mut flags.dns_proxy_active,
+            |flags| &mut flags.network_filter_active,
+            |flags| &mut flags.clock_verified,
+        ];
+        assert_eq!(HealthFlags::default().state(), HealthState::Unknown);
+        assert_eq!(HealthFlags::healthy().state(), HealthState::Healthy);
+        for flag in core {
+            let mut flags = HealthFlags::healthy();
+            *flag(&mut flags) = None;
+            assert_eq!(flags.state(), HealthState::Unknown);
+            *flag(&mut flags) = Some(false);
+            assert_eq!(flags.state(), HealthState::Degraded);
+
+            let mut flags = HealthFlags::default();
+            *flag(&mut flags) = Some(false);
+            assert_eq!(flags.state(), HealthState::Degraded);
+        }
     }
 
     #[test]
