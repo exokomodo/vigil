@@ -36,6 +36,7 @@ use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::deadman::sweep_deadman_switch;
+use vigil_server::destination::DestinationPolicy;
 use vigil_server::dns_gateway::{
     DOH_CONTENT_TYPE, DnsGateway, DnsGatewayError, GatewayProfile, GatewayUpstreamResolver,
     GatewayWitness, WireGuardDnsConfig, handle_dot_stream, render_wireguard_dns_config,
@@ -650,7 +651,9 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
             db,
             ServerKeypair::generate(),
             clock.clone(),
-            AlertDispatcher::new(),
+            AlertDispatcher::new().with_destinations(DestinationPolicy::new(vec![
+                format!("http://{mock_addr}").parse().expect("destination"),
+            ])),
         )
         .with_bootstrap_token(bootstrap),
     );

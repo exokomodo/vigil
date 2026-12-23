@@ -31,6 +31,7 @@ use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
 use vigil_server::deadman::sweep_deadman_switch;
+use vigil_server::destination::DestinationPolicy;
 use vigil_server::notify::{
     AlertDispatcher, MemoryNotifier, NtfyNotifier, WebhookNotifier, verify_webhook_signature,
 };
@@ -202,20 +203,24 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         let _ = axum::serve(sink_listener, sink_router).await;
     });
 
+    let sink_url = format!("http://{sink_addr}");
+    let policy = Arc::new(DestinationPolicy::new(vec![
+        sink_url.parse().expect("destination"),
+    ]));
     dispatcher.add_notifier(
         TelemetrySeverity::HighTamper,
-        Arc::new(WebhookNotifier::new(
-            format!("http://{sink_addr}/webhook"),
-            webhook_secret.to_vec(),
-        )),
+        Arc::new(
+            WebhookNotifier::new(
+                &format!("{sink_url}/webhook"),
+                webhook_secret.to_vec(),
+                Arc::clone(&policy),
+            )
+            .expect("webhook"),
+        ),
     );
     dispatcher.add_notifier(
         TelemetrySeverity::HighTamper,
-        Arc::new(NtfyNotifier::new(
-            format!("http://{sink_addr}"),
-            "vigil-alerts",
-            None,
-        )),
+        Arc::new(NtfyNotifier::new(&sink_url, "vigil-alerts", None, policy).expect("ntfy")),
     );
 
     let (bootstrap, bootstrap_token) = BootstrapToken::generate();

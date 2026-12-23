@@ -1,8 +1,10 @@
 //! Which moderator may use an alert channel or an MDM enrollment, and what a `viewer` may read.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -12,6 +14,7 @@ use uuid::Uuid;
 use vigil_core::{DeviceKeypair, OfflineSecret, ServerKeypair};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice, QuorumApprovalRecord, QuorumRequestRecord};
+use vigil_server::destination::{DestinationPolicy, HostResolver};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -215,7 +218,8 @@ fn harness_with(
         db,
         ServerKeypair::generate(),
         Arc::new(ManualServerClock::new(T0)),
-        AlertDispatcher::new(),
+        AlertDispatcher::new()
+            .with_destinations(DestinationPolicy::default().with_resolver(Arc::new(PublicHosts))),
     ));
     let app = build_app(Arc::clone(&state));
     Harness {
@@ -261,6 +265,16 @@ impl Harness {
 
     async fn put_channel(&self, moderator: Option<&str>, body: &Value) -> (StatusCode, Value) {
         self.send(moderator, Method::PUT, CHANNELS, body).await
+    }
+}
+
+/// Gives every host a public address, so that no test looks up a name.
+struct PublicHosts;
+
+#[async_trait]
+impl HostResolver for PublicHosts {
+    async fn resolve(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        Ok(vec![([203, 0, 113, 10], port).into()])
     }
 }
 

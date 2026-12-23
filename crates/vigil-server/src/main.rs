@@ -11,6 +11,8 @@ use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, Boots
 use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
+use vigil_server::destination::{Destination, DestinationPolicy};
+use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 #[derive(Debug, Parser)]
@@ -37,6 +39,13 @@ struct Args {
     /// Ignored once a moderator exists.
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: Option<PathBuf>,
+
+    /// Let alert channels use this destination although it is local, private or not encrypted.
+    /// Repeat it for each one. Takes `https://HOST[:PORT]`, `http://HOST[:PORT]`,
+    /// `smtps://HOST:PORT` (STARTTLS or TLS) or `smtp://HOST:PORT`, and covers only that scheme,
+    /// host and port.
+    #[arg(long, value_name = "ORIGIN")]
+    allow_alert_destination: Vec<Destination>,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -94,6 +103,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         return Ok(());
     }
     let mut state = AppState::new(db);
+    state.dispatcher = AlertDispatcher::new()
+        .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
     let mut generated_token = None;
     if state.db.count_moderators()? == 0 {
         let supplied = BootstrapToken::from_operator(

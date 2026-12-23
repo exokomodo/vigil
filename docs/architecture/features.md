@@ -73,7 +73,7 @@ the crate named in the section heading.
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
 | F-066 | Permanent record of silent periods | Planned | #24 |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
-| F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs` |
+| F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others |
 | F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |

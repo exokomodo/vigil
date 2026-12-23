@@ -27,6 +27,7 @@ use vigil_core::{
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
+use vigil_server::destination::DestinationPolicy;
 use vigil_server::notify::{
     AlertDispatcher, MemoryNotifier, NtfyNotifier, WebhookNotifier, verify_webhook_signature,
 };
@@ -115,20 +116,24 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let memory_notifier = Arc::new(MemoryNotifier::new());
     let dispatcher = AlertDispatcher::new();
     dispatcher.add_notifier(TelemetrySeverity::Warn, memory_notifier.clone());
+    let sink_url = format!("http://{mock_addr}");
+    let policy = Arc::new(DestinationPolicy::new(vec![
+        sink_url.parse().expect("destination"),
+    ]));
     dispatcher.add_notifier(
         TelemetrySeverity::HighTamper,
-        Arc::new(WebhookNotifier::new(
-            format!("http://{mock_addr}/webhook"),
-            webhook_secret.to_vec(),
-        )),
+        Arc::new(
+            WebhookNotifier::new(
+                &format!("{sink_url}/webhook"),
+                webhook_secret.to_vec(),
+                Arc::clone(&policy),
+            )
+            .expect("webhook"),
+        ),
     );
     dispatcher.add_notifier(
         TelemetrySeverity::HighTamper,
-        Arc::new(NtfyNotifier::new(
-            format!("http://{mock_addr}"),
-            "vigil-mdm-alerts",
-            None,
-        )),
+        Arc::new(NtfyNotifier::new(&sink_url, "vigil-mdm-alerts", None, policy).expect("ntfy")),
     );
 
     let (bootstrap, bootstrap_token) = BootstrapToken::generate();

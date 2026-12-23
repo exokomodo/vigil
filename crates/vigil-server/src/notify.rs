@@ -13,14 +13,16 @@ use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
+use lettre::transport::smtp::client::{Tls, TlsParameters};
 use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
-use reqwest::Client;
+use reqwest::RequestBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use crate::db::{AlertChannelRecord, Database};
+use crate::destination::{Destination, DestinationError, DestinationPolicy, HttpEndpoint};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -296,6 +298,9 @@ pub fn matrix_payload(alert: &AlertMessage) -> serde_json::Value {
 }
 
 /// Errors emitted while delivering alerts.
+///
+/// They end up in logs, so a message never contains the path, query or credentials of a destination,
+/// or anything the other server wrote.
 #[derive(Debug, thiserror::Error)]
 pub enum NotifyError {
     /// Failed to serialize alert payload.
@@ -309,6 +314,28 @@ pub enum NotifyError {
     /// SMTP email delivery error.
     #[error("SMTP notification failed: {0}")]
     Smtp(String),
+
+    /// The server may not contact the destination.
+    #[error("alert not sent: {0}")]
+    Destination(#[from] DestinationError),
+}
+
+impl From<reqwest::Error> for NotifyError {
+    fn from(err: reqwest::Error) -> Self {
+        Self::Http(err.without_url().to_string())
+    }
+}
+
+impl From<lettre::transport::smtp::Error> for NotifyError {
+    fn from(err: lettre::transport::smtp::Error) -> Self {
+        // The full text can quote the reply, and replies often repeat the recipient's address.
+        Self::Smtp(match err.status() {
+            Some(code) => format!("mail server replied {code}"),
+            None if err.is_timeout() => "mail server timed out".to_owned(),
+            None if err.is_tls() => "TLS with the mail server failed".to_owned(),
+            None => "connection to the mail server failed".to_owned(),
+        })
+    }
 }
 
 /// Async notification adapter interface.
@@ -316,6 +343,11 @@ pub enum NotifyError {
 pub trait Notifier: Send + Sync {
     /// Human-readable adapter name.
     fn name(&self) -> &'static str;
+
+    /// Where alerts go, for an adapter that connects to another server.
+    fn destination(&self) -> Option<&Destination> {
+        None
+    }
 
     /// Deliver a single [`AlertMessage`].
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError>;
@@ -354,23 +386,41 @@ pub const fn ntfy_priority(severity: TelemetrySeverity) -> &'static str {
     }
 }
 
+/// Send an alert request, and treat any answer other than success as a failure. That includes a
+/// redirect, which is never followed.
+async fn deliver(request: RequestBuilder) -> Result<(), NotifyError> {
+    let status = request.send().await?.status();
+    if status.is_success() {
+        Ok(())
+    } else {
+        Err(NotifyError::Http(format!(
+            "endpoint returned HTTP {status}"
+        )))
+    }
+}
+
 /// Signed HMAC-SHA256 HTTP webhook notifier (`X-Vigil-Signature: sha256=<hmac>`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct WebhookNotifier {
-    url: String,
+    endpoint: HttpEndpoint,
     secret: Vec<u8>,
-    client: Client,
 }
 
 impl WebhookNotifier {
     /// Create a new signed webhook notifier.
-    #[must_use]
-    pub fn new(url: impl Into<String>, secret: impl Into<Vec<u8>>) -> Self {
-        Self {
-            url: url.into(),
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DestinationError::Invalid`] if `url` is not a web address.
+    pub fn new(
+        url: &str,
+        secret: impl Into<Vec<u8>>,
+        policy: Arc<DestinationPolicy>,
+    ) -> Result<Self, DestinationError> {
+        Ok(Self {
+            endpoint: HttpEndpoint::parse(url, policy)?,
             secret: secret.into(),
-            client: Client::new(),
-        }
+        })
     }
 }
 
@@ -380,53 +430,53 @@ impl Notifier for WebhookNotifier {
         "webhook"
     }
 
+    fn destination(&self) -> Option<&Destination> {
+        Some(&self.endpoint.destination)
+    }
+
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
         let body = serde_json::to_vec(alert)?;
         let sig = compute_webhook_signature(&self.secret, &body);
-        let resp = self
-            .client
-            .post(&self.url)
-            .header("Content-Type", "application/json")
-            .header("X-Vigil-Signature", sig)
-            .body(body)
-            .send()
-            .await
-            .map_err(|e| NotifyError::Http(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            return Err(NotifyError::Http(format!(
-                "webhook endpoint {} returned HTTP {}",
-                self.url,
-                resp.status()
-            )));
-        }
-        Ok(())
+        let client = self.endpoint.client().await?;
+        deliver(
+            client
+                .post(self.endpoint.url.clone())
+                .header("Content-Type", "application/json")
+                .header("X-Vigil-Signature", sig)
+                .body(body),
+        )
+        .await
     }
 }
 
 /// `ntfy` HTTP push notifier supporting self-hosted servers and `ntfy.sh`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct NtfyNotifier {
-    base_url: String,
-    topic: String,
+    endpoint: HttpEndpoint,
     bearer_token: Option<String>,
-    client: Client,
 }
 
 impl NtfyNotifier {
     /// Create a new `ntfy` notifier targeting `{base_url}/{topic}`.
-    #[must_use]
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DestinationError::Invalid`] if `base_url` is not a web address.
     pub fn new(
-        base_url: impl Into<String>,
-        topic: impl Into<String>,
+        base_url: &str,
+        topic: &str,
         bearer_token: Option<String>,
-    ) -> Self {
-        Self {
-            base_url: base_url.into(),
-            topic: topic.into(),
+        policy: Arc<DestinationPolicy>,
+    ) -> Result<Self, DestinationError> {
+        let url = format!(
+            "{}/{}",
+            base_url.trim_end_matches('/'),
+            topic.trim_start_matches('/')
+        );
+        Ok(Self {
+            endpoint: HttpEndpoint::parse(&url, policy)?,
             bearer_token,
-            client: Client::new(),
-        }
+        })
     }
 }
 
@@ -436,12 +486,11 @@ impl Notifier for NtfyNotifier {
         "ntfy"
     }
 
+    fn destination(&self) -> Option<&Destination> {
+        Some(&self.endpoint.destination)
+    }
+
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
-        let endpoint = format!(
-            "{}/{}",
-            self.base_url.trim_end_matches('/'),
-            self.topic.trim_start_matches('/')
-        );
         let tags = match alert.severity {
             TelemetrySeverity::CriticalDeadman => "rotating_light,vigil",
             TelemetrySeverity::HighTamper => "warning,shield,vigil",
@@ -449,9 +498,9 @@ impl Notifier for NtfyNotifier {
             TelemetrySeverity::Info => "information_source,vigil",
         };
 
-        let mut req = self
-            .client
-            .post(&endpoint)
+        let client = self.endpoint.client().await?;
+        let mut req = client
+            .post(self.endpoint.url.clone())
             .header("Title", &alert.title)
             .header("Priority", ntfy_priority(alert.severity))
             .header("Tags", tags)
@@ -460,18 +509,7 @@ impl Notifier for NtfyNotifier {
         if let Some(ref token) = self.bearer_token {
             req = req.header("Authorization", format!("Bearer {token}"));
         }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| NotifyError::Http(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(NotifyError::Http(format!(
-                "ntfy endpoint {endpoint} returned HTTP {}",
-                resp.status()
-            )));
-        }
-        Ok(())
+        deliver(req).await
     }
 }
 
@@ -480,7 +518,7 @@ impl Notifier for NtfyNotifier {
 pub struct SmtpConfig {
     /// SMTP server hostname (e.g., `smtp.example.org`).
     pub host: String,
-    /// SMTP port (e.g., `587` for STARTTLS or `465` for implicit TLS).
+    /// SMTP port (e.g., `587` for STARTTLS). Port `465` always uses implicit TLS.
     pub port: u16,
     /// Optional SMTP authentication username.
     pub username: Option<String>,
@@ -490,7 +528,8 @@ pub struct SmtpConfig {
     pub from: String,
     /// Recipient Moderator email address (`To`).
     pub to: String,
-    /// Use STARTTLS when `true`; otherwise plain/relay transport.
+    /// Require STARTTLS when `true`. Otherwise nothing is encrypted, except on port `465`, and the
+    /// operator has to allow the destination.
     #[serde(default = "default_true")]
     pub starttls: bool,
 }
@@ -499,17 +538,45 @@ const fn default_true() -> bool {
     true
 }
 
+/// Port on which a mail server expects TLS from the first byte.
+const SMTP_IMPLICIT_TLS_PORT: u16 = 465;
+
 /// SMTP email notifier using `lettre` (`tokio1-rustls-tls`, zero OpenSSL dependency).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SmtpNotifier {
     config: SmtpConfig,
+    destination: Destination,
+    policy: Arc<DestinationPolicy>,
 }
 
 impl SmtpNotifier {
     /// Create a new SMTP email notifier.
-    #[must_use]
-    pub const fn new(config: SmtpConfig) -> Self {
-        Self { config }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DestinationError::Invalid`] if the configured host is not a host name or address.
+    pub fn new(
+        config: SmtpConfig,
+        policy: Arc<DestinationPolicy>,
+    ) -> Result<Self, DestinationError> {
+        let encrypted = config.starttls || config.port == SMTP_IMPLICIT_TLS_PORT;
+        Ok(Self {
+            destination: Destination::smtp(&config.host, config.port, encrypted)?,
+            config,
+            policy,
+        })
+    }
+
+    /// TLS settings that check the certificate against the configured host, not the address used.
+    fn tls(&self) -> Result<Tls, NotifyError> {
+        let parameters = || TlsParameters::new(self.destination.host().to_owned());
+        Ok(if self.config.port == SMTP_IMPLICIT_TLS_PORT {
+            Tls::Wrapper(parameters()?)
+        } else if self.config.starttls {
+            Tls::Required(parameters()?)
+        } else {
+            Tls::None
+        })
     }
 }
 
@@ -519,42 +586,47 @@ impl Notifier for SmtpNotifier {
         "smtp"
     }
 
+    fn destination(&self) -> Option<&Destination> {
+        Some(&self.destination)
+    }
+
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
         let email = Message::builder()
             .from(
                 self.config
                     .from
                     .parse()
-                    .map_err(|e| NotifyError::Smtp(format!("invalid from address: {e}")))?,
+                    .map_err(|_| NotifyError::Smtp("invalid from address".to_owned()))?,
             )
             .to(self
                 .config
                 .to
                 .parse()
-                .map_err(|e| NotifyError::Smtp(format!("invalid to address: {e}")))?)
+                .map_err(|_| NotifyError::Smtp("invalid to address".to_owned()))?)
             .subject(smtp_subject(alert))
             .header(ContentType::TEXT_PLAIN)
             .body(smtp_body(alert))
-            .map_err(|e| NotifyError::Smtp(format!("failed to build email: {e}")))?;
+            .map_err(|_| NotifyError::Smtp("failed to build email".to_owned()))?;
+        let tls = self.tls()?;
 
-        let mut builder = if self.config.starttls {
-            AsyncSmtpTransport::<Tokio1Executor>::starttls_relay(&self.config.host)
-                .map_err(|e| NotifyError::Smtp(e.to_string()))?
-        } else {
-            AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(&self.config.host)
-        };
-        builder = builder.port(self.config.port);
-
-        if let (Some(user), Some(pass)) = (&self.config.username, &self.config.password) {
-            builder = builder.credentials(Credentials::new(user.clone(), pass.clone()));
+        let mut result = Err(DestinationError::Unresolved.into());
+        for address in self.policy.check(&self.destination).await? {
+            // Given an address instead of a name, `lettre` has nothing left to look up.
+            let mut builder =
+                AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(address.ip().to_string())
+                    .port(address.port())
+                    .tls(tls.clone());
+            if let (Some(user), Some(pass)) = (&self.config.username, &self.config.password) {
+                builder = builder.credentials(Credentials::new(user.clone(), pass.clone()));
+            }
+            match builder.build().send(email.clone()).await {
+                Ok(_) => return Ok(()),
+                // The mail server refused, so its other addresses would too.
+                Err(err) if err.status().is_some() => return Err(err.into()),
+                Err(err) => result = Err(err.into()),
+            }
         }
-
-        let mailer = builder.build();
-        mailer
-            .send(email)
-            .await
-            .map_err(|e| NotifyError::Smtp(e.to_string()))?;
-        Ok(())
+        result
     }
 }
 
@@ -570,20 +642,31 @@ pub struct MatrixConfig {
 }
 
 /// Matrix Client-Server API notifier (`PUT /_matrix/client/v3/rooms/{room_id}/send/m.room.message/{txn_id}`).
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct MatrixNotifier {
-    config: MatrixConfig,
-    client: Client,
+    endpoint: HttpEndpoint,
+    access_token: String,
 }
 
 impl MatrixNotifier {
     /// Create a new Matrix room notifier.
-    #[must_use]
-    pub fn new(config: MatrixConfig) -> Self {
-        Self {
-            config,
-            client: Client::new(),
-        }
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DestinationError::Invalid`] if the homeserver URL is not a web address.
+    pub fn new(
+        config: MatrixConfig,
+        policy: Arc<DestinationPolicy>,
+    ) -> Result<Self, DestinationError> {
+        let url = format!(
+            "{}/_matrix/client/v3/rooms/{}/send/m.room.message/",
+            config.homeserver_url.trim_end_matches('/'),
+            percent_encode_path_segment(&config.room_id)
+        );
+        Ok(Self {
+            endpoint: HttpEndpoint::parse(&url, policy)?,
+            access_token: config.access_token,
+        })
     }
 }
 
@@ -593,39 +676,32 @@ impl Notifier for MatrixNotifier {
         "matrix"
     }
 
+    fn destination(&self) -> Option<&Destination> {
+        Some(&self.endpoint.destination)
+    }
+
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
         let txn_id = format!("vigil_{}", Uuid::new_v4().simple());
-        let encoded_room = percent_encode_path_segment(&self.config.room_id);
-        let endpoint = format!(
-            "{}/_matrix/client/v3/rooms/{encoded_room}/send/m.room.message/{txn_id}",
-            self.config.homeserver_url.trim_end_matches('/')
-        );
-
-        let payload = matrix_payload(alert);
-
-        let resp = self
-            .client
-            .put(&endpoint)
-            .bearer_auth(&self.config.access_token)
-            .json(&payload)
-            .send()
-            .await
-            .map_err(|e| NotifyError::Http(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            return Err(NotifyError::Http(format!(
-                "matrix endpoint {endpoint} returned HTTP {}",
-                resp.status()
-            )));
-        }
-        Ok(())
+        let url = self
+            .endpoint
+            .url
+            .join(&txn_id)
+            .map_err(|_| DestinationError::Invalid)?;
+        let client = self.endpoint.client().await?;
+        deliver(
+            client
+                .put(url)
+                .bearer_auth(&self.access_token)
+                .json(&matrix_payload(alert)),
+        )
+        .await
     }
 }
 
 /// Configuration for [`SignalNotifier`] targeting self-hosted `signal-cli-rest-api`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SignalConfig {
-    /// Base URL of `signal-cli-rest-api` (e.g., `http://127.0.0.1:8080`).
+    /// Base URL of `signal-cli-rest-api` (e.g., `https://signal.example.org`).
     pub api_url: String,
     /// Registered sender phone number in E.164 format (e.g., `+15550001111`).
     pub sender_number: String,
@@ -637,20 +713,27 @@ pub struct SignalConfig {
 }
 
 /// Signal notifier dispatching via `POST /v2/send` on self-hosted `signal-cli-rest-api`.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SignalNotifier {
     config: SignalConfig,
-    client: Client,
+    endpoint: HttpEndpoint,
 }
 
 impl SignalNotifier {
     /// Create a new Signal notifier.
-    #[must_use]
-    pub fn new(config: SignalConfig) -> Self {
-        Self {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DestinationError::Invalid`] if the API URL is not a web address.
+    pub fn new(
+        config: SignalConfig,
+        policy: Arc<DestinationPolicy>,
+    ) -> Result<Self, DestinationError> {
+        let url = format!("{}/v2/send", config.api_url.trim_end_matches('/'));
+        Ok(Self {
+            endpoint: HttpEndpoint::parse(&url, policy)?,
             config,
-            client: Client::new(),
-        }
+        })
     }
 }
 
@@ -660,30 +743,22 @@ impl Notifier for SignalNotifier {
         "signal"
     }
 
+    fn destination(&self) -> Option<&Destination> {
+        Some(&self.endpoint.destination)
+    }
+
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
-        let endpoint = format!("{}/v2/send", self.config.api_url.trim_end_matches('/'));
         let payload = serde_json::json!({
             "message": signal_message(alert),
             "number": self.config.sender_number,
             "recipients": self.config.recipients,
         });
-
-        let mut req = self.client.post(&endpoint).json(&payload);
+        let client = self.endpoint.client().await?;
+        let mut req = client.post(self.endpoint.url.clone()).json(&payload);
         if let Some(ref token) = self.config.bearer_token {
             req = req.bearer_auth(token);
         }
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| NotifyError::Http(e.to_string()))?;
-        if !resp.status().is_success() {
-            return Err(NotifyError::Http(format!(
-                "signal endpoint {endpoint} returned HTTP {}",
-                resp.status()
-            )));
-        }
-        Ok(())
+        deliver(req).await
     }
 }
 
@@ -694,10 +769,14 @@ impl Notifier for SignalNotifier {
 /// # Errors
 ///
 /// Returns an explanatory error string if the channel kind is unsupported or its JSON
-/// configuration is missing required fields.
+/// configuration is missing required fields or names no valid destination. The string can quote the
+/// configuration, so return it to the moderator who sent it and do not log it.
 pub fn build_notifier_from_channel(
     record: &AlertChannelRecord,
+    policy: &Arc<DestinationPolicy>,
 ) -> Result<Arc<dyn Notifier>, String> {
+    let policy = Arc::clone(policy);
+    let invalid = |err: DestinationError| err.to_string();
     let cfg: serde_json::Value =
         serde_json::from_str(&record.config_json).map_err(|e| e.to_string())?;
     match record.kind.as_str() {
@@ -710,7 +789,8 @@ pub fn build_notifier_from_channel(
                 .get("secret")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "webhook channel requires 'secret'".to_owned())?;
-            Ok(Arc::new(WebhookNotifier::new(url, secret.as_bytes())))
+            let notifier = WebhookNotifier::new(url, secret.as_bytes(), policy).map_err(invalid)?;
+            Ok(Arc::new(notifier))
         }
         "ntfy" => {
             let base_url = cfg
@@ -725,12 +805,15 @@ pub fn build_notifier_from_channel(
                 .get("bearer_token")
                 .and_then(serde_json::Value::as_str)
                 .map(ToOwned::to_owned);
-            Ok(Arc::new(NtfyNotifier::new(base_url, topic, token)))
+            let notifier = NtfyNotifier::new(base_url, topic, token, policy).map_err(invalid)?;
+            Ok(Arc::new(notifier))
         }
         "email" | "smtp" => {
             let smtp_cfg: SmtpConfig =
                 serde_json::from_value(cfg).map_err(|e| format!("invalid SMTP config: {e}"))?;
-            Ok(Arc::new(SmtpNotifier::new(smtp_cfg)))
+            Ok(Arc::new(
+                SmtpNotifier::new(smtp_cfg, policy).map_err(invalid)?,
+            ))
         }
         "matrix" => {
             let matrix_cfg: MatrixConfig =
@@ -744,7 +827,9 @@ pub fn build_notifier_from_channel(
                         .to_owned(),
                 );
             }
-            Ok(Arc::new(MatrixNotifier::new(matrix_cfg)))
+            Ok(Arc::new(
+                MatrixNotifier::new(matrix_cfg, policy).map_err(invalid)?,
+            ))
         }
         "signal" => {
             let signal_cfg: SignalConfig =
@@ -758,7 +843,9 @@ pub fn build_notifier_from_channel(
                         .to_owned(),
                 );
             }
-            Ok(Arc::new(SignalNotifier::new(signal_cfg)))
+            Ok(Arc::new(
+                SignalNotifier::new(signal_cfg, policy).map_err(invalid)?,
+            ))
         }
         other => Err(format!("unsupported alert channel kind '{other}'")),
     }
@@ -812,6 +899,7 @@ type NotifierSink = (TelemetrySeverity, Arc<dyn Notifier>);
 #[derive(Default, Clone)]
 pub struct AlertDispatcher {
     sinks: Arc<Mutex<Vec<NotifierSink>>>,
+    destinations: Arc<DestinationPolicy>,
 }
 
 impl AlertDispatcher {
@@ -819,6 +907,19 @@ impl AlertDispatcher {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// Apply `policy` to the channels that moderators create.
+    #[must_use]
+    pub fn with_destinations(mut self, policy: DestinationPolicy) -> Self {
+        self.destinations = Arc::new(policy);
+        self
+    }
+
+    /// Where the channels that moderators create may send alerts.
+    #[must_use]
+    pub const fn destinations(&self) -> &Arc<DestinationPolicy> {
+        &self.destinations
     }
 
     /// Register a notifier with a minimum [`TelemetrySeverity`] threshold.
@@ -898,36 +999,60 @@ impl AlertDispatcher {
                 if alert.severity < min_sev {
                     continue;
                 }
-                match build_notifier_from_channel(&ch) {
-                    Ok(notifier) => {
-                        if let Err(err) = notifier.send(alert).await {
-                            tracing::warn!(
-                                moderator_id = assignment.moderator_id,
-                                channel_id = ch.id,
-                                notifier = notifier.name(),
-                                error = %err,
-                                "per-moderator alert delivery failed"
-                            );
-                            errors.push((
-                                format!("{}:{}", assignment.moderator_id, notifier.name()),
-                                err.to_string(),
-                            ));
-                        }
+                let label = format!("{}:{}", assignment.moderator_id, ch.kind);
+                let Ok(notifier) = build_notifier_from_channel(&ch, &self.destinations) else {
+                    // The reason can quote the configuration, which holds secrets.
+                    tracing::warn!(
+                        moderator_id = assignment.moderator_id,
+                        channel_id = ch.id,
+                        kind = ch.kind,
+                        "invalid persisted alert channel config"
+                    );
+                    errors.push((label, "invalid channel configuration".to_owned()));
+                    continue;
+                };
+                if let Err(err) = notifier.send(alert).await {
+                    tracing::warn!(
+                        moderator_id = assignment.moderator_id,
+                        channel_id = ch.id,
+                        notifier = notifier.name(),
+                        destination = notifier.destination().map(tracing::field::display),
+                        error = %err,
+                        "per-moderator alert delivery failed"
+                    );
+                    if let NotifyError::Destination(
+                        refusal @ (DestinationError::NotPublic | DestinationError::Unencrypted),
+                    ) = err
+                    {
+                        record_refused_destination(db, &ch, refusal, alert.timestamp);
                     }
-                    Err(err) => {
-                        tracing::warn!(
-                            moderator_id = assignment.moderator_id,
-                            channel_id = ch.id,
-                            error = %err,
-                            "invalid persisted alert channel config"
-                        );
-                        errors.push((format!("{}:{}", assignment.moderator_id, ch.kind), err));
-                    }
+                    errors.push((label, err.to_string()));
                 }
             }
         }
 
         errors
+    }
+}
+
+/// Write a refused destination to the audit log. Every moderator can read that log, so the entry
+/// names the channel and not its destination.
+fn record_refused_destination(
+    db: &Database,
+    channel: &AlertChannelRecord,
+    refusal: DestinationError,
+    now: u64,
+) {
+    let recorded = db.append_audit_log(
+        "system",
+        "alert-dispatcher",
+        "ALERT_DESTINATION_REFUSED",
+        Some(&channel.id),
+        &serde_json::json!({ "kind": channel.kind, "reason": refusal.to_string() }),
+        now,
+    );
+    if let Err(err) = recorded {
+        tracing::error!(channel_id = channel.id, error = %err, "failed to record a refused alert destination");
     }
 }
 
