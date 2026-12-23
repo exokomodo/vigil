@@ -99,7 +99,8 @@ enum Commands {
         #[arg(long)]
         grant_id: Option<String>,
 
-        /// Restrict grant redemption to single use.
+        /// Let a `domain:` or `app:` grant be used once, for at most an hour from the first lookup that
+        /// needs it. It changes nothing for the other scopes, which last until the grant expires.
         #[arg(long)]
         single_use: bool,
 

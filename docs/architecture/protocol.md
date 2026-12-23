@@ -111,11 +111,33 @@ the others. The daemon reports it once, as a `POLICY_ROLLBACK_ATTEMPT` with the 
 because no event kind says exactly that. The metadata tells whether the moderator signed it. A policy that cannot
 be applied does not hold back the grants either.
 
-`single_use` is carried in the payload, but nothing enforces it today. The server has a
-`revoked_at` column, but no route sets it.
+The server has a `revoked_at` column, but no route sets it.
 
 The message format has no maximum lifetime, and a device does not apply one. The server
 [refuses grants that last too long](./server.md#lifetimes-a-moderator-can-choose).
+
+### Single-use grants
+
+What one use is depends on the scope. `crates/vigil-core/src/grant_use.rs` defines it.
+
+| Scope | One use | What `single_use` changes |
+| --- | --- | --- |
+| `allow_domain` | Begins with the first lookup that would be blocked without the grant. Lasts one hour, or until `expires_at` if that is sooner | Without it, the domain is open until `expires_at` |
+| `allow_app` | The same, from the first launch that would be blocked | Nothing today, because no client checks app launches |
+| `pause_filtering`, `captive_portal_bypass` | One stretch, from when the device has the grant until `expires_at` | Nothing. The signer sets the length |
+| `travel_window` | The validity window, which the server reads. The device does nothing with it | Nothing |
+| `unenroll` | The release. A released device applies no more grants | Nothing |
+
+Lookups during a use are not counted, because one page causes many. A lookup that the policy or another grant
+allows does not begin a use.
+
+The Linux daemon enforces this without the server. It saves the end of a use, by grant ID, in its state file
+before it answers the lookup. If it cannot save, the domain stays blocked. The end is fixed: neither a grant that
+the server relays again nor a restart moves it, and a grant ID whose use is over never works again on that device.
+The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
+same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
+
+The C ABI and the browser extension do not look at `single_use`. No shim passes them a grant today.
 
 ## Device request signing
 

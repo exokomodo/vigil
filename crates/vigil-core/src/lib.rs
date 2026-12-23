@@ -8,6 +8,7 @@ pub mod clock;
 pub mod crypto;
 pub mod dns;
 pub mod grant_limits;
+pub mod grant_use;
 pub mod input_check;
 pub mod jcs;
 pub mod mobileconfig;
@@ -47,6 +48,7 @@ pub use grant_limits::{
     GrantLimitError, MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS, check_grant_limits,
     max_grant_lifetime_secs,
 };
+pub use grant_use::{GrantUse, GrantUses, SINGLE_USE_SECS, records_use};
 pub use input_check::{
     InputError, validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
     validate_web_url,

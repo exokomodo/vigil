@@ -439,7 +439,9 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | Reported events, releases and MDM removal | None |
 
-The `digest_mode` setting is stored but nothing reads it, so every alert is sent immediately.
+Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
+setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
+unused column.
 
 ### Delivery and failures
 

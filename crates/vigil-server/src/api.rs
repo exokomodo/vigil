@@ -1620,18 +1620,12 @@ struct UpsertAlertChannelReq {
     config: serde_json::Value,
     #[serde(default = "default_warn")]
     min_severity: String,
-    #[serde(default = "default_instant")]
-    digest_mode: String,
     #[serde(default = "default_true")]
     enabled: bool,
 }
 
 fn default_warn() -> String {
     "WARN".to_owned()
-}
-
-fn default_instant() -> String {
-    "instant".to_owned()
 }
 
 /// An alert channel as its owner sees it.
@@ -1690,7 +1684,6 @@ async fn mod_upsert_alert_channel(
             serde_json::to_string(&req.config).map_err(|e| ApiError::BadRequest(e.to_string()))?,
         ),
         min_severity: min_sev.as_str().to_owned(),
-        digest_mode: req.digest_mode,
         enabled: req.enabled,
     };
 
@@ -1719,7 +1712,7 @@ async fn mod_upsert_alert_channel(
             "ALERT_CHANNEL_DISABLED"
         }
     };
-    // The settings hold the destination and its credentials, and `digest_mode` is free text.
+    // The settings hold the destination and its credentials.
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
