@@ -2,8 +2,10 @@
 //! for the user, which device a policy may name, and the audit trail of alert channels.
 
 use std::collections::HashMap;
+use std::net::SocketAddr;
 use std::sync::Arc;
 
+use async_trait::async_trait;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
@@ -17,6 +19,7 @@ use vigil_core::{
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice};
 use vigil_server::deadman::sweep_deadman_switch;
+use vigil_server::destination::{DestinationPolicy, HostResolver};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -43,6 +46,16 @@ fn random() -> String {
 }
 
 /// Sam and Alex have one device each. `PRIMARY` and `BACKUP` may act for both.
+/// Gives every host a public address, so that no test looks up a name.
+struct PublicHosts;
+
+#[async_trait]
+impl HostResolver for PublicHosts {
+    async fn resolve(&self, _host: &str, port: u16) -> std::io::Result<Vec<SocketAddr>> {
+        Ok(vec![([203, 0, 113, 10], port).into()])
+    }
+}
+
 fn harness() -> Harness {
     let db = Database::open_in_memory(generate_master_key()).expect("db");
     let device = DeviceKeypair::generate();
@@ -85,7 +98,8 @@ fn harness() -> Harness {
         .expect("device");
     }
     let clock = Arc::new(ManualServerClock::new(T0));
-    let dispatcher = AlertDispatcher::new();
+    let dispatcher = AlertDispatcher::new()
+        .with_destinations(DestinationPolicy::default().with_resolver(Arc::new(PublicHosts)));
     dispatcher.add_notifier(TelemetrySeverity::Info, Arc::new(MemoryNotifier::new()));
     let state = Arc::new(AppState::with_components(
         db,

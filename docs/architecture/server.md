@@ -9,6 +9,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--db` | `vigil.db` | SQLite file |
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
+| `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
 
@@ -26,9 +27,11 @@ keys: both server keys are regenerated on every start (#44). It is single-tenant
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
+| `destination.rs` | Where alert channels may connect |
+| `login.rs` | Moderator password checks |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
-| `rate_limit.rs` | In-memory limits for user routes |
+| `rate_limit.rs` | In-memory limits for user routes and moderator sign-in |
 | `web.rs` | Serves the files built into the binary from `web/dist/` |
 
 ## Data model
@@ -90,6 +93,23 @@ that `/access-requests` becomes `/device/requests`.
 Sign-in returns a random token that lasts 24 hours. It is accepted as a bearer token, in
 `X-Moderator-Token`, or in the `vigil_session` cookie. The moderator, user and audit lists are not
 scoped per customer today (#46).
+
+#### Sign-in attempts
+
+- **An address without an account gets the same answers.** The server checks the password against the hash
+  of a random one, so the work is the same too. At most two passwords are checked at a time.
+- **Ten failed attempts for one email address in a five-minute window** make every further attempt a 429
+  until the window ends, including one with the right password. A successful sign-in does not count. The
+  counters are in memory, so a restart clears them.
+- **The limit is per account only.** Behind the reverse proxy every request comes from the proxy, and no
+  setting says that a proxy is in front, so the server ignores `X-Forwarded-For`. Someone who keeps failing
+  on purpose can therefore keep the owner of an account from signing in while they continue. Sessions that
+  already exist and alerts are not affected.
+- **Refusals for an existing account are in the audit log**, as `MODERATOR_LOGIN_FAILED` and
+  `MODERATOR_LOGIN_LIMITED`, each at most once per account and window. Attempts for other addresses are not
+  recorded.
+
+User login codes and the bootstrap token have no limit. They are random and too long to guess.
 
 Handlers for one user or device then check the moderator's assignment to that user. What each role may
 do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
@@ -242,7 +262,7 @@ moderator assigned to the user, in any role, if the alert meets the channel's `m
 | --- | --- |
 | `webhook` | JSON POST with an HMAC-SHA256 `X-Vigil-Signature` header |
 | `ntfy` | HTTP push, with priority based on severity |
-| `email` or `smtp` | Plain-text email, STARTTLS by default |
+| `email` or `smtp` | Plain-text email over STARTTLS, or over TLS on port 465 |
 | `matrix` | Room message through the client-server API |
 | `signal` | Message through a self-hosted `signal-cli-rest-api` |
 
@@ -253,6 +273,35 @@ Alerts are sent for a missing device, a sequence problem, reported events at `WA
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
 `tempted` or `struggled`. Access requests and check-ins are `INFO`, so they reach only channels set to
 that level.
+
+### Where alerts may go
+
+A moderator chooses the address, and the server connects to it from inside the operator's network.
+`DestinationPolicy` in `destination.rs` therefore refuses a destination when:
+
+- the connection is not encrypted, which means `http://`, or email with `starttls` off on a port other than 465, or
+- the host does not resolve, or any address it resolves to is loopback, link-local, private, shared, multicast
+  or otherwise reserved, or belongs to the machine the server runs on. IPv4 addresses inside IPv6 ones are
+  checked as IPv4.
+
+This is checked when a channel is saved, which then returns 400, and again for every alert. The server
+connects only to the addresses it just checked, does not follow redirects, and ignores proxy environment
+variables such as `HTTPS_PROXY`. A destination refused when an alert is sent is logged as
+`ALERT_DESTINATION_REFUSED` in the audit log, and the other channels still get the alert.
+
+The check cannot recognize the server's own public name when that leads to a separate reverse proxy or
+router. It also does not limit which public hosts or ports a moderator may choose.
+
+To use a service on the same machine or network, the operator names it when starting the server:
+
+```sh
+vigil-server --allow-alert-destination https://ntfy.lan.example \
+  --allow-alert-destination http://127.0.0.1:8081 \
+  --allow-alert-destination smtps://mail.lan.example:587
+```
+
+Each value covers one scheme, host and port, whatever address the host resolves to. `smtps` stands for
+STARTTLS or TLS, and `smtp` for email without encryption. No route can change the list.
 
 ### What an alert says
 
@@ -277,7 +326,8 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | Reported events, releases and MDM removal | None |
 
-Failures are logged and not retried. The `digest_mode` setting is stored but nothing reads it, so every
+Failures are logged and not retried. The log names the channel by ID and kind, and its destination by scheme
+and host. It leaves out the rest of the address, which can hold a token, and the other server's reply. The `digest_mode` setting is stored but nothing reads it, so every
 alert is sent immediately.
 
 ## Digest
@@ -343,7 +393,8 @@ until the device next connects.
 
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
-quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts and releases.
+quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts, releases,
+[refused sign-ins](#sign-in-attempts) by moderators and [refused alert destinations](#where-alerts-may-go).
 
 A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
 not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
@@ -353,7 +404,7 @@ Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDA
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
 ID, kind, minimum severity and whether it is enabled, and never its destination or credentials.
 
-Sign-ins by moderators and check-ins they post are not logged.
+Successful sign-ins by moderators and check-ins they post are not logged.
 
 The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
 checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.

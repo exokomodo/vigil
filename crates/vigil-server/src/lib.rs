@@ -9,7 +9,9 @@ pub mod bootstrap;
 pub mod clock;
 pub mod db;
 pub mod deadman;
+pub mod destination;
 pub mod dns_gateway;
+pub mod login;
 pub mod mdm;
 pub mod notify;
 pub mod rate_limit;
@@ -27,6 +29,7 @@ use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::DnsGateway;
+use crate::login::PasswordChecker;
 use crate::notify::AlertDispatcher;
 use crate::rate_limit::RateLimiter;
 
@@ -42,8 +45,10 @@ pub struct AppState {
     pub dispatcher: AlertDispatcher,
     /// Optional self-hosted `DoH`/`DoT` enforcing DNS gateway.
     pub gateway: Arc<DnsGateway>,
-    /// Request counters for authenticated user routes.
+    /// Request counters for user routes and moderator sign-in.
     pub rate_limiter: RateLimiter,
+    /// Checks moderator passwords.
+    pub password_checker: PasswordChecker,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
     pub bootstrap_token: Option<BootstrapToken>,
 }
@@ -59,6 +64,7 @@ impl AppState {
             dispatcher: AlertDispatcher::new(),
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            password_checker: PasswordChecker::default(),
             bootstrap_token: None,
         }
     }
@@ -78,6 +84,7 @@ impl AppState {
             dispatcher,
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            password_checker: PasswordChecker::default(),
             bootstrap_token: None,
         }
     }

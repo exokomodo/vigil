@@ -28,8 +28,9 @@ use crate::db::{
     AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
     ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
     QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord,
-    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, verify_password,
+    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, sha256_hex,
 };
+use crate::destination::DestinationError;
 use crate::dns_gateway;
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
@@ -61,6 +62,19 @@ const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
 const USER_CHECK_IN_LIMIT: RateLimit = RateLimit {
     max_requests: 10,
     window_secs: 3_600,
+};
+
+/// Failed sign-ins per email address. Nothing tells the server who is asking, so someone else's failures
+/// also make the account's owner wait. The window is short for that reason.
+const MOD_LOGIN_LIMIT: RateLimit = RateLimit {
+    max_requests: 10,
+    window_secs: 300,
+};
+
+/// Audit entries of one kind that failed sign-ins to one account may cause.
+const MOD_LOGIN_AUDIT_LIMIT: RateLimit = RateLimit {
+    max_requests: 1,
+    window_secs: MOD_LOGIN_LIMIT.window_secs,
 };
 
 /// API error mapped cleanly to JSON HTTP responses.
@@ -330,18 +344,39 @@ async fn mod_login(
     State(state): State<Arc<AppState>>,
     Json(req): Json<LoginReq>,
 ) -> Result<Response, ApiError> {
-    let moderator = state
-        .db
-        .get_moderator_by_email(&req.email)?
-        .ok_or_else(|| ApiError::Unauthorized("invalid email or password".to_owned()))?;
-
-    if !verify_password(&req.password, &moderator.password_hash) {
-        return Err(ApiError::Unauthorized(
-            "invalid email or password".to_owned(),
-        ));
-    }
-
     let now = state.clock.now_unix_ts();
+    let found = state.db.get_moderator_by_email(&req.email)?;
+
+    // Everything up to the answer is the same for an address without an account. The attempt counts
+    // before the check, so that simultaneous attempts cannot exceed the limit.
+    let account = sha256_hex(req.email.trim().to_ascii_lowercase().as_bytes());
+    if !state
+        .rate_limiter
+        .allow("mod_login", &account, MOD_LOGIN_LIMIT, now)
+    {
+        record_refused_login(&state, found, "MODERATOR_LOGIN_LIMITED", now);
+        return Err(ApiError::TooManyRequests(format!(
+            "too many failed sign-ins for this email; try again within {} minutes",
+            MOD_LOGIN_LIMIT.window_secs / 60
+        )));
+    }
+    let password_hash = found.as_ref().map(|m| m.password_hash.as_str());
+    let matches = state
+        .password_checker
+        .verify(req.password, password_hash)
+        .await
+        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let moderator = match found {
+        Some(moderator) if matches => moderator,
+        found => {
+            record_refused_login(&state, found, "MODERATOR_LOGIN_FAILED", now);
+            return Err(ApiError::Unauthorized(
+                "invalid email or password".to_owned(),
+            ));
+        }
+    };
+    state.rate_limiter.refund("mod_login", &account);
+
     let expires_at = now.saturating_add(SESSION_TTL_SECS);
     let token = generate_random_token();
     state
@@ -362,6 +397,38 @@ async fn mod_login(
         resp.headers_mut().insert(header::SET_COOKIE, cookie);
     }
     Ok(resp)
+}
+
+/// Record a refused sign-in to an existing account, at most once per window for each `action`,
+/// because the caller is not authenticated. The write happens in the background, so the response takes
+/// no longer than it does for an address without an account.
+fn record_refused_login(
+    state: &Arc<AppState>,
+    moderator: Option<ModeratorRecord>,
+    action: &'static str,
+    now: u64,
+) {
+    let Some(moderator) = moderator else { return };
+    let state = Arc::clone(state);
+    tokio::spawn(async move {
+        if !state
+            .rate_limiter
+            .allow(action, &moderator.id, MOD_LOGIN_AUDIT_LIMIT, now)
+        {
+            return;
+        }
+        let recorded = state.db.append_audit_log(
+            "unauthenticated",
+            "unknown",
+            action,
+            Some(&moderator.id),
+            &serde_json::json!({ "window_secs": MOD_LOGIN_AUDIT_LIMIT.window_secs }),
+            now,
+        );
+        if let Err(err) = recorded {
+            tracing::error!(moderator_id = moderator.id, error = %err, "failed to record a refused sign-in");
+        }
+    });
 }
 
 #[derive(Debug, Deserialize)]
@@ -1472,7 +1539,18 @@ async fn mod_upsert_alert_channel(
     };
 
     // Validate channel config (supports webhook, ntfy, email/smtp, matrix, signal).
-    let _notifier = build_notifier_from_channel(&record).map_err(ApiError::BadRequest)?;
+    let policy = state.dispatcher.destinations();
+    let notifier = build_notifier_from_channel(&record, policy).map_err(ApiError::BadRequest)?;
+    if let Some(destination) = notifier.destination() {
+        policy.check(destination).await.map_err(|err| {
+            // One answer for both, so that saving a channel does not reveal which private names exist.
+            let reason = match err {
+                DestinationError::Unresolved => DestinationError::NotPublic,
+                other => other,
+            };
+            ApiError::BadRequest(reason.to_string())
+        })?;
+    }
 
     let action = if is_new {
         state.db.create_alert_channel(&record)?;
