@@ -23,6 +23,14 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
         val extras = VigilProvisioning.parseProvisioningIntent(intent)
         if (extras != null) {
             VigilProvisioning.persistBootstrapConfig(context, extras)
+        } else {
+            // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be put in place.
+            VigilTelemetryBridge.emit(
+                context = context,
+                kind = "FIREWALL_RULE_TAMPER",
+                severity = "HIGH_TAMPER",
+                detail = "Provisioning delivered no usable Vigil settings",
+            )
         }
         applyTier2HardeningLocks(context)
     }
@@ -67,11 +75,23 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
         /**
          * Apply all Tier 2 Device Owner locks idempotently.
          * Returns `true` when this package is the active Device Owner and all locks succeeded.
+         *
+         * Without a pinned moderator key no policy can be verified and nobody can authorize a
+         * release, so no lock is applied and that is reported. Locks already in place are kept.
          */
         fun applyTier2HardeningLocks(context: Context): Boolean {
             val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
             val admin = componentName(context)
             if (!dpm.isDeviceOwnerApp(context.packageName)) {
+                return false
+            }
+            if (VigilProvisioning.pinnedModeratorPk(context).isNullOrEmpty()) {
+                VigilTelemetryBridge.emit(
+                    context = context,
+                    kind = "FIREWALL_RULE_TAMPER",
+                    severity = "HIGH_TAMPER",
+                    detail = "Device Owner locks were not applied because no moderator key is pinned",
+                )
                 return false
             }
 

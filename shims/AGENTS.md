@@ -32,12 +32,22 @@ Swift.
   that is not on the list. Compare with `allow` and drop the rest.
 - **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,
   through `VigilMissingPolicySignal` in Swift or `VigilTelemetryBridge` in Kotlin.
+- **Pass on every finding.** When Rust returns a `tamper_kind` with a decision, report it once for that decision,
+  through `VigilFindingReporter` in Swift or `reportFinding` in Kotlin. Read optional fields in Kotlin with
+  `stringOrNull`: `optString` turns a JSON `null` into the text "null".
+- **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing, Rust
+  decides what to block and flags it. Do not check for it in the shim.
+- **Never use the wall clock as trusted time.** Count forward from the time handed over with the policy on a
+  monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to `ClockGuard` in
+  `vigil-core`, which `vigil-ffi` does not expose yet.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
   `VigilRuntimeState.applySignedPolicy`. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
   no grants until `vigil-ffi` can verify one (#28).
 - **The moderator key is pinned once.** `VigilProvisioning.persistBootstrapConfig` refuses and reports a second call.
+  Device Owner locks are not applied without it, and that is reported.
 - **Release needs proof that Rust has checked.** Never clear Device Owner, remove a shield or disable the VPN on
-  the strength of a string or a flag passed in by other code.
+  the strength of a string or a flag passed in by other code. The same goes for weakening one: `applyShields` only
+  adds.
 - **Report lost protection.** When the system revokes a permission, stops the VPN or unbinds a service, emit a
   tamper event with a kind that `TamperEventKind` in `vigil-core` knows.
 - **Do not read or keep screen content.** `VigilAccessibilityGuard.kt` looks at package and class names only.

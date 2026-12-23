@@ -11,6 +11,7 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
+use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::blocklist::{BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
 
@@ -504,8 +505,33 @@ pub enum DecisionReason {
     },
     /// Blocked because clock tampering triggered fail-closed enforcement.
     ClockTamperFailClosed,
+    /// Blocked because the policy names a compiled blocklist and none was supplied, so the domain
+    /// could not be checked against the denied categories.
+    BlocklistMissing,
     /// Allowed by default because no deny rule matched.
     DefaultAllow,
+}
+
+impl DecisionReason {
+    /// The event a client must report along with this decision, if the reason itself means that
+    /// protection is not working.
+    #[must_use]
+    pub const fn tamper_signal(&self) -> Option<(TamperEventKind, TelemetrySeverity)> {
+        match self {
+            // The nearest existing kind: the filter's rules are not in place.
+            Self::BlocklistMissing => Some((
+                TamperEventKind::FirewallRuleTamper,
+                TelemetrySeverity::HighTamper,
+            )),
+            Self::ActiveGrant { .. }
+            | Self::ExplicitDeny
+            | Self::ExplicitAllow
+            | Self::CategoryDeny { .. }
+            | Self::ScheduleCurfew { .. }
+            | Self::ClockTamperFailClosed
+            | Self::DefaultAllow => None,
+        }
+    }
 }
 
 /// Final allow/deny outcome produced by [`PolicyEvaluator`].
@@ -678,6 +704,32 @@ impl PolicyEvaluator {
         }
 
         Decision::Allow(DecisionReason::DefaultAllow)
+    }
+
+    /// Evaluate a domain like [`Self::evaluate_domain_with_blocklist`], and block it when the answer
+    /// depends on a blocklist that is missing.
+    ///
+    /// A policy that denies categories and sets `categories.list_bundle_sha256` relies on that list.
+    /// Without it nobody can tell which domains the categories cover, so every domain that no other
+    /// rule decides is denied with [`DecisionReason::BlocklistMissing`]. Grants, explicit `deny` and
+    /// explicit `allow` apply as usual.
+    #[must_use]
+    pub fn evaluate_domain_requiring_blocklist(
+        &self,
+        domain: &str,
+        domain_categories: &[&str],
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> Decision {
+        let decision =
+            self.evaluate_domain_with_blocklist(domain, domain_categories, blocklist, clock);
+        let list_is_missing = blocklist.is_none()
+            && self.policy.categories.list_bundle_sha256.is_some()
+            && !self.deny_categories.is_empty();
+        if list_is_missing && decision == Decision::Allow(DecisionReason::DefaultAllow) {
+            return Decision::Deny(DecisionReason::BlocklistMissing);
+        }
+        decision
     }
 
     /// Parse an optional raw `lists.blk` byte slice, verify it against
@@ -995,6 +1047,72 @@ mod tests {
         );
         assert_eq!(
             evaluator.evaluate_domain("not-explicit-mirror.test", &[], clock),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+    }
+
+    #[test]
+    fn missing_named_blocklist_denies_what_no_other_rule_decides() {
+        let clock = ClockHealth::Verified {
+            trusted_now: 1_797_533_500,
+        };
+        let evaluate = |policy: &PolicyBundle, domain: &str, list: Option<&BlocklistRef<'_>>| {
+            PolicyEvaluator::new(policy.clone()).evaluate_domain_requiring_blocklist(
+                domain,
+                &[],
+                list,
+                clock,
+            )
+        };
+        let mut builder = crate::blocklist::BlocklistBuilder::new();
+        builder.add_rule("listed.test", "adult").expect("rule");
+        let bytes = builder.build().expect("build");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+
+        let mut policy = sample_policy();
+        policy.categories.list_bundle_sha256 = Some(list.payload_sha256_hex());
+
+        let missing = evaluate(&policy, "undecided.test", None);
+        assert_eq!(missing, Decision::Deny(DecisionReason::BlocklistMissing));
+        assert_eq!(
+            DecisionReason::BlocklistMissing.tamper_signal(),
+            Some((
+                TamperEventKind::FirewallRuleTamper,
+                TelemetrySeverity::HighTamper
+            ))
+        );
+
+        // Rules that do not need the list still decide.
+        assert_eq!(
+            evaluate(&policy, "github.com", None),
+            Decision::Allow(DecisionReason::ExplicitAllow)
+        );
+        assert_eq!(
+            evaluate(&policy, "overlap.example.test", None),
+            Decision::Deny(DecisionReason::ExplicitDeny)
+        );
+
+        // With the list, only what it covers is denied.
+        assert_eq!(
+            evaluate(&policy, "undecided.test", Some(&list)),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+        assert_eq!(
+            evaluate(&policy, "listed.test", Some(&list)),
+            Decision::Deny(DecisionReason::CategoryDeny {
+                category: "adult".to_owned()
+            })
+        );
+
+        // A list that no denied category uses is not needed, and neither is one the policy does not name.
+        let mut no_categories = policy.clone();
+        no_categories.categories.deny.clear();
+        assert_eq!(
+            evaluate(&no_categories, "undecided.test", None),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+        assert_eq!(
+            evaluate(&sample_policy(), "undecided.test", None),
             Decision::Allow(DecisionReason::DefaultAllow)
         );
     }

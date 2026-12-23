@@ -139,7 +139,7 @@ Because `CheckOutWhenRemoved = true` is set in the MDM enrollment profile, any u
 
 ## 5. Clean Unenrollment
 
-1. Moderator issues a signed `UnenrollGrant` (or offline challenge-response action code `9 = clean_unenroll`) so the Vigil app clears Tier 1 `ManagedSettings` shields and records `CLEAN_UNENROLL`.
+1. **The iOS shim cannot lift Tier 1 `ManagedSettings` shields today.** That needs a function in `vigil-ffi` that verifies a moderator-signed release grant for this device against the pinned moderator key ([#28](https://github.com/exokomodo/vigil/issues/28)).
 2. For Tier 2 Supervised devices, Moderator queues a `RemoveProfile` MDM command via `POST /api/v1/mod/mdm/devices/{udid}/commands` (`{"request_type":"RemoveProfile","identifier":"com.exokomodo.vigil.profile.<device_id>"}`) to cleanly lift the locked `.mobileconfig`.
 
 ---

@@ -22,7 +22,7 @@ the crate named in the section heading.
 | F-004 | Single-use grants | Partial | `src/policy.rs`. The field exists but nothing enforces it |
 | F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The daemon does not save the last version |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
-| F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list |
+| F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
 | F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). No client calls it |
 | F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. State is held in memory |
@@ -55,9 +55,9 @@ the crate named in the section heading.
 | F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
 | F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
 | F-044 | Windows filtering | Partial | `crates/vigil-daemon/src/windows.rs`. Native backend is a placeholder |
-| F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. No enrollment or release |
+| F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. Needs a pinned moderator key. No enrollment or release |
 | F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy. No policy sync, grants or traffic forwarding |
-| F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. No app around it |
+| F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. Only adds shields. No release and no app around it |
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
 

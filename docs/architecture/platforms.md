@@ -73,8 +73,14 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_verify_offline_response` | Check an offline code |
 
-There is no C function for enrollment, heartbeat signing or grant verification, so the mobile shims
-cannot do those yet.
+When a policy denies categories and names a compiled blocklist, the DNS, SNI and URL functions need that list. If
+the caller passes none, they block every domain that no other rule decides and return a tamper kind to report.
+Explicitly allowed domains still work. A policy that denies categories without naming a list is not covered: those
+categories then have no effect, and nothing is reported.
+
+There is no C function for enrollment, heartbeat signing, grant verification or clock checks, so the shims cannot
+do those yet. They count trusted time forward from the time that came with the policy, on a monotonic clock, and
+do not notice that the wall clock was changed.
 
 ## Policy sections by client
 
@@ -83,7 +89,7 @@ cannot do those yet.
 | `domains` | Yes | Yes | Yes |
 | `safesearch` | Yes, in DNS | Yes, in DNS | No |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
-| `categories` | No | With a compiled blocklist | No |
+| `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | No | No | No |
 
@@ -150,6 +156,8 @@ cargo build --release -p vigil-daemon
   report it once, in the system log and to an optional hook that nothing sets. Turning the filter on today would
   therefore cut the Mac off the network. Only loopback traffic is unaffected, because macOS does not pass it to
   the filter.
+- What Rust flags along with a decision goes to the system log and to the same optional hook, so it does not reach
+  the server.
 - The filter makes no exception for the daemon's own connections. The daemon has to hand over a policy it saved
   earlier, and it saves none yet (#23).
 - The filter does not examine inbound connections.
@@ -203,8 +211,10 @@ cargo build --release -p vigil-daemon
   reports it. The way in, `applySignedPolicy`, has Rust verify the signature against the moderator key pinned at
   provisioning. It takes no grants, because the C ABI cannot verify one (#28).
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
+- Device Owner locks are applied only when a moderator key is pinned. Without one the app applies none and reports
+  it. Only QR provisioning delivers a key, so a device set up with `adb` alone gets no locks.
 - The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
-- Tamper events go to a local preferences file and an optional listener, not to the server.
+- Tamper events go to a local preferences file and an optional listener, not to the server. Nothing empties the file.
 - There is no app screen and no usage reporting (#31).
 - The app cannot release a device: nothing clears Device Owner or lifts its locks (#28).
 
@@ -217,7 +227,7 @@ which compiles but cannot call Rust. See the [Android guide](../android-hardenin
 **Enforcement.**
 
 - `VigilFamilyControlsBridge.swift` applies Screen Time shields, the adult-content filter, app-removal
-  prevention, and registers curfew schedules. No code acts when a curfew starts.
+  prevention, and registers curfew schedules. It only adds shields. No code acts when a curfew starts.
 - `VigilPacketTunnelProvider.swift` is a local VPN that asks Rust about DNS and connections.
 - `VigilFilterDataProvider.swift` also builds for iOS. There it asks Rust about the host and the URL of each browser
   flow, and drops a flow that has neither.
@@ -228,6 +238,7 @@ which compiles but cannot call Rust. See the [Android guide](../android-hardenin
 - No code enrolls the device, fetches a policy, verifies it or sends heartbeats. Without a policy the tunnel and
   the filter drop all traffic and report it once.
 - The packet tunnel answers blocked DNS queries but has no code to forward allowed traffic.
+- Nothing in the shim removes or narrows a shield, because the C ABI cannot verify a release grant (#28).
 - There is no app target, extension target or entitlements in the repository.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
 

@@ -48,34 +48,43 @@ public let vigilDaemonMachServiceName = "com.exokomodo.vigil.daemon.xpc"
 /// through `vigil_ffi_verify_policy` with the pinned moderator key. The store holds no grants, because
 /// `vigil-ffi` cannot verify one yet (#28).
 public final class VigilPolicyStore: @unchecked Sendable {
-    public typealias Snapshot = (policyJSON: String, trustedNow: UInt64, clockTampered: Bool)
+    public typealias Snapshot = (
+        policyJSON: String,
+        listsBlkB64: String?,
+        trustedNow: UInt64,
+        clockTampered: Bool
+    )
 
     public static let shared = VigilPolicyStore()
 
     private let lock = NSLock()
     private var policyJSON: String?
     private var listsBlkB64: String?
-    private var trustedNowOffset: Int64 = 0
+    private var trustedTimeAtAnchor: UInt64 = 0
+    private var monotonicAtAnchor: UInt64 = 0
     private var clockTampered: Bool = false
 
     private init() {}
 
-    /// Store a policy that Rust has already verified against the pinned moderator key.
+    /// Store a policy that Rust has already verified against the pinned moderator key, with the
+    /// blocklist that belongs to it.
+    ///
+    /// The list is replaced along with the policy. When the policy names one and `listsBlkB64` is
+    /// nil, Rust blocks what the policy does not decide by other rules and flags it.
     func update(
         verifiedPolicyJSON policyJSON: String,
         trustedNowUnixTS: UInt64,
         clockTampered: Bool,
         listsBlkB64: String? = nil
     ) {
+        let monotonicNow = Self.monotonicSeconds()
         lock.lock()
         defer { lock.unlock() }
         self.policyJSON = policyJSON
-        if let listsBlkB64 {
-            self.listsBlkB64 = listsBlkB64
-        }
-        let wallNow = Int64(Date().timeIntervalSince1970)
-        self.trustedNowOffset = Int64(bitPattern: trustedNowUnixTS) - wallNow
-        self.clockTampered = clockTampered
+        self.listsBlkB64 = listsBlkB64
+        self.trustedTimeAtAnchor = trustedNowUnixTS
+        self.monotonicAtAnchor = monotonicNow
+        self.clockTampered = clockTampered || monotonicNow == 0
     }
 
     func updateBlocklist(listsBlkB64: String?) {
@@ -84,20 +93,53 @@ public final class VigilPolicyStore: @unchecked Sendable {
         self.listsBlkB64 = listsBlkB64
     }
 
-    public func blocklistB64() -> String? {
-        lock.lock()
-        defer { lock.unlock() }
-        return listsBlkB64
-    }
-
     /// The current policy, or nil when none has arrived. Nil means "block", never "nothing to enforce".
+    ///
+    /// Trusted time is the time handed over with the policy plus the monotonic time since then. The
+    /// wall clock has no part in it. `ClockGuard` in `vigil-core` should decide this from both clocks
+    /// and a server-signed time, but `vigil-ffi` does not expose it yet, so nothing here notices a
+    /// wall clock that was changed. A monotonic reading that cannot be used counts as tampering.
     public func snapshot() -> Snapshot? {
         lock.lock()
         defer { lock.unlock() }
         guard let policyJSON else { return nil }
-        let wallNow = Int64(Date().timeIntervalSince1970)
-        let trusted = UInt64(max(0, wallNow + trustedNowOffset))
-        return (policyJSON, trusted, clockTampered)
+        let (elapsed, wentBack) = Self.monotonicSeconds().subtractingReportingOverflow(monotonicAtAnchor)
+        let (trustedNow, overflowed) = trustedTimeAtAnchor.addingReportingOverflow(wentBack ? 0 : elapsed)
+        return (
+            policyJSON,
+            listsBlkB64,
+            overflowed ? trustedTimeAtAnchor : trustedNow,
+            clockTampered || wentBack || overflowed
+        )
+    }
+
+    /// Seconds on a clock that nobody can set and that keeps counting during sleep. 0 if it failed.
+    private static func monotonicSeconds() -> UInt64 {
+        return clock_gettime_nsec_np(CLOCK_MONOTONIC_RAW) / 1_000_000_000
+    }
+}
+
+/// Passes on every finding that Rust returns with a decision.
+///
+/// Each provider holds one and calls it once per decision. The hook runs on its own queue, so a slow
+/// one does not hold up traffic. The system log gets the kind in any case, because no hook may be set.
+/// The detail can name a domain, so the log marks it private.
+final class VigilFindingReporter: @unchecked Sendable {
+    private static let log = Logger(subsystem: "com.exokomodo.vigil", category: "finding")
+
+    private let provider: String
+    private let queue = DispatchQueue(label: "com.exokomodo.vigil.findings")
+
+    init(provider: String) {
+        self.provider = provider
+    }
+
+    func report(kind: String?, detail: String, to onTamperSignal: ((String, String) -> Void)?) {
+        guard let kind else { return }
+        Self.log.error("\(self.provider, privacy: .public) \(kind, privacy: .public): \(detail, privacy: .private)")
+        if let onTamperSignal {
+            queue.async { onTamperSignal(kind, detail) }
+        }
     }
 }
 
