@@ -165,8 +165,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
   each.
 - **Fix the shared source of truth**, usually `vigil-core`, not one caller of it.
 - **If a symptom persists after a fix, check the environment before the code.** The console is compiled into the
-  server, so an edit to `web/src` does nothing until `make build/web` and a new server build. The server also
-  creates new keys on every start (#44), so devices enrolled before a restart reject its time signatures.
+  server, so an edit to `web/src` does nothing until `make build/web` and a new server build.
 
 ### Say it once
 

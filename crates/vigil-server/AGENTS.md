@@ -21,8 +21,21 @@ statements that runs at every start. There is no migration framework and no sche
   They are the record that people rely on.
 
 SQL stays in `src/db.rs`, with values bound through `params!` and never formatted into the statement. Store tokens
-and login codes as hashes only, as `moderator_sessions` does. The master key changes at every start (#44), so
-anything encrypted with `encrypt_secret` is unreadable after a restart.
+and login codes as hashes only, as `moderator_sessions` does. Secrets that the server has to read back go through
+`encrypt_secret`.
+
+## Server keys
+
+`src/keys.rs` loads the master key and signing key, and `server_key_identity` records which keys a database belongs
+to. [`trust-and-keys.md`](../../docs/architecture/trust-and-keys.md#server-key-and-master-key) has the rules.
+
+- **Never create keys for a database that is in use.** A start with missing or different keys fails. Only the
+  `replace-lost-keys` command moves a database to other keys.
+- **The binary opens the database only through `src/keys.rs`**: `open_database` to serve, `open_used_database` in a
+  command. `Database::open` does not check the keys.
+- **Anything new encrypted with the master key needs a decision in `replace_server_keys`**, because it becomes
+  unreadable there. Report it there, and make sure that its readers cope.
+- **Never log or return key material**, including parser errors that could quote it.
 
 ## Authentication on every route
 

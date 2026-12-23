@@ -12,6 +12,7 @@ pub mod deadman;
 pub mod destination;
 pub mod dns_gateway;
 pub mod grant_limits;
+pub mod keys;
 pub mod login;
 pub mod mdm;
 pub mod notify;
@@ -112,6 +113,13 @@ impl AppState {
     #[must_use]
     pub fn with_dns_queries_per_minute(mut self, per_minute: u32) -> Self {
         self.dns_limiter = query_limiter(per_minute);
+        self
+    }
+
+    /// Sign with `server_keypair` instead of the one [`AppState::new`] generated.
+    #[must_use]
+    pub fn with_server_keypair(mut self, server_keypair: ServerKeypair) -> Self {
+        self.server_keypair = server_keypair;
         self
     }
 
