@@ -18,6 +18,9 @@ use vigil_core::{
     validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url,
 };
 
+#[cfg(test)]
+use {tempfile as _, vigil_server as _};
+
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
 #[derive(Debug, Parser)]
