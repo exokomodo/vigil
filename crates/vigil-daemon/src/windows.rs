@@ -224,6 +224,35 @@ impl Default for WfpConfig {
     }
 }
 
+/// Filter ID prefix, display name, protocol and port of each direct DNS block. Covers every port in
+/// `vigil_core::DIRECT_DNS_PORTS` over UDP and TCP.
+const DIRECT_DNS_FILTERS: [(&str, &str, WfpProtocol, u16); 4] = [
+    (
+        "vigil-block-dns-udp53",
+        "Block Direct Outbound UDP/53 DNS",
+        WfpProtocol::Udp,
+        53,
+    ),
+    (
+        "vigil-block-dns-tcp53",
+        "Block Direct Outbound TCP/53 DNS",
+        WfpProtocol::Tcp,
+        53,
+    ),
+    (
+        "vigil-block-dot-tcp853",
+        "Block Direct Outbound TCP/853 DoT",
+        WfpProtocol::Tcp,
+        853,
+    ),
+    (
+        "vigil-block-doq-udp853",
+        "Block Direct Outbound UDP/853 DNS over QUIC",
+        WfpProtocol::Udp,
+        853,
+    ),
+];
+
 /// Compile a verified [`PolicyBundle`] into a boot-time persistent [`WfpRuleset`] spanning
 /// `FWPM_LAYER_ALE_AUTH_CONNECT_V4/V6` and `FWPM_LAYER_OUTBOUND_TRANSPORT_V4/V6`.
 #[must_use]
@@ -288,7 +317,7 @@ pub fn compile_wfp_ruleset(policy: &PolicyBundle, cfg: &WfpConfig) -> WfpRuleset
         });
     }
 
-    // 3. Block unauthorized direct outbound DNS (UDP/TCP 53) and DoT (TCP 853) (weight 600).
+    // 3. Block unauthorized direct outbound DNS (53), DoT (TCP 853) and DNS over QUIC (UDP 853) (weight 600).
     if policy.anti_bypass.block_third_party_dns {
         for (suffix, layer) in [
             ("v4", WfpLayer::OutboundTransportV4),
@@ -296,45 +325,21 @@ pub fn compile_wfp_ruleset(policy: &PolicyBundle, cfg: &WfpConfig) -> WfpRuleset
             ("ale-v4", WfpLayer::AleAuthConnectV4),
             ("ale-v6", WfpLayer::AleAuthConnectV6),
         ] {
-            filters.push(WfpFilterRule {
-                id: format!("vigil-block-dns-udp53-{suffix}"),
-                name: "Block Direct Outbound UDP/53 DNS".to_owned(),
-                layer,
-                action: WfpAction::Block,
-                weight: 600,
-                persistent: true,
-                match_service_sid: None,
-                remote_ip: None,
-                remote_port: Some(53),
-                protocol: WfpProtocol::Udp,
-                loopback_only: false,
-            });
-            filters.push(WfpFilterRule {
-                id: format!("vigil-block-dns-tcp53-{suffix}"),
-                name: "Block Direct Outbound TCP/53 DNS".to_owned(),
-                layer,
-                action: WfpAction::Block,
-                weight: 600,
-                persistent: true,
-                match_service_sid: None,
-                remote_ip: None,
-                remote_port: Some(53),
-                protocol: WfpProtocol::Tcp,
-                loopback_only: false,
-            });
-            filters.push(WfpFilterRule {
-                id: format!("vigil-block-dot-tcp853-{suffix}"),
-                name: "Block Direct Outbound TCP/853 DoT".to_owned(),
-                layer,
-                action: WfpAction::Block,
-                weight: 600,
-                persistent: true,
-                match_service_sid: None,
-                remote_ip: None,
-                remote_port: Some(853),
-                protocol: WfpProtocol::Tcp,
-                loopback_only: false,
-            });
+            for (id, name, protocol, port) in DIRECT_DNS_FILTERS {
+                filters.push(WfpFilterRule {
+                    id: format!("{id}-{suffix}"),
+                    name: name.to_owned(),
+                    layer,
+                    action: WfpAction::Block,
+                    weight: 600,
+                    persistent: true,
+                    match_service_sid: None,
+                    remote_ip: None,
+                    remote_port: Some(port),
+                    protocol,
+                    loopback_only: false,
+                });
+            }
         }
     }
 
@@ -964,8 +969,8 @@ mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use vigil_core::{
-        AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
-        KeywordsConfig, LocalAiConfig, SafeSearchConfig,
+        AntiBypassConfig, AppsConfig, CategoriesConfig, DIRECT_DNS_PORTS, DomainsConfig,
+        EnforcementConfig, KeywordsConfig, LocalAiConfig, SafeSearchConfig,
     };
 
     fn sample_policy() -> PolicyBundle {
@@ -1075,6 +1080,48 @@ mod tests {
             ),
             WfpAction::Permit
         );
+    }
+
+    #[test]
+    fn wfp_compiler_blocks_direct_dns_dot_and_doq_in_every_layer() {
+        let ruleset = compile_wfp_ruleset(&sample_policy(), &WfpConfig::default());
+        for &port in DIRECT_DNS_PORTS {
+            for protocol in [WfpProtocol::Udp, WfpProtocol::Tcp] {
+                for layer in [
+                    WfpLayer::AleAuthConnectV4,
+                    WfpLayer::AleAuthConnectV6,
+                    WfpLayer::OutboundTransportV4,
+                    WfpLayer::OutboundTransportV6,
+                ] {
+                    assert!(
+                        ruleset.filters.iter().any(|f| f.layer == layer
+                            && f.action == WfpAction::Block
+                            && f.protocol == protocol
+                            && f.remote_port == Some(port)
+                            && f.remote_ip.is_none()),
+                        "{protocol:?}/{port} must be blocked in {layer:?}"
+                    );
+                }
+                for (ip, service_sid, expected) in [
+                    ("192.0.2.53", None, WfpAction::Block),
+                    ("2001:db8::53", None, WfpAction::Block),
+                    ("127.0.0.1", None, WfpAction::Permit),
+                    ("::1", None, WfpAction::Permit),
+                    (
+                        "2001:db8::53",
+                        Some(WINDOWS_DEFAULT_SERVICE_SID),
+                        WfpAction::Permit,
+                    ),
+                ] {
+                    let ip: IpAddr = ip.parse().expect("test address");
+                    assert_eq!(
+                        ruleset.evaluate_connection(service_sid, ip, port, protocol),
+                        expected,
+                        "{protocol:?}/{port} to {ip}"
+                    );
+                }
+            }
+        }
     }
 
     #[test]

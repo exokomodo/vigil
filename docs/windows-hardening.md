@@ -78,8 +78,8 @@ Rule precedence (highest weight wins inside `VIGIL_WFP_SUBLAYER`):
 1. **Weight 1000:** Permit `NT SERVICE\VigilDaemon` service SID (allows upstream DNS + signed heartbeats).
 2. **Weight 950:** Permit loopback (`127.0.0.1` / `::1`) so local DNS proxy (`127.0.0.1:53`) works seamlessly.
 3. **Weight 900:** Permit configured `vigil-server` control-plane IP/port.
-4. **Weight 600:** Block unauthorized direct outbound UDP/TCP `53` and TCP `853` (`DoT`).
-5. **Weight 550:** Block known public `DoH` IPv4 and IPv6 resolver endpoints (Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD) on TCP `80`/`443`/`8443` and UDP `443`.
+4. **Weight 600:** Block unauthorized direct outbound UDP/TCP `53`, TCP `853` (`DoT`) and UDP `853` (DNS over QUIC), over IPv4 and IPv6.
+5. **Weight 550:** Block known public `DoH` resolver addresses (IPv4: Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD; IPv6: the same except OpenDNS and Mullvad) on TCP `80`/`443`/`8443` and UDP `443`.
 6. **Weight 500:** Block outbound UDP `443` (QUIC/HTTP3) when `block_quic_for_monitored` is enabled so browsers cleanly fall back to inspectable TCP TLS SNI.
 7. **Weight 450:** Permit Moderator-allowlisted `allowed_vpn_endpoints` (e.g., corporate WireGuard/OpenVPN).
 8. **Weight 400:** Block unauthorized VPN and Tor ports (`500`, `1194`, `1701`, `1723`, `4500`, `51820`, `9001`, `9030`, `9050`, `9150`).
