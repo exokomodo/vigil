@@ -6,9 +6,7 @@ all-features = true
 [advisories]
 yanked = "deny"
 # Each entry names the issue that removes it. Do not add one without an issue.
-ignore = [
-    { id = "RUSTSEC-2026-0459", reason = "Needs a database file written by a less trusted party; the server opens only its own. Upgrade tracked in #89." },
-]
+ignore = []
 
 [licenses]
 # The project is MIT-0. Only permissive licences that the dependency tree needs
@@ -23,6 +21,7 @@ allow = [
     "MIT",
     "MIT-0",
     "Unicode-3.0",
+    "Zlib",
 ]
 
 [bans]
