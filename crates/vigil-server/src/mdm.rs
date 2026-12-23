@@ -32,6 +32,7 @@ use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
 };
 use crate::notify::{AlertDetails, AlertMessage};
+use crate::refusals::Refusal;
 
 const EMPTY_PLIST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
@@ -209,7 +210,9 @@ fn authenticate_mdm_request(
         _ => None,
     };
     let Some(secret) = found else {
-        tracing::warn!("refused an MDM request without a valid enrollment secret");
+        state
+            .refusals
+            .record(&state.db, &Refusal::MdmCredentials, now)?;
         return Err(ApiError::Forbidden(
             "missing or invalid MDM enrollment secret".to_owned(),
         ));
@@ -237,17 +240,14 @@ fn ensure_mdm_udid(
 fn refuse_mdm_request(
     state: &AppState,
     secret: &MdmEnrollmentSecretRecord,
-    reason: &str,
+    reason: &'static str,
     now: u64,
 ) -> Result<ApiError, ApiError> {
-    state.db.append_audit_log(
-        "device",
-        &secret.device_id,
-        "MDM_REQUEST_REFUSED",
-        Some(&secret.device_id),
-        &serde_json::json!({ "reason": reason }),
-        now,
-    )?;
+    let refusal = Refusal::MdmRequest {
+        device_id: secret.device_id.clone(),
+        reason,
+    };
+    state.refusals.record(&state.db, &refusal, now)?;
     Ok(ApiError::Forbidden(
         "MDM enrollment secret is not valid for this request".to_owned(),
     ))

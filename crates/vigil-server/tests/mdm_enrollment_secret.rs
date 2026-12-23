@@ -13,12 +13,14 @@ use vigil_core::{
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
+use vigil_server::refusals::WINDOW_SECS;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
 const SAM_PHONE: &str = "dev_sam_phone";
 const ALEX_PHONE: &str = "dev_alex_phone";
 const SAM_UDID: &str = "00008130-0011223344556677";
+const ALEX_UDID: &str = "00008130-1122334455667788";
 const OTHER_UDID: &str = "00008130-7766554433221100";
 const PUBLIC_URL: &str = "https://vigil.example.test";
 
@@ -463,4 +465,46 @@ async fn existing_database_requires_reenrollment_and_keeps_its_records() {
     assert_eq!(claimed.unlock_token_b64, None);
     let commands = db.list_mdm_commands(OTHER_UDID, 10).expect("commands");
     assert_eq!(commands[0].status, "cancelled");
+}
+
+#[tokio::test]
+async fn repeated_refusals_for_a_known_secret_are_recorded_a_few_times_and_then_counted() {
+    let h = harness();
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    let refuse_four = || h.assert_all_refused(&sam.checkin_url, &sam.connect_url, OTHER_UDID);
+    for _ in 0..3 {
+        refuse_four().await;
+    }
+    let single = r#"{"reason":"udid_mismatch"}"#;
+    assert_eq!(h.refusal_reasons(), vec![single; 5]);
+
+    // The latest entry comes first.
+    h.state
+        .refusals
+        .summarize(&h.state.db, T0 + WINDOW_SECS - 1);
+    assert_eq!(h.refusal_reasons().len(), 5);
+    h.state.refusals.summarize(&h.state.db, T0 + WINDOW_SECS);
+    let reasons = h.refusal_reasons();
+    assert_eq!(reasons.len(), 6);
+    assert_eq!(
+        reasons[0],
+        r#"{"further_refusals":7,"reason":"udid_mismatch"}"#
+    );
+
+    refuse_four().await;
+    assert_eq!(h.refusal_reasons().len(), 10);
+}
+
+#[tokio::test]
+async fn refusals_for_one_device_do_not_use_up_the_records_of_another() {
+    let h = harness();
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    let alex = h.enroll(ALEX_PHONE, ALEX_UDID).await;
+    for _ in 0..2 {
+        h.assert_all_refused(&sam.checkin_url, &sam.connect_url, OTHER_UDID)
+            .await;
+    }
+    h.assert_all_refused(&alex.checkin_url, &alex.connect_url, OTHER_UDID)
+        .await;
+    assert_eq!(h.refusal_reasons().len(), 5 + 4);
 }

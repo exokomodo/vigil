@@ -19,7 +19,7 @@ use vigil_server::db::{AccessRequestRecord, UserRecord};
 pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 pub const MODERATOR_EMAIL: &str = "moderator@vigil.example";
-pub const MODERATOR_PASSWORD: &str = "vigil-demo";
+pub const MODERATOR_PASSWORD: &str = "vigil-demo-password";
 
 const HEARTBEAT_PATH: &str = "/api/v1/heartbeat";
 

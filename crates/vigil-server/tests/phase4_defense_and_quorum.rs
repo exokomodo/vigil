@@ -669,13 +669,14 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     let mod2_kp = ModeratorKeypair::generate();
     let mod3_kp = ModeratorKeypair::generate();
 
+    let mod1_password = uuid::Uuid::new_v4().to_string();
     let reg1: serde_json::Value = http
         .post(format!("{base_url}/api/v1/mod/register"))
         .header(BOOTSTRAP_TOKEN_HEADER, &bootstrap_token)
         .json(&serde_json::json!({
             "email": "primary@exokomodo.test",
             "display_name": "Primary Mod",
-            "password": "pw-primary-123",
+            "password": mod1_password,
             "signing_pk_b64": mod1_kp.public_key().to_base64url(),
         }))
         .send()
@@ -690,9 +691,7 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
         .to_owned();
     let mod1_tok = http
         .post(format!("{base_url}/api/v1/mod/login"))
-        .json(
-            &serde_json::json!({ "email": "primary@exokomodo.test", "password": "pw-primary-123" }),
-        )
+        .json(&serde_json::json!({ "email": "primary@exokomodo.test", "password": mod1_password }))
         .send()
         .await
         .expect("login1")

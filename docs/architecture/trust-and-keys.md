@@ -16,7 +16,8 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 | MDM enrollment secret (256-bit, per profile) | On the server when a moderator downloads an enrollment profile | A SHA-256 hash in `mdm_enrollment_secrets`, and in the profile on the Apple device | MDM check-in and connect requests for one device and UDID |
 
 Moderators also have a password for the console, stored as an Argon2id hash. The password and the
-signing key are separate: signing in does not let the server sign for the moderator.
+signing key are separate: signing in does not let the server sign for the moderator. A new password needs
+[at least 15 characters](./server.md#passwords).
 
 ### Moderator signing key
 
@@ -107,6 +108,13 @@ device has to be enrolled again with another moderator. A device that was alread
 
 An offline code that was given out earlier also keeps working for the challenge it answers, because the
 device checks it without the server.
+
+### Grants that last too long
+
+The server [limits how long a grant may last](./server.md#lifetimes-a-moderator-can-choose) when a
+moderator submits it. That is a server rule only. **A device that receives a longer grant by another route
+still honours it until it expires**, because the device checks that it is inside the validity window and not
+how long the window is. This stays so until devices enforce limits themselves.
 
 ### A user without a moderator
 

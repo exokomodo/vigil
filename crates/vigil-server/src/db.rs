@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 
+use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
 
 type HmacSha256 = Hmac<Sha256>;
@@ -1942,7 +1943,8 @@ impl Database {
     /// Check whether `device_id` has an active non-revoked `travel_window` grant at `now_ts`.
     ///
     /// A grant counts only when its stored scope parses as [`GrantScope::TravelWindow`]. A scope
-    /// that does not parse does not count, and is logged as a warning.
+    /// that does not parse does not count, and is logged as a warning. A window stored before the server
+    /// limited them stops counting once it has run for [`MAX_TRAVEL_WINDOW_SECS`].
     ///
     /// # Errors
     ///
@@ -1952,7 +1954,8 @@ impl Database {
         let mut active = false;
         for grant in &grants {
             if let Ok(scope) = serde_json::from_str::<GrantScope>(&grant.scope_json) {
-                active |= scope == GrantScope::TravelWindow;
+                active |= scope == GrantScope::TravelWindow
+                    && now_ts <= grant.not_before.saturating_add(MAX_TRAVEL_WINDOW_SECS);
             } else {
                 // A parse error can quote the stored scope, so only identifiers are logged.
                 tracing::warn!(

@@ -115,6 +115,7 @@ pub struct GatewayProfile {
     /// Optional compiled binary `lists.blk` artifact checked via `vigil_core::BlocklistRef`.
     pub blocklist_bytes: Option<Vec<u8>>,
     /// Optional enrolled Vigil `device_id` whose `GatewayWitness` timestamp updates on each query.
+    /// Queries carry no other proof of the device, so the profile ID has to be a secret of that device.
     pub device_id: Option<String>,
     /// Optional static domain-to-categories map for ad-hoc category tags.
     pub domain_categories: HashMap<String, Vec<String>>,
@@ -140,6 +141,9 @@ impl GatewayProfile {
     }
 
     /// Associate this profile with an enrolled Vigil `device_id` for [`GatewayWitness`] tracking.
+    ///
+    /// Register it under a random profile ID that only this device knows. Anyone who knows the ID can
+    /// make the device look active on the gateway.
     #[must_use]
     pub fn with_device_id(mut self, device_id: impl Into<String>) -> Self {
         self.device_id = Some(device_id.into());
@@ -418,10 +422,9 @@ pub async fn doh_post(
 /// Returns [`ApiError`] on invalid base64url, malformed DNS packet, or upstream error.
 pub async fn doh_get(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Query(query): Query<DohGetQuery>,
 ) -> Result<Response, ApiError> {
-    handle_doh_get_inner(&state, &headers, None, &query.dns).await
+    handle_doh_get_inner(&state, None, &query.dns).await
 }
 
 /// RFC 8484 `POST /dns-query/{profile_id}` handler.
@@ -445,11 +448,10 @@ pub async fn doh_post_profile(
 /// Returns [`ApiError`] on unknown profile, invalid base64url, or malformed DNS packet.
 pub async fn doh_get_profile(
     State(state): State<Arc<AppState>>,
-    headers: HeaderMap,
     Path(profile_id): Path<String>,
     Query(query): Query<DohGetQuery>,
 ) -> Result<Response, ApiError> {
-    handle_doh_get_inner(&state, &headers, Some(&profile_id), &query.dns).await
+    handle_doh_get_inner(&state, Some(&profile_id), &query.dns).await
 }
 
 async fn handle_doh_post_inner(
@@ -471,12 +473,11 @@ async fn handle_doh_post_inner(
                 .into_response());
         }
     }
-    execute_doh_query(state, headers, profile_id, body).await
+    execute_doh_query(state, profile_id, body).await
 }
 
 async fn handle_doh_get_inner(
     state: &AppState,
-    headers: &HeaderMap,
     profile_id: Option<&str>,
     dns_b64: &str,
 ) -> Result<Response, ApiError> {
@@ -484,12 +485,11 @@ async fn handle_doh_get_inner(
     let wire_query = URL_SAFE_NO_PAD
         .decode(trimmed)
         .map_err(|e| ApiError::BadRequest(format!("invalid base64url 'dns' query param: {e}")))?;
-    execute_doh_query(state, headers, profile_id, &wire_query).await
+    execute_doh_query(state, profile_id, &wire_query).await
 }
 
 async fn execute_doh_query(
     state: &AppState,
-    headers: &HeaderMap,
     profile_id: Option<&str>,
     wire_query: &[u8],
 ) -> Result<Response, ApiError> {
@@ -500,15 +500,8 @@ async fn execute_doh_query(
         .await
         .map_err(map_gateway_error)?;
 
-    // Record GatewayWitness timestamp if profile is bound to a device or X-Vigil-Device-Id is sent.
-    let witness_device_id = outcome.matched_device_id.as_deref().or_else(|| {
-        headers
-            .get("x-vigil-device-id")
-            .and_then(|v| v.to_str().ok())
-            .map(str::trim)
-            .filter(|s| !s.is_empty())
-    });
-    if let Some(dev_id) = witness_device_id {
+    // Only the profile says which device is asking. A request header would prove nothing.
+    if let Some(dev_id) = outcome.matched_device_id.as_deref() {
         let _ = state.db.record_gateway_dns_query(dev_id, now);
     }
 

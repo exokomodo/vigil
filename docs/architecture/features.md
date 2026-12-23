@@ -65,7 +65,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs` |
+| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. No route changes a password |
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
 | F-063 | Separate operator role | Planned | #39 |
@@ -82,13 +82,14 @@ the crate named in the section heading.
 | F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs` |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
-| F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it |
+| F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |
 | F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret; device certificates are not verified. Does not send push notifications |
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`). Not shown in the console |
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
+| F-121 | Limits on grant lifetimes | Partial | `src/grant_limits.rs`. The server refuses longer grants. Devices do not check |
 
 ## Release and key handling
 

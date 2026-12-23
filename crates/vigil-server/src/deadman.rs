@@ -134,7 +134,8 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
     Ok(transitions)
 }
 
-/// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`.
+/// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
+/// records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize).
 #[must_use]
 pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -144,6 +145,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             if let Err(err) = sweep_deadman_switch(&state).await {
                 tracing::error!(error = %err, "dead-man's-switch sweep failed");
             }
+            state
+                .refusals
+                .summarize(&state.db, state.clock.now_unix_ts());
         }
     })
 }

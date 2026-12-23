@@ -11,10 +11,12 @@ pub mod db;
 pub mod deadman;
 pub mod destination;
 pub mod dns_gateway;
+pub mod grant_limits;
 pub mod login;
 pub mod mdm;
 pub mod notify;
 pub mod rate_limit;
+pub mod refusals;
 pub mod web;
 
 use std::net::SocketAddr;
@@ -32,6 +34,7 @@ use crate::dns_gateway::DnsGateway;
 use crate::login::PasswordChecker;
 use crate::notify::AlertDispatcher;
 use crate::rate_limit::RateLimiter;
+use crate::refusals::RefusalLog;
 
 /// Shared application state injected into Axum handlers and background schedulers.
 pub struct AppState {
@@ -47,6 +50,8 @@ pub struct AppState {
     pub gateway: Arc<DnsGateway>,
     /// Request counters for user routes and moderator sign-in.
     pub rate_limiter: RateLimiter,
+    /// Bounded records of refused requests from callers who are not signed in.
+    pub refusals: RefusalLog,
     /// Checks moderator passwords.
     pub password_checker: PasswordChecker,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
@@ -64,6 +69,7 @@ impl AppState {
             dispatcher: AlertDispatcher::new(),
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
         }
@@ -84,6 +90,7 @@ impl AppState {
             dispatcher,
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
+            refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
         }

@@ -108,6 +108,9 @@ pending grant IDs. It verifies each one against the pinned moderator key and ski
 device. `single_use` is carried in the payload, but nothing enforces it today. The server has a
 `revoked_at` column, but no route sets it.
 
+The message format has no maximum lifetime, and a device does not apply one. The server
+[refuses grants that last too long](./server.md#lifetimes-a-moderator-can-choose).
+
 ## Device request signing
 
 Every device request after enrollment carries three headers:

@@ -16,7 +16,7 @@ use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
-use crate::client::Api;
+use crate::client::{Api, MODERATOR_EMAIL, MODERATOR_PASSWORD};
 
 struct Server {
     base_url: String,
@@ -109,7 +109,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
     let index = index.expect("index").text().await.expect("html");
     assert!(index.contains("Moderator Console"));
 
-    let credentials = json!({ "email": "moderator@vigil.example", "password": "vigil-demo" });
+    let credentials = json!({ "email": MODERATOR_EMAIL, "password": MODERATOR_PASSWORD });
     let token = server.sign_in("/api/v1/mod/login", credentials).await;
 
     let dashboard = server.get("/api/v1/mod/dashboard", &token).await;
