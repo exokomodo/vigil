@@ -277,7 +277,7 @@ mod tests {
     fn assert_reveals_nothing(shown: &str, secret: &str) {
         for (start, _) in secret.char_indices() {
             if let Some(part) = secret[start..].get(..6) {
-                assert!(!shown.contains(part), "{shown} repeats part of the key");
+                assert!(!shown.contains(part), "the text repeats part of the key");
             }
         }
     }
