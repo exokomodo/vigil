@@ -108,10 +108,15 @@ impl ModeratorPublicKey {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::InvalidKey`] if the bytes do not encode a valid Ed25519 point.
+    /// Returns [`CryptoError::InvalidKey`] if the bytes do not encode a valid Ed25519 point, or encode
+    /// a weak one. `verify_strict` accepts no signature under a weak key, so such a key must not be
+    /// registered or pinned.
     pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, CryptoError> {
         let verifying_key =
             VerifyingKey::from_bytes(bytes).map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
+        if verifying_key.is_weak() {
+            return Err(CryptoError::InvalidKey("weak public key".to_owned()));
+        }
         let key_id = derive_key_id(verifying_key.as_bytes());
         Ok(Self {
             verifying_key,
@@ -649,6 +654,19 @@ mod tests {
 
         assert_eq!(kp.key_id(), restored_kp.key_id());
         assert_eq!(kp.public_key(), &restored_pk);
+    }
+
+    #[test]
+    fn weak_public_key_is_refused() {
+        let valid = ModeratorKeypair::generate().public_key().to_bytes();
+        // All zeros encodes a point of small order.
+        let weak = valid.map(|_| u8::default());
+
+        assert!(ModeratorPublicKey::from_bytes(&valid).is_ok());
+        assert!(matches!(
+            ModeratorPublicKey::from_bytes(&weak),
+            Err(CryptoError::InvalidKey(_))
+        ));
     }
 
     // Known-answer vectors. Keys, policies and grants made by released versions depend on these

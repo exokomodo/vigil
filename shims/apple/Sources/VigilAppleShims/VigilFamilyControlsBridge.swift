@@ -1,6 +1,6 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Razor-thin iOS/iPadOS Tier 1 `FamilyControls` / `ManagedSettings` / `DeviceActivity`
+// Razor-thin iOS/iPadOS Tier 1 `FamilyControls` / `ManagedSettings`
 // shielding shim and authorization-revocation signal emitter.
 // Contains zero duplicated policy, cryptographic, or blocklist logic.
 
@@ -26,15 +26,13 @@ public struct VigilFamilyControlsSignal: Codable, Sendable {
 /// app / heartbeat loop immediately queues a signed tamper event to `vigil-server`.
 public typealias VigilSignalHandler = @Sendable (VigilFamilyControlsSignal) -> Void
 
-#if os(iOS) && canImport(FamilyControls) && canImport(ManagedSettings) && canImport(DeviceActivity)
-import DeviceActivity
+#if os(iOS) && canImport(FamilyControls) && canImport(ManagedSettings)
 import FamilyControls
 import ManagedSettings
 
 @available(iOS 16.0, *)
 public final class VigilFamilyControlsBridge {
     private let managedStore = ManagedSettingsStore()
-    private let activityCenter = DeviceActivityCenter()
     private let onSignal: VigilSignalHandler
 
     public init(onSignal: @escaping VigilSignalHandler) {
@@ -92,28 +90,18 @@ public final class VigilFamilyControlsBridge {
         managedStore.application.denyAppRemoval = true
     }
 
-    /// Register a daily `DeviceActivitySchedule` curfew window (e.g., 22:30 -> 06:30)
-    /// derived from the Moderator-signed Vigil policy schedule.
-    public func registerCurfewSchedule(
-        scheduleID: String,
-        startHour: Int,
-        startMinute: Int,
-        endHour: Int,
-        endMinute: Int
-    ) throws {
-        let schedule = DeviceActivitySchedule(
-            intervalStart: DateComponents(hour: startHour, minute: startMinute),
-            intervalEnd: DateComponents(hour: endHour, minute: endMinute),
-            repeats: true
-        )
-        let activityName = DeviceActivityName(rawValue: "com.exokomodo.vigil.curfew.\(scheduleID)")
-        try activityCenter.startMonitoring(activityName, during: schedule)
-    }
-
-    // There is no function here that removes or narrows a shield, allows app removal or stops a
-    // schedule. That requires an FFI function that verifies a moderator-signed release grant for this
-    // device, or a signed policy that shields can be derived from, against the pinned moderator key.
-    // `vigil-ffi` has neither yet (issue #28).
+    // There is no function here that removes or narrows a shield or allows app removal. That requires
+    // an FFI function that verifies a moderator-signed release grant for this device, or a signed
+    // policy that shields can be derived from, against the pinned moderator key. `vigil-ffi` has
+    // neither yet (issue #28).
+    //
+    // There is no function that registers a curfew either. A `DeviceActivity` schedule may come only
+    // from the schedules in a policy that Rust has verified, never from times that a caller passes in.
+    // `startMonitoring` replaces the schedule registered under the same name, and refusing a second
+    // registration would keep whichever times came first. Three things must exist before one is added:
+    // - a pinned moderator key on this platform, with the policy verified by `vigil_ffi_verify_policy`;
+    // - an FFI function that turns the schedules in that policy into the intervals to monitor;
+    // - a `DeviceActivityMonitor` extension that applies the shields when an interval starts.
 
     private func emitRevocationSignal(detail: String) {
         let now = UInt64(max(0, Date().timeIntervalSince1970))

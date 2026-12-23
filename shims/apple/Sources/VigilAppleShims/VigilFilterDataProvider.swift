@@ -12,6 +12,7 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEFilterDataProvider")
     private let findings = VigilFindingReporter(provider: "NEFilterDataProvider")
+    private let ffiErrors = VigilFFIErrorReporter(provider: "NEFilterDataProvider")
 
     /// Optional hook to queue tamper telemetry to the container app / daemon.
     public var onTamperSignal: ((String, String) -> Void)?
@@ -97,6 +98,7 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
             return dstPort == 443 || dstPort == 8443 ? inspectOutbound : .allow()
         } catch {
             // Fail closed on unexpected FFI errors for external connections.
+            ffiErrors.report(error, during: .connection, to: onTamperSignal)
             return .drop()
         }
     }
@@ -136,6 +138,7 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
             findings.report(kind: urlDecision.tamperKind, detail: urlDecision.reason, to: onTamperSignal)
             return urlDecision.allowed ? .allow() : .drop()
         } catch {
+            ffiErrors.report(error, during: .url, to: onTamperSignal)
             return .drop()
         }
     }
@@ -186,6 +189,7 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
                 return .drop()
             }
         } catch {
+            ffiErrors.report(error, during: .connection, to: onTamperSignal)
             return .drop()
         }
     }

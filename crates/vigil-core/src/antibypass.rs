@@ -552,6 +552,30 @@ impl AntiBypassDetector {
         None
     }
 
+    /// Decide on a recognized QUIC Initial packet in which no server name can be read.
+    ///
+    /// Policy blocks QUIC so that connections fall back to TLS, where the name can be read. With
+    /// `block_quic` set, a QUIC connection without a readable name is therefore refused on every port,
+    /// not only on the one [`Self::check_connection`] looks at. An endpoint in
+    /// `allowed_vpn_endpoints` is exempt.
+    #[must_use]
+    pub fn check_unnamed_quic(
+        &self,
+        dst_ip: Option<IpAddr>,
+        dst_port: u16,
+        block_quic: bool,
+    ) -> Option<BypassFinding> {
+        if !block_quic || self.is_vpn_endpoint_allowed(dst_ip, None, dst_port) {
+            return None;
+        }
+        Some(BypassFinding {
+            kind: TamperEventKind::BypassQuicAttempt,
+            severity: TelemetrySeverity::Info,
+            target: format_endpoint(dst_ip, None, dst_port),
+            reason: "QUIC connection without a readable server name blocked".to_owned(),
+        })
+    }
+
     /// Detect policy version downgrade tampering relative to the persisted [`PolicyVersionGuard`].
     #[must_use]
     pub fn check_policy_rollback(
@@ -754,6 +778,30 @@ mod tests {
             )
             .expect("direct DNS blocked");
         assert_eq!(direct_dns.kind, TamperEventKind::BypassDnsAttempt);
+    }
+
+    #[test]
+    fn unnamed_quic_follows_the_quic_setting_and_the_vpn_allowlist() {
+        let allowed = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 7));
+        let other = IpAddr::V4(Ipv4Addr::new(203, 0, 113, 8));
+        let detector = AntiBypassDetector::new(AntiBypassConfig {
+            allowed_vpn_endpoints: vec![format!("{allowed}:8443")],
+            ..AntiBypassConfig::default()
+        });
+
+        for ip in [Some(other), None] {
+            let finding = detector
+                .check_unnamed_quic(ip, 8443, true)
+                .expect("blocked");
+            assert_eq!(finding.kind, TamperEventKind::BypassQuicAttempt);
+        }
+        assert_eq!(detector.check_unnamed_quic(Some(other), 8443, false), None);
+        assert_eq!(detector.check_unnamed_quic(Some(allowed), 8443, true), None);
+        assert!(
+            detector
+                .check_unnamed_quic(Some(allowed), 9443, true)
+                .is_some()
+        );
     }
 
     #[test]

@@ -143,6 +143,93 @@ final class VigilFindingReporter: @unchecked Sendable {
     }
 }
 
+/// The calls whose errors make a provider drop traffic.
+enum VigilFFIOperation: String {
+    case dnsQuery = "a DNS query"
+    case dnsResponse = "a DNS response"
+    case connection = "a connection"
+    case url = "a URL"
+}
+
+/// Reports that `vigil-ffi` returned an error and that the provider dropped the traffic it was asked
+/// about.
+///
+/// The first error of an operation is reported at once. Errors that follow within `intervalSeconds`
+/// are counted, and one report gives their number and the last message when the interval ends. Each
+/// operation therefore causes at most one report per interval, and no error goes uncounted while the
+/// provider runs. Reports go to the system log and to the hook, on a queue of their own.
+final class VigilFFIErrorReporter: @unchecked Sendable {
+    private struct Pending {
+        var errors = 0
+        var lastMessage = ""
+        var onTamperSignal: ((String, String) -> Void)?
+    }
+
+    private static let log = Logger(subsystem: "com.exokomodo.vigil", category: "ffi")
+    private static let intervalSeconds = 60
+
+    private let provider: String
+    private let queue = DispatchQueue(label: "com.exokomodo.vigil.ffi-errors")
+    private let lock = NSLock()
+    /// Errors not reported yet, for each operation whose interval is running.
+    private var pending: [VigilFFIOperation: Pending] = [:]
+
+    init(provider: String) {
+        self.provider = provider
+    }
+
+    func report(
+        _ error: Error,
+        during operation: VigilFFIOperation,
+        to onTamperSignal: ((String, String) -> Void)?
+    ) {
+        let message = error.localizedDescription
+        lock.lock()
+        let isIntervalRunning = pending[operation] != nil
+        if isIntervalRunning {
+            pending[operation]?.errors += 1
+            pending[operation]?.lastMessage = message
+            pending[operation]?.onTamperSignal = onTamperSignal
+        } else {
+            pending[operation] = Pending()
+        }
+        lock.unlock()
+
+        if !isIntervalRunning {
+            queue.async {
+                self.deliver(
+                    Pending(errors: 1, lastMessage: message, onTamperSignal: onTamperSignal),
+                    during: operation
+                )
+            }
+        }
+    }
+
+    /// Send one report and start the interval in which further errors are only counted.
+    private func deliver(_ report: Pending, during operation: VigilFFIOperation) {
+        let detail = "\(provider) dropped \(operation.rawValue) because vigil-ffi returned an error: "
+            + "\(report.lastMessage) (errors since the last report: \(report.errors))"
+        Self.log.error("\(detail, privacy: .private)")
+        queue.asyncAfter(deadline: .now() + .seconds(Self.intervalSeconds)) {
+            self.endInterval(of: operation)
+        }
+        // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
+        report.onTamperSignal?("FIREWALL_RULE_TAMPER", detail)
+    }
+
+    private func endInterval(of operation: VigilFFIOperation) {
+        lock.lock()
+        let counted = pending[operation]
+        let hasErrors = (counted?.errors ?? 0) > 0
+        pending[operation] = hasErrors ? Pending() : nil
+        lock.unlock()
+
+        if hasErrors, let counted {
+            deliver(counted, during: operation)
+        }
+    }
+}
+
 /// Reports that a provider has no verified policy and is dropping traffic.
 ///
 /// Each provider holds one. It writes one system log entry and calls the tamper hook once, waiting

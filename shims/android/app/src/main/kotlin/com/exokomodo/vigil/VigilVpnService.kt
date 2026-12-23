@@ -10,6 +10,7 @@ package com.exokomodo.vigil
 
 import android.content.Context
 import android.content.Intent
+import android.content.SharedPreferences
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
@@ -18,6 +19,8 @@ import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetAddress
 import java.util.UUID
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
@@ -118,18 +121,39 @@ object VigilRuntimeState {
     }
 }
 
-/** Lightweight local queue/hook for forwarding tamper telemetry to the Rust sync worker. */
+/**
+ * Local queue/hook for forwarding tamper telemetry to the Rust sync worker.
+ *
+ * The queue holds at most [MAX_ENTRIES] entries. When it is full, an entry of the lowest severity
+ * present makes room, so a severe entry is never given up for a milder one. Within that severity it
+ * is the oldest entry of the most frequent kind, so many events of one kind do not push out the
+ * others. The events that were removed are counted under a `dropped_` key for each severity and kind.
+ *
+ * This object keeps an index of the file, so nothing else may write to it.
+ */
 object VigilTelemetryBridge {
     @Volatile
     var listener: ((kind: String, severity: String, detail: String) -> Unit)? = null
 
+    private const val PREFS_NAME = "vigil_telemetry_queue"
+    private const val ENTRY_PREFIX = "event_"
+    private const val DROPPED_PREFIX = "dropped_"
+    private const val MAX_ENTRIES = 500
+    private const val MAX_DETAIL_CHARS = 512
+
+    /** Severities that make room before all others. One that is not listed counts as severe. */
+    private val EVICTED_FIRST = listOf("INFO", "WARN")
+
     private data class Event(val unixSecs: Long, val kind: String, val severity: String, val detail: String)
 
-    private class Entry(val key: String, var count: Int)
+    private class Entry(val event: Event, var count: Long)
 
-    /** Entries written during [entriesUnixSecs], so that a repeat in the same second is counted. */
-    private val entries = HashMap<Event, Entry>()
-    private var entriesUnixSecs = 0L
+    /** Every stored entry by its key, oldest first. `null` until the file has been read. */
+    private var stored: LinkedHashMap<String, Entry>? = null
+
+    /** Keys of the entries written during [currentUnixSecs], so that a repeat in that second is counted. */
+    private val currentKeys = HashMap<Event, String>()
+    private var currentUnixSecs = 0L
 
     /**
      * Store an event, then pass it to [listener].
@@ -139,28 +163,137 @@ object VigilTelemetryBridge {
      * the file.
      */
     fun emit(context: Context, kind: String, severity: String, detail: String) {
-        store(context, Event(System.currentTimeMillis() / 1000L, kind, severity, detail))
+        val unixSecs = System.currentTimeMillis() / 1000L
+        store(context, Event(unixSecs, kind, severity, detail.take(MAX_DETAIL_CHARS)))
         listener?.invoke(kind, severity, detail)
     }
 
     @Synchronized
     private fun store(context: Context, event: Event) {
-        if (event.unixSecs != entriesUnixSecs) {
-            entries.clear()
-            entriesUnixSecs = event.unixSecs
+        val prefs = context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        val entries = stored ?: readEntries(prefs).also { stored = it }
+        if (event.unixSecs != currentUnixSecs) {
+            currentKeys.clear()
+            currentUnixSecs = event.unixSecs
         }
-        val entry = entries.getOrPut(event) { Entry("event_${event.unixSecs}_${UUID.randomUUID()}", 0) }
+
+        var key = currentKeys[event]
+        // An entry that was evicted since is not brought back: its events are in the dropped count.
+        if (key == null || key !in entries) {
+            key = "$ENTRY_PREFIX${event.unixSecs}_${UUID.randomUUID()}"
+            currentKeys[event] = key
+        }
+        val entry = entries.getOrPut(key) { Entry(event, 0) }
         entry.count += 1
-        val value = JSONObject()
-            .put("ts", event.unixSecs)
-            .put("kind", event.kind)
-            .put("severity", event.severity)
-            .put("detail", event.detail)
+
+        val editor = prefs.edit().putString(key, toJson(entry))
+        val dropped = HashMap<String, Long>()
+        while (entries.size > MAX_ENTRIES) {
+            val evictedKey = keyToEvict(entries)
+            val evicted = entries.remove(evictedKey) ?: break
+            editor.remove(evictedKey)
+            dropped.merge("$DROPPED_PREFIX${evicted.event.severity}_${evicted.event.kind}", evicted.count, Long::plus)
+        }
+        for ((droppedKey, count) in dropped) {
+            editor.putLong(droppedKey, prefs.getLong(droppedKey, 0L) + count)
+        }
+        editor.apply()
+    }
+
+    private fun keyToEvict(entries: Map<String, Entry>): String {
+        val candidates = EVICTED_FIRST
+            .map { severity -> entries.filterValues { it.event.severity == severity } }
+            .firstOrNull { it.isNotEmpty() }
+            ?: entries
+        val perKind = candidates.values.groupingBy { it.event.kind }.eachCount()
+        val mostFrequentKind = perKind.maxBy { it.value }.key
+        return candidates.entries.first { it.value.event.kind == mostFrequentKind }.key
+    }
+
+    private fun readEntries(prefs: SharedPreferences): LinkedHashMap<String, Entry> {
+        val entries = prefs.all.filterKeys { it.startsWith(ENTRY_PREFIX) }.map { (key, value) ->
+            // An entry that cannot be read keeps its place, as one of unknown severity.
+            val json = runCatching { JSONObject(value as String) }.getOrElse { JSONObject() }
+            val event = Event(
+                unixSecs = json.optLong("ts"),
+                kind = json.optString("kind"),
+                severity = json.optString("severity"),
+                detail = json.optString("detail"),
+            )
+            key to Entry(event, json.optLong("count", 1L))
+        }
+        return entries.sortedBy { (_, entry) -> entry.event.unixSecs }.toMap(LinkedHashMap())
+    }
+
+    private fun toJson(entry: Entry): String =
+        JSONObject()
+            .put("ts", entry.event.unixSecs)
+            .put("kind", entry.event.kind)
+            .put("severity", entry.event.severity)
+            .put("detail", entry.event.detail)
             .put("count", entry.count)
-        context.getSharedPreferences("vigil_telemetry_queue", Context.MODE_PRIVATE)
-            .edit()
-            .putString(entry.key, value.toString())
-            .apply()
+            .toString()
+}
+
+/** The calls whose errors make the VPN service drop traffic. */
+internal enum class VigilFfiOperation(val label: String) {
+    DNS_QUERY("a DNS query"),
+    CONNECTION("a connection"),
+}
+
+/**
+ * Reports that `vigil-ffi` returned an error and that the traffic it was asked about was dropped.
+ *
+ * The first error of an operation is reported at once. Errors that follow within [INTERVAL_SECS] are
+ * counted, and one report gives their number and the last message when the interval ends. Each
+ * operation therefore causes at most one report per interval, and no error goes uncounted while the
+ * process runs.
+ */
+internal object VigilFfiErrorReporter {
+    private const val INTERVAL_SECS = 60L
+
+    private class Pending(var errors: Int = 0, var lastMessage: String = "")
+
+    /** Errors not reported yet, for each operation whose interval is running. */
+    private val pending = HashMap<VigilFfiOperation, Pending>()
+
+    private val timer = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "vigil-ffi-errors").apply { isDaemon = true }
+    }
+
+    fun report(context: Context, operation: VigilFfiOperation, message: String) {
+        synchronized(pending) {
+            val running = pending[operation]
+            if (running != null) {
+                running.errors += 1
+                running.lastMessage = message
+                return
+            }
+            pending[operation] = Pending()
+        }
+        deliver(context.applicationContext, operation, errors = 1, message)
+    }
+
+    /** Send one report and start the interval in which further errors are only counted. */
+    private fun deliver(context: Context, operation: VigilFfiOperation, errors: Int, message: String) {
+        timer.schedule({ endInterval(context, operation) }, INTERVAL_SECS, TimeUnit.SECONDS)
+        // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
+        VigilTelemetryBridge.emit(
+            context = context,
+            kind = "FIREWALL_RULE_TAMPER",
+            severity = "HIGH_TAMPER",
+            detail = "VigilVpnService dropped ${operation.label} because vigil-ffi returned an error: " +
+                "$message (errors since the last report: $errors)",
+        )
+    }
+
+    private fun endInterval(context: Context, operation: VigilFfiOperation) {
+        val counted = synchronized(pending) {
+            val counted = pending.remove(operation)?.takeIf { it.errors > 0 } ?: return
+            pending[operation] = Pending()
+            counted
+        }
+        deliver(context, operation, counted.errors, counted.lastMessage)
     }
 }
 
@@ -278,7 +411,7 @@ class VigilVpnService : VpnService() {
 
         // 1. UDP/53 DNS -> delegate 100% to `VigilNative.evaluateDnsPacket` (+ `lists.blk`).
         if (parsed.isUdp && parsed.dstPort == 53 && parsed.payload.isNotEmpty()) {
-            val resp = runCatching {
+            val data = evaluate(VigilFfiOperation.DNS_QUERY) {
                 VigilNative.evaluateDnsPacket(
                     policyJson = snap.policyJson,
                     packet = parsed.payload,
@@ -286,10 +419,7 @@ class VigilVpnService : VpnService() {
                     trustedNow = snap.trustedNowUnixSecs,
                     clockTampered = snap.clockTampered,
                 )
-            }.getOrNull() ?: return
-
-            if (!resp.optBoolean("ok", false)) return
-            val data = resp.optJSONObject("data") ?: return
+            } ?: return
             reportFinding(data, "dns_bypass_blocked")
 
             val action = data.optString("action", "block")
@@ -309,7 +439,7 @@ class VigilVpnService : VpnService() {
         }
 
         // 2. TCP/UDP/443 (TLS SNI / QUIC Initial) & Layer 4 anti-bypass (DoT 853, DoH IPs, VPN ports).
-        val sniResp = runCatching {
+        val data = evaluate(VigilFfiOperation.CONNECTION) {
             VigilNative.evaluateSni(
                 policyJson = snap.policyJson,
                 payload = if (parsed.payload.isNotEmpty()) parsed.payload else null,
@@ -320,11 +450,27 @@ class VigilVpnService : VpnService() {
                 trustedNow = snap.trustedNowUnixSecs,
                 clockTampered = snap.clockTampered,
             )
-        }.getOrNull() ?: return
-
-        if (!sniResp.optBoolean("ok", false)) return
-        val data = sniResp.optJSONObject("data") ?: return
+        } ?: return
         reportFinding(data, "transport_bypass_blocked")
+    }
+
+    /**
+     * Run one FFI call and return its `data`, or `null` when there is no decision.
+     *
+     * `null` means that the traffic must be dropped. The error has been reported by then.
+     */
+    private inline fun evaluate(operation: VigilFfiOperation, call: () -> JSONObject): JSONObject? {
+        val response = runCatching(call).getOrElse {
+            VigilFfiErrorReporter.report(this, operation, it.javaClass.simpleName)
+            return null
+        }
+        val data = response.optJSONObject("data")
+        if (!response.optBoolean("ok", false) || data == null) {
+            val message = response.stringOrNull("error") ?: "no reason given"
+            VigilFfiErrorReporter.report(this, operation, message)
+            return null
+        }
+        return data
     }
 
     /** Report the event that Rust returned with a decision, if there is one. */

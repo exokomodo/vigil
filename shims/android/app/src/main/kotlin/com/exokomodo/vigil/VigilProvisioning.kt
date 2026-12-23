@@ -75,6 +75,9 @@ object VigilProvisioning {
      * This pins the moderator key, so it succeeds once. A later call changes nothing, is reported
      * and returns `false`. Replacing the key needs a statement signed by the pinned one, which
      * `vigil-ffi` cannot verify yet.
+     *
+     * Rust checks the key first. When it refuses the key or cannot be asked, nothing is stored, that
+     * is reported and `false` is returned.
      */
     @Synchronized
     internal fun persistBootstrapConfig(context: Context, extras: VigilProvisioningExtras): Boolean {
@@ -86,6 +89,16 @@ object VigilProvisioning {
                 kind = "UNINSTALL_ATTEMPT",
                 severity = "HIGH_TAMPER",
                 detail = "Refused to replace the pinned moderator key and server settings",
+            )
+            return false
+        }
+        val problem = moderatorKeyProblem(extras.moderatorPkB64)
+        if (problem != null) {
+            VigilTelemetryBridge.emit(
+                context = context,
+                kind = "FIREWALL_RULE_TAMPER",
+                severity = "HIGH_TAMPER",
+                detail = "Refused to pin the moderator key from provisioning: $problem",
             )
             return false
         }
@@ -104,6 +117,15 @@ object VigilProvisioning {
             )
         }
         return saved
+    }
+
+    /** Why [moderatorPkB64] must not be pinned, or `null` when Rust accepts it. */
+    private fun moderatorKeyProblem(moderatorPkB64: String): String? {
+        val response = runCatching { VigilNative.validateModeratorKey(moderatorPkB64) }
+            .getOrElse { return "it could not be checked (${it.javaClass.simpleName})" }
+        val isValid = response.optBoolean("ok", false) &&
+            response.optJSONObject("data")?.optBoolean("valid", false) == true
+        return if (isValid) null else response.stringOrNull("error") ?: "no reason given"
     }
 
     /** The moderator key pinned at provisioning, or `null` when the device was never provisioned. */
