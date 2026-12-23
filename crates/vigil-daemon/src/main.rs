@@ -103,7 +103,7 @@ enum Commands {
         /// Public keys (base64url, separated by commas) of the others who can release this device
         /// together with the pinned Moderator. Used at enrollment only. Without any, the device cannot be
         /// released until a second key holder is added.
-        #[arg(long, default_value = "")]
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
         release_holders: String,
 
         /// How many key holders have to sign a release. At least 2. Used at enrollment only.
@@ -759,7 +759,7 @@ mod tests {
                 if token.is_empty() {
                     ""
                 } else {
-                    "key-one,key-two"
+                    "-key-one,key-two"
                 }
                 .to_owned(),
             ),

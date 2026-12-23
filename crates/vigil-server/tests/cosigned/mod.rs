@@ -118,8 +118,17 @@ pub fn add_signers(db: &Database, user: &str, device: &str, now: u64) -> [Modera
     let keys = SIGNERS.map(|id| {
         let keypair = ModeratorKeypair::generate();
         let key = keypair.public_key();
-        db.create_moderator(id, id, id, "", &key.to_base64url(), key.key_id(), now)
-            .expect("moderator");
+        let password = uuid::Uuid::new_v4().to_string();
+        db.create_moderator(
+            id,
+            id,
+            id,
+            &password,
+            &key.to_base64url(),
+            key.key_id(),
+            now,
+        )
+        .expect("moderator");
         db.assign_moderator(id, user, "quorum_cosigner", now)
             .expect("assign");
         keypair

@@ -602,7 +602,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
             "mod_second",
             "second@vigil.test",
             "Second",
-            "",
+            &uuid::Uuid::new_v4().to_string(),
             &second_kp.public_key().to_base64url(),
             second_kp.key_id(),
             t_dead,

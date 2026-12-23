@@ -67,7 +67,7 @@ pub struct SignKeyHolders {
 
     /// Public key of a key holder (base64url, or path to a keypair or public key file). Name every holder of
     /// the new set, also those who are one already.
-    #[arg(long = "holder", required = true)]
+    #[arg(long = "holder", required = true, allow_hyphen_values = true)]
     holders: Vec<String>,
 }
 

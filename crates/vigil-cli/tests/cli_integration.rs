@@ -815,6 +815,12 @@ fn cli_holders_sign_a_change_of_the_key_holders() {
     let refused = args(&[&keys[0].0]);
     let refused: Vec<_> = refused.iter().map(String::as_str).collect();
     assert_refused(&refused, "at least two");
+    let begins_like_an_option = std::iter::repeat_with(ModeratorKeypair::generate)
+        .map(|keypair| keypair.public_key().to_base64url())
+        .find(|key| key.starts_with('-'))
+        .expect("key");
+    let any_key = args(&[&keys[0].0, &begins_like_an_option]);
+    run_ok(&any_key.iter().map(String::as_str).collect::<Vec<_>>());
     let accepted = args(&[&keys[0].0, &added]);
     run_ok(&accepted.iter().map(String::as_str).collect::<Vec<_>>());
 
