@@ -4,7 +4,6 @@ use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{OsRng, RngCore};
@@ -3655,9 +3654,8 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
 ///
 /// Returns [`DbError::PasswordHash`] if Argon2id hashing fails.
 pub fn hash_password(password: &str) -> Result<String, DbError> {
-    let salt = SaltString::generate(&mut OsRng);
     Argon2::default()
-        .hash_password(password.as_bytes(), &salt)
+        .hash_password(password.as_bytes())
         .map(|h| h.to_string())
         .map_err(|e| DbError::PasswordHash(e.to_string()))
 }
@@ -4201,6 +4199,38 @@ mod tests {
             blob: unhex(&v["blob_hex"]),
             plaintext: v["plaintext"].as_str().expect("plaintext").to_owned(),
         }
+    }
+
+    #[test]
+    fn a_password_hash_stored_by_an_earlier_version_still_verifies() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/password_hash_0_5.json"
+        );
+        let raw = std::fs::read_to_string(path).expect("read password vector");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("parse password vector");
+        let input = v["input"].as_str().expect("input");
+        let stored = v["stored"].as_str().expect("stored");
+        assert!(verify_password(input, stored));
+        let other: String = input.chars().rev().collect();
+        assert!(!verify_password(&other, stored));
+    }
+
+    #[test]
+    fn a_new_password_hash_verifies_and_keeps_the_stored_format() {
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/password_hash_0_5.json"
+        );
+        let raw = std::fs::read_to_string(path).expect("read password vector");
+        let v: serde_json::Value = serde_json::from_str(&raw).expect("parse password vector");
+        let input = v["input"].as_str().expect("input");
+        let stored = v["stored"].as_str().expect("stored");
+        let fresh = hash_password(input).expect("hash");
+        assert!(verify_password(input, &fresh));
+        assert_ne!(fresh, stored);
+        let prefix = |h: &str| h.rsplitn(3, '$').nth(2).map(str::to_owned);
+        assert_eq!(prefix(&fresh), prefix(stored));
     }
 
     #[test]
