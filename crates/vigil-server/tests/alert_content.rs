@@ -60,8 +60,16 @@ async fn harness() -> Harness {
     let moderator_token = random("moderator");
     let user_token = random("user");
 
-    db.create_moderator("mod_1", "ally", "Ally", &random("hash"), "pk", "kid", T0)
-        .expect("moderator");
+    db.create_moderator(
+        "mod_1",
+        "ally",
+        "Ally",
+        &Uuid::new_v4().simple().to_string(),
+        "pk",
+        "kid",
+        T0,
+    )
+    .expect("moderator");
     db.create_moderator_session(&moderator_token, "mod_1", T0, T0 + 86_400)
         .expect("moderator session");
     db.create_user(USER, &typed, None, T0).expect("user");
@@ -213,16 +221,22 @@ impl Harness {
                 ("signal", signal),
             ] {
                 for secret in [self.typed.as_str(), "tempted", "struggled"] {
-                    assert!(!sent.contains(secret), "{channel} leaked {secret}: {sent}");
+                    assert!(
+                        !sent.contains(secret),
+                        "{channel} carries user-written text"
+                    );
                 }
                 for wanted in [alert.kind.as_str(), alert.device_id.as_str(), USER] {
-                    assert!(sent.contains(wanted), "{channel} lacks {wanted}: {sent}");
+                    assert!(sent.contains(wanted), "{channel} lacks an expected field");
                 }
                 assert!(
                     sent.contains(&alert.timestamp.to_string()),
-                    "{channel} does not say when: {sent}"
+                    "{channel} does not say when"
                 );
-                assert!(sent.contains("Vigil console"), "{channel}: {sent}");
+                assert!(
+                    sent.contains("Vigil console"),
+                    "{channel} lacks the console line"
+                );
             }
         }
         alerts
@@ -299,7 +313,7 @@ async fn device_event_alerts_carry_no_device_metadata() {
     assert_eq!(h.heartbeat(1, vec![event]).await, StatusCode::OK);
     let alerts = h.take_alerts();
     assert_eq!(kinds(&alerts), ["OFFLINE_UNLOCK_USED"]);
-    assert!(metadata_keys(&alerts[0]).is_empty());
+    assert_eq!(metadata_keys(&alerts[0]).len(), 0);
 }
 
 #[tokio::test]
@@ -335,7 +349,7 @@ async fn server_observed_alerts_carry_only_listed_fields() {
     h.mdm_checkout().await;
     let alerts = h.take_alerts();
     assert_eq!(kinds(&alerts), ["MDM_PROFILE_REMOVED"]);
-    assert!(metadata_keys(&alerts[0]).is_empty());
+    assert_eq!(metadata_keys(&alerts[0]).len(), 0);
 
     h.clock.advance(3_601);
     sweep_deadman_switch(&h.state).await.expect("sweep");
