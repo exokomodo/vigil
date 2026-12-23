@@ -41,7 +41,7 @@ the crate named in the section heading.
 | F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs` |
 | F-025 | Firewall tamper detection and repair | Implemented | `src/firewall.rs`. Checked at each heartbeat. Covers the `inet vigil` table only |
 | F-026 | Signed heartbeats | Implemented | `src/agent.rs` |
-| F-027 | Measured health flags | Partial | `src/agent.rs`. Only the clock flag is measured (#22) |
+| F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Planned | #25 |
 | F-030 | Hardening templates for systemd, Polkit and browsers | Partial | `templates/`. The systemd unit lacks required arguments |

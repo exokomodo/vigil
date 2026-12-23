@@ -19,6 +19,7 @@ use vigil_core::{
 
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
+use crate::health::people_lack_root;
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
 
@@ -151,8 +152,9 @@ pub struct HeartbeatTickReport {
     pub clock_tamper_detected: bool,
     /// Whether a verified `Unenroll` grant triggered clean unenrollment.
     pub unenrolled: bool,
-    /// Whether the queue holds more events than one heartbeat could carry.
-    pub events_remaining: bool,
+    /// Whether the next heartbeat should follow at once: the queue holds more events than one heartbeat
+    /// can carry, or the clock was reported as unverified and the answer has just verified it.
+    pub more_to_report: bool,
 }
 
 /// A heartbeat that was not acknowledged.
@@ -194,6 +196,7 @@ fn http_client() -> Client {
 
 /// Core runtime daemon enforcing signed policies, firewall rules, DNS proxy, heartbeats,
 /// clock tamper checks, and offline unlocks.
+#[allow(clippy::struct_excessive_bools)]
 pub struct DaemonAgent {
     server_url: String,
     http: Client,
@@ -212,6 +215,8 @@ pub struct DaemonAgent {
     anchor_asked_at: u64,
     /// Reading at which the current anchor is placed: at least when the answer arrived.
     anchor_placed_at: u64,
+    /// Whether the server confirmed the time since this process started.
+    server_time_known: bool,
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
@@ -506,6 +511,7 @@ impl DaemonAgent {
             clock_guard,
             anchor_asked_at: monotonic_now_secs,
             anchor_placed_at: monotonic_now_secs,
+            server_time_known: false,
             nft_config: opts.nft_config,
             firewall: FirewallWatchdog::new(firewall_backend),
             dns_proxy: Arc::new(DnsProxy::new(
@@ -572,6 +578,7 @@ impl DaemonAgent {
             wall_unix_ts,
         );
         self.dns_proxy.set_clock_health(health);
+        self.server_time_known = true;
         health
     }
 
@@ -805,7 +812,7 @@ impl DaemonAgent {
     /// Execute one full signed heartbeat cycle:
     /// 1. Check monotonic clock integrity & reconcile `nftables` drift.
     /// 2. Queue DNS telemetry behind the events that wait already, and save.
-    /// 3. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST `/api/v1/heartbeat`.
+    /// 3. Measure the health flags. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST `/api/v1/heartbeat`.
     /// 4. Verify server-signed timestamp anchor & resync `ClockGuard`. Only now are the events and
     ///    counters that were sent forgotten.
     /// 5. Pull newer signed policies and active signed `UnlockGrant`s (including `Unenroll`).
@@ -839,6 +846,9 @@ impl DaemonAgent {
             }
         };
 
+        let health_flags = self.measure_health(clock_tamper_detected).await;
+        let clock_was_unknown = !self.server_time_known;
+
         self.collect_telemetry();
         let batch = self.pending_events.next_batch();
         let seq = self.heartbeat_seq.saturating_add(1);
@@ -857,13 +867,7 @@ impl DaemonAgent {
             os_version: self.os_version.clone(),
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             protection_tier: self.protection_tier,
-            health_flags: HealthFlags {
-                dns_proxy_active: true,
-                network_filter_active: true,
-                device_owner_or_mdm_active: self.protection_tier == ProtectionTier::Tier2Hardened,
-                clock_verified: !clock_tamper_detected,
-                local_ai_state: "disabled".to_owned(),
-            },
+            health_flags,
             counters_since_last: self.pending_events.counters().clone(),
             events: batch.events.clone(),
         };
@@ -911,8 +915,24 @@ impl DaemonAgent {
             firewall_tamper_remediated,
             clock_tamper_detected,
             unenrolled,
-            events_remaining: self.has_unsent_events(),
+            more_to_report: self.has_unsent_events()
+                || (clock_was_unknown && self.server_time_known),
         })
+    }
+
+    /// Probe what this device enforces at this moment.
+    ///
+    /// The flags are booleans, so there is no value for "unknown". Whatever cannot be measured is false,
+    /// and the server treats the device as degraded.
+    async fn measure_health(&mut self, clock_tamper_detected: bool) -> HealthFlags {
+        HealthFlags {
+            dns_proxy_active: self.dns_proxy.answers_queries().await,
+            network_filter_active: self.firewall.is_enforced(),
+            device_owner_or_mdm_active: people_lack_root(),
+            // After a restart, the time is only what the wall clock says until the server confirms it.
+            clock_verified: self.server_time_known && !clock_tamper_detected,
+            local_ai_state: "disabled".to_owned(),
+        }
     }
 
     /// Send a heartbeat and check that the answer comes from the server this device enrolled with.

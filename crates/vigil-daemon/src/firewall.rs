@@ -582,6 +582,14 @@ impl FirewallWatchdog {
         }))
     }
 
+    /// Whether the rules of a policy are in force right now. False if there is no policy yet, or if
+    /// nobody can tell.
+    #[must_use]
+    pub fn is_enforced(&mut self) -> bool {
+        let expected_rules = self.expected_ruleset.clone();
+        expected_rules.is_some_and(|rules| matches!(self.find_drift(&rules), Ok(None)))
+    }
+
     /// Compare the live rules with `expected_rules`.
     fn find_drift(&mut self, expected_rules: &str) -> Result<Option<Drift>, FirewallError> {
         let observed = self.backend.read_active_ruleset()?;
@@ -1033,8 +1041,10 @@ mod tests {
     #[test]
     fn rules_that_cannot_be_read_are_an_error_and_are_loaded_again() {
         let (backend, mut watchdog) = listing_watchdog();
+        assert!(watchdog.is_enforced());
         backend.unreadable.store(true, Ordering::Relaxed);
         assert!(watchdog.verify_and_reconcile(1).is_err());
+        assert!(!watchdog.is_enforced());
         assert_eq!(backend.loads.load(Ordering::Relaxed), 2);
     }
 
@@ -1046,6 +1056,7 @@ mod tests {
         for now in 1..3 {
             let event = watchdog.verify_and_reconcile(now).expect("reconcile");
             assert_eq!(event.expect("tamper event").metadata["reapplied"], false);
+            assert!(!watchdog.is_enforced());
         }
 
         // The same holds when the first load for a policy fails.

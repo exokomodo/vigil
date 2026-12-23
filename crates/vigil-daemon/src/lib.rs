@@ -11,11 +11,13 @@
 //!   agent (`agent`);
 //! - The queue of unacknowledged reports (`outbox`) and the state directory that keeps it, the
 //!   device's identity and its sequence number across restarts (`state`);
+//! - The check whether people on the device can become root (`health`);
 //! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
 
 pub mod agent;
 pub mod dns_proxy;
 pub mod firewall;
+pub mod health;
 pub mod macos;
 pub mod outbox;
 pub mod state;

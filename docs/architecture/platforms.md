@@ -44,8 +44,9 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 Limits of these labels:
 
 - The client reports its own tier. The server does not verify it.
-- `vigil-daemon run` always reports `TIER_2_HARDENED`. It does not check whether the user has `sudo`
-  or whether a profile is installed. Measuring this is part of #22.
+- `vigil-daemon run` always reports `TIER_2_HARDENED`, whatever it finds. On Linux, the separate
+  [health flag](./protocol.md#health-flags) `device_owner_or_mdm_active` says whether it could confirm that
+  nobody who uses the device can become root. On other platforms that flag is always false.
 - `min_protection_tier` in the policy and `expected_tier` in the enrollment token are stored, but
   nothing compares them with the reported tier.
 - `vigil-daemon status` on macOS and `inspectDeviceOwnerPosture` on Android do work out a tier from
@@ -155,8 +156,11 @@ device and exits. The server compares the report with
 [grants that are active when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
 the grant expired is recorded as `UNINSTALL_ATTEMPT`.
 
+**Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
+
 **Known limits today.**
 
+- That the DNS proxy answers does not show that the system sends its lookups there.
 - Active grants are not saved. After a restart they apply again from the first heartbeat on.
 - The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
   enforcing and sending, but forgets no event, and gets no new policy, grant or release.

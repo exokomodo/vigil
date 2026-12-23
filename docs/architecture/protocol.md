@@ -203,8 +203,23 @@ each kind that lost events, the next heartbeat carries one more event of that ki
 The server treats a device as `healthy` when `dns_proxy_active`, `network_filter_active` and
 `clock_verified` are all true, and as `degraded` otherwise.
 
-In the daemon, only `clock_verified` is measured. `dns_proxy_active` and `network_filter_active` are
-always sent as true, and `device_owner_or_mdm_active` is derived from the configured tier (#22).
+The Linux daemon measures each flag just before it sends the heartbeat:
+
+| Flag | True when |
+| --- | --- |
+| `dns_proxy_active` | The proxy answered a query that the daemon sent to its address |
+| `network_filter_active` | The live `nftables` table [equals the expected one](./platforms.md#linux), after any repair |
+| `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
+| `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
+
+The flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
+device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
+This has effects that are not faults:
+
+- A device without a policy has no firewall rules and is `degraded`.
+- After a restart the first heartbeat says `clock_verified: false`. The next one follows a second later.
+- `/etc/sudoers` is readable by root only. A daemon that runs as `_vigil` therefore reports
+  `device_owner_or_mdm_active: false` wherever `sudo` is installed. The flag does not affect the state.
 
 ## Server time anchor
 

@@ -28,8 +28,8 @@ use vigil_daemon::{
 /// How often events and counters are saved between heartbeats.
 const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
 
-/// Wait before the next heartbeat while the queue holds more than one can carry.
-const BACKLOG_DELAY: Duration = Duration::from_secs(1);
+/// Wait before the next heartbeat when there is more to report than the last one could say.
+const FOLLOW_UP_DELAY: Duration = Duration::from_secs(1);
 
 #[derive(Debug, Parser)]
 #[command(
@@ -387,8 +387,8 @@ async fn run_daemon(options: RunOptions) -> Result<(), String> {
                     "heartbeat acknowledged"
                 );
                 write_status(&agent);
-                if report.events_remaining {
-                    BACKLOG_DELAY
+                if report.more_to_report {
+                    FOLLOW_UP_DELAY
                 } else {
                     options.heartbeat_interval
                 }

@@ -298,8 +298,8 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
 
-Any accepted heartbeat sets the state to `healthy` or `degraded` again. The health flags sent by the
-daemon are mostly constants today (#22).
+Any accepted heartbeat sets the state to `healthy` or `degraded` again. What the health flags mean is described
+in [protocol.md](./protocol.md#health-flags).
 
 **`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
 exact repeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`

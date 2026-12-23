@@ -3,6 +3,8 @@
 
 mod common;
 
+use std::cell::Cell;
+
 use common::{Link, T0, UPTIME, World};
 use uuid::Uuid;
 use vigil_core::{
@@ -49,7 +51,7 @@ async fn an_outage_loses_no_event_and_reuses_the_sequence_number() {
     let report = agent.send_heartbeat(UPTIME + 240, now).await;
     let report = report.expect("heartbeat");
     assert_eq!(report.seq, 1);
-    assert!(!report.events_remaining);
+    assert!(!report.more_to_report);
     assert_eq!(world.event_kinds(), [FIREWALL, DOH, DOH, DOH]);
     assert_eq!(world.device(&device_id).last_heartbeat_seq, 1);
 }
@@ -130,6 +132,63 @@ async fn a_restart_continues_as_the_same_device() {
     assert_eq!(report.seq, 5);
     assert_eq!(world.event_kinds(), [DOH, DOH, RESTARTED, RESTARTED]);
     assert_eq!(world.events()[3].1["stopped_cleanly"], true);
+}
+
+#[tokio::test]
+async fn a_device_is_healthy_only_while_every_part_is_measured_to_work() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let device_id = agent.device_id().to_owned();
+    let uptime = Cell::new(UPTIME);
+    let state_after_heartbeat = async |agent: &mut DaemonAgent| {
+        let now = world.clock.advance(60);
+        uptime.set(uptime.get() + 60);
+        let report = agent.send_heartbeat(uptime.get(), now).await;
+        (
+            world.device(&device_id).deadman_state,
+            report.expect("heartbeat").more_to_report,
+        )
+    };
+    let healthy = ("healthy".to_owned(), false);
+    let degraded = ("degraded".to_owned(), false);
+    let any_port = "127.0.0.1:0".parse().expect("address");
+
+    // Without a policy there are no firewall rules, and no proxy is bound yet.
+    assert_eq!(state_after_heartbeat(&mut agent).await, degraded);
+    world.publish_policy(1);
+    let (_, dns) = agent
+        .dns_proxy()
+        .bind_and_serve(any_port)
+        .await
+        .expect("bind");
+    // This heartbeat fetches the policy, so only the next one can report its rules.
+    assert_eq!(state_after_heartbeat(&mut agent).await, degraded);
+    assert_eq!(state_after_heartbeat(&mut agent).await, healthy);
+
+    dns.abort();
+    let _ = dns.await;
+    assert_eq!(state_after_heartbeat(&mut agent).await, degraded);
+    let (_, _dns) = agent
+        .dns_proxy()
+        .bind_and_serve(any_port)
+        .await
+        .expect("bind");
+    assert_eq!(state_after_heartbeat(&mut agent).await, healthy);
+
+    // After a restart, the first heartbeat cannot vouch for the time, and asks for a second one.
+    drop(agent);
+    let now = world.clock.advance(60);
+    let mut agent = world.restart(tmp.path(), now).await.expect("restart");
+    let (_, _dns) = agent
+        .dns_proxy()
+        .bind_and_serve(any_port)
+        .await
+        .expect("bind");
+    uptime.set(0);
+    let unconfirmed = ("degraded".to_owned(), true);
+    assert_eq!(state_after_heartbeat(&mut agent).await, unconfirmed);
+    assert_eq!(state_after_heartbeat(&mut agent).await, healthy);
 }
 
 #[tokio::test]

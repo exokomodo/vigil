@@ -2,7 +2,8 @@
 //! CNAME-cloaking defense, `HTTPS`/`SVCB` ECH stripping, and Layer 4 anti-bypass telemetry.
 
 use std::collections::HashMap;
-use std::net::SocketAddr;
+use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -12,9 +13,9 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
     AntiBypassDetector, ClockHealth, Decision, DnsMessage, PolicyBundle, PolicyEvaluator,
-    SafeSearchMap, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response,
-    build_safesearch_cname_response, extract_cname_targets, normalize_domain, parse_query,
-    strip_ech_from_response,
+    SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response,
+    build_query, build_safesearch_cname_response, extract_cname_targets, normalize_domain,
+    parse_query, strip_ech_from_response,
 };
 
 /// Errors produced by [`DnsProxy`] or upstream DNS resolution.
@@ -95,7 +96,19 @@ pub struct DnsProxy {
     safesearch_map: SafeSearchMap,
     upstream: Arc<dyn UpstreamResolver>,
     metrics: Mutex<ProxyMetrics>,
+    probe: Probe,
 }
+
+/// What [`DnsProxy::answers_queries`] needs to recognize its own query.
+struct Probe {
+    /// Name that nobody else knows, so that a lookup of it is never a person's.
+    name: String,
+    answered: AtomicU64,
+    bound: Mutex<Option<SocketAddr>>,
+}
+
+/// How long the proxy may take to answer one probe.
+const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
 impl DnsProxy {
     /// Create a new [`DnsProxy`] enforcing `policy` with bundled `SafeSearch` rules.
@@ -121,6 +134,11 @@ impl DnsProxy {
                 events: Vec::new(),
                 ech_stripped: 0,
             }),
+            probe: Probe {
+                name: format!("vigil-probe-{}.invalid", Uuid::new_v4().simple()),
+                answered: AtomicU64::new(0),
+                bound: Mutex::new(None),
+            },
         }
     }
 
@@ -176,6 +194,14 @@ impl DnsProxy {
         self.metrics.lock().expect("dns metrics lock").ech_stripped
     }
 
+    /// Count a lookup of `name`, and return whether it is a probe instead, which does not count.
+    fn count_query(&self, name: &str) -> bool {
+        let is_probe = name == self.probe.name;
+        let mut metrics = self.metrics.lock().expect("dns metrics lock");
+        metrics.counters.dns_queries_total += u64::from(!is_probe);
+        is_probe
+    }
+
     /// Process a single raw DNS query packet and return the enforced raw DNS response packet.
     ///
     /// # Errors
@@ -188,13 +214,7 @@ impl DnsProxy {
         now_ts: u64,
     ) -> Result<Vec<u8>, DnsProxyError> {
         let question = parse_query(query_packet)?;
-        {
-            self.metrics
-                .lock()
-                .expect("dns metrics lock")
-                .counters
-                .dns_queries_total += 1;
-        }
+        let is_probe = self.count_query(&question.name);
 
         // Snapshot enforcement decision under a brief read lock before any async upstream I/O.
         let (bypass_finding, decision, safesearch_target, strip_ech) = {
@@ -216,6 +236,12 @@ impl DnsProxy {
             let strip = rt.evaluator.policy().enforcement.strip_ech_records;
             (bypass, dec, ss, strip)
         };
+
+        // A probe gets this far, so that it fails when the policy or the counters cannot be used.
+        if is_probe {
+            self.probe.answered.fetch_add(1, Ordering::Relaxed);
+            return Ok(build_nxdomain_response(query_packet)?);
+        }
 
         // 1. Layer 4 anti-bypass: block public DoH domains & iCloud Private Relay canaries.
         if let Some(finding) = bypass_finding {
@@ -299,18 +325,65 @@ impl DnsProxy {
         Ok(upstream_resp)
     }
 
+    /// Whether this proxy is bound and answers a query sent to its address right now. The probe is not
+    /// counted and does not leave the machine.
+    ///
+    /// It says nothing about whether the system sends its lookups here.
+    #[allow(clippy::missing_panics_doc)]
+    pub async fn answers_queries(&self) -> bool {
+        let bound = *self.probe.bound.lock().expect("dns probe lock");
+        let Some(bound) = bound else {
+            return false;
+        };
+        for _ in 0..2 {
+            let answered = self.probe.answered.load(Ordering::Relaxed);
+            let answer = tokio::time::timeout(PROBE_TIMEOUT, self.send_probe(bound)).await;
+            // The count shows that the answer came from here and not from another program that took over
+            // the port.
+            if matches!(answer, Ok(Ok(())))
+                && self.probe.answered.load(Ordering::Relaxed) > answered
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    async fn send_probe(&self, bound: SocketAddr) -> Result<(), DnsProxyError> {
+        let (any, loopback): (IpAddr, IpAddr) = if bound.is_ipv4() {
+            (Ipv4Addr::UNSPECIFIED.into(), Ipv4Addr::LOCALHOST.into())
+        } else {
+            (Ipv6Addr::UNSPECIFIED.into(), Ipv6Addr::LOCALHOST.into())
+        };
+        let target = if bound.ip().is_unspecified() {
+            SocketAddr::new(loopback, bound.port())
+        } else {
+            bound
+        };
+        let socket = UdpSocket::bind((any, 0)).await?;
+        socket.connect(target).await?;
+        socket
+            .send(&build_query(1, &self.probe.name, TYPE_A)?)
+            .await?;
+        let mut answer = [0u8; 512];
+        socket.recv(&mut answer).await?;
+        Ok(())
+    }
+
     /// Bind a local UDP socket on `bind_addr` (e.g., `127.0.0.1:53` or `127.0.0.1:0` in tests)
     /// and spawn the serving task.
     ///
     /// # Errors
     ///
     /// Returns [`DnsProxyError::Io`] if binding fails.
+    #[allow(clippy::missing_panics_doc)]
     pub async fn bind_and_serve(
         self: Arc<Self>,
         bind_addr: SocketAddr,
     ) -> Result<(SocketAddr, JoinHandle<()>), DnsProxyError> {
         let socket = Arc::new(UdpSocket::bind(bind_addr).await?);
         let bound = socket.local_addr()?;
+        *self.probe.bound.lock().expect("dns probe lock") = Some(bound);
 
         let handle = tokio::spawn(async move {
             let mut buf = vec![0u8; 4096];
@@ -347,8 +420,8 @@ mod tests {
     use vigil_core::{
         AntiBypassConfig, AppsConfig, CLASS_IN, CategoriesConfig, DnsHeader, DnsQuestion,
         DnsRecord, DomainsConfig, EnforcementConfig, KeywordsConfig, LocalAiConfig, RCODE_NOERROR,
-        RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchConfig, SafeSearchLevel, TYPE_A, TYPE_CNAME,
-        TYPE_HTTPS, TamperEventKind, build_query,
+        RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchConfig, SafeSearchLevel, TYPE_CNAME, TYPE_HTTPS,
+        TamperEventKind,
     };
 
     struct TestUpstream {
@@ -419,6 +492,45 @@ mod tests {
             apps: AppsConfig::default(),
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
+        }
+    }
+
+    #[tokio::test]
+    async fn a_probe_tells_whether_the_proxy_answers_and_leaves_no_trace() {
+        let proxy = Arc::new(DnsProxy::new(
+            make_policy(),
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(TestUpstream {
+                responses: HashMap::new(),
+            }),
+        ));
+        assert!(!proxy.answers_queries().await);
+
+        for address in ["127.0.0.1:0", "0.0.0.0:0"] {
+            let address = address.parse().expect("address");
+            let (bound, task) = Arc::clone(&proxy)
+                .bind_and_serve(address)
+                .await
+                .expect("bind");
+            assert!(proxy.answers_queries().await);
+            let (counters, events) = proxy.drain_telemetry();
+            assert_eq!(counters, TelemetryCounters::default());
+            assert_eq!(events.len(), 0);
+
+            task.abort();
+            let _ = task.await;
+            assert!(!proxy.answers_queries().await);
+
+            // Another program on the same port does not pass for the proxy.
+            let other = UdpSocket::bind(bound).await.expect("bind the port again");
+            let echo = tokio::spawn(async move {
+                let mut packet = [0u8; 512];
+                while let Ok((n, peer)) = other.recv_from(&mut packet).await {
+                    let _ = other.send_to(&packet[..n], peer).await;
+                }
+            });
+            assert!(!proxy.answers_queries().await);
+            echo.abort();
         }
     }
 
