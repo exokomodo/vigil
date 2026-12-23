@@ -11,8 +11,9 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, Challenge, GrantScope, MobileConfigOptions, ModeratorKeypair,
     ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyVersionGuard,
-    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, compute_response_code,
-    render_mobileconfig, sign_grant, sign_policy,
+    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, check_grant_limits,
+    compute_response_code, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
+    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url,
 };
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -78,7 +79,7 @@ enum Commands {
         #[arg(long)]
         scope: String,
 
-        /// Validity TTL in seconds from issuance (minimum `60`).
+        /// Validity TTL in seconds from issuance (minimum `60`). The server limits it for each scope.
         #[arg(long, default_value_t = 3_600)]
         ttl_secs: u64,
 
@@ -105,6 +106,11 @@ enum Commands {
         /// Optional Unix timestamp override for `not_before`.
         #[arg(long)]
         now: Option<u64>,
+
+        /// Sign a grant that outlasts, or starts later than, what the server relays. The server will
+        /// refuse it, so it has to reach the device some other way.
+        #[arg(long)]
+        server_will_not_relay: bool,
 
         /// Write signed grant envelope JSON to this path instead of stdout.
         #[arg(long)]
@@ -367,6 +373,7 @@ fn run(cli: Cli) -> Result<(), String> {
             grant_id,
             single_use,
             now,
+            server_will_not_relay,
             out,
         } => cmd_sign_grant(&SignGrantArgs {
             device_id: &device_id,
@@ -378,6 +385,7 @@ fn run(cli: Cli) -> Result<(), String> {
             grant_id: grant_id.as_deref(),
             single_use,
             now,
+            server_will_not_relay,
             out: out.as_deref(),
         }),
         Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
@@ -465,6 +473,9 @@ struct InitPolicyArgs<'a> {
 
 fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
     let kind: StarterProfileKind = args.profile.parse()?;
+    if let Some(device_id) = args.device_id {
+        check_device_id(device_id)?;
+    }
     let issued_at = args.issued_at.unwrap_or_else(unix_now_secs);
     let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let generated_id = format!("pol_{}_{issued_at}_{seq}", kind.as_str());
@@ -513,6 +524,7 @@ struct SignGrantArgs<'a> {
     grant_id: Option<&'a str>,
     single_use: bool,
     now: Option<u64>,
+    server_will_not_relay: bool,
     out: Option<&'a Path>,
 }
 
@@ -547,6 +559,7 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
     if args.reason.trim().is_empty() {
         return Err("grant reason must not be empty".to_owned());
     }
+    check_device_id(args.device_id)?;
     let scope = parse_cli_grant_scope(args.scope)?;
     let now = args.now.unwrap_or_else(unix_now_secs);
     let ttl = args.ttl_secs.max(60);
@@ -562,6 +575,15 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
         expires_at: now.saturating_add(ttl),
         single_use: args.single_use,
     };
+
+    if let Err(limit) = check_grant_limits(&grant, unix_now_secs()) {
+        if !args.server_will_not_relay {
+            return Err(format!(
+                "the server will not relay this grant: {limit}. To sign it anyway and deliver it some other way, pass --server-will-not-relay"
+            ));
+        }
+        eprintln!("warning: the server will not relay this grant: {limit}");
+    }
 
     let key_raw = fs::read_to_string(args.key_path)
         .map_err(|e| format!("failed to read key {}: {e}", args.key_path.display()))?;
@@ -590,6 +612,10 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
         println!("{rendered}");
     }
     Ok(())
+}
+
+fn check_device_id(device_id: &str) -> Result<(), String> {
+    validate_device_id(device_id).map_err(|e| format!("invalid device ID '{device_id}': {e}"))
 }
 
 fn unix_now_secs() -> u64 {
@@ -630,6 +656,13 @@ fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> R
     let policy_raw = fs::read_to_string(policy_path)
         .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
     let policy = parse_policy_file(policy_path, &policy_raw)?;
+    if let Some(device_id) = policy.device_id.as_deref() {
+        check_device_id(device_id)?;
+    }
+    if let Some(digest) = policy.categories.list_bundle_sha256.as_deref() {
+        validate_sha256_hex(digest)
+            .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
+    }
 
     let key_raw = fs::read_to_string(key_path)
         .map_err(|e| format!("failed to read key {}: {e}", key_path.display()))?;
@@ -701,6 +734,7 @@ fn cmd_offline_code(
         _ => return Err("provide either --secret or --secret-file".to_owned()),
     };
 
+    check_device_id(device_id)?;
     let secret = OfflineSecret::parse_encoded(&raw_secret)
         .map_err(|e| format!("invalid offline secret: {e}"))?;
     let challenge =
@@ -722,6 +756,8 @@ fn cmd_mobileconfig(
     organization: &str,
     out: Option<&Path>,
 ) -> Result<(), String> {
+    check_device_id(device_id)?;
+    validate_web_url(server_url).map_err(|e| format!("invalid --server-url: {e}"))?;
     let mut opts =
         MobileConfigOptions::hardened_defaults(device_id, device_name, team_id, server_url);
     organization.clone_into(&mut opts.organization);
@@ -851,6 +887,14 @@ struct AndroidQrArgs<'a> {
 }
 
 fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
+    // Everything here is read by a phone that has just been factory-reset, so refuse mistakes now.
+    let moderator_pk = ModeratorPublicKey::from_base64url(args.moderator_pk).map_err(|e| {
+        format!("invalid --moderator-pk (use the public key from `vigilctl keygen`): {e}")
+    })?;
+    validate_https_url(args.apk_url).map_err(|e| format!("invalid --apk-url: {e}"))?;
+    validate_apk_checksum(args.apk_checksum).map_err(|e| format!("invalid --apk-checksum: {e}"))?;
+    validate_web_url(args.server_url).map_err(|e| format!("invalid --server-url: {e}"))?;
+
     let mut payload = serde_json::Map::new();
     payload.insert(
         "android.app.extra.PROVISIONING_DEVICE_ADMIN_COMPONENT_NAME".to_owned(),
@@ -895,7 +939,7 @@ fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
         serde_json::json!({
             "vigil_server_url": args.server_url,
             "vigil_enrollment_token": args.enrollment_token,
-            "vigil_moderator_pk_b64": args.moderator_pk,
+            "vigil_moderator_pk_b64": moderator_pk.to_base64url(),
             "vigil_expected_tier": "TIER_2_HARDENED",
         }),
     );
