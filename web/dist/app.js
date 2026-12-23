@@ -114,6 +114,7 @@ async function loadDashboard(notice) {
         renderDevices(data.devices);
         renderRequests(data.pending_requests);
         renderEvents(data);
+        renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
@@ -199,6 +200,18 @@ function renderCheckIns(container, items) {
         <p>${escapeHtml(ci.note)}</p>
       </div>`)
         .join("");
+}
+function renderLogCheckpoint(id, checkpoint) {
+    const box = byId(id);
+    if (!checkpoint) {
+        box.textContent = "The server has not provided a checkpoint.";
+        return;
+    }
+    const link = document.createElement("a");
+    link.href = `data:application/json,${encodeURIComponent(JSON.stringify(checkpoint))}`;
+    link.download = "vigil-log-checkpoint.json";
+    link.textContent = "Save the latest checkpoint";
+    box.replaceChildren(link);
 }
 function renderDevices(devices) {
     const tbody = byId("devices-tbody");
@@ -289,6 +302,7 @@ function renderUserSummary(summary) {
         summary.active_policy_version !== null ? `v${summary.active_policy_version}` : "None";
     renderTriage(byId("user-triage-list"), summary.triage ?? []);
     renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins ?? []);
+    renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
     const devicesBox = byId("user-devices-list");
     if (summary.devices.length === 0) {
         devicesBox.innerHTML = `<p class="muted">No devices enrolled yet.</p>`;

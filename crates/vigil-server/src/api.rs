@@ -1753,6 +1753,7 @@ struct UserSummaryResp {
     window: WindowSummary,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
+    log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1998,6 +1999,7 @@ async fn user_summary(
         window: digest.window,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
+        log_checkpoint: digest.log_checkpoint,
     }))
 }
 

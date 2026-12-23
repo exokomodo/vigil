@@ -10,6 +10,7 @@ pub mod dns;
 pub mod grant_limits;
 pub mod input_check;
 pub mod jcs;
+pub mod log_chain;
 pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
@@ -53,6 +54,11 @@ pub use input_check::{
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
+};
+pub use log_chain::{
+    ChainLink, ChainReport, ChainStart, ChainVerifier, LOG_CHECKPOINT_DOMAIN_PREFIX,
+    LOG_ENTRY_DOMAIN_PREFIX, LOG_START_DOMAIN_PREFIX, LogChainError, LogCheckpoint, LogRow,
+    SignedLogCheckpoint, sign_log_checkpoint, verify_log_checkpoint,
 };
 pub use mobileconfig::{
     DEFAULT_APP_BUNDLE_ID, DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID,

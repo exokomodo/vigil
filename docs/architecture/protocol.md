@@ -28,6 +28,10 @@ valid for another. Every prefix ends with a newline byte.
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
+| Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+
+The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
+`exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
 
 Offline codes use an HMAC rather than a signature, with the label `exokomodo-vigil-v1-offline`
 (`crates/vigil-core/src/offline.rs`). All source files are in `crates/vigil-core/src/`.
@@ -291,3 +295,24 @@ the code there, and otherwise
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes
 them today.
+
+## Log chain
+
+The server links the rows of `audit_log` and `tamper_events` into one chain, in the order it wrote them.
+`crates/vigil-core/src/log_chain.rs` holds the format, and the server and `vigilctl verify-log` both use it.
+What the chain proves is in [trust-and-keys.md](./trust-and-keys.md#what-the-log-chain-proves).
+
+| Value | SHA-256 of the prefix, then the canonical JSON of |
+| --- | --- |
+| Start | `chain_id` (random), `older_audit_rows` and `older_event_rows` |
+| Entry | `number` (from 1), `prev_hash`, and `row`: the table name and every column of the row as stored |
+
+`prev_hash` is the hash of the entry before it, or of the start for entry 1. Hashes are lowercase hex.
+
+A checkpoint is a `SignedLogCheckpoint`:
+
+| Field | Content |
+| --- | --- |
+| `payload_jcs` | Canonical JSON of `chain_id`, `entries` (how many the chain has), `head_hash` (of the last one) and `signed_at` |
+| `server_pk_b64` | The key that signed it. A verifier compares it with the key it was given and does not trust it |
+| `signature_ed25519` | The signature |

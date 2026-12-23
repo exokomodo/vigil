@@ -9,7 +9,7 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 | --- | --- | --- | --- |
 | Moderator signing key (Ed25519) | `vigilctl keygen` on the moderator's machine | A JSON file, mode 0600 on Unix. The server stores only the public key | Policies, grants and releases |
 | Device key (Ed25519) | On the device at enrollment | Daemon state directory. The server stores the public key | That device's requests and heartbeats |
-| Server key (Ed25519) | At every server start | Server memory | Time anchors |
+| Server key (Ed25519) | At every server start | Server memory | Time anchors and log checkpoints |
 | Master key (32 random bytes) | At every server start | Server memory | Encrypts secrets in the database |
 | Bootstrap token | By the operator, or at server start while no moderator exists | Server memory, as a SHA-256 hash | Registering the first moderator, once |
 | Offline secret (256-bit, per device) | On the server at enrollment | Encrypted in `devices.offline_secret_enc`, and in the daemon state directory | Offline codes for that device |
@@ -41,7 +41,8 @@ deletes it after a reported release. Whoever can read that file can report as th
 `crates/vigil-server/src/lib.rs` generates a new signing key. Neither is saved (#44). After a restart:
 
 - stored offline secrets and alert channel settings can no longer be decrypted,
-- devices enrolled earlier reject the server's time anchors.
+- devices enrolled earlier reject the server's time anchors,
+- log checkpoints are signed with the new key. Earlier ones still verify, but only with the key of their time.
 
 Secrets are encrypted by `encrypt_secret` in `crates/vigil-server/src/db.rs`, using a SHA-256 counter
 keystream with an HMAC-SHA256 tag. Only offline secrets and alert channel settings are encrypted.
@@ -133,6 +134,32 @@ vigil-server assign-primary --db vigil.db --user usr_... --moderator mod_...
 The server can keep running. The command refuses a user who has a moderator with an acting role, so it
 cannot replace or add to a working assignment. It writes a `MODERATOR_ASSIGNED` audit entry with the
 actor type `operator`.
+
+## What the log chain proves
+
+The server [chains its audit and event rows](./server.md#log-chain) and signs the head. `vigilctl verify-log`
+compares a database with a checkpoint that somebody saved earlier.
+
+**It proves** that the entries the checkpoint covers are the ones the server signed for: none was edited, removed,
+added or reordered, and the end was not cut off.
+
+**It does not prove:**
+
+- **Anything without a checkpoint kept elsewhere.** Whoever holds the database and the server key can rewrite the
+  whole log and sign it again. Without the key they can still rebuild the chain, and the server then signs it. Only a
+  checkpoint they cannot reach shows the difference. One taken from the same server at the time of the check is
+  worth nothing.
+- **Anything about entries after the checkpoint.** They follow from the covered ones, but could have been rewritten.
+  Save checkpoints regularly.
+- **Anything about rows from before the upgrade** that added the chain. `verify-log` says how many there are.
+- **That an entry was true when it was written**, or that everything was logged. A changed server can write what it
+  likes.
+- **What the original entry said.** It shows that something changed and where the chain breaks, and restores nothing.
+
+The checkpoint says how many entries the whole server has, and nothing about their content.
+
+Save the server's public key with the first checkpoint, from `server_pk_b64` in `GET /api/v1/health`. Do not take it
+from the checkpoint that is being checked, or from the server at the time of the check.
 
 ## First moderator
 

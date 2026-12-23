@@ -7,13 +7,18 @@ use std::sync::{Arc, Mutex};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{OsRng, RngCore};
-use rusqlite::{Connection, OptionalExtension, Transaction, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
+use vigil_core::{GrantScope, LogChainError, OfflineSecret, SignedEnvelope, SignedLogCheckpoint};
 
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
+
+mod log_chain;
+
+pub use log_chain::CHECKPOINT_INTERVAL_SECS;
+use log_chain::NewAuditEntry;
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -47,6 +52,16 @@ pub enum DbError {
     /// JSON serialization error.
     #[error("json error: {0}")]
     Json(#[from] serde_json::Error),
+
+    /// The log chain could not be extended or signed.
+    #[error("log chain error: {0}")]
+    LogChain(#[from] LogChainError),
+
+    /// The rows are chained, but the record of the chain is gone.
+    #[error(
+        "the audit log is chained but its log_chain row is missing; the database was changed outside vigil-server"
+    )]
+    LogChainLost,
 }
 
 /// Why a change to a user's moderator assignments was refused.
@@ -383,6 +398,8 @@ pub struct AccountabilityDigest {
     pub triage: Vec<TriageItem>,
     /// Most recent mutual check-in notes.
     pub recent_check_ins: Vec<CheckInRecord>,
+    /// Latest signed checkpoint of the server's log, or `None` if none was signed yet.
+    pub log_checkpoint: Option<SignedLogCheckpoint>,
 }
 
 /// Stored alert channel configuration row (`alert_channels`).
@@ -713,7 +730,7 @@ impl WriteTransaction<'_> {
         if let Some(outcome) = find_device_event(&self.0, &stored_id, evt)? {
             return Ok(outcome);
         }
-        insert_event(&self.0, &stored_id, evt)?;
+        log_chain::append_event(&self.0, &stored_id, evt)?;
         Ok(DeviceEventOutcome::Stored)
     }
 
@@ -840,7 +857,7 @@ impl WriteTransaction<'_> {
     ///
     /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use.
     pub fn insert_tamper_event(&self, evt: &TamperEventRecord) -> Result<(), DbError> {
-        insert_event(&self.0, &evt.id, evt)
+        log_chain::append_event(&self.0, &evt.id, evt)
     }
 
     /// See [`Database::append_audit_log`].
@@ -955,7 +972,7 @@ impl Database {
     }
 
     #[allow(clippy::too_many_lines)]
-    fn init_connection(conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
+    fn init_connection(mut conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
         conn.execute_batch(
             "
             PRAGMA journal_mode = WAL;
@@ -1230,6 +1247,8 @@ impl Database {
              WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
             ",
         )?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        log_chain::upgrade(&mut conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -2362,8 +2381,7 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use.
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_tamper_event(&self, evt: &TamperEventRecord) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        insert_event(&conn, &evt.id, evt)
+        self.in_transaction(|tx| tx.insert_tamper_event(evt))
     }
 
     /// List tamper events visible to `moderator_id`, newest first: the latest `limit` of any severity,
@@ -2600,10 +2618,9 @@ impl Database {
         details: &serde_json::Value,
         created_at: u64,
     ) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        insert_audit(
-            &conn, actor_type, actor_id, action, target_id, details, created_at,
-        )
+        self.in_transaction(|tx| {
+            tx.append_audit_log(actor_type, actor_id, action, target_id, details, created_at)
+        })
     }
 
     /// List recent entries from `audit_log`.
@@ -3550,6 +3567,7 @@ impl Database {
             },
             triage,
             recent_check_ins,
+            log_checkpoint: self.latest_log_checkpoint()?,
         }))
     }
 }
@@ -3967,7 +3985,7 @@ fn active_grants(
 }
 
 fn insert_audit(
-    conn: &Connection,
+    tx: &Transaction<'_>,
     actor_type: &str,
     actor_id: &str,
     action: &str,
@@ -3975,19 +3993,18 @@ fn insert_audit(
     details: &serde_json::Value,
     created_at: u64,
 ) -> Result<(), DbError> {
-    conn.execute(
-        "INSERT INTO audit_log (actor_type, actor_id, action, target_id, details_json, created_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-        params![
+    let details_json = serde_json::to_string(details)?;
+    log_chain::append_audit(
+        tx,
+        &NewAuditEntry {
             actor_type,
             actor_id,
             action,
             target_id,
-            serde_json::to_string(details)?,
-            to_i64(created_at),
-        ],
-    )?;
-    Ok(())
+            details_json: &details_json,
+            created_at: to_i64(created_at),
+        },
+    )
 }
 
 fn oldest_undelivered_mdm_command(
@@ -4046,25 +4063,6 @@ fn find_device_event(
     } else {
         Some(DeviceEventOutcome::Conflict)
     })
-}
-
-fn insert_event(conn: &Connection, id: &str, evt: &TamperEventRecord) -> Result<(), DbError> {
-    conn.execute(
-        "INSERT INTO tamper_events (
-            id, device_id, seq, event_ts, received_at, severity, kind, metadata_json
-         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-        params![
-            id,
-            evt.device_id,
-            to_i64(evt.seq),
-            to_i64(evt.event_ts),
-            to_i64(evt.received_at),
-            evt.severity,
-            evt.kind,
-            evt.metadata_json,
-        ],
-    )?;
-    Ok(())
 }
 
 fn list_assignments(conn: &Connection, user_id: &str) -> Result<Vec<ModeratorAssignment>, DbError> {
