@@ -118,7 +118,11 @@ fn seed(db: &Database) {
 }
 
 fn write_unrecorded_database(path: &Path) {
-    seed(&Database::open(path, generate_master_key()).expect("open"));
+    let db = Database::open(path, generate_master_key()).expect("open");
+    seed(&db);
+    let changed = db.set_device_deadman_state(DEVICE, "degraded", None);
+    assert!(changed.expect("state"));
+    drop(db);
     let conn = rusqlite::Connection::open(path).expect("open");
     conn.execute_batch("DROP TABLE server_key_identity;")
         .expect("rewrite");
@@ -250,7 +254,7 @@ fn a_database_from_before_stored_keys_needs_an_explicit_replacement() {
     let (db, keypair) = files.open().expect("start");
     let device = db.get_device(DEVICE).expect("query").expect("device");
     assert_eq!(device.unenrolled_at, None);
-    assert_eq!(device.deadman_state, "healthy");
+    assert_eq!(device.deadman_state, "degraded");
     assert!(db.decrypt_device_offline_secret(&device).is_err());
     assert_eq!(channel_settings(&db), [None]);
     db.update_alert_channel(&channel(CHANNEL)).expect("save");
