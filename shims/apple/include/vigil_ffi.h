@@ -30,6 +30,13 @@ extern "C" {
 char *vigil_ffi_verify_policy(const char *request_json);
 
 /**
+ * Check that a moderator public key can verify signatures. Pin a key only when this returns ok.
+ * Response data: { valid: true, moderator_key_id }. A key that is not valid gives an error envelope.
+ * Request JSON: { moderator_pk_b64 }
+ */
+char *vigil_ffi_validate_moderator_key(const char *request_json);
+
+/**
  * Evaluate a DNS wire-format query or response packet (base64) for anti-bypass,
  * domain policy, compiled lists.blk categories, CNAME cloaking, SafeSearch rewrite,
  * and HTTPS/SVCB ECH stripping.
@@ -42,6 +49,8 @@ char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 
 /**
  * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
+ * When the policy blocks QUIC, a QUIC Initial without a readable name is blocked on every port, with a
+ * tamper_kind.
  * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_sni(const char *request_json);

@@ -55,9 +55,9 @@ the crate named in the section heading.
 | F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
 | F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
 | F-044 | Windows filtering | Partial | `crates/vigil-daemon/src/windows.rs`. Native backend is a placeholder |
-| F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. Needs a pinned moderator key. No enrollment or release |
+| F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. Needs a pinned moderator key, which Rust checks first. No enrollment or release |
 | F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy. No policy sync, grants or traffic forwarding |
-| F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. Only adds shields. No release and no app around it |
+| F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. Only adds shields. No curfews, no release and no app around it |
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
 

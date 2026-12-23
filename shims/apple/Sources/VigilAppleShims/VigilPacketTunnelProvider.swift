@@ -29,6 +29,7 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEPacketTunnelProvider")
     private let findings = VigilFindingReporter(provider: "NEPacketTunnelProvider")
+    private let ffiErrors = VigilFFIErrorReporter(provider: "NEPacketTunnelProvider")
     private var isRunning = false
 
     /// Optional hook to queue tamper telemetry (e.g., `VPN_LOCKDOWN_REVOKED`) to the container app / server.
@@ -113,6 +114,7 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
                 }
             } catch {
                 // Fail closed: drop erroring DNS queries rather than leaking upstream.
+                ffiErrors.report(error, during: .dnsQuery, to: onTamperSignal)
             }
             return
         }
@@ -135,6 +137,7 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
             // Allowed flows are forwarded by the host tunnel transport socket layer.
         } catch {
             // Fail closed on FFI errors.
+            ffiErrors.report(error, during: .connection, to: onTamperSignal)
         }
     }
 

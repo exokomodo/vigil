@@ -30,6 +30,9 @@ Swift.
 - **Block when Rust cannot answer.** An error envelope or a failed decode means dropping the traffic, as the
   existing error paths do. So does a flow type the shim does not know, a missing endpoint or URL, and an action
   that is not on the list. Compare with `allow` and drop the rest.
+- **Report every error from Rust that drops traffic**, through `VigilFFIErrorReporter` in Swift or
+  `VigilFfiErrorReporter` in Kotlin. The first error of an operation is reported at once. Later ones are counted and
+  reported together, at most once a minute for each operation. Do not swallow an error with `try?` or `getOrNull`.
 - **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,
   through `VigilMissingPolicySignal` in Swift or `VigilTelemetryBridge` in Kotlin.
 - **Pass on every finding.** When Rust returns a `tamper_kind` with a decision, report it once for that decision,
@@ -43,11 +46,17 @@ Swift.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
   `VigilRuntimeState.applySignedPolicy`. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
   no grants until `vigil-ffi` can verify one (#28).
-- **The moderator key is pinned once.** `VigilProvisioning.persistBootstrapConfig` refuses and reports a second call.
+- **The moderator key is pinned once, and only after Rust has accepted it.** Call `validateModeratorKey` before you
+  store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` does both, and refuses and reports a
+  second call. The Apple shims store no key yet.
   Device Owner locks are not applied without it, and that is reported.
 - **Release needs proof that Rust has checked.** Never clear Device Owner, remove a shield or disable the VPN on
   the strength of a string or a flag passed in by other code. The same goes for weakening one: `applyShields` only
   adds.
+- **Take no curfew times from a caller.** `VigilFamilyControlsBridge.swift` lists what must exist before a schedule
+  can be registered.
+- **A local event queue has a limit and counts what it drops.** `VigilTelemetryBridge` gives up its mildest entries
+  first. Nothing else may write to its file.
 - **Report lost protection.** When the system revokes a permission, stops the VPN or unbinds a service, emit a
   tamper event with a kind that `TamperEventKind` in `vigil-core` knows.
 - **Do not read or keep screen content.** `VigilAccessibilityGuard.kt` looks at package and class names only.

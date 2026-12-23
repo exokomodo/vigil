@@ -10,7 +10,7 @@ This guide explains how to deploy **Vigil** on iOS / iPadOS (iOS 16+) under eith
 
 | Capability | Tier 1 — Non-Supervised (`FamilyControls` + `NEPacketTunnelProvider`) | Tier 2 — Supervised MDM (Apple Configurator 2 / ADE + `vigil-server` MDM) |
 | --- | --- | --- |
-| **Apple Restrictions** | Uses `FamilyControls`, `ManagedSettings`, `DeviceActivity` (`VigilFamilyControlsBridge.swift`) | Signed `.mobileconfig` via built-in `vigil-server` MDM (`PayloadRemovalDisallowed = true`) |
+| **Apple Restrictions** | Uses `FamilyControls`, `ManagedSettings` (`VigilFamilyControlsBridge.swift`) | Signed `.mobileconfig` via built-in `vigil-server` MDM (`PayloadRemovalDisallowed = true`) |
 | **Network Inspection** | Local `NEPacketTunnelProvider` (`VigilPacketTunnelProvider.swift`) routing DNS/SNI/QUIC to `vigil-core` | Mandatory `NEFilterDataProvider` (`com.apple.webcontent-filter`) + `NEDNSProxyProvider` (`com.apple.dnsProxy.managed`) |
 | **App Removal Lock** | `ManagedSettingsStore.application.denyAppRemoval = true` while authorized | `allowAppRemoval = false` enforced by Supervised MDM |
 | **VPN Creation Lock** | Not lockable without Supervision | `allowVPNCreation = false` enforced by Supervised MDM |

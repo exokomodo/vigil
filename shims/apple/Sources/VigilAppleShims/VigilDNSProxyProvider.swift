@@ -13,6 +13,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEDNSProxyProvider")
     private let findings = VigilFindingReporter(provider: "NEDNSProxyProvider")
+    private let ffiErrors = VigilFFIErrorReporter(provider: "NEDNSProxyProvider")
 
     /// Optional hook to queue tamper telemetry to the container app / daemon.
     public var onTamperSignal: ((String, String) -> Void)?
@@ -107,6 +108,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
             )
         } catch {
             // Fail closed: drop malformed/erroring queries without leaking upstream.
+            ffiErrors.report(error, during: .dnsQuery, to: onTamperSignal)
         }
     }
 
@@ -128,13 +130,14 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
             session.setReadHandler({ datagrams, readErr in
                 defer { session.cancel() }
                 guard readErr == nil, let response = datagrams?.first else { return }
-                if let filtered = try? self.ffi.evaluateDNSPacket(
-                    policyJSON: snap.policyJSON,
-                    packet: response,
-                    listsBlkB64: snap.listsBlkB64,
-                    trustedNow: snap.trustedNow,
-                    clockTampered: snap.clockTampered
-                ) {
+                do {
+                    let filtered = try self.ffi.evaluateDNSPacket(
+                        policyJSON: snap.policyJSON,
+                        packet: response,
+                        listsBlkB64: snap.listsBlkB64,
+                        trustedNow: snap.trustedNow,
+                        clockTampered: snap.clockTampered
+                    )
                     self.findings.report(
                         kind: filtered.tamperKind,
                         detail: filtered.reason,
@@ -147,6 +150,9 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
                     } else if filtered.action == "allow" {
                         flow.writeDatagrams([response], sentBy: [remoteEndpoint]) { _ in }
                     }
+                } catch {
+                    // Fail closed: the client gets no answer.
+                    self.ffiErrors.report(error, during: .dnsResponse, to: self.onTamperSignal)
                 }
             }, maxDatagrams: 1)
         }

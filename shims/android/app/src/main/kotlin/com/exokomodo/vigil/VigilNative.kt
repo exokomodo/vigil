@@ -18,6 +18,7 @@ import org.json.JSONObject
 /** Raw C ABI symbol table exported by `crates/vigil-ffi` (`libvigil_ffi.so`). */
 private interface VigilFfiLibrary : Library {
     fun vigil_ffi_verify_policy(requestJson: String): Pointer?
+    fun vigil_ffi_validate_moderator_key(requestJson: String): Pointer?
     fun vigil_ffi_evaluate_dns_packet(requestJson: String): Pointer?
     fun vigil_ffi_evaluate_sni(requestJson: String): Pointer?
     fun vigil_ffi_evaluate_url(requestJson: String): Pointer?
@@ -45,6 +46,12 @@ object VigilNative {
     /** Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback. */
     fun verifyPolicy(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_verify_policy(it) }
+
+    /** Check a moderator public key. Pin it only when the answer is `ok`. */
+    fun validateModeratorKey(moderatorPkB64: String): JSONObject {
+        val req = JSONObject().put("moderator_pk_b64", moderatorPkB64)
+        return invokeJson(req.toString()) { lib.vigil_ffi_validate_moderator_key(it) }
+    }
 
     /** Evaluate a raw DNS wire-format query or response packet against policy + optional `lists.blk`. */
     fun evaluateDnsPacket(

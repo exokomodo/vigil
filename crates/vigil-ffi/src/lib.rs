@@ -60,6 +60,20 @@ struct VerifyPolicyResponse {
     moderator_key_id: String,
 }
 
+/// JSON request payload for `vigil_ffi_validate_moderator_key`.
+#[derive(Debug, Deserialize)]
+struct ValidateModeratorKeyRequest {
+    moderator_pk_b64: String,
+}
+
+/// JSON response data for `vigil_ffi_validate_moderator_key`.
+#[derive(Debug, Serialize)]
+struct ValidateModeratorKeyResponse {
+    /// Always `true`: a key that is not valid is an error.
+    valid: bool,
+    moderator_key_id: String,
+}
+
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
 #[derive(Debug, Deserialize)]
 struct EvaluateDnsRequest {
@@ -351,6 +365,18 @@ fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse
         policy: verified.policy,
         payload_sha256_hex: verified.payload_sha256_hex,
         moderator_key_id: verified.moderator_key_id,
+    })
+}
+
+#[allow(clippy::needless_pass_by_value)]
+fn handle_validate_moderator_key(
+    req: ValidateModeratorKeyRequest,
+) -> Result<ValidateModeratorKeyResponse, String> {
+    let key = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)
+        .map_err(|e| format!("invalid moderator public key: {e}"))?;
+    Ok(ValidateModeratorKeyResponse {
+        valid: true,
+        moderator_key_id: key.key_id().to_owned(),
     })
 }
 
@@ -655,6 +681,20 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
         }
     }
 
+    // No name could be read, so no domain rule applies.
+    if is_quic_initial
+        && let Some(finding) = antibypass.check_unnamed_quic(dst_ip, req.dst_port, block_quic)
+    {
+        return Ok(EvaluateSniResponse {
+            action: "block".to_owned(),
+            sni: None,
+            is_quic_initial,
+            reason: finding.reason,
+            tamper_kind: Some(finding.kind),
+            tamper_severity: Some(finding.severity),
+        });
+    }
+
     Ok(EvaluateSniResponse {
         action: "allow".to_owned(),
         sni: None,
@@ -833,6 +873,22 @@ fn parse_hex_4(hex: &str) -> Result<[u8; 4], String> {
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_verify_policy(request_json: *const c_char) -> *mut c_char {
     run_ffi_json(request_json, handle_verify_policy)
+}
+
+/// Check that a moderator public key can verify signatures, and return its key ID.
+///
+/// Callers pin a key only after this succeeds. A key that is not valid gives an error envelope.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `ValidateModeratorKeyRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_validate_moderator_key(
+    request_json: *const c_char,
+) -> *mut c_char {
+    run_ffi_json(request_json, handle_validate_moderator_key)
 }
 
 /// Evaluate a DNS query or response wire packet against policy, anti-bypass, `SafeSearch`,
@@ -1113,6 +1169,98 @@ mod tests {
                 .expect("err")
                 .contains("rollback")
         );
+    }
+
+    #[test]
+    fn ffi_validates_a_moderator_key_before_it_is_pinned() {
+        let validate = |encoded: &str| {
+            call_ffi(
+                vigil_ffi_validate_moderator_key,
+                &serde_json::json!({ "moderator_pk_b64": encoded }),
+            )
+        };
+        let keypair = ModeratorKeypair::generate();
+        let encoded = keypair.public_key().to_base64url();
+
+        let ok = validate(&encoded);
+        assert_eq!(ok["ok"], true);
+        assert_eq!(ok["data"]["valid"], true);
+        assert_eq!(ok["data"]["moderator_key_id"], keypair.key_id());
+
+        let bytes = keypair.public_key().to_bytes();
+        // About half of all 32-byte values are not a point on the curve.
+        let off_curve = (1..=u8::MAX)
+            .map(|flip| {
+                let mut changed = bytes;
+                changed[0] ^= flip;
+                changed
+            })
+            .find(|changed| ModeratorPublicKey::from_bytes(changed).is_err())
+            .expect("an encoding off the curve");
+        let weak = bytes.map(|_| u8::default());
+        let url_safe = base64::engine::general_purpose::URL_SAFE_NO_PAD;
+
+        for (case, invalid) in [
+            ("empty", String::new()),
+            ("truncated text", encoded[..encoded.len() - 1].to_owned()),
+            ("too few bytes", url_safe.encode(&bytes[..31])),
+            (
+                "too many bytes",
+                url_safe.encode([&bytes[..], &bytes[..1]].concat()),
+            ),
+            ("not base64url", encoded.replacen(|_: char| true, "!", 1)),
+            ("not on the curve", url_safe.encode(off_curve)),
+            ("weak", url_safe.encode(weak)),
+        ] {
+            let refused = validate(&invalid);
+            assert_eq!(refused["ok"], false, "{case}");
+            assert!(refused["data"].is_null(), "{case}");
+        }
+
+        let missing = call_ffi(vigil_ffi_validate_moderator_key, &serde_json::json!({}));
+        assert_eq!(missing["ok"], false);
+    }
+
+    #[test]
+    fn ffi_connection_without_a_readable_name_follows_the_quic_setting() {
+        let mut policy = sample_policy();
+        let evaluate = |policy: &PolicyBundle, payload: &[u8], port: u16, is_udp: bool| {
+            let response = call_ffi(
+                vigil_ffi_evaluate_sni,
+                &serde_json::json!({
+                    "policy": policy,
+                    "payload_b64": BASE64_STANDARD.encode(payload),
+                    "dst_port": port,
+                    "is_udp": is_udp,
+                    "trusted_now": 2_000,
+                }),
+            );
+            assert_eq!(response["ok"], true);
+            response["data"].clone()
+        };
+        let quic = build_test_quic_initial_packet(
+            None,
+            &std::array::from_fn::<u8, 8, _>(|i| u8::try_from(i).expect("small")),
+        );
+        let tls = wrap_tls_records(&build_test_client_hello_handshake(None), 512);
+
+        for port in [443, 8443] {
+            let data = evaluate(&policy, &quic, port, true);
+            assert_eq!(data["action"], "block");
+            assert_eq!(data["is_quic_initial"], true);
+            assert_eq!(data["tamper_kind"], "BYPASS_QUIC_ATTEMPT");
+            assert_eq!(data["tamper_severity"], "INFO");
+        }
+
+        // The policy has no setting for TLS without a name, so the default applies.
+        let data = evaluate(&policy, &tls, 443, false);
+        assert_eq!(data["action"], "allow");
+        assert_eq!(data["reason"], "no_sni_default_allow");
+
+        policy.enforcement.block_quic_for_monitored = false;
+        let data = evaluate(&policy, &quic, 8443, true);
+        assert_eq!(data["action"], "allow");
+        assert!(data["tamper_kind"].is_null());
     }
 
     #[test]

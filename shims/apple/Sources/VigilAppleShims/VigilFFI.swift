@@ -100,6 +100,15 @@ public struct VigilBlocklistDecision: Decodable, Sendable {
     }
 }
 
+/// A moderator public key that Rust has accepted.
+public struct VigilModeratorKey: Decodable, Sendable {
+    public let moderatorKeyID: String
+
+    enum CodingKeys: String, CodingKey {
+        case moderatorKeyID = "moderator_key_id"
+    }
+}
+
 private struct FFIEnvelope<T: Decodable>: Decodable {
     let ok: Bool
     let data: T?
@@ -114,6 +123,15 @@ public final class VigilFFI: Sendable {
 
     public func verifyPolicy(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_policy)
+    }
+
+    /// Check a moderator public key with Rust. Throws when the key is not valid.
+    ///
+    /// Nothing in this package stores a key yet. Code that does must call this first, and must report
+    /// an error and store nothing.
+    public func validateModeratorKey(_ moderatorPkB64: String) throws -> VigilModeratorKey {
+        let req = "{\"moderator_pk_b64\":\(Self.jsonStringLiteral(moderatorPkB64))}"
+        return try invokeDecoded(req, fn: vigil_ffi_validate_moderator_key)
     }
 
     public func evaluateDNSPacket(

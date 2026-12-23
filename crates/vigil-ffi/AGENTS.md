@@ -24,6 +24,11 @@ you are writing a rule here, it belongs in `vigil-core`.
   URL functions block every domain that no other rule decides if `lists_blk_b64` is absent. The reason is
   `blocklist_missing`, with a tamper kind. The rule is `evaluate_domain_requiring_blocklist` in `vigil-core`. A list
   that is damaged or has another digest is an error.
+- **QUIC without a readable server name follows `block_quic_for_monitored`.** With that setting on,
+  `vigil_ffi_evaluate_sni` blocks it on every port and returns a tamper kind. The rule is `check_unnamed_quic` in
+  `vigil-core`.
+- **A moderator key is valid or an error.** `vigil_ffi_validate_moderator_key` uses the parser that verification
+  uses. A shim pins a key only after it succeeds.
 - **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,
   and have to store the values that come back.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
