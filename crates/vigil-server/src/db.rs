@@ -650,7 +650,7 @@ pub struct WriteTransaction<'a>(Transaction<'a>);
 
 impl WriteTransaction<'_> {
     /// Record a verified heartbeat and update the device's live state, unless its sequence number does
-    /// not exceed the last accepted one. Returns whether it was recorded.
+    /// not exceed the last accepted one or the device was released. Returns whether it was recorded.
     ///
     /// # Errors
     ///
@@ -664,7 +664,7 @@ impl WriteTransaction<'_> {
                  protection_tier = ?4,
                  deadman_state = ?5,
                  heartbeat_grace_sec = COALESCE(?6, heartbeat_grace_sec)
-             WHERE id = ?7 AND last_heartbeat_seq < ?2",
+             WHERE id = ?7 AND last_heartbeat_seq < ?2 AND unenrolled_at IS NULL",
             params![
                 to_i64(hb.received_at),
                 to_i64(hb.seq),
@@ -718,15 +718,56 @@ impl WriteTransaction<'_> {
         Ok(DeviceEventOutcome::Stored)
     }
 
-    /// Whether the device has already reported exactly this event, where `evt.id` is the ID the
-    /// device chose.
+    /// Whether the device was released. A device that is not known was not.
     ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
-    pub fn has_device_event(&self, evt: &TamperEventRecord) -> Result<bool, DbError> {
-        let found = find_device_event(&self.0, &device_event_id(evt), evt)?;
-        Ok(found == Some(DeviceEventOutcome::Repeated))
+    pub fn is_device_released(&self, device_id: &str) -> Result<bool, DbError> {
+        let released = self.0.query_row(
+            "SELECT EXISTS (SELECT 1 FROM devices WHERE id = ?1 AND unenrolled_at IS NOT NULL)",
+            params![device_id],
+            |r| r.get(0),
+        )?;
+        Ok(released)
+    }
+
+    /// End a moderator's session with `raw_token`, or all of their sessions without one. Returns how
+    /// many were ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn end_moderator_sessions(
+        &self,
+        moderator_id: &str,
+        raw_token: Option<&str>,
+    ) -> Result<usize, DbError> {
+        let ended = self.0.execute(
+            "DELETE FROM moderator_sessions
+             WHERE moderator_id = ?1 AND (?2 IS NULL OR token_hash = ?2)",
+            params![moderator_id, raw_token.map(|t| sha256_hex(t.as_bytes()))],
+        )?;
+        Ok(ended)
+    }
+
+    /// End a user's session with `raw_token`, or all of their sessions without one. Returns how many
+    /// were ended.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn end_user_sessions(
+        &self,
+        user_id: &str,
+        raw_token: Option<&str>,
+    ) -> Result<usize, DbError> {
+        let ended = self.0.execute(
+            "DELETE FROM user_sessions
+             WHERE user_id = ?1 AND (?2 IS NULL OR token_hash = ?2)",
+            params![user_id, raw_token.map(|t| sha256_hex(t.as_bytes()))],
+        )?;
+        Ok(ended)
     }
 
     /// Record an Apple MDM `CheckOut` check-in (MDM profile removed by device/user) and revoke the
@@ -750,6 +791,23 @@ impl WriteTransaction<'_> {
         Ok(())
     }
 
+    /// Mark that a `GATEWAY_WITNESS_MISSING` alert was emitted for `device_id` at `alerted_at`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn mark_gateway_witness_alerted(
+        &self,
+        device_id: &str,
+        alerted_at: u64,
+    ) -> Result<(), DbError> {
+        self.0.execute(
+            "UPDATE gateway_witness SET last_alerted_at = ?2 WHERE device_id = ?1",
+            params![device_id, to_i64(alerted_at)],
+        )?;
+        Ok(())
+    }
+
     /// See [`Database::set_device_deadman_state`].
     ///
     /// # Errors
@@ -760,7 +818,7 @@ impl WriteTransaction<'_> {
         device_id: &str,
         state: &str,
         unenrolled_at: Option<u64>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         set_deadman_state(&self.0, device_id, state, unenrolled_at)
     }
 
@@ -1167,6 +1225,10 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_offline_release_codes_device
                 ON offline_release_codes (device_id);
+
+            -- Earlier versions let a heartbeat change the state of a released device.
+            UPDATE devices SET deadman_state = 'unenrolled'
+             WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
             ",
         )?;
 
@@ -1375,7 +1437,7 @@ impl Database {
         Ok(())
     }
 
-    /// Validate a moderator bearer/cookie session token at `now_ts`.
+    /// Validate a moderator session token at `now_ts`.
     ///
     /// # Errors
     ///
@@ -1978,6 +2040,7 @@ impl Database {
     }
 
     /// Update a device's dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    /// Nothing changes the state of a device that was released. Returns whether the state was set.
     ///
     /// # Errors
     ///
@@ -1988,7 +2051,7 @@ impl Database {
         device_id: &str,
         state: &str,
         unenrolled_at: Option<u64>,
-    ) -> Result<(), DbError> {
+    ) -> Result<bool, DbError> {
         let conn = self.conn.lock().expect("db lock");
         set_deadman_state(&conn, device_id, state, unenrolled_at)
     }
@@ -3056,25 +3119,6 @@ impl Database {
         Ok(())
     }
 
-    /// Mark that a `GATEWAY_WITNESS_MISSING` alert was emitted for `device_id` at `alerted_at`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on persistence failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn mark_gateway_witness_alerted(
-        &self,
-        device_id: &str,
-        alerted_at: u64,
-    ) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "UPDATE gateway_witness SET last_alerted_at = ?2 WHERE device_id = ?1",
-            params![device_id, to_i64(alerted_at)],
-        )?;
-        Ok(())
-    }
-
     /// Fetch a single DNS gateway witness row for `device_id`.
     ///
     /// # Errors
@@ -3883,13 +3927,13 @@ fn set_deadman_state(
     device_id: &str,
     state: &str,
     unenrolled_at: Option<u64>,
-) -> Result<(), DbError> {
-    conn.execute(
-        "UPDATE devices SET deadman_state = ?1, unenrolled_at = COALESCE(?2, unenrolled_at)
-         WHERE id = ?3",
+) -> Result<bool, DbError> {
+    let updated = conn.execute(
+        "UPDATE devices SET deadman_state = ?1, unenrolled_at = ?2
+         WHERE id = ?3 AND unenrolled_at IS NULL",
         params![state, unenrolled_at.map(to_i64), device_id],
     )?;
-    Ok(())
+    Ok(updated > 0)
 }
 
 fn active_grants(

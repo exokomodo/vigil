@@ -10,6 +10,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
+| `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
 
@@ -29,7 +30,7 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
-| `login.rs` | Rules for new moderator passwords, and password checks |
+| `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
@@ -80,11 +81,12 @@ All routes are registered in `build_router` in `api.rs`.
 | Public | `/api/v1/health`, `/api/v1/profiles` | None |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
-| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session |
-| Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session |
+| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) unless the route only reads |
+| Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID. See [Apple MDM](#apple-mdm) |
-| DNS | `/dns-query`, `/dns-query/{profile_id}` | None |
+| DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
 | User sign-in | `/api/v1/user/login` | Single-use login code |
+| User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
 | Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
@@ -94,19 +96,50 @@ that `/access-requests` becomes `/device/requests`.
 
 ### Moderator sessions
 
-Sign-in returns a random token that lasts 24 hours. It is accepted as a bearer token, in
-`X-Moderator-Token`, or in the `vigil_session` cookie. The moderator, user and audit lists are not
-scoped per customer today (#46).
+Sign-in returns a random token that lasts 24 hours, or until the session is [ended](#ending-sessions). It is
+accepted as a bearer token or in `X-Moderator-Token`, and in the `vigil_session` cookie
+[where that is enough](#where-the-cookie-is-enough). The moderator, user and audit lists are not scoped per
+customer today (#46).
 
 The console sends the bearer token and does not use the cookie. User sessions have no cookie. The cookie is
 always set with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`, also on a loopback address. A client
 that relies on it therefore needs HTTPS, and one that sends the token in a header does not. No flag changes
 this.
 
-`SameSite=Strict` keeps a browser from sending the cookie with a request that another site starts, and no
-flow needs `Lax`. Routes that take a JSON body also refuse any other content type, and the server allows
-no cross-origin requests that need permission first. `SameSite` does not separate subdomains of one site, so
-do not host untrusted content on a sibling of the server's name.
+#### Where the cookie is enough
+
+**A route that changes something or creates a credential needs the token in a header**, whatever its method. A
+browser adds a cookie to a request by itself, but a page has to know the token to put it in a header.
+`SameSite=Strict` keeps the cookie out of requests that another site starts, but not out of those from a
+sibling subdomain. `authenticate_moderator` in `api.rs` applies the rule, and a new route gets it unless it
+calls `authenticate_moderator_to_read`.
+
+These `GET` routes call that and accept the cookie alone: `/mod/users`, `/mod/users/{user_id}/digest`,
+`/mod/users/{user_id}/check-ins`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
+`/mod/requests`, `/mod/events`, `/mod/audit`, `/mod/alerts/channels` and `/mod/mdm/devices/{udid}`, all under
+`/api/v1`. They change nothing, write no audit entry and create no credential. The server allows no
+cross-origin access, so another page can cause such a request but not read the answer.
+
+Both Apple profile routes are also `GET` but need the header: one creates an enrollment secret, and both write
+to the audit log. A plain link in a browser therefore cannot download a profile.
+
+#### Ending sessions
+
+| Route | Ends |
+| --- | --- |
+| `POST /api/v1/mod/logout` | The moderator session that the request was made with |
+| `POST /api/v1/mod/logout-all` | Every session of that moderator |
+| `POST /api/v1/user/logout` | The user session that the request was made with |
+| `POST /api/v1/user/logout-all` | Every session of that user |
+
+The server deletes the sessions, so the next request with one gets a 401. The answer has the number in
+`sessions_ended`, and the audit log gets a `MODERATOR_LOGOUT` or `USER_LOGOUT` entry. The moderator routes also
+tell the browser to drop the cookie. The console has both controls in both views.
+
+A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
+becomes a `viewer`, or has no assignment, stays signed in and at once has only
+[what that role allows](#roles-and-routes). There is no way to disable or delete a moderator account, and nobody can
+end another person's sessions.
 
 #### Passwords
 
@@ -122,6 +155,11 @@ working. No route changes a password.
 - **Ten failed attempts for one email address in a five-minute window** make every further attempt a 429
   until the window ends, including one with the right password. A successful sign-in does not count. The
   counters are in memory, so a restart clears them.
+- **The counters take a fixed 256 KiB**, whatever number of addresses is tried. A random hash assigns each
+  address to one of 65,536 counters, and none is ever dropped to make room, so trying other addresses does not
+  give an account new attempts. Two addresses can share a counter, which only makes the limit stricter.
+  Limiting accounts at random would take hundreds of thousands of failed attempts in one window, and an attempt
+  counts only when its turn for a password check comes.
 - **The limit is per account only.** Behind the reverse proxy every request comes from the proxy, and no
   setting says that a proxy is in front, so the server ignores `X-Forwarded-For`. Someone who keeps failing
   on purpose can therefore keep the owner of an account from signing in while they continue. Sessions that
@@ -131,6 +169,8 @@ working. No route changes a password.
   recorded.
 
 User login codes and the bootstrap token have no limit. They are random and too long to guess.
+
+#### Roles and routes
 
 Handlers for one user or device then check the moderator's assignment to that user. What each role may
 do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
@@ -180,7 +220,7 @@ Saving the channel again with its `id` repairs it. `ready` says nothing about wh
 
 An assigned moderator other than a `viewer` creates a login code
 (`POST /api/v1/mod/users/{user_id}/login-code`), valid for 15 minutes. The user exchanges it for a
-session that lasts 30 days.
+session that lasts 30 days, or until the user [ends it](#ending-sessions).
 
 The summary and check-in routes accept either that session or a signed request from one of the user's
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
@@ -242,6 +282,9 @@ another. The rules apply to the server only:
 
 Devices sign each request. See [protocol.md](./protocol.md#device-request-signing).
 
+The server generates an offline code only for a challenge that carries the short ID of the device named in the
+request. Any other challenge is refused with 400, and nothing is recorded.
+
 ## Device states
 
 `devices.deadman_state` takes one of these values:
@@ -257,6 +300,12 @@ Devices sign each request. See [protocol.md](./protocol.md#device-request-signin
 
 Any accepted heartbeat sets the state to `healthy` or `degraded` again. The health flags sent by the
 daemon are mostly constants today (#22).
+
+**`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
+exact repeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`
+changes it. The refusals are recorded as `RELEASED_DEVICE_REFUSED`, [once an hour](#repeated-refusals). To
+protect the hardware again, enroll it again, which creates a new device. Earlier versions let a heartbeat
+revive a released device. At start, the server sets every such device back to `unenrolled`.
 
 ## Reported events
 
@@ -432,7 +481,20 @@ In the shipped binary:
 - DNS over TLS is a stream handler (`handle_dot_stream`) with no listener.
 - The WireGuard client config is a render function with no command or route.
 - `GatewayWitness` compares gateway queries with heartbeats and raises `GATEWAY_WITNESS_MISSING`. The
-  check and its enrollment function work in tests, but the binary never calls them.
+  check and its enrollment function work in tests, but the binary never calls them. The mark that a device was
+  reported is stored together with the event, so a failed sweep reports it the next time.
+
+### Query limit
+
+Anyone who can reach `/dns-query` can use it, so the server answers at most 3,000 queries a minute for one source
+address, on both paths together. `--dns-queries-per-minute` changes the number. Further queries get a 429 until
+the minute ends. IPv6 addresses count per /64 network. The counters have a fixed size, as for
+[sign-in attempts](#sign-in-attempts).
+
+**Behind a reverse proxy, the source is the proxy**, because the server ignores `X-Forwarded-For`. The number is
+then the total for all clients. It bounds the work and the traffic to the upstream resolver, but it does not tell
+clients apart: a stranger can still use the resolver, and can use up the minute for everyone. To prevent that,
+[restrict the path in the proxy](../dns-gateway.md#21-dns-over-https-rfc-8484).
 
 ## Apple MDM
 
@@ -478,8 +540,11 @@ quorum steps, offline codes, login codes, user access, MDM activity, dead-man al
 [refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go) and
 [alerts that were not delivered](#delivery-and-failures).
 
-**Every moderator on the server can read the log, so an entry holds no text that a device or user supplied.** It
-has identifiers, numbers, and values from fixed lists. A platform the server does not know is logged as `other`,
+**Every moderator on the server can read the log, so an entry holds no text that a device, a user or a moderator
+wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
+domain or app, and a two-person request or a registration is logged without its reason or email address. The full
+record stays with the request or grant. Policies, grants and MDM commands carry an ID that the moderator's client
+chose, and that ID is logged as it is. A platform the server does not know is logged as `other`,
 an Apple UDID only if it looks like one, and the response to an MDM command names the command only if it exists.
 Entries that an earlier version wrote are kept as they are.
 
@@ -491,7 +556,7 @@ Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDA
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
 ID, kind, minimum severity and whether it is enabled, and never its destination or credentials.
 
-Successful sign-ins by moderators and check-ins they post are not logged.
+Sign-outs are logged. Successful sign-ins by moderators and check-ins they post are not logged.
 
 The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
 checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.
@@ -499,8 +564,8 @@ checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 r
 ### Repeated refusals
 
 A caller who is not signed in can repeat a refused request without end, so `RefusalLog` in `refusals.rs`
-records the first five of each kind in an hour one by one. It counts the rest and records the number once
-the hour is over. The hour starts with the first refusal. The counts are in memory, so a restart loses those
+records the first five of each kind in an hour one by one, or only the first where the table says so. It counts
+the rest and records the number once the hour is over. The hour starts with the first refusal. The counts are in memory, so a restart loses those
 not yet recorded.
 
 | Refusal | Recorded in |
@@ -508,6 +573,8 @@ not yet recorded.
 | Registering the first moderator without the bootstrap token | Server log |
 | An MDM request without a known enrollment secret | Server log |
 | An MDM request whose known secret is not valid for it, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
+| A heartbeat or events from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |
+| A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |
 
 [Refused sign-ins](#sign-in-attempts) have their own limit. Refused login codes, enrollment tokens, device
-signatures and DNS queries are answered with an error and recorded nowhere, and neither is `/api/v1/health`.
+signatures and malformed DNS queries are answered with an error and recorded nowhere, and neither is `/api/v1/health`.

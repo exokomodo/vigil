@@ -207,7 +207,8 @@ Offline codes let a moderator approve something when the device cannot reach the
 `crates/vigil-core/src/offline.rs`.
 
 1. The device issues a challenge: 4 bytes of device short ID, a 4-byte counter and a 4-byte nonce, in
-   Crockford Base32 (20 characters).
+   Crockford Base32 (20 characters). The short ID is the first 4 bytes of SHA-256 of the device ID
+   (`device_short_id`). The server refuses a challenge with another one.
 2. The moderator gets a response from the server (`POST /api/v1/mod/devices/{id}/offline-code`) or
    from `vigilctl offline-code` with the device's offline secret.
 3. The response is the action digit plus the first 40 bits of

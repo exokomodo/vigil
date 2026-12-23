@@ -28,6 +28,8 @@ make demo/seed      # Terminal 2
 | Moderator | `moderator@vigil.example` / `vigil-demo-password` |
 | Protected user, "Sam (demo user)" | The single-use code that the seed prints. It expires after 15 minutes. Create another with **Create Sign-In Code** in the console. |
 
+Both can sign out in the console. **Sign Out Everywhere** also ends their sessions on other devices.
+
 | Device | Platform | State | How it got there |
 | --- | --- | --- | --- |
 | Work laptop | `linux` | `healthy` | Sent a healthy heartbeat |

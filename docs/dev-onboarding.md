@@ -98,6 +98,9 @@ curl -fsS -X POST $VIGIL/api/v1/mod/users/$USER_ID/login-code \
   -H "Authorization: Bearer $TOKEN" | jq -r .login_code
 ```
 
+The token works for 24 hours. When you are done with it, `POST /api/v1/mod/logout` with the same header ends the
+session. To change how many queries `/dns-query` answers, start the server with `--dns-queries-per-minute`.
+
 For a server that already holds seeded data, run `make demo`. See [demo.md](./demo.md).
 
 ## 4. Inspect the daemon without root

@@ -1,5 +1,5 @@
 //! How long what a moderator issues may last, what stops counting when the moderator may no longer act
-//! for the user, which device a policy may name, and the audit trail of alert channels.
+//! for the user, which device a policy may name, and that the audit log holds no text a moderator typed.
 
 use std::collections::HashMap;
 use std::net::SocketAddr;
@@ -606,4 +606,68 @@ async fn alert_channel_changes_are_audited_without_their_settings() {
         assert!(!entry.details_json.contains(&topic));
         assert!(!entry.details_json.contains("ntfy.example.test"));
     }
+}
+
+#[tokio::test]
+async fn what_a_moderator_types_stays_out_of_the_audit_log() {
+    let h = harness();
+    let typed = random();
+    let email = format!("{typed}@example.test");
+    let register = json!({
+        "email": email,
+        "display_name": typed,
+        "password": random(),
+        "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
+    });
+    let (status, _) = h.post(PRIMARY, "mod/register", &register).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let domain = GrantScope::AllowDomain(format!("{typed}.example.test"));
+    h.issue_grant(domain).await;
+    let quorum = format!("mod/devices/{SAM_LAPTOP}/unenroll-quorum");
+    let (status, _) = h.post(BACKUP, &quorum, &json!({ "reason": typed })).await;
+    assert_eq!(status, StatusCode::CREATED);
+    for path in [
+        format!("mdm/enroll-profile/{SAM_LAPTOP}?topic={typed}&server_url=https://{typed}.test"),
+        format!("mdm/profile/{SAM_LAPTOP}?team_id={typed}&organization={typed}"),
+    ] {
+        let request = Request::builder()
+            .uri(format!("/api/v1/{path}"))
+            .header(
+                header::AUTHORIZATION,
+                format!("Bearer {}", h.moderators[BACKUP].1),
+            )
+            .body(Body::empty())
+            .expect("request");
+        let response = h.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+    }
+
+    let entries = h.state.db.list_audit_log(100).expect("audit");
+    let details = |action: &str| -> Value {
+        let entry = entries.iter().find(|e| e.action == action);
+        serde_json::from_str(&entry.expect("entry").details_json).expect("details")
+    };
+    assert!(details("MODERATOR_REGISTERED")["key_id"].is_string());
+    assert_eq!(
+        details("UNENROLL_QUORUM_REQUESTED")["required_approvals"],
+        2
+    );
+    assert_eq!(
+        details("GRANT_ISSUED"),
+        json!({ "device_id": SAM_LAPTOP, "scope": "allow_domain" })
+    );
+    assert_eq!(entries.len(), 5);
+    for entry in &entries {
+        let clean = !entry.details_json.contains(&typed)
+            && entry.target_id.as_ref().is_none_or(|t| !t.contains(&typed));
+        assert!(clean, "{} holds typed text", entry.action);
+    }
+
+    // The reason stays on the record, for the moderators of that user.
+    let (status, requests) = h
+        .call(Method::GET, Some(PRIMARY), "mod/quorum", &json!({}))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(requests[0]["request"]["reason"] == typed.as_str(), "reason");
 }

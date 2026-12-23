@@ -54,10 +54,11 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
         let elapsed = now.saturating_sub(last_seen);
 
         if state.db.has_active_travel_window(&device.id, now)? {
-            if device.deadman_state != "travel" {
-                state
+            if device.deadman_state != "travel"
+                && state
                     .db
-                    .set_device_deadman_state(&device.id, "travel", None)?;
+                    .set_device_deadman_state(&device.id, "travel", None)?
+            {
                 transitions.push(DeadmanTransition {
                     device_id: device.id,
                     from_state: device.deadman_state,
@@ -81,9 +82,11 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
             let metadata_json = serde_json::to_string(&metadata)?;
 
             // A device that is `missing` is not looked at again, so the state must not be stored
-            // without the event.
-            state.db.in_transaction(|tx| {
-                tx.set_device_deadman_state(&device.id, "missing", None)?;
+            // without the event. A device released since the list was read expects no heartbeats.
+            let marked = state.db.in_transaction(|tx| {
+                if !tx.set_device_deadman_state(&device.id, "missing", None)? {
+                    return Ok(false);
+                }
                 tx.insert_tamper_event(&TamperEventRecord {
                     id: event_id,
                     device_id: device.id.clone(),
@@ -101,8 +104,12 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
                     Some(&device.id),
                     &metadata,
                     now,
-                )
+                )?;
+                Ok::<_, DbError>(true)
             })?;
+            if !marked {
+                continue;
+            }
 
             let alert = AlertMessage::new(
                 TelemetrySeverity::CriticalDeadman,

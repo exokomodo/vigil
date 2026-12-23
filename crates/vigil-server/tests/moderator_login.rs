@@ -176,3 +176,18 @@ async fn refused_sign_ins_are_recorded_once_per_window_and_without_the_password(
     h.status(ALLY, &guess).await;
     assert_eq!(h.audit().len(), 3);
 }
+
+#[tokio::test]
+async fn attempts_for_many_other_addresses_do_not_restore_the_attempts_of_an_account() {
+    let h = harness();
+    for _ in 0..ATTEMPTS {
+        assert_eq!(h.status(ALLY, &random()).await, StatusCode::UNAUTHORIZED);
+    }
+    for _ in 0..50 {
+        let status = h.status(&random(), &random()).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let limited = StatusCode::TOO_MANY_REQUESTS;
+    assert_eq!(h.status(ALLY, &h.password).await, limited);
+    assert_eq!(h.status(COLLEAGUE, &h.password).await, StatusCode::OK);
+}

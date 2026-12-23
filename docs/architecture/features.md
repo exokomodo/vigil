@@ -65,11 +65,11 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. No route changes a password |
+| F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. Moderators and users can end their sessions. No route changes a password or disables an account |
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
 | F-063 | Separate operator role | Planned | #39 |
-| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`) |
+| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`). A released device is refused |
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
 | F-066 | Permanent record of silent periods | Planned | #24 |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
@@ -79,7 +79,7 @@ the crate named in the section heading.
 | F-071 | Audit log | Implemented | `src/db.rs` |
 | F-072 | Tamper-evident audit log | Planned | #27 |
 | F-073 | Keys that survive a restart | Planned | #44 |
-| F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs` |
+| F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs`. Open to anyone who can reach it, with a limit per source address |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |

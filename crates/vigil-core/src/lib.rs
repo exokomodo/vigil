@@ -63,7 +63,7 @@ pub use mobileconfig::{
 pub use offline::{
     Challenge, DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR, OFFLINE_DOMAIN, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, RATE_LIMIT_WINDOW_SECS, compute_response_code,
-    derive_offline_secret,
+    derive_offline_secret, device_short_id,
 };
 pub use policy::{
     AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, Decision, DecisionReason,

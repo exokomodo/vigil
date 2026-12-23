@@ -6,14 +6,14 @@ use std::sync::Arc;
 
 use reqwest::Client;
 use serde::{Deserialize, Serialize};
-use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, ClockGuard, ClockHealth, CryptoError, DeviceKeypair, GrantScope, HealthFlags,
     HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard, ProtectionTier,
     ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, sign_device_request, sign_heartbeat, verify_grant, verify_server_time,
+    UnlockGrant, device_short_id, sign_device_request, sign_heartbeat, verify_grant,
+    verify_server_time,
 };
 
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -228,7 +228,7 @@ impl DaemonAgent {
         );
 
         let offline_secret = OfflineSecret::parse_encoded(&enrolled.offline_secret_b64)?;
-        let short_id = derive_device_short_id(&enrolled.device_id);
+        let short_id = device_short_id(&enrolled.device_id);
         let offline_verifier =
             OfflineVerifier::new(enrolled.device_id.clone(), short_id, offline_secret);
 
@@ -774,11 +774,6 @@ impl DaemonAgent {
     }
 }
 
-fn derive_device_short_id(device_id: &str) -> [u8; 4] {
-    let digest = Sha256::digest(device_id.as_bytes());
-    [digest[0], digest[1], digest[2], digest[3]]
-}
-
 fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
     PolicyBundle {
         schema_version: 1,
@@ -797,19 +792,5 @@ fn default_placeholder_policy(device_id: &str) -> PolicyBundle {
         apps: vigil_core::AppsConfig::default(),
         keywords: vigil_core::KeywordsConfig::default(),
         local_ai: vigil_core::LocalAiConfig::default(),
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    // The server and vigilctl compute codes over challenges that carry this ID.
-    #[test]
-    fn known_answer_device_short_id() {
-        assert_eq!(
-            derive_device_short_id("dev_01KAT"),
-            [0xd2, 0x28, 0xe3, 0x7f]
-        );
     }
 }

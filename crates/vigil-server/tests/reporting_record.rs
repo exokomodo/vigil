@@ -1,6 +1,6 @@
 //! What the server keeps of a report: nothing is lost when storing fails, severe events stay visible,
-//! the audit log holds no text from a device or user, and releases and MDM commands are recorded for
-//! what they are.
+//! the audit log holds no text from a device or user, releases and MDM commands are recorded for what
+//! they are, and a released device stays released.
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
@@ -15,12 +15,14 @@ use uuid::Uuid;
 use vigil_core::{
     Challenge, DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, OfflineSecret,
     ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
-    TelemetrySeverity, sign_device_request, sign_heartbeat,
+    TelemetrySeverity, device_short_id, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{Database, NewDevice, TamperEventRecord, UnlockGrantRecord};
 use vigil_server::deadman::sweep_deadman_switch;
+use vigil_server::dns_gateway::GatewayWitness;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
+use vigil_server::refusals::WINDOW_SECS;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
@@ -213,8 +215,30 @@ impl Harness {
         self.device_post(LAPTOP, "/api/v1/heartbeat", body).await
     }
 
+    /// Ask for an offline code for `device` that answers a challenge of `issuer`.
+    async fn request_code(&self, device: &str, issuer: &str, action: &str) -> StatusCode {
+        let challenge = Challenge::new(device_short_id(issuer), 4, four_bytes());
+        let body = json!({ "challenge": challenge.encode(), "action": action });
+        let request = Request::builder()
+            .method(Method::POST)
+            .uri(format!("/api/v1/mod/devices/{device}/offline-code"))
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.session))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        self.send(request).await.0
+    }
+
+    /// Release the laptop with an offline code.
+    async fn release_laptop(&self) {
+        self.generate_code(LAPTOP, "clean_unenroll", 4).await;
+        let status = self.report(LAPTOP, &offline_release(4)).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(self.device(LAPTOP).deadman_state, "unenrolled");
+    }
+
     async fn generate_code(&self, device: &str, action: &str, counter: u32) {
-        let challenge = Challenge::new(four_bytes(), counter, four_bytes());
+        let challenge = Challenge::new(device_short_id(device), counter, four_bytes());
         self.moderator(
             Method::POST,
             &format!("mod/devices/{device}/offline-code"),
@@ -286,7 +310,8 @@ impl Harness {
 
 /// Makes storing any event of this kind fail until [`REPAIR`] runs.
 const BREAK: &str = "CREATE TRIGGER broken BEFORE INSERT ON tamper_events
-    WHEN NEW.kind IN ('FIREWALL_RULE_TAMPER', 'CRITICAL_DEADMAN', 'MDM_PROFILE_REMOVED')
+    WHEN NEW.kind IN ('FIREWALL_RULE_TAMPER', 'CRITICAL_DEADMAN', 'MDM_PROFILE_REMOVED',
+        'GATEWAY_WITNESS_MISSING')
     BEGIN SELECT RAISE(ABORT, 'broken'); END;";
 const REPAIR: &str = "DROP TRIGGER broken;";
 
@@ -557,12 +582,139 @@ async fn a_release_by_a_generated_offline_code_is_accepted_once() {
     assert_eq!(audited.len(), 1);
     assert!(audited[0]["offline_release_code_id"].is_string());
 
-    // Repeating the report changes nothing. Another release needs another code.
-    assert_eq!(h.report(LAPTOP, &report).await, StatusCode::OK);
-    assert_eq!(h.stored_kinds(), accepted);
-    let again = offline_release(4);
-    assert_eq!(h.report(LAPTOP, &again).await, StatusCode::OK);
-    assert_eq!(h.stored_kinds()[3], "UNINSTALL_ATTEMPT");
+    // Repeating the report, or reporting another release, changes nothing.
+    for later in [report, offline_release(4)] {
+        assert_eq!(h.report(LAPTOP, &later).await, StatusCode::FORBIDDEN);
+        assert_eq!(h.stored_kinds(), accepted);
+    }
+    assert_eq!(h.device(LAPTOP).deadman_state, "unenrolled");
+}
+
+#[tokio::test]
+async fn a_generated_offline_code_supports_one_release_only() {
+    let h = harness();
+    h.generate_code(LAPTOP, "clean_unenroll", 4).await;
+    let consume = || {
+        h.state
+            .db
+            .in_transaction(|tx| tx.consume_offline_release_code(LAPTOP, T0, T0))
+            .expect("consume")
+    };
+    let [used, _] = offline_release(4);
+    assert_eq!(h.report(LAPTOP, &[used]).await, StatusCode::OK);
+    assert!(consume().is_some());
+    assert_eq!(consume(), None);
+}
+
+#[tokio::test]
+async fn a_code_is_generated_only_for_a_challenge_of_the_same_device() {
+    let h = harness();
+    for action in ["clean_unenroll", "pause_1h"] {
+        let status = h.request_code(LAPTOP, PHONE, action).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    assert_eq!(h.audited("OFFLINE_CODE_GENERATED").len(), 0);
+    // Nothing was recorded that could support a release.
+    let release = offline_release(4);
+    assert_eq!(h.report(LAPTOP, &release).await, StatusCode::OK);
+    assert_eq!(h.device(LAPTOP).unenrolled_at, None);
+
+    let status = h.request_code(LAPTOP, LAPTOP, "clean_unenroll").await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.audited("OFFLINE_CODE_GENERATED").len(), 1);
+}
+
+#[tokio::test]
+async fn a_released_device_stays_released_and_its_reports_are_recorded_once() {
+    let h = harness();
+    assert_eq!(h.heartbeat(1, &[]).await, StatusCode::OK);
+    h.release_laptop().await;
+    let released = h.device(LAPTOP);
+    let (events, alerts) = (h.stored().len(), h.notifier.snapshot().len());
+
+    // The second heartbeat repeats an accepted sequence number.
+    for seq in [2, 1] {
+        assert_eq!(h.heartbeat(seq, &[severe()]).await, StatusCode::FORBIDDEN);
+    }
+    assert_eq!(h.report(LAPTOP, &[severe()]).await, StatusCode::FORBIDDEN);
+    let laptop = h.device(LAPTOP);
+    assert_eq!(laptop.deadman_state, "unenrolled");
+    assert_eq!(laptop.unenrolled_at, released.unenrolled_at);
+    assert_eq!(laptop.last_heartbeat_seq, 1);
+    assert_eq!(h.stored().len(), events);
+    assert_eq!(h.notifier.snapshot().len(), alerts);
+    assert_eq!(h.audited("RELEASED_DEVICE_REFUSED"), [json!({})]);
+
+    // The others are counted, and the count is recorded when the hour is over.
+    h.state.refusals.summarize(&h.state.db, T0 + WINDOW_SECS);
+    let audited = h.audited("RELEASED_DEVICE_REFUSED");
+    assert_eq!(audited, [json!({ "further_refusals": 2 }), json!({})]);
+
+    // Other devices of the same user still report.
+    assert_eq!(h.report(PHONE, &[minor()]).await, StatusCode::OK);
+}
+
+#[tokio::test]
+async fn nothing_but_enrolling_again_changes_the_state_of_a_released_device() {
+    let h = harness();
+    h.release_laptop().await;
+    for state in ["healthy", "degraded", "travel", "missing"] {
+        let changed = h.state.db.set_device_deadman_state(LAPTOP, state, None);
+        assert!(!changed.expect("update"), "{state}");
+    }
+    h.clock.advance(DAY);
+    sweep_deadman_switch(&h.state).await.expect("sweep");
+    assert_eq!(h.device(LAPTOP).deadman_state, "unenrolled");
+    assert_eq!(h.device(PHONE).deadman_state, "missing");
+}
+
+#[tokio::test]
+async fn a_released_device_that_an_earlier_version_revived_is_released_after_an_upgrade() {
+    let h = harness();
+    h.release_laptop().await;
+    let revived = format!("UPDATE devices SET deadman_state = 'healthy' WHERE id = '{LAPTOP}';");
+    h.sql(&revived);
+    let db = Database::open(&h.db_path, generate_master_key()).expect("reopen");
+    let state = |id| {
+        db.get_device(id)
+            .expect("db")
+            .expect("device")
+            .deadman_state
+    };
+    assert_eq!(state(LAPTOP), "unenrolled");
+    assert_eq!(state(PHONE), "healthy");
+}
+
+#[tokio::test]
+async fn a_silent_gateway_device_is_reported_by_a_later_sweep_if_the_first_cannot_store_it() {
+    let h = harness();
+    GatewayWitness::enroll_home_device(&h.state.db, LAPTOP, 600, Some(T0)).expect("witness");
+    h.clock.advance(1_200);
+    assert_eq!(h.heartbeat(1, &[]).await, StatusCode::OK);
+    let marked = || {
+        let witness = h.state.db.get_gateway_witness(LAPTOP).expect("db");
+        witness.expect("witness").last_alerted_at
+    };
+    h.sql(BREAK);
+    GatewayWitness::sweep(&h.state).await.expect_err("broken");
+    assert_eq!(marked(), None);
+    assert_eq!(h.stored().len(), 0);
+    assert_eq!(h.notifier.snapshot(), []);
+
+    h.sql(REPAIR);
+    assert_eq!(
+        GatewayWitness::sweep(&h.state).await.expect("sweep").len(),
+        1
+    );
+    assert_eq!(marked(), Some(T0 + 1_200));
+    assert_eq!(h.stored_kinds(), ["GATEWAY_WITNESS_MISSING"]);
+    assert_eq!(h.audited("GATEWAY_WITNESS_MISSING").len(), 1);
+    assert_eq!(h.notifier.snapshot().len(), 1);
+    // It is reported once.
+    assert_eq!(
+        GatewayWitness::sweep(&h.state).await.expect("sweep").len(),
+        0
+    );
 }
 
 #[tokio::test]

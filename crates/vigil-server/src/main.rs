@@ -12,6 +12,7 @@ use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
+use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -46,6 +47,11 @@ struct Args {
     /// host and port.
     #[arg(long, value_name = "ORIGIN")]
     allow_alert_destination: Vec<Destination>,
+
+    /// DNS queries that `/dns-query` answers per minute for one source address. Behind a reverse proxy
+    /// that is the address of the proxy, so all clients share this number. 0 answers none.
+    #[arg(long, value_name = "COUNT", default_value_t = DEFAULT_QUERIES_PER_MINUTE)]
+    dns_queries_per_minute: u32,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -102,7 +108,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         println!("{moderator} is now the primary moderator of {user}");
         return Ok(());
     }
-    let mut state = AppState::new(db);
+    let mut state = AppState::new(db).with_dns_queries_per_minute(args.dns_queries_per_minute);
     state.dispatcher = AlertDispatcher::new()
         .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
     let mut generated_token = None;
@@ -144,8 +150,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let dispatcher = state.dispatcher.clone();
+    let app = build_app(state).into_make_service_with_connect_info::<SocketAddr>();
     tokio::select! {
-        served = axum::serve(listener, build_app(state)) => served?,
+        served = axum::serve(listener, app) => served?,
         () = stop_requested() => tracing::info!("stopping: finishing the alerts under way"),
     }
     scheduler.abort();
