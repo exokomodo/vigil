@@ -23,6 +23,7 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
+use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
     AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
@@ -2206,7 +2207,7 @@ async fn device_heartbeat(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
         .map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let (payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
+    let (mut payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
         HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
         HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
     })?;
@@ -2233,6 +2234,7 @@ async fn device_heartbeat(
         "degraded"
     };
 
+    payload.health_flags.local_ai_state.discard_unrecognized();
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let counters_json = serde_json::to_string(&payload.counters_since_last)
@@ -2691,6 +2693,7 @@ fn ingest_device_event(
     now: u64,
 ) -> Result<Option<AlertMessage>, ApiError> {
     let mut event = reported.clone();
+    let malformed_content = content_reports::discard_malformed(&mut event, new_event_id);
     event.severity = event.severity.max(reported.kind.report_rule().min_severity);
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
 
@@ -2740,6 +2743,17 @@ fn ingest_device_event(
                 )?;
             }
         }
+    }
+
+    if malformed_content {
+        tx.append_audit_log(
+            "device",
+            &device.id,
+            "CONTENT_REPORT_REJECTED",
+            Some(&device.id),
+            &serde_json::json!({ "event_id": event.event_id }),
+            now,
+        )?;
     }
 
     if let Some(basis) = &release {

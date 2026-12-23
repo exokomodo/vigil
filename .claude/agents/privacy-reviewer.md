@@ -19,9 +19,9 @@ The rules, and where they live:
 2. **Excluded surfaces are never analyzed.** `SensitiveAppGuard` and the baseline lists in
    `crates/vigil-ai/src/guard.rs` run before any capture or classification, and configuration can
    only add exclusions.
-3. **Content analysis emits labels only.** `LocalAiAlert` and `to_telemetry_event` in
-   `crates/vigil-ai/src/pipeline.rs`. A new field must not carry page text, search terms, message
-   content or titles.
+3. **Content analysis emits labels only.** `ContentFinding` in
+   `crates/vigil-core/src/content.rs`, checked by `crates/vigil-server/src/content_reports.rs`. A new
+   field must not carry page text, search terms, message content or titles.
 4. **What leaves a device.** `HeartbeatPayload`, `TelemetryEvent.metadata` and `TelemetryCounters` in
    `crates/vigil-core/src/protocol.rs`. Metadata is free-form JSON, so check every place that fills
    it, including `shims/` and `browser-ext/src`.

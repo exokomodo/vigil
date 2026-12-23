@@ -7,6 +7,7 @@
 pub mod api;
 pub mod bootstrap;
 pub mod clock;
+pub mod content_reports;
 pub mod db;
 pub mod deadman;
 pub mod destination;

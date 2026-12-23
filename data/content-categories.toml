@@ -1,0 +1,16 @@
+# Vigil Content Categories
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# What a finding of on-device content analysis can be about. Each keyword list in explicit-terms.toml
+# names one of these. A test compares them with `ContentCategory` in crates/vigil-core/src/content.rs.
+#
+# These are not the categories of apps that time-use reports group by.
+
+schema_version = 1
+license = "CC0-1.0"
+
+[categories.adult]
+description = "Pornography and other sexually explicit text or images"
+
+[categories.proxy-bypass]
+description = "Looking for proxies, unblockers or other ways around the filter"

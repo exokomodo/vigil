@@ -4,7 +4,7 @@
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
-use vigil_core::LocalAiConfig;
+use vigil_core::{ContentAnalysisState, LocalAiConfig};
 
 /// Minimum battery percentage required to execute on-device local AI inference.
 pub const MIN_BATTERY_PERCENT: u8 = 15;
@@ -237,9 +237,9 @@ pub struct DeviceResourceState {
     pub foreground_app_category: Option<String>,
 }
 
-/// Metadata-only operational status reported by [`ResourceBudgetGuard`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
-#[serde(rename_all = "SCREAMING_SNAKE_CASE")]
+/// Whether [`ResourceBudgetGuard`] allows analysis, and why not. A heartbeat carries
+/// [`Self::reported_state`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AiResourceStatus {
     /// Local AI sampling is permitted.
     AiActive,
@@ -256,16 +256,17 @@ pub enum AiResourceStatus {
 }
 
 impl AiResourceStatus {
-    /// Canonical telemetry status string (e.g., `"AI_PAUSED_BATTERY"`).
+    /// The state to report in a heartbeat. A dark screen and an app that is not monitored are part of
+    /// normal running.
     #[must_use]
-    pub const fn as_str(self) -> &'static str {
+    pub const fn reported_state(self) -> ContentAnalysisState {
         match self {
-            Self::AiActive => "AI_ACTIVE",
-            Self::AiDisabled => "AI_DISABLED",
-            Self::AiPausedBattery => "AI_PAUSED_BATTERY",
-            Self::AiPausedThermal => "AI_PAUSED_THERMAL",
-            Self::AiPausedScreenAsleep => "AI_PAUSED_SCREEN_ASLEEP",
-            Self::AiPausedUnmonitoredCategory => "AI_PAUSED_UNMONITORED_CATEGORY",
+            Self::AiActive | Self::AiPausedScreenAsleep | Self::AiPausedUnmonitoredCategory => {
+                ContentAnalysisState::Running
+            }
+            Self::AiDisabled => ContentAnalysisState::Disabled,
+            Self::AiPausedBattery => ContentAnalysisState::PausedBattery,
+            Self::AiPausedThermal => ContentAnalysisState::PausedThermal,
         }
     }
 

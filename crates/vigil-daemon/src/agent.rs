@@ -11,12 +11,12 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, ClockGuard, ClockHealth, CryptoError, DeviceKeypair, GrantScope, HealthFlags,
-    HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError,
-    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard, ProtectionTier,
-    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
-    TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id, sign_device_request,
-    sign_heartbeat, verify_grant, verify_server_time,
+    Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, DeviceKeypair,
+    GrantScope, HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey,
+    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard,
+    ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
+    TelemetryEvent, TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id,
+    sign_device_request, sign_heartbeat, verify_grant, verify_server_time,
 };
 
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -944,7 +944,7 @@ impl DaemonAgent {
             device_owner_or_mdm_active: people_lack_root(),
             // After a restart, the time is only what the wall clock says until the server confirms it.
             clock_verified: self.server_time_known && !clock_tamper_detected,
-            local_ai_state: "disabled".to_owned(),
+            local_ai_state: ContentAnalysisState::Disabled.into(),
         }
     }
 

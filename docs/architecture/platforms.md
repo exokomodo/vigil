@@ -345,8 +345,9 @@ What the code does:
   Only then does it ask its caller for a frame.
 - The frame is a `VolatileFrame`. It cannot be serialized or cloned, and its memory is zeroed when
   dropped, which happens straight after scoring.
-- After enough consecutive flagged frames, it returns a `LocalAiAlert`: time, app, domain if known, label,
-  confidence, frame count and action name. There is no image field.
-- The action name is a label. No intervention is implemented (#56).
+- After enough consecutive flagged frames, it returns a `ContentFinding`, which holds
+  [labels only](./protocol.md#content-findings). It reduces the host to the registrable domain and leaves out
+  the app.
+- The action is `none` unless the caller sets another one. No intervention is implemented (#56).
 - The bundled classifiers are small reference scorers for tests. The image scorer uses average colour, and
   the text scorer adds up a few word weights. Neither is a trained model.

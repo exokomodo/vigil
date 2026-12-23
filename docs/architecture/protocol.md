@@ -183,6 +183,39 @@ the whole heartbeat, so that the device ends up as `missing`:
 - an unknown severity,
 - an unknown field in a heartbeat whose event kinds are all known.
 
+### Content findings
+
+On-device content analysis reports with the kind `LOCAL_AI_FLAGGED`. Its metadata is a `ContentFinding`
+(`crates/vigil-core/src/content.rs`) and may hold nothing else:
+
+| Field | Values |
+| --- | --- |
+| `category` | `adult` or `proxy-bypass`, as described in [`data/content-categories.toml`](../../data/content-categories.toml) |
+| `confidence_percent` | A whole number from 0 to 100 |
+| `surface` | `search`, `page`, `image` or `in_app_text` |
+| `platform` | `linux`, `macos`, `windows`, `ios`, `android` or `other` |
+| `domain` | The registrable domain, or left out |
+| `found_at` | Unix seconds, the same as the time of the event |
+| `action` | What the device did: `none`, `pause`, `delay`, `ally_prompt` or `block` |
+
+It has no field for text, an address, an app or an image. The event ID has to be `evt_` and 32 lowercase hex digits,
+so that it cannot carry text either. The kind has one more form, which the daemon uses for
+[findings its queue could not keep](#unacknowledged-events).
+
+There is no public suffix list, so the domain is always the last two labels of the host. That never says more than
+the registrable domain, and sometimes less:
+
+- `sam.github.io` is reported as `github.io`.
+- A site under a shared suffix such as `co.uk` or `com.au` is reported without a domain.
+- IP addresses, names on a local network and names that are not ASCII are left out.
+
+**What the types cannot rule out:** a client that is built to leak can still encode something in a made-up domain or
+event ID. The contract guards against mistakes, not against a hostile client.
+
+The server refuses a finding in any other form, but [records that one came](./server.md#reported-events). A finding
+with a category or another value that is newer than the server counts as malformed too, so the server has to be
+upgraded first. Servers up to 0.2.0 store the metadata without checking it.
+
 ### Sequence numbers
 
 If `seq` does not increase, the server stores a `CLOCK_TAMPER` event, sets the device to
@@ -228,7 +261,13 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
-The flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
+`local_ai_state` is the state of content analysis: `running`, `paused_battery`, `paused_thermal`, `disabled` or
+`failed`. A dark screen, or an app that is not monitored, counts as `running`. No client has content analysis yet,
+so the daemon always reports `disabled`, also when the policy asks for it. The state does not affect whether a device
+is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
+not know a state accepts the heartbeat and stores `unrecognized`.
+
+The other flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
 This has effects that are not faults:
 

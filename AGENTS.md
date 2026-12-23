@@ -230,10 +230,11 @@ and ask.
    would harm the user if they leaked, and holding them is a legal risk for whoever runs the server. A frame lives
    only in `VolatileFrame` (`crates/vigil-ai/src/frame.rs`), which cannot be serialized or cloned and is zeroed on
    drop. Do not add those abilities. Tests that prove this end to end are planned (#40).
-2. **Content analysis reports labels only.** A finding may say what kind of thing, when, in which app or domain,
-   and how confident. `LocalAiAlert` in `crates/vigil-ai/src/pipeline.rs` is the shape. Never include the text, the
-   image, or an excerpt or hash of either. `TelemetryEvent.metadata` is free-form JSON, so the compiler will not
-   catch a leak there.
+2. **Content analysis reports labels only.** A finding may say what kind of thing, when, on which kind of surface,
+   at which registrable domain, how confident, and what the device did. `ContentFinding` in
+   `crates/vigil-core/src/content.rs` is the only shape, and the server empties anything else sent as one. Never
+   include the text, the image, or an excerpt or hash of either. The metadata of every other event kind is
+   free-form JSON, so the compiler will not catch a leak there.
 3. **Sensitive apps are never analysed.** Password managers, banking, health, lock screens and secure fields are
    excluded before a frame is captured. Policy can add exclusions but cannot remove these.
 4. **A device obeys only what it has verified itself**: policy and grants signed by the moderator key it pinned at

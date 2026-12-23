@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
+use crate::content::{ContentAnalysisState, ReportedAnalysisState};
 use crate::crypto::CryptoError;
 use crate::jcs::to_canonical_string;
 use crate::policy::ProtectionTier;
@@ -171,8 +172,8 @@ pub struct HealthFlags {
     pub device_owner_or_mdm_active: bool,
     /// Monotonic `ClockGuard` reports verified time.
     pub clock_verified: bool,
-    /// Local AI screening state (`"disabled"` in Phase 1).
-    pub local_ai_state: String,
+    /// State of on-device content analysis.
+    pub local_ai_state: ReportedAnalysisState,
 }
 
 impl Default for HealthFlags {
@@ -182,7 +183,7 @@ impl Default for HealthFlags {
             network_filter_active: true,
             device_owner_or_mdm_active: true,
             clock_verified: true,
-            local_ai_state: "disabled".to_owned(),
+            local_ai_state: ContentAnalysisState::Disabled.into(),
         }
     }
 }

@@ -12,21 +12,23 @@
 - `VolatileFrame` is compiled under `#![forbid(unsafe_code)]`, implements `zeroize::Zeroize` and `zeroize::ZeroizeOnDrop`, and deterministically wipes every pixel byte in RAM on `Drop` immediately after scoring.
 - `VolatileFrame` **intentionally does not implement `serde::Serialize` or `Clone`**, redacts pixel bytes in `fmt::Debug` (`<REDACTED_VOLATILE_RAM>`), and exposes **zero** file, disk, base64, thumbnail, or network export methods.
 
-### 1.2 Strictly Metadata-Only Alerts (`LocalAiAlert`)
+### 1.2 Label-Only Findings (`ContentFinding`)
 
-Accountability alerts emitted by `vigil-ai` contain **strictly 7 structured metadata fields** and nothing else:
+A finding holds these fields and nothing else:
 
 ```json
 {
-  "timestamp": 1798100000,
-  "app_id": "org.mozilla.firefox",
-  "domain_if_known": "example-adult.test",
-  "classification_label": "nsfw_explicit",
-  "confidence_score": 0.94,
-  "sustained_frames": 2,
-  "action_taken": "friction_shield"
+  "category": "adult",
+  "confidence_percent": 94,
+  "surface": "image",
+  "platform": "android",
+  "domain": "example.com",
+  "found_at": 1798100000,
+  "action": "none"
 }
 ```
+
+The type is in `vigil-core`, so every client shares it. It has no field for text, an address beyond the registrable domain, or an app. The server empties anything else that is sent as a finding. The values and the limits of the domain rule are in [protocol.md](./architecture/protocol.md#content-findings).
 
 Both raw screenshots and blurred/redacted image thumbnails are **permanently excluded** (zero image bytes ever written to disk or transmitted to `vigil-server`, even opt-in). This eliminates sensitive personal data leaks and legal/CSAM custody liabilities on self-hosted servers.
 
@@ -53,17 +55,17 @@ Before any screen frame is captured or passed to a `VisionClassifier`, `Sensitiv
 
 ### 3.1 `ResourceBudgetGuard`
 
-To keep mobile battery overhead below 3%/day and prevent silent failures:
+To keep mobile battery overhead below 3%/day and prevent silent failures. The reported state goes into [`local_ai_state`](./architecture/protocol.md#health-flags) once a client runs the pipeline; none does yet.
 
-- **`local_ai.enabled == false`:** Returns `AI_DISABLED` (off by default).
-- **`battery_percent < 15`:** Pauses inference cleanly and emits `AI_PAUSED_BATTERY` metadata status.
-- **`thermal_throttled == true`:** Pauses inference cleanly and emits `AI_PAUSED_THERMAL` metadata status.
-- **`screen_awake == false`:** Pauses cleanly (`AI_PAUSED_SCREEN_ASLEEP`).
-- **Unmonitored Foreground Category:** Skips inference cleanly whenever the active app is outside `local_ai.monitored_app_categories` (default: `["browsers", "social"]`).
+- **`local_ai.enabled == false`:** Reported as `disabled` (off by default).
+- **`battery_percent < 15`:** Pauses inference. Reported as `paused_battery`.
+- **`thermal_throttled == true`:** Pauses inference. Reported as `paused_thermal`.
+- **`screen_awake == false`:** Pauses inference. Reported as `running`, because nothing is wrong.
+- **Unmonitored Foreground Category:** Skips inference cleanly whenever the active app is outside `local_ai.monitored_app_categories` (default: `["browsers", "social"]`). Also reported as `running`.
 
 ### 3.2 `SustainedConfidenceTracker` & Pluggable Quantized Classifiers
 
-- Single-frame glitches never trigger alerts. `SustainedConfidenceTracker` requires `confidence >= confidence_threshold` (default `0.88`) across `consecutive_frames` (default `2`) consecutive matching samples before emitting a `LocalAiAlert`.
+- Single-frame glitches never trigger alerts. `SustainedConfidenceTracker` requires `confidence >= confidence_threshold` (default `0.88`) across `consecutive_frames` (default `2`) consecutive matching samples before returning a `ContentFinding`.
 - Any safe frame, pause, or switch to a sensitive app immediately resets the streak.
 - `vigil-ai` defines pluggable `VisionClassifier` and `TextClassifier` traits alongside deterministic pure-Rust quantized INT8 reference scorers (`QuantizedInt8VisionClassifier`, `QuantizedInt8TextClassifier`) so deployments can plug in quantized ONNX / Tract / CoreML / NNAPI delegates without coupling to third-party model weights in the repository.
 
