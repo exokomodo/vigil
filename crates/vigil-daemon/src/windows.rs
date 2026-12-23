@@ -9,15 +9,15 @@
 //! across all OSes via [`InMemoryWfpBackend`].
 
 use std::fmt::Write as _;
-use std::net::IpAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::sync::{Arc, Mutex};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS, PolicyBundle,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    DOH_PORTS, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS, PolicyBundle, TamperEventKind, TelemetryEvent,
+    TelemetrySeverity, known_doh_ipv4, known_doh_ipv6,
 };
 
 /// Deterministic GUID for the Vigil persistent WFP sublayer (`VIGIL_WFP_SUBLAYER`).
@@ -345,47 +345,31 @@ pub fn compile_wfp_ruleset(policy: &PolicyBundle, cfg: &WfpConfig) -> WfpRuleset
 
     // 4. Block known public DoH IPv4 and IPv6 resolver endpoints (weight 550).
     if policy.anti_bypass.block_doh_endpoints {
-        for &v4 in KNOWN_DOH_IPV4 {
-            for (proto, port) in [
-                (WfpProtocol::Tcp, 443),
-                (WfpProtocol::Tcp, 8443),
-                (WfpProtocol::Tcp, 80),
-                (WfpProtocol::Udp, 443),
-            ] {
-                filters.push(WfpFilterRule {
-                    id: format!("vigil-block-doh-v4-{v4}-{proto:?}-{port}"),
-                    name: format!("Block Public DoH IPv4 {v4}:{port}"),
-                    layer: WfpLayer::AleAuthConnectV4,
-                    action: WfpAction::Block,
-                    weight: 550,
-                    persistent: true,
-                    match_service_sid: None,
-                    remote_ip: Some(IpAddr::V4(v4)),
-                    remote_port: Some(port),
-                    protocol: proto,
-                    loopback_only: false,
-                });
-            }
-        }
-        for &v6 in KNOWN_DOH_IPV6 {
-            for (proto, port) in [
-                (WfpProtocol::Tcp, 443),
-                (WfpProtocol::Tcp, 8443),
-                (WfpProtocol::Udp, 443),
-            ] {
-                filters.push(WfpFilterRule {
-                    id: format!("vigil-block-doh-v6-{v6}-{proto:?}-{port}"),
-                    name: format!("Block Public DoH IPv6 [{v6}]:{port}"),
-                    layer: WfpLayer::AleAuthConnectV6,
-                    action: WfpAction::Block,
-                    weight: 550,
-                    persistent: true,
-                    match_service_sid: None,
-                    remote_ip: Some(IpAddr::V6(v6)),
-                    remote_port: Some(port),
-                    protocol: proto,
-                    loopback_only: false,
-                });
+        let resolvers = known_doh_ipv4()
+            .map(IpAddr::V4)
+            .chain(known_doh_ipv6().map(IpAddr::V6));
+        for ip in resolvers {
+            let (suffix, family, layer) = if ip.is_ipv4() {
+                ("v4", "IPv4", WfpLayer::AleAuthConnectV4)
+            } else {
+                ("v6", "IPv6", WfpLayer::AleAuthConnectV6)
+            };
+            for &port in DOH_PORTS {
+                for proto in [WfpProtocol::Tcp, WfpProtocol::Udp] {
+                    filters.push(WfpFilterRule {
+                        id: format!("vigil-block-doh-{suffix}-{ip}-{proto:?}-{port}"),
+                        name: format!("Block Public DoH {family} {}", SocketAddr::new(ip, port)),
+                        layer,
+                        action: WfpAction::Block,
+                        weight: 550,
+                        persistent: true,
+                        match_service_sid: None,
+                        remote_ip: Some(ip),
+                        remote_port: Some(port),
+                        protocol: proto,
+                        loopback_only: false,
+                    });
+                }
             }
         }
     }
@@ -1122,6 +1106,48 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn wfp_compiler_blocks_known_doh_addresses_on_every_shared_port_in_both_families() {
+        let mut policy = sample_policy();
+        policy.enforcement.block_quic_for_monitored = false;
+        let ruleset = compile_wfp_ruleset(&policy, &WfpConfig::default());
+
+        let protocols = [WfpProtocol::Tcp, WfpProtocol::Udp];
+        let resolvers: Vec<IpAddr> = known_doh_ipv4()
+            .map(IpAddr::V4)
+            .chain(known_doh_ipv6().map(IpAddr::V6))
+            .collect();
+        for &ip in &resolvers {
+            for &port in DOH_PORTS {
+                for protocol in protocols {
+                    assert_eq!(
+                        ruleset.evaluate_connection(None, ip, port, protocol),
+                        WfpAction::Block,
+                        "{protocol:?}/{port} to {ip}"
+                    );
+                    assert_eq!(
+                        ruleset.evaluate_connection(
+                            Some(WINDOWS_DEFAULT_SERVICE_SID),
+                            ip,
+                            port,
+                            protocol
+                        ),
+                        WfpAction::Permit
+                    );
+                }
+            }
+        }
+        // Nothing beyond the shared definition is blocked by address.
+        assert_eq!(
+            ruleset
+                .filters
+                .iter()
+                .filter(|f| f.action == WfpAction::Block && f.remote_ip.is_some())
+                .count(),
+            resolvers.len() * DOH_PORTS.len() * protocols.len()
+        );
     }
 
     #[test]

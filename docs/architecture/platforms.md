@@ -111,7 +111,9 @@ do not notice that the wall clock was changed.
   includes DNS over TLS and DNS over QUIC. Each block applies to IPv4 and IPv6, both to traffic the host
   sends (the `output` chain) and to traffic it routes for containers, virtual machines or a shared
   connection (the `forward` chain). Loopback and the `_vigil` user are exempt in `output` only. An approved
-  VPN endpoint is allowed in both.
+  VPN endpoint is allowed in both. Guests that are bridged onto the local network, or that use `macvlan`, are
+  neither sent nor routed by the host, so the table does not filter them. The
+  [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
@@ -177,14 +179,18 @@ The release workflow builds the menu bar app this way in release mode. The shim 
 ## Windows
 
 **What exists.** `crates/vigil-daemon/src/windows.rs` compiles a policy into a Windows Filtering
-Platform ruleset, which covers the same direct DNS ports as Linux in both address families. It also renders service permissions, hardening commands, and Chrome, Edge and Firefox
-policies.
+Platform ruleset. The direct DNS ports, the known DNS-over-HTTPS resolver addresses and the ports blocked on them
+come from the same lists in `vigil-core` as the Linux rules, in both address families. It also renders service
+permissions, hardening commands, and Chrome, Edge and Firefox policies.
 
 **Known limits today.**
 
 - `SystemWindowsWfpBackend` is a placeholder. Its `apply_ruleset` always returns an error, so no filters
   are installed. Only the in-memory test backend works.
 - `vigil-daemon run` uses the `nftables` backend, so it cannot apply a policy on Windows.
+- The ruleset covers outbound connections only, not traffic the machine forwards for connection sharing, Hyper-V
+  or WSL. The forwarding layers of the Windows Filtering Platform have no protocol or port condition, so the
+  Linux `forward` rules have no direct equivalent there.
 - No daemon command prints the Windows templates. They are available as Rust functions.
 
 **Build.** The release workflow builds this on Windows:

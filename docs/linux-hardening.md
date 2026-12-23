@@ -101,7 +101,7 @@ Verify inside browsers:
 
 1. Exempts loopback (`lo`), the `_vigil` daemon UID, and the configured `vigil-server` control-plane endpoint, for traffic the host itself sends.
 2. Rejects direct DNS (UDP/TCP port `53`), `DoT` (TCP port `853`) and DNS over QUIC (UDP port `853`), over IPv4 and IPv6.
-3. Blocks known public `DoH` resolver addresses on ports `80/443/8443`. The IPv4 set covers Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad and ControlD. The IPv6 set covers the same providers except OpenDNS and Mullvad.
+3. Blocks known public `DoH` resolver addresses on ports `80/443/8443`, over both TCP and UDP. The IPv4 set covers Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD and CleanBrowsing. The IPv6 set covers the same providers except OpenDNS.
 4. Drops UDP/443 (`QUIC`) when `block_quic_for_monitored = true`, causing browsers to gracefully fall back to inspectable TCP TLS SNI.
 5. Permits Moderator-allowlisted work VPN endpoints (`allowed_vpn_endpoints`) while blocking unauthorized VPN/Tor ports (`500`, `1194`, `1701`, `1723`, `4500`, `51820`, `9001`, `9030`, `9050`, `9150`).
 
@@ -110,7 +110,17 @@ Verify inside browsers:
 - DNS to any other resolver is rejected, not redirected to the local proxy. Give containers and virtual machines a resolver on the host itself, for example by setting `--dns-bind` to an address they can reach.
 - A service that is published from a container, or used by one container in another network, cannot use a blocked port such as `53`, `853` or `9001`.
 
-**`DoH` by address and by name.** The address sets are fixed lists and cannot name every resolver. The second control is the DNS proxy, which answers `NXDOMAIN` for a list of `DoH` hostnames that includes the main one of each provider above, over either address family. It applies only to names looked up through the proxy, so it does not cover a client that connects to a resolver by address. Both lists are in [`antibypass.rs`](../crates/vigil-core/src/antibypass.rs).
+**Bridged and macvlan guests are not covered.** The rules see traffic that the host sends or routes. A virtual machine or container that is attached straight to the local network does neither: its traffic crosses a bridge at the Ethernet layer, or leaves through a `macvlan` interface, and the `inet vigil` table does not filter it. To the network it is a separate device, so treat it as one:
+
+- Keep the Protected User from creating such guests. That is the reason for removing the `docker` and `libvirt` groups in section 1.
+- Prefer a routed or NAT network for the guests that are needed. Their traffic then passes the `forward` chain.
+- Where a guest has to be bridged, run `vigil-daemon` inside it or filter it at the router.
+
+One exception should not be relied on. If the `br_netfilter` module is loaded and its `bridge-nf-call-iptables` and `bridge-nf-call-ip6tables` settings are `1`, the kernel also passes bridged traffic through the `forward` chain, and the blocks and consequences above apply to it. Some container software loads that module. It has no effect on `macvlan`.
+
+Vigil does not add a `bridge` table of its own. The daemon cannot tell which bridge port leads to the outside, so such a table would also cut off a DNS server that runs in a bridged guest, along with everything on the network that uses it.
+
+**`DoH` by address and by name.** The address sets are fixed lists and cannot name every resolver. The second control is the DNS proxy, which answers `NXDOMAIN` for the `DoH` hostnames of each provider above, over either address family. It applies only to names looked up through the proxy, so it does not cover a client that connects to a resolver by address. The addresses and hostnames of each provider are kept together in [`antibypass.rs`](../crates/vigil-core/src/antibypass.rs).
 
 If `table inet vigil` is ever flushed or altered out-of-band, `FirewallWatchdog::verify_and_reconcile` atomically re-applies the expected ruleset and dispatches a `HIGH_TAMPER: FIREWALL_RULE_TAMPER` alert to the Moderator.
 

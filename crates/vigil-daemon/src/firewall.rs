@@ -12,8 +12,9 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, DIRECT_DNS_PORTS, KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS,
-    KNOWN_VPN_PORTS, PolicyBundle, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    AntiBypassDetector, DIRECT_DNS_PORTS, DOH_PORTS, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS,
+    PolicyBundle, TamperEventKind, TelemetryEvent, TelemetrySeverity, known_doh_ipv4,
+    known_doh_ipv6,
 };
 
 /// Errors produced when applying, inspecting, or flushing firewall rules.
@@ -67,8 +68,8 @@ pub fn render_nftables_ruleset(policy: &PolicyBundle, cfg: &NftablesConfig) -> S
 
     // Known public DoH resolver IP sets
     if policy.anti_bypass.block_doh_endpoints {
-        let v4_list: Vec<String> = KNOWN_DOH_IPV4.iter().map(ToString::to_string).collect();
-        let v6_list: Vec<String> = KNOWN_DOH_IPV6.iter().map(ToString::to_string).collect();
+        let v4_list: Vec<String> = known_doh_ipv4().map(|ip| ip.to_string()).collect();
+        let v6_list: Vec<String> = known_doh_ipv6().map(|ip| ip.to_string()).collect();
         let _ = writeln!(out, "    set doh_v4 {{");
         let _ = writeln!(out, "        type ipv4_addr;");
         let _ = writeln!(out, "        elements = {{ {} }}", v4_list.join(", "));
@@ -153,22 +154,17 @@ fn write_dns_and_quic_rules(out: &mut String, policy: &PolicyBundle) {
 
     // Block known public DoH endpoints
     if policy.anti_bypass.block_doh_endpoints {
-        let _ = writeln!(
-            out,
-            "        ip daddr @doh_v4 tcp dport {{ 80, 443, 8443 }} counter reject with tcp reset comment \"vigil-block-doh-v4\""
-        );
-        let _ = writeln!(
-            out,
-            "        ip daddr @doh_v4 udp dport {{ 443, 8443 }} counter drop comment \"vigil-block-doh-quic-v4\""
-        );
-        let _ = writeln!(
-            out,
-            "        ip6 daddr @doh_v6 tcp dport {{ 80, 443, 8443 }} counter reject with tcp reset comment \"vigil-block-doh-v6\""
-        );
-        let _ = writeln!(
-            out,
-            "        ip6 daddr @doh_v6 udp dport {{ 443, 8443 }} counter drop comment \"vigil-block-doh-quic-v6\""
-        );
+        let doh_ports = join_ports(DOH_PORTS);
+        for (family, version) in [("ip", "v4"), ("ip6", "v6")] {
+            let _ = writeln!(
+                out,
+                "        {family} daddr @doh_{version} tcp dport {{ {doh_ports} }} counter reject with tcp reset comment \"vigil-block-doh-{version}\""
+            );
+            let _ = writeln!(
+                out,
+                "        {family} daddr @doh_{version} udp dport {{ {doh_ports} }} counter drop comment \"vigil-block-doh-quic-{version}\""
+            );
+        }
     }
 
     // Downgrade QUIC (UDP/443) to inspectable TCP TLS SNI when enabled
@@ -649,9 +645,44 @@ mod tests {
                 assert_eq!(expected, blocked(&rendered, chain, family));
             }
         }
-        for resolver in KNOWN_DOH_IPV6 {
-            assert!(rendered.contains(&resolver.to_string()));
+    }
+
+    #[test]
+    fn known_doh_addresses_are_blocked_on_every_shared_port_in_every_chain_and_family() {
+        let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
+        let expected: BTreeSet<_> = DOH_PORTS
+            .iter()
+            .flat_map(|&port| [("tcp", port, true), ("udp", port, true)])
+            .collect();
+        for chain in CHAINS {
+            for family in [Family::V4, Family::V6] {
+                let on_known_resolvers: BTreeSet<_> = blocked(&rendered, chain, family)
+                    .into_iter()
+                    .filter(|(_, _, known_resolvers_only)| *known_resolvers_only)
+                    .collect();
+                assert_eq!(expected, on_known_resolvers, "{chain} over {family:?}");
+            }
         }
+
+        let set_elements = |set: &str| -> BTreeSet<IpAddr> {
+            let (_, body) = rendered
+                .split_once(&format!("set {set} {{"))
+                .expect("set present");
+            let (_, elements) = body.split_once("elements = {").expect("set elements");
+            let (elements, _) = elements.split_once('}').expect("closed set");
+            elements
+                .split(',')
+                .map(|ip| ip.trim().parse().expect("address"))
+                .collect()
+        };
+        assert_eq!(
+            set_elements("doh_v4"),
+            known_doh_ipv4().map(IpAddr::V4).collect()
+        );
+        assert_eq!(
+            set_elements("doh_v6"),
+            known_doh_ipv6().map(IpAddr::V6).collect()
+        );
     }
 
     #[test]
