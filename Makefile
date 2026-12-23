@@ -136,12 +136,16 @@ serve/site: ## Serve the homepage on localhost (SITE_PORT=8000)
 test: test/unit test/integration ## Run every unit and integration test
 
 .PHONY: test/unit
-test/unit: test/unit/rust test/unit/browser-ext ## Run unit tests
+test/unit: test/unit/rust test/unit/web test/unit/browser-ext ## Run unit tests
 
 .PHONY: test/unit/rust
 test/unit/rust: ## Run workspace unit and documentation tests
 	$(CARGO) test --workspace --lib --bins
 	$(CARGO) test --workspace --doc
+
+.PHONY: test/unit/web
+test/unit/web: ## Run web console tests
+	node --test web/tests/*.test.mjs
 
 .PHONY: test/unit/browser-ext
 test/unit/browser-ext: ## Run browser extension filter tests

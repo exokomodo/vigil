@@ -80,11 +80,12 @@ these matter day to day.
 | `make fix` | Safe clippy fixes, then `cargo fmt` |
 | `make check/spelling` | Spelling in Markdown and the TypeScript sources |
 | `make check/markdown` | Markdown lint (`make fix/markdown` applies the safe fixes) |
-| `make test` | Unit, documentation, browser extension and integration tests |
+| `make test` | Unit, documentation, web console, browser extension and integration tests |
 | `make test/unit/rust` | Workspace unit and documentation tests |
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
-| `make generate` | Recompiles `web/dist/app.js` and `browser-ext/dist/` |
+| `make test/unit/web` | The console's passcode tests |
+| `make generate` | Recompiles the scripts in `web/dist/` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
 | `make demo/device` | A simulated device sending heartbeats to that server (`TAMPER=1` reports tampering) |
@@ -122,7 +123,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` |
-| TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `check/browser-ext/package` |
+| TypeScript Build & Generated Files | Both type checks, `test/unit/web`, then `make generate`, and fails if that changes a file. Then `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple` and `build/shims/apple/ios`, on macOS |
 | Android Shim Build | `build/shims/android` |
@@ -209,7 +210,7 @@ Some build output is committed, because `vigil-server` embeds it and browsers lo
 
 | Files | Produced by |
 | --- | --- |
-| `web/dist/app.js` | `make build/web`, from `web/src/app.ts` |
+| `web/dist/*.js` | `make build/web`, from `web/src/` |
 | `browser-ext/dist/*.js` | `make build/browser-ext`, from `browser-ext/src/` |
 | `Cargo.lock` | Cargo |
 | `package-lock.json`, `web/package-lock.json`, `browser-ext/package-lock.json` | npm |

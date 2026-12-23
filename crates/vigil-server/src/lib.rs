@@ -12,6 +12,7 @@ pub mod deadman;
 pub mod destination;
 pub mod dns_gateway;
 pub mod grant_limits;
+pub mod held_passcodes;
 pub mod login;
 pub mod mdm;
 pub mod notify;

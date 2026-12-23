@@ -9,14 +9,14 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/app.ts`, `web/dist/index.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
-| Served by | `vigil-server`, which embeds the three files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
+| Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
 
 ## `web/dist` is half generated
 
-- `web/dist/app.js` is compiled from `web/src/app.ts`. Never edit it. Run `make build/web` and commit the result
+- The scripts in `web/dist/` are compiled from `web/src/`. Never edit them. Run `make build/web` and commit the result
   with the source.
 - `web/dist/index.html` and `web/dist/styles.css` are written by hand, in place.
 - A new asset file needs an `include_str!` in `crates/vigil-server/src/web.rs` and a route in `build_router`. A
@@ -62,6 +62,10 @@ before you add anything, and reuse what is there.
 - **Unknown is not healthy and not zero.** When a value is missing or a request fails, say so on the page.
 - **A state the server adds needs a badge.** Unrecognized device states and tiers fall through to the "bad" badge.
   Keep that default.
+- **A held passcode stays in the page.** `web/src/held-passcodes.ts` shows it as text and drops it when the flow ends.
+  Never put it in a request, a URL, storage, a log or an input. An input could be saved by a password manager and
+  offered at sign-in. [`held-passcodes.md`](../docs/held-passcodes.md) lists the vendor pages behind its instructions,
+  so change both together.
 - **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer.
 
 ## Homepage claims

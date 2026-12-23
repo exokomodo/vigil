@@ -34,6 +34,7 @@ use crate::db::{
 use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
 use crate::grant_limits::check_grant_limits;
+use crate::held_passcodes;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
@@ -149,6 +150,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Embedded Web Portal
         .route("/", get(web::index))
         .route("/assets/app.js", get(web::app_js))
+        .route("/assets/passcode.js", get(web::passcode_js))
+        .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
         .route("/assets/styles.css", get(web::styles_css))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
@@ -260,6 +263,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
+        .merge(held_passcodes::routes())
         .with_state(state)
 }
 

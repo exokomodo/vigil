@@ -15,6 +15,10 @@ use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
 
+mod held_passcodes;
+
+pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// Database and persistence errors.
@@ -1230,6 +1234,7 @@ impl Database {
              WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
             ",
         )?;
+        conn.execute_batch(held_passcodes::SCHEMA)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

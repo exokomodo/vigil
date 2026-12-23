@@ -1,6 +1,6 @@
-"use strict";
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
+import { setupHeldPasscodes } from "./held-passcodes.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 // What to say once the page has been loaded again after signing out.
@@ -79,6 +79,7 @@ function setStatus(msg, isError = false) {
     banner.textContent = msg;
     banner.className = isError ? "banner banner-error" : "banner banner-ok";
 }
+const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 async function loadProfiles() {
     const grid = byId("profiles-grid");
     try {
@@ -114,9 +115,11 @@ async function loadDashboard(notice) {
         renderDevices(data.devices);
         renderRequests(data.pending_requests);
         renderEvents(data);
+        void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
+        heldPasscodes.showUnavailable();
         setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
     }
 }

@@ -259,6 +259,26 @@ input, select, textarea {
   padding: 0.75rem 0;
 }
 
+.held-row > :first-child { flex: 1 1 20rem; min-width: 0; }
+.held-row p { margin: 0.35rem 0 0; }
+.held-row .actions { align-items: center; }
+.held-start { margin-block-start: 1rem; }
+.held-start[hidden] { display: none; }
+.held-flow { margin-block-start: 1.25rem; max-width: 44rem; }
+.held-flow h4 { margin: 0; font-size: 1rem; }
+.held-flow li { margin-block: 0.4rem; }
+.held-secret {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+  background: var(--color-bg);
+  border: var(--rule-thin) solid var(--color-rule);
+  padding: 0.75rem 1rem;
+  margin-block: 0.75rem;
+}
+.held-secret code { flex: 1 1 12rem; border: 0; padding: 0; font-size: 1.125rem; overflow-wrap: anywhere; user-select: all; }
+
 .json-box {
   background: var(--color-bg-inverse);
   color: var(--color-text-inverse);
