@@ -27,7 +27,7 @@ sends the new kind. Say this in the pull request. See the `protocol-change` skil
      `reconcile_firewall`). DNS findings are queued in `DnsProxy::handle_query` in `dns_proxy.rs`.
    - macOS and Windows: `verify_and_reconcile` in `macos.rs`, `drain_and_reconcile` in `windows.rs`.
    - Server-observed: build a `TamperEventRecord`, call `insert_tamper_event`, then
-     `dispatch_for_user` with an `AlertMessage`. Examples: `sweep_deadman_switch` in `deadman.rs`,
+     `dispatch_for_user` with an `AlertMessage` built by `AlertMessage::new`. Examples: `sweep_deadman_switch` in `deadman.rs`,
      `mdm_checkin` in `mdm.rs`, `GatewayWitness::sweep` in `dns_gateway.rs` (the binary does not call it today), the sequence check in
      `device_heartbeat` in `api.rs`.
    - Shims pass the kind as a string, so the spelling must match exactly. Apple:
@@ -39,8 +39,9 @@ sends the new kind. Say this in the pull request. See the `protocol-change` skil
 3. **Server ingest and alerting.** `ingest_device_events` in `crates/vigil-server/src/api.rs` stores
    and alerts on any kind generically. Change it only if the kind must alter device state or write an
    audit entry, as `CleanUnenroll` does. Severity, not kind, decides delivery in
-   `crates/vigil-server/src/notify.rs`. Keep event metadata to short structured facts: it is stored
-   and sent to alert channels.
+   `crates/vigil-server/src/notify.rs`. Keep event metadata to short structured facts. It is stored,
+   but never sent to alert channels: an alert carries only what `AlertMessage::new` writes, and a new kind
+   shows its raw name as the headline until one is added there.
 
 4. **Console.** `renderEvents` in `web/src/app.ts` shows the kind and severity as received, so a new
    kind needs no console change. If you give it its own label or styling, edit `web/src/app.ts`, run

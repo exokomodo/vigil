@@ -31,7 +31,7 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::ApiError;
 use crate::db::{Database, DbError, GatewayWitnessRecord, TamperEventRecord};
-use crate::notify::AlertMessage;
+use crate::notify::{AlertDetails, AlertMessage};
 
 /// RFC 8484 MIME media type for binary DNS wire messages.
 pub const DOH_CONTENT_TYPE: &str = "application/dns-message";
@@ -790,22 +790,19 @@ impl GatewayWitness {
                 now,
             )?;
 
-            let alert = AlertMessage {
-                severity: TelemetrySeverity::HighTamper,
-                kind: TamperEventKind::GatewayWitnessMissing,
-                device_id: device.id.clone(),
-                user_id: device.user_id.clone(),
-                title: format!(
-                    "HIGH TAMPER: Home device '{}' silent on DNS gateway",
-                    device.name
-                ),
-                body: format!(
-                    "Home-enrolled device {} ({}) is actively heartbeating (last_hb={}) but has not queried the Vigil DNS gateway for {}s (grace {}s).",
-                    device.name, device.id, last_hb, silent_secs, w.grace_sec
-                ),
-                timestamp: now,
-                metadata,
-            };
+            let alert = AlertMessage::new(
+                TelemetrySeverity::HighTamper,
+                TamperEventKind::GatewayWitnessMissing,
+                device.id.clone(),
+                device.user_id.clone(),
+                now,
+                &AlertDetails::GatewaySilent {
+                    last_heartbeat_at: last_hb,
+                    last_dns_query_at: w.last_dns_query_at,
+                    silent_secs,
+                    gateway_grace_sec: w.grace_sec,
+                },
+            );
             let _ = state
                 .dispatcher
                 .dispatch_for_user(&state.db, &device.user_id, &alert)
