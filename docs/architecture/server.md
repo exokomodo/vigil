@@ -323,10 +323,11 @@ One refused event does not affect the others or the heartbeat:
 | --- | --- | --- |
 | A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
 | `CLEAN_UNENROLL` without a valid release grant or a matching offline code | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
 
-The first three alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
+The first four alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
 the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID
 alone are kept as they are, and a repeat of one from the same device is still recognized.
 
@@ -422,8 +423,9 @@ moderator to sign in to the console. The server has no configured public address
 link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in.
 
-The kind is a `TamperEventKind`, or one of two notices that exist only in alerts:
-`ACCESS_REQUEST_SUBMITTED` and `USER_CHECK_IN_CREATED`.
+The kind is a `TamperEventKind`, or one of three notices that exist only in alerts:
+`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED` and `UNKNOWN_EVENT_KIND`. The last one stands for a reported
+event of a kind this server does not know, and does not repeat the name that the device sent.
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
 alert can have. They go in `metadata`, which the webhook and email channels send:

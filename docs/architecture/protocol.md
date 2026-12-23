@@ -40,7 +40,8 @@ payload behaves differently by type:
   silently not enforced on that device.
 - Heartbeats are verified over a re-serialization of the parsed payload. A field one side does not know
   changes the bytes that are checked, so verification fails until both sides are updated, unless the
-  field is omitted when absent.
+  field is omitted when absent. A heartbeat with an [unknown event kind](#events) is the exception: it is verified
+  over the JSON that was received.
 
 ## Signed envelopes
 
@@ -171,6 +172,16 @@ applies `TamperEventKind::report_rule` to what it receives:
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
 for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
 server records for anything else is in [server.md](./server.md#reported-events).
+
+**Upgrade the server before the clients.** A newer client can report kinds that an older server does not know. The
+server then keeps the heartbeat and the other events, stores the unknown one under the kind it received at
+`HIGH_TAMPER` or above, and alerts. It accepts names of up to 64 uppercase letters, digits and underscores. What
+the event means is lost until the server is upgraded, and every one of them alerts. Three things still refuse
+the whole heartbeat, so that the device ends up as `missing`:
+
+- a server from before this rule, for any unknown kind,
+- an unknown severity,
+- an unknown field in a heartbeat whose event kinds are all known.
 
 ### Sequence numbers
 
