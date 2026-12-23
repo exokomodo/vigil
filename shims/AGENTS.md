@@ -35,8 +35,8 @@ Swift.
 - **Pass on every finding.** When Rust returns a `tamper_kind` with a decision, report it once for that decision,
   through `VigilFindingReporter` in Swift or `reportFinding` in Kotlin. Read optional fields in Kotlin with
   `stringOrNull`: `optString` turns a JSON `null` into the text "null".
-- **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing, Rust
-  decides what to block and flags it. Do not check for it in the shim.
+- **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing or
+  damaged, or the policy names none, Rust decides what to block and flags it. Do not check for it in the shim.
 - **Never use the wall clock as trusted time.** Count forward from the time handed over with the policy on a
   monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to `ClockGuard` in
   `vigil-core`, which `vigil-ffi` does not expose yet.

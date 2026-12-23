@@ -527,8 +527,10 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <span class="p">$ </span>vigilctl keygen --out moderator.key.json \
     --pub-out moderator.pub
 
-<span class="c"># start from a ready-made profile</span>
+<span class="c"># start from a ready-made profile; its content</span>
+<span class="c"># categories need a blocklist, which is not included</span>
 <span class="p">$ </span>vigilctl init-policy --profile standard \
+    --accept-unenforced-categories \
     --user-id usr_123 --out policy.toml</pre>
           <p class="fine">Needs a Rust toolchain. Setup guides for each platform are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
           <p class="hosted"><b>Rather not run a server?</b> A hosted Vigil is planned. It will be a paid service. Running it yourself stays free, and the code stays in the public domain.</p>

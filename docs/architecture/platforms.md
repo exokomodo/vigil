@@ -73,10 +73,9 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_verify_offline_response` | Check an offline code |
 
-When a policy denies categories and names a compiled blocklist, the DNS, SNI and URL functions need that list. If
-the caller passes none, they block every domain that no other rule decides and return a tamper kind to report.
-Explicitly allowed domains still work. A policy that denies categories without naming a list is not covered: those
-categories then have no effect, and nothing is reported.
+The DNS, SNI and URL functions take the compiled blocklist with each call and apply the
+[category rules](#category-rules). The tamper kind comes with the decision, also when the decision is to allow, so a
+policy that names no list is reported for every DNS query, connection and URL that no other rule decides.
 
 There is no C function for enrollment, heartbeat signing, grant verification or clock checks, so the shims cannot
 do those yet. They count trusted time forward from the time that came with the policy, on a monotonic clock, and
@@ -89,16 +88,36 @@ do not notice that the wall clock was changed.
 | `domains` | Yes | Yes | Yes |
 | `safesearch` | Yes, in DNS | Yes, in DNS | No |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
-| `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
+| `categories` | No. Applies the [category rules](#category-rules) for a missing list | With a compiled blocklist. Otherwise the [category rules](#category-rules) | No |
 | `keywords` | No | No | Yes |
 | `apps` | No | No | No |
 
-- The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
-  Linux today.
 - `apps.deny` and curfew schedules are evaluated by `PolicyEvaluator::evaluate_app`, but no client calls
   it. The `focus` profile's curfew is therefore not enforced. Configurable limits are planned in #34.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage, not from a signed policy.
+
+### Category rules
+
+A policy that denies categories needs a compiled blocklist to say which domains they cover. `vigilctl compile-lists`
+builds one, and the policy names it by its digest. **Nothing delivers it.** The server does not store or serve lists,
+the daemon has no option or path to load one, and no app passes one to the shims. The DNS gateway takes one only from
+Rust code.
+
+Until that exists, denied categories are never enforced on a running client. `vigil-core` decides what happens
+instead, and the [protocol page](./protocol.md#policy) has the table:
+
+- **A policy that names a list** blocks every domain that no grant, explicit deny or explicit allow decides, and
+  reports high-severity tampering. Expect most of the network to stop working on such a device. That includes an allowed
+  site whose name is an alias (CNAME) for one that is not allowed.
+- **A policy that names no list**, which includes the three starter profiles, blocks nothing by category and
+  reports the same event. The server records that kind at no lower severity, so the event also ends the user's streak
+  and lowers the protection score. `vigilctl` refuses to write or sign one without `--accept-unenforced-categories`,
+  and the console shows a warning in the triage list.
+
+The Linux daemon reports either case once for each policy it applies. It keeps resolving the name of its own server
+when a list is missing, unless the policy denies that name, because it could not report the problem or fetch a
+corrected policy otherwise.
 
 ## Linux
 

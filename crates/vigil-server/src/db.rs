@@ -11,7 +11,7 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
+use vigil_core::{CategoryGap, GrantScope, OfflineSecret, PolicyBundle, SignedEnvelope};
 
 use crate::notify::constant_time_str_eq;
 
@@ -335,7 +335,7 @@ pub struct TriageItem {
     pub device_name: String,
     /// Device platform (`macos | linux | windows | ios | android`).
     pub platform: String,
-    /// Category (`deadman | tamper | tier | unenrolled`).
+    /// Category (`deadman | tamper | tier | policy | unenrolled`).
     pub category: String,
     /// Severity level (`info | warn | high | critical`).
     pub severity: String,
@@ -3264,7 +3264,11 @@ impl Database {
         };
 
         let protection_score = compute_protection_score(&active_devices, high_tamper_count);
-        let triage = build_triage_items(&devices);
+        let mut triage = build_triage_items(&devices);
+        for device in active_devices {
+            let policy = self.get_latest_policy(user_id, Some(&device.id))?;
+            triage.extend(policy.and_then(|p| policy_triage_item(device, &p)));
+        }
         let recent_check_ins = check_ins.into_iter().take(25).collect();
 
         Ok(Some(AccountabilityDigest {
@@ -3387,6 +3391,30 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
         }
     }
     items
+}
+
+/// What the moderator has to know about the policy that applies to `device`, if anything.
+fn policy_triage_item(device: &DeviceRecord, policy: &PolicyRecord) -> Option<TriageItem> {
+    let (headline, next_step) = match serde_json::from_str::<PolicyBundle>(&policy.payload_jcs) {
+        Ok(bundle) if bundle.categories.gap_without_list() == Some(CategoryGap::NoListNamed) => (
+            format!("{} is not blocking any content category", device.name),
+            "The policy names categories to block, but no blocklist that says which sites belong to them. Block the sites you are worried about by name.",
+        ),
+        Ok(_) => return None,
+        Err(_) => (
+            format!("The policy for {} could not be read", device.name),
+            "Sign and publish the policy again. Until then this page cannot say what it blocks.",
+        ),
+    };
+    Some(TriageItem {
+        device_id: device.id.clone(),
+        device_name: device.name.clone(),
+        platform: device.platform.clone(),
+        category: "policy".to_owned(),
+        severity: "warn".to_owned(),
+        headline,
+        next_step: next_step.to_owned(),
+    })
 }
 
 /// Hash a password with Argon2id and a CSPRNG salt.

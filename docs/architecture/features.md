@@ -22,12 +22,12 @@ the crate named in the section heading.
 | F-004 | Single-use grants | Partial | `src/policy.rs`. The field exists but nothing enforces it |
 | F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The daemon does not save the last version |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
-| F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
+| F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`, `src/policy.rs` (`CategoryGap`). Nothing delivers a list to a client. [When categories cannot be checked](./platforms.md#category-rules), every client reports it |
 | F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). No client calls it |
 | F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. State is held in memory |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
-| F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
+| F-012 | Starter profiles (`standard`, `strict`, `focus`) | Partial | `src/profiles.rs`. Their denied categories name no blocklist, so nothing blocks them, and the `focus` curfew is not enforced |
 | F-013 | Configurable limits for any app or category | Planned | #34 |
 
 ## Linux client (`crates/vigil-daemon`)

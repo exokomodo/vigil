@@ -37,7 +37,7 @@ make demo/seed      # Terminal 2
 | Travel tablet | `ios` | `travel` | Has a signed three-day travel window |
 | Pocket phone | `android` | `missing` | Has a signed policy with a one-second grace window, and went silent |
 
-The seed also creates tamper events of every severity, two pending access requests, one approved and one denied, check-ins from both sides, and a signed `standard` policy.
+The seed also creates tamper events of every severity, two pending access requests, one approved and one denied, check-ins from both sides, and a signed `standard` policy. That policy denies categories without naming a blocklist, so the triage list shows a `policy` warning for each active device.
 
 The seeded devices send no further heartbeats. Those still in `healthy`, `degraded` or `tamper_suspected` become `missing` when the policy's four-hour grace window ends.
 

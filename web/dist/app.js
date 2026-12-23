@@ -88,7 +88,7 @@ async function loadProfiles() {
           <p class="muted">${escapeHtml(p.tagline)}</p>
           <p>${escapeHtml(p.summary)}</p>
           <p class="muted">SafeSearch: ${escapeHtml(p.safesearch_summary)} · Grace ${p.heartbeat_grace_sec}s</p>
-          <p><code>vigilctl init-policy --profile ${escapeHtml(p.id)}</code></p>
+          <p><code>vigilctl init-policy --profile ${escapeHtml(p.id)} --accept-unenforced-categories</code></p>
         </article>`)
             .join("");
     }

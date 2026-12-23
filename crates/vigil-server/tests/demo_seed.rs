@@ -132,7 +132,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
     );
     assert_eq!(
         strings(&dashboard["triage"], "category"),
-        BTreeSet::from(["deadman", "tamper", "tier", "unenrolled"])
+        BTreeSet::from(["deadman", "policy", "tamper", "tier", "unenrolled"])
     );
 
     let devices = server.get("/api/v1/mod/devices", &token).await;

@@ -5,14 +5,14 @@
 //! 2. Explicit `deny` (overrides explicit `allow` within the compiled policy).
 //! 3. Explicit `allow` (exempts a domain from broad category blocks, never from explicit `deny`).
 //! 4. Category `deny` and active app curfew schedules.
-//! 5. Default allow.
+//! 5. Default allow, unless a [`CategoryGap`] says that the denied categories cannot be checked.
 
 use std::collections::BTreeSet;
 
 use serde::{Deserialize, Serialize};
 
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
-use crate::blocklist::{BlocklistError, BlocklistRef};
+use crate::blocklist::BlocklistRef;
 use crate::clock::ClockHealth;
 
 /// Verified OS enforcement tier reported by enrolled devices.
@@ -174,6 +174,68 @@ pub struct CategoriesConfig {
     /// Optional SHA-256 hex digest of the compiled binary list artifact (`lists.blk`).
     #[serde(skip_serializing_if = "Option::is_none")]
     pub list_bundle_sha256: Option<String>,
+}
+
+impl CategoriesConfig {
+    /// Why these category rules have no effect for a client that holds no compiled blocklist.
+    ///
+    /// `None` means that no category is denied, so no list is needed.
+    #[must_use]
+    pub const fn gap_without_list(&self) -> Option<CategoryGap> {
+        if self.deny.is_empty() {
+            None
+        } else if self.list_bundle_sha256.is_some() {
+            Some(CategoryGap::ListMissing)
+        } else {
+            Some(CategoryGap::NoListNamed)
+        }
+    }
+}
+
+/// Why the categories that a policy denies cannot be checked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CategoryGap {
+    /// The policy denies categories and names no compiled blocklist, so nothing says which domains
+    /// belong to them.
+    NoListNamed,
+    /// The policy names a compiled blocklist and the client does not have it.
+    ListMissing,
+    /// The compiled blocklist is damaged, or is not the one that the policy names.
+    ListInvalid,
+}
+
+impl CategoryGap {
+    /// Stable label for reports, logs and the C ABI.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NoListNamed => "categories_unenforced",
+            Self::ListMissing => "blocklist_missing",
+            Self::ListInvalid => "blocklist_invalid",
+        }
+    }
+
+    /// The event that a client must report while this gap exists.
+    #[must_use]
+    pub const fn tamper_signal(self) -> (TamperEventKind, TelemetrySeverity) {
+        // The nearest existing kind: the filter's rules are not in place. The server accepts it at no
+        // lower severity (`TamperEventKind::report_rule`), so the gaps do not differ here.
+        match self {
+            Self::NoListNamed | Self::ListMissing | Self::ListInvalid => (
+                TamperEventKind::FirewallRuleTamper,
+                TelemetrySeverity::HighTamper,
+            ),
+        }
+    }
+
+    /// The decision for a domain that no other rule decides.
+    const fn decision(self) -> Decision {
+        match self {
+            Self::NoListNamed => Decision::Allow(DecisionReason::CategoriesUnenforced),
+            Self::ListMissing => Decision::Deny(DecisionReason::BlocklistMissing),
+            Self::ListInvalid => Decision::Deny(DecisionReason::BlocklistInvalid),
+        }
+    }
 }
 
 /// Explicit domain allow and deny lists.
@@ -508,21 +570,23 @@ pub enum DecisionReason {
     /// Blocked because the policy names a compiled blocklist and none was supplied, so the domain
     /// could not be checked against the denied categories.
     BlocklistMissing,
+    /// Blocked because the compiled blocklist is damaged or is not the one that the policy names.
+    BlocklistInvalid,
+    /// Allowed because no rule matched, although the policy denies categories that nothing can
+    /// check, because it names no compiled blocklist.
+    CategoriesUnenforced,
     /// Allowed by default because no deny rule matched.
     DefaultAllow,
 }
 
 impl DecisionReason {
-    /// The event a client must report along with this decision, if the reason itself means that
-    /// protection is not working.
+    /// The gap in the category rules that led to this decision, if one did.
     #[must_use]
-    pub const fn tamper_signal(&self) -> Option<(TamperEventKind, TelemetrySeverity)> {
+    pub const fn category_gap(&self) -> Option<CategoryGap> {
         match self {
-            // The nearest existing kind: the filter's rules are not in place.
-            Self::BlocklistMissing => Some((
-                TamperEventKind::FirewallRuleTamper,
-                TelemetrySeverity::HighTamper,
-            )),
+            Self::BlocklistMissing => Some(CategoryGap::ListMissing),
+            Self::BlocklistInvalid => Some(CategoryGap::ListInvalid),
+            Self::CategoriesUnenforced => Some(CategoryGap::NoListNamed),
             Self::ActiveGrant { .. }
             | Self::ExplicitDeny
             | Self::ExplicitAllow
@@ -531,6 +595,13 @@ impl DecisionReason {
             | Self::ClockTamperFailClosed
             | Self::DefaultAllow => None,
         }
+    }
+
+    /// The event a client must report along with this decision, whether it allows or denies, if the
+    /// reason itself means that protection is not working.
+    #[must_use]
+    pub fn tamper_signal(&self) -> Option<(TamperEventKind, TelemetrySeverity)> {
+        self.category_gap().map(CategoryGap::tamper_signal)
     }
 }
 
@@ -554,6 +625,30 @@ impl Decision {
     #[must_use]
     pub const fn is_denied(&self) -> bool {
         matches!(self, Self::Deny(_))
+    }
+
+    /// Why the request is allowed or blocked.
+    #[must_use]
+    pub const fn reason(&self) -> &DecisionReason {
+        match self {
+            Self::Allow(reason) | Self::Deny(reason) => reason,
+        }
+    }
+}
+
+/// A compiled blocklist that [`PolicyEvaluator::category_rules`] has checked against the policy, or
+/// the reason why there is none to use.
+#[derive(Debug, Clone)]
+pub struct CategoryRules<'a> {
+    list: Option<BlocklistRef<'a>>,
+    gap: Option<CategoryGap>,
+}
+
+impl CategoryRules<'_> {
+    /// Why the denied categories cannot be checked, or `None` if they can or if none is denied.
+    #[must_use]
+    pub const fn gap(&self) -> Option<CategoryGap> {
+        self.gap
     }
 }
 
@@ -625,14 +720,40 @@ impl PolicyEvaluator {
         &self.policy
     }
 
-    /// Evaluate a domain query against active grants, explicit deny/allow lists, and denied categories.
+    /// Check the compiled blocklist that a client holds, if any, against this policy.
     ///
-    /// Precedence:
-    /// 1. Active [`UnlockGrant`] (ignored when `clock` is tampered and `fail_closed_on_clock_tamper` is set).
-    /// 2. Explicit `domains.deny` (overrides `domains.allow`).
-    /// 3. Explicit `domains.allow` (overrides `categories.deny`).
-    /// 4. Denied categories matching `domain_categories`.
-    /// 5. Default allow.
+    /// Every enforcement point passes what it has and hands the result to
+    /// [`Self::evaluate_domain_with_rules`], so a missing, damaged or wrong list has the same effect
+    /// everywhere. Checking hashes the whole list, so do it once for all the domains of a request.
+    /// A policy that denies no category needs no list, and one it is given is not looked at.
+    #[must_use]
+    pub fn category_rules<'a>(&self, blocklist_bytes: Option<&'a [u8]>) -> CategoryRules<'a> {
+        let categories = &self.policy.categories;
+        let gap = categories.gap_without_list();
+        let (Some(_), Some(bytes)) = (gap, blocklist_bytes) else {
+            return CategoryRules { list: None, gap };
+        };
+        let checked = BlocklistRef::parse(bytes).and_then(|list| {
+            if let Some(ref expected) = categories.list_bundle_sha256 {
+                list.verify_expected_sha256(expected)?;
+            }
+            Ok(list)
+        });
+        match checked {
+            Ok(list) => CategoryRules {
+                list: Some(list),
+                gap: None,
+            },
+            Err(_) => CategoryRules {
+                list: None,
+                gap: Some(CategoryGap::ListInvalid),
+            },
+        }
+    }
+
+    /// Evaluate a domain for a client that holds no compiled blocklist.
+    ///
+    /// The same as [`Self::evaluate_domain_with_rules`] with the rules for no list.
     #[must_use]
     pub fn evaluate_domain(
         &self,
@@ -640,24 +761,32 @@ impl PolicyEvaluator {
         domain_categories: &[&str],
         clock: ClockHealth,
     ) -> Decision {
-        self.evaluate_domain_with_blocklist(domain, domain_categories, None, clock)
+        self.evaluate_domain_with_rules(
+            domain,
+            domain_categories,
+            &self.category_rules(None),
+            clock,
+        )
     }
 
     /// Evaluate a domain query against active grants, explicit deny/allow lists, supplied
-    /// `domain_categories`, and an optional zero-allocation compiled [`BlocklistRef`] (`lists.blk`).
+    /// `domain_categories`, and the compiled blocklist in `rules`.
     ///
     /// Precedence:
     /// 1. Active [`UnlockGrant`] (ignored when `clock` is tampered and `fail_closed_on_clock_tamper` is set).
     /// 2. Explicit `domains.deny` (overrides `domains.allow`).
     /// 3. Explicit `domains.allow` (overrides `categories.deny` and compiled `lists.blk` entries).
-    /// 4. Denied categories matching `domain_categories` or `blocklist`.
-    /// 5. Default allow.
+    /// 4. Denied categories matching `domain_categories` or the compiled blocklist.
+    /// 5. If the denied categories cannot be checked, the [`CategoryGap`]: a list that is missing or
+    ///    invalid blocks, and a policy that names no list allows. Either way
+    ///    [`DecisionReason::tamper_signal`] returns the event to report.
+    /// 6. Default allow.
     #[must_use]
-    pub fn evaluate_domain_with_blocklist(
+    pub fn evaluate_domain_with_rules(
         &self,
         domain: &str,
         domain_categories: &[&str],
-        blocklist: Option<&BlocklistRef<'_>>,
+        rules: &CategoryRules<'_>,
         clock: ClockHealth,
     ) -> Decision {
         let normalized = normalize_domain(domain);
@@ -693,7 +822,7 @@ impl PolicyEvaluator {
             }
         }
 
-        if let Some(bl) = blocklist {
+        if let Some(ref bl) = rules.list {
             let denied_mask =
                 bl.mask_for_categories(self.deny_categories.iter().map(String::as_str));
             if let Some(matched_cat) = bl.first_matching_category(&normalized, denied_mask) {
@@ -703,59 +832,10 @@ impl PolicyEvaluator {
             }
         }
 
-        Decision::Allow(DecisionReason::DefaultAllow)
-    }
-
-    /// Evaluate a domain like [`Self::evaluate_domain_with_blocklist`], and block it when the answer
-    /// depends on a blocklist that is missing.
-    ///
-    /// A policy that denies categories and sets `categories.list_bundle_sha256` relies on that list.
-    /// Without it nobody can tell which domains the categories cover, so every domain that no other
-    /// rule decides is denied with [`DecisionReason::BlocklistMissing`]. Grants, explicit `deny` and
-    /// explicit `allow` apply as usual.
-    #[must_use]
-    pub fn evaluate_domain_requiring_blocklist(
-        &self,
-        domain: &str,
-        domain_categories: &[&str],
-        blocklist: Option<&BlocklistRef<'_>>,
-        clock: ClockHealth,
-    ) -> Decision {
-        let decision =
-            self.evaluate_domain_with_blocklist(domain, domain_categories, blocklist, clock);
-        let list_is_missing = blocklist.is_none()
-            && self.policy.categories.list_bundle_sha256.is_some()
-            && !self.deny_categories.is_empty();
-        if list_is_missing && decision == Decision::Allow(DecisionReason::DefaultAllow) {
-            return Decision::Deny(DecisionReason::BlocklistMissing);
-        }
-        decision
-    }
-
-    /// Parse an optional raw `lists.blk` byte slice, verify it against
-    /// `policy.categories.list_bundle_sha256` when configured, and evaluate `domain`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`BlocklistError`] if `blocklist_bytes` fails magic, checksum, or policy digest validation.
-    pub fn evaluate_domain_with_blocklist_bytes(
-        &self,
-        domain: &str,
-        domain_categories: &[&str],
-        blocklist_bytes: Option<&[u8]>,
-        clock: ClockHealth,
-    ) -> Result<Decision, BlocklistError> {
-        let parsed = match blocklist_bytes {
-            Some(bytes) => {
-                let bl = BlocklistRef::parse(bytes)?;
-                if let Some(ref expected) = self.policy.categories.list_bundle_sha256 {
-                    bl.verify_expected_sha256(expected)?;
-                }
-                Some(bl)
-            }
-            None => None,
-        };
-        Ok(self.evaluate_domain_with_blocklist(domain, domain_categories, parsed.as_ref(), clock))
+        rules.gap.map_or(
+            Decision::Allow(DecisionReason::DefaultAllow),
+            CategoryGap::decision,
+        )
     }
 
     /// Evaluate an application launch against active grants, `apps.deny`, and curfew schedules.
@@ -1047,74 +1127,177 @@ mod tests {
         );
         assert_eq!(
             evaluator.evaluate_domain("not-explicit-mirror.test", &[], clock),
+            Decision::Allow(DecisionReason::CategoriesUnenforced)
+        );
+    }
+
+    /// A list that puts `listed.test` in the `adult` category, and its digest.
+    fn compiled_list() -> (Vec<u8>, String) {
+        let mut builder = crate::blocklist::BlocklistBuilder::new();
+        builder.add_rule("listed.test", "adult").expect("rule");
+        let bytes = builder.build().expect("build");
+        let digest = BlocklistRef::parse(&bytes)
+            .expect("parse")
+            .payload_sha256_hex();
+        (bytes, digest)
+    }
+
+    fn evaluate_with_list(policy: &PolicyBundle, domain: &str, list: Option<&[u8]>) -> Decision {
+        let evaluator = PolicyEvaluator::new(policy.clone());
+        let clock = ClockHealth::Verified {
+            trusted_now: 1_797_533_500,
+        };
+        evaluator.evaluate_domain_with_rules(domain, &[], &evaluator.category_rules(list), clock)
+    }
+
+    /// Explicit rules decide with or without a usable list, and report nothing.
+    fn assert_explicit_rules_decide_first(policy: &PolicyBundle, list: Option<&[u8]>) {
+        for (domain, expected) in [
+            ("github.com", Decision::Allow(DecisionReason::ExplicitAllow)),
+            (
+                "overlap.example.test",
+                Decision::Deny(DecisionReason::ExplicitDeny),
+            ),
+        ] {
+            let decision = evaluate_with_list(policy, domain, list);
+            assert_eq!(decision, expected);
+            assert_eq!(decision.reason().tamper_signal(), None);
+        }
+    }
+
+    const HIGH_TAMPER_SIGNAL: Option<(TamperEventKind, TelemetrySeverity)> = Some((
+        TamperEventKind::FirewallRuleTamper,
+        TelemetrySeverity::HighTamper,
+    ));
+
+    #[test]
+    fn missing_named_blocklist_denies_what_no_other_rule_decides() {
+        let (bytes, digest) = compiled_list();
+        let mut policy = sample_policy();
+        policy.categories.list_bundle_sha256 = Some(digest);
+
+        let missing = evaluate_with_list(&policy, "undecided.test", None);
+        assert_eq!(missing, Decision::Deny(DecisionReason::BlocklistMissing));
+        assert_eq!(missing.reason().tamper_signal(), HIGH_TAMPER_SIGNAL);
+        assert_explicit_rules_decide_first(&policy, None);
+
+        // Evaluating without mentioning a list is the same as having none.
+        assert_eq!(
+            PolicyEvaluator::new(policy.clone()).evaluate_domain(
+                "undecided.test",
+                &[],
+                ClockHealth::Verified {
+                    trusted_now: 1_797_533_500,
+                },
+            ),
+            missing
+        );
+
+        // With the list, only what it covers is denied.
+        assert_eq!(
+            evaluate_with_list(&policy, "undecided.test", Some(&bytes)),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+        assert_eq!(
+            evaluate_with_list(&policy, "listed.test", Some(&bytes)),
+            Decision::Deny(DecisionReason::CategoryDeny {
+                category: "adult".to_owned()
+            })
+        );
+        assert_explicit_rules_decide_first(&policy, Some(&bytes));
+
+        // A policy that denies no category needs no list.
+        policy.categories.deny.clear();
+        assert_eq!(
+            evaluate_with_list(&policy, "undecided.test", None),
             Decision::Allow(DecisionReason::DefaultAllow)
         );
     }
 
     #[test]
-    fn missing_named_blocklist_denies_what_no_other_rule_decides() {
-        let clock = ClockHealth::Verified {
-            trusted_now: 1_797_533_500,
-        };
-        let evaluate = |policy: &PolicyBundle, domain: &str, list: Option<&BlocklistRef<'_>>| {
-            PolicyEvaluator::new(policy.clone()).evaluate_domain_requiring_blocklist(
-                domain,
-                &[],
-                list,
-                clock,
-            )
-        };
-        let mut builder = crate::blocklist::BlocklistBuilder::new();
-        builder.add_rule("listed.test", "adult").expect("rule");
-        let bytes = builder.build().expect("build");
-        let list = BlocklistRef::parse(&bytes).expect("parse");
-
+    fn damaged_or_mismatched_blocklist_denies_and_reports() {
+        let (bytes, digest) = compiled_list();
         let mut policy = sample_policy();
-        policy.categories.list_bundle_sha256 = Some(list.payload_sha256_hex());
+        policy.categories.list_bundle_sha256 = Some(digest);
 
-        let missing = evaluate(&policy, "undecided.test", None);
-        assert_eq!(missing, Decision::Deny(DecisionReason::BlocklistMissing));
+        let mut flipped = bytes.clone();
+        *flipped.last_mut().expect("non-empty list") ^= 0xFF;
+        let mut names_another_list = policy.clone();
+        names_another_list.categories.list_bundle_sha256 = Some("0".repeat(64));
+        // A damaged list is refused even when the policy names no digest to compare it with.
+        let mut names_no_list = policy.clone();
+        names_no_list.categories.list_bundle_sha256 = None;
+
+        for (policy, list) in [
+            (&policy, flipped.as_slice()),
+            (&policy, &bytes[..bytes.len() - 1]),
+            (&policy, &[]),
+            (&names_another_list, bytes.as_slice()),
+            (&names_no_list, flipped.as_slice()),
+        ] {
+            for domain in ["undecided.test", "listed.test"] {
+                let decision = evaluate_with_list(policy, domain, Some(list));
+                assert_eq!(decision, Decision::Deny(DecisionReason::BlocklistInvalid));
+                assert_eq!(decision.reason().tamper_signal(), HIGH_TAMPER_SIGNAL);
+            }
+            assert_explicit_rules_decide_first(policy, Some(list));
+        }
+    }
+
+    #[test]
+    fn denied_categories_without_a_named_blocklist_allow_and_report() {
+        let policy = sample_policy();
         assert_eq!(
-            DecisionReason::BlocklistMissing.tamper_signal(),
-            Some((
-                TamperEventKind::FirewallRuleTamper,
-                TelemetrySeverity::HighTamper
-            ))
+            policy.categories.gap_without_list(),
+            Some(CategoryGap::NoListNamed)
         );
 
-        // Rules that do not need the list still decide.
+        let decision = evaluate_with_list(&policy, "undecided.test", None);
         assert_eq!(
-            evaluate(&policy, "github.com", None),
-            Decision::Allow(DecisionReason::ExplicitAllow)
+            decision,
+            Decision::Allow(DecisionReason::CategoriesUnenforced)
         );
-        assert_eq!(
-            evaluate(&policy, "overlap.example.test", None),
-            Decision::Deny(DecisionReason::ExplicitDeny)
-        );
+        assert_eq!(decision.reason().tamper_signal(), HIGH_TAMPER_SIGNAL);
+        assert_explicit_rules_decide_first(&policy, None);
+    }
 
-        // With the list, only what it covers is denied.
-        assert_eq!(
-            evaluate(&policy, "undecided.test", Some(&list)),
-            Decision::Allow(DecisionReason::DefaultAllow)
-        );
-        assert_eq!(
-            evaluate(&policy, "listed.test", Some(&list)),
-            Decision::Deny(DecisionReason::CategoryDeny {
-                category: "adult".to_owned()
-            })
-        );
+    #[test]
+    fn every_category_gap_is_an_event_that_the_server_accepts_as_sent() {
+        for gap in [
+            CategoryGap::NoListNamed,
+            CategoryGap::ListMissing,
+            CategoryGap::ListInvalid,
+        ] {
+            let (kind, severity) = gap.tamper_signal();
+            let rule = kind.report_rule();
+            assert!(rule.device_may_report);
+            assert!(severity >= rule.min_severity);
+        }
+    }
 
-        // A list that no denied category uses is not needed, and neither is one the policy does not name.
-        let mut no_categories = policy.clone();
-        no_categories.categories.deny.clear();
-        assert_eq!(
-            evaluate(&no_categories, "undecided.test", None),
-            Decision::Allow(DecisionReason::DefaultAllow)
-        );
-        assert_eq!(
-            evaluate(&sample_policy(), "undecided.test", None),
-            Decision::Allow(DecisionReason::DefaultAllow)
-        );
+    #[test]
+    fn active_grant_applies_without_the_named_blocklist() {
+        let mut policy = sample_policy();
+        policy.categories.list_bundle_sha256 = Some(compiled_list().1);
+        let evaluator = PolicyEvaluator::new(policy).with_grants(vec![UnlockGrant {
+            grant_id: "grt_01LIST".to_owned(),
+            device_id: "dev_01TEST".to_owned(),
+            issued_by_moderator_id: "mod_01TEST".to_owned(),
+            scope: GrantScope::AllowDomain("undecided.test".to_owned()),
+            reason: "Exception".to_owned(),
+            not_before: 1_797_533_000,
+            expires_at: 1_797_536_600,
+            single_use: false,
+        }]);
+        for (trusted_now, allowed) in [(1_797_533_500, true), (1_797_536_601, false)] {
+            let clock = ClockHealth::Verified { trusted_now };
+            assert_eq!(
+                evaluator
+                    .evaluate_domain("undecided.test", &[], clock)
+                    .is_allowed(),
+                allowed
+            );
+        }
     }
 
     #[test]

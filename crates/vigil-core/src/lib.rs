@@ -56,10 +56,10 @@ pub use offline::{
     derive_offline_secret,
 };
 pub use policy::{
-    AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, Decision, DecisionReason,
-    DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, LocalTimeContext,
-    PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
-    UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
+    AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, CategoryGap, CategoryRules,
+    Decision, DecisionReason, DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig,
+    LocalAiConfig, LocalTimeContext, PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier,
+    SafeSearchConfig, SafeSearchLevel, UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
 };
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
