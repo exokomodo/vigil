@@ -69,12 +69,16 @@ public struct VigilURLDecision: Decodable, Sendable {
     public let host: String
     public let normalizedPath: String
     public let reason: String
+    public let tamperKind: String?
+    public let tamperSeverity: String?
 
     enum CodingKeys: String, CodingKey {
         case allowed
         case host
         case normalizedPath = "normalized_path"
         case reason
+        case tamperKind = "tamper_kind"
+        case tamperSeverity = "tamper_severity"
     }
 }
 
@@ -195,12 +199,21 @@ public final class VigilFFI: Sendable {
         policyJSON: String,
         grantsJSON: String = "[]",
         url: String,
+        listsBlkB64: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
     ) throws -> VigilURLDecision {
-        let req = """
-        {"policy":\(policyJSON),"grants":\(grantsJSON),"url":\(Self.jsonStringLiteral(url)),"trusted_now":\(trustedNow),"clock_tampered":\(clockTampered)}
-        """
+        var fields: [String] = [
+            "\"policy\":\(policyJSON)",
+            "\"grants\":\(grantsJSON)",
+            "\"url\":\(Self.jsonStringLiteral(url))",
+            "\"trusted_now\":\(trustedNow)",
+            "\"clock_tampered\":\(clockTampered)",
+        ]
+        if let listsBlkB64 {
+            fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
+        let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_url)
     }
 

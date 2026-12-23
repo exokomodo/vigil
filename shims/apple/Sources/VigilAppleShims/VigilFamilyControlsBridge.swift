@@ -63,23 +63,33 @@ public final class VigilFamilyControlsBridge {
         return false
     }
 
-    /// Apply Tier 1 `ManagedSettings` shields for selected apps, categories, web domains,
-    /// automatic adult web-content filtering, and app-removal prevention.
-    public func applyShields(
-        selection: FamilyActivitySelection,
-        blockAdultWebContent: Bool = true,
-        denyAppRemoval: Bool = true
-    ) {
-        managedStore.shield.applications = selection.applicationTokens.isEmpty ? nil : selection.applicationTokens
-        managedStore.shield.applicationCategories = selection.categoryTokens.isEmpty
-            ? nil
-            : .specific(selection.categoryTokens)
-        managedStore.shield.webDomains = selection.webDomainTokens.isEmpty ? nil : selection.webDomainTokens
-
-        if blockAdultWebContent {
-            managedStore.webContent.blockedByFilter = .auto()
+    /// Add Tier 1 `ManagedSettings` shields for the selected apps, categories and web domains, and
+    /// turn on the adult web-content filter and app-removal prevention.
+    ///
+    /// This only ever adds. What is already shielded stays shielded, whatever the selection leaves
+    /// out, and no argument turns a protection off.
+    public func applyShields(adding selection: FamilyActivitySelection) {
+        if !selection.applicationTokens.isEmpty {
+            managedStore.shield.applications = selection.applicationTokens
+                .union(managedStore.shield.applications ?? [])
         }
-        managedStore.application.denyAppRemoval = denyAppRemoval
+        if !selection.categoryTokens.isEmpty {
+            switch managedStore.shield.applicationCategories {
+            case .some(.all):
+                break // Every category is shielded already.
+            case .some(.specific(let current, except: _)):
+                managedStore.shield.applicationCategories = .specific(selection.categoryTokens.union(current))
+            default:
+                managedStore.shield.applicationCategories = .specific(selection.categoryTokens)
+            }
+        }
+        if !selection.webDomainTokens.isEmpty {
+            managedStore.shield.webDomains = selection.webDomainTokens
+                .union(managedStore.shield.webDomains ?? [])
+        }
+
+        managedStore.webContent.blockedByFilter = .auto()
+        managedStore.application.denyAppRemoval = true
     }
 
     /// Register a daily `DeviceActivitySchedule` curfew window (e.g., 22:30 -> 06:30)
@@ -100,12 +110,10 @@ public final class VigilFamilyControlsBridge {
         try activityCenter.startMonitoring(activityName, during: schedule)
     }
 
-    /// Tear down all shields and schedules strictly after `vigil-ffi` verifies a Moderator
-    /// `UnenrollGrant` or offline break-glass action code `9` (`clean_unenroll`).
-    public func clearAllShieldsForVerifiedUnenroll() {
-        managedStore.clearAllSettings()
-        activityCenter.stopMonitoring()
-    }
+    // There is no function here that removes or narrows a shield, allows app removal or stops a
+    // schedule. That requires an FFI function that verifies a moderator-signed release grant for this
+    // device, or a signed policy that shields can be derived from, against the pinned moderator key.
+    // `vigil-ffi` has neither yet (issue #28).
 
     private func emitRevocationSignal(detail: String) {
         let now = UInt64(max(0, Date().timeIntervalSince1970))
@@ -140,7 +148,5 @@ public final class VigilFamilyControlsBridge {
         )
         return false
     }
-
-    public func clearAllShieldsForVerifiedUnenroll() {}
 }
 #endif

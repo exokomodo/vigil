@@ -20,6 +20,10 @@ you are writing a rule here, it belongs in `vigil-core`.
   not set `panic = "abort"` in a Cargo profile.
 - **An error is not an "allow".** Callers treat `ok: false` as a refusal, so return an error when a decision could
   not be made.
+- **A missing blocklist is flagged, not ignored.** When a policy denies categories and names a list, the DNS, SNI and
+  URL functions block every domain that no other rule decides if `lists_blk_b64` is absent. The reason is
+  `blocklist_missing`, with a tamper kind. The rule is `evaluate_domain_requiring_blocklist` in `vigil-core`. A list
+  that is damaged or has another digest is an error.
 - **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,
   and have to store the values that come back.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have

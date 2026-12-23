@@ -28,6 +28,7 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
     private let ffi = VigilFFI.shared
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEPacketTunnelProvider")
+    private let findings = VigilFindingReporter(provider: "NEPacketTunnelProvider")
     private var isRunning = false
 
     /// Optional hook to queue tamper telemetry (e.g., `VPN_LOCKDOWN_REVOKED`) to the container app / server.
@@ -91,7 +92,6 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
         guard let parsed = Self.parseIPTransportPacket(packet) else {
             return
         }
-        let listsBlkB64 = store.blocklistB64()
 
         // 1. UDP/53 DNS queries -> delegate 100% to `vigil_ffi_evaluate_dns_packet` (+ `lists.blk`).
         if parsed.isUDP && parsed.dstPort == 53 && !parsed.payload.isEmpty {
@@ -99,13 +99,11 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
                 let decision = try ffi.evaluateDNSPacket(
                     policyJSON: snap.policyJSON,
                     packet: parsed.payload,
-                    listsBlkB64: listsBlkB64,
+                    listsBlkB64: snap.listsBlkB64,
                     trustedNow: snap.trustedNow,
                     clockTampered: snap.clockTampered
                 )
-                if let tamperKind = decision.tamperKind {
-                    onTamperSignal?(tamperKind, decision.reason)
-                }
+                findings.report(kind: decision.tamperKind, detail: decision.reason, to: onTamperSignal)
                 if (decision.action == "block" || decision.action == "rewrite_safesearch"),
                    let b64 = decision.responsePacketB64,
                    let dnsReply = Data(base64Encoded: b64),
@@ -128,16 +126,13 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
                 dstIP: parsed.dstIP,
                 dstPort: parsed.dstPort,
                 isUDP: parsed.isUDP,
-                listsBlkB64: listsBlkB64,
+                listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
-            if let tamperKind = decision.tamperKind {
-                onTamperSignal?(tamperKind, decision.reason)
-            }
+            findings.report(kind: decision.tamperKind, detail: decision.reason, to: onTamperSignal)
             // If `decision.action == "block"`, packet is dropped silently (fail closed).
             // Allowed flows are forwarded by the host tunnel transport socket layer.
-            _ = decision
         } catch {
             // Fail closed on FFI errors.
         }

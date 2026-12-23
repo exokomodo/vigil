@@ -27,6 +27,15 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_string_free(ptr: Pointer?)
 }
 
+/**
+ * The string stored under [name], or `null` when it is absent or JSON `null`.
+ *
+ * Use this for every optional field that Rust returns. `optString` on Android gives the text "null"
+ * for a JSON `null`.
+ */
+internal fun JSONObject.stringOrNull(name: String): String? =
+    if (isNull(name)) null else optString(name)
+
 /** Thread-safe Kotlin bridge to `libvigil_ffi.so`. */
 object VigilNative {
     private val lib: VigilFfiLibrary by lazy {

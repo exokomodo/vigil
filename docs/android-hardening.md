@@ -86,7 +86,11 @@ adb shell dpm set-device-owner com.exokomodo.vigil/.VigilDeviceAdminReceiver
 adb shell dumpsys device_policy | grep -A3 "Device Owner"
 ```
 
-Once `VigilDeviceAdminReceiver.applyTier2HardeningLocks` runs, `DISALLOW_DEBUGGING_FEATURES` locks out further ADB access so the Protected User cannot revoke Device Owner later.
+**This option applies no locks today.** `adb` does not deliver the moderator key, and
+`VigilDeviceAdminReceiver.applyTier2HardeningLocks` refuses to lock a device that has none, because nobody could
+verify a policy or authorize a release on it. The app reports this instead. Use the QR code in Option A.
+
+Once `VigilDeviceAdminReceiver.applyTier2HardeningLocks` runs with a pinned key, `DISALLOW_DEBUGGING_FEATURES` locks out further ADB access so the Protected User cannot revoke Device Owner later.
 
 ---
 

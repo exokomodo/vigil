@@ -11,6 +11,7 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
     private let ffi = VigilFFI.shared
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEFilterDataProvider")
+    private let findings = VigilFindingReporter(provider: "NEFilterDataProvider")
 
     /// Optional hook to queue tamper telemetry to the container app / daemon.
     public var onTamperSignal: ((String, String) -> Void)?
@@ -84,9 +85,11 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
                 dstIP: dstIP,
                 dstPort: dstPort,
                 isUDP: flow.socketProtocol == IPPROTO_UDP,
+                listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
+            findings.report(kind: decision.tamperKind, detail: decision.reason, to: onTamperSignal)
 
             guard decision.action == "allow" else {
                 return .drop()
@@ -115,19 +118,22 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
                 policyJSON: snap.policyJSON,
                 hostname: host,
                 dstPort: dstPort,
-                listsBlkB64: store.blocklistB64(),
+                listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
+            findings.report(kind: hostDecision.tamperKind, detail: hostDecision.reason, to: onTamperSignal)
             guard hostDecision.action == "allow" else {
                 return .drop()
             }
             let urlDecision = try ffi.evaluateURL(
                 policyJSON: snap.policyJSON,
                 url: url.absoluteString,
+                listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
+            findings.report(kind: urlDecision.tamperKind, detail: urlDecision.reason, to: onTamperSignal)
             return urlDecision.allowed ? .allow() : .drop()
         } catch {
             return .drop()
@@ -159,9 +165,11 @@ public final class VigilFilterDataProvider: NEFilterDataProvider {
                 dstIP: dstIP,
                 dstPort: dstPort,
                 isUDP: socketFlow.socketProtocol == IPPROTO_UDP,
+                listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
+            findings.report(kind: decision.tamperKind, detail: decision.reason, to: onTamperSignal)
 
             switch decision.action {
             case "allow":

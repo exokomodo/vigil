@@ -12,10 +12,12 @@ import android.content.Context
 import android.content.Intent
 import android.net.VpnService
 import android.os.ParcelFileDescriptor
+import android.os.SystemClock
 import android.util.Base64
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetAddress
+import java.util.UUID
 import java.util.concurrent.atomic.AtomicBoolean
 import java.util.concurrent.atomic.AtomicReference
 import org.json.JSONObject
@@ -34,12 +36,17 @@ object VigilRuntimeState {
         val clockTampered: Boolean,
     )
 
-    private val current = AtomicReference<Snapshot?>(null)
+    private class Applied(val snapshot: Snapshot, val elapsedRealtimeMs: Long)
+
+    private val current = AtomicReference<Applied?>(null)
 
     /**
      * Verify a moderator-signed policy envelope and enforce it from now on.
      *
      * Returns `false` when it was refused. The refusal is reported and the previous policy stays.
+     *
+     * [listsBlkB64] is the blocklist that belongs to the policy. When the policy names one and this
+     * is `null`, Rust blocks what the policy does not decide by other rules and flags it.
      */
     @Synchronized
     fun applySignedPolicy(
@@ -49,6 +56,8 @@ object VigilRuntimeState {
         trustedNowUnixSecs: Long,
         clockTampered: Boolean,
     ): Boolean {
+        // Read first, so that the time spent below counts.
+        val elapsedRealtimeMs = SystemClock.elapsedRealtime()
         val moderatorPkB64 = VigilProvisioning.pinnedModeratorPk(context)
             ?: return refuse(context, "no moderator key is pinned")
         val (lastVersion, lastSha256) = VigilProvisioning.lastAppliedPolicy(context)
@@ -64,11 +73,11 @@ object VigilRuntimeState {
         }.getOrElse { return refuse(context, "it could not be checked (${it.javaClass.simpleName})") }
 
         if (!response.optBoolean("ok", false)) {
-            return refuse(context, response.optString("error", "no reason given"))
+            return refuse(context, response.stringOrNull("error") ?: "no reason given")
         }
         val data = response.optJSONObject("data")
         val policy = data?.optJSONObject("policy")
-        val sha256Hex = data?.optString("payload_sha256_hex", "").orEmpty()
+        val sha256Hex = data?.stringOrNull("payload_sha256_hex").orEmpty()
         if (policy == null || !policy.has("policy_version") || sha256Hex.isEmpty()) {
             return refuse(context, "the answer from vigil-ffi was incomplete")
         }
@@ -77,12 +86,26 @@ object VigilRuntimeState {
         if (!VigilProvisioning.recordAppliedPolicy(context, policy.optLong("policy_version"), sha256Hex)) {
             return refuse(context, "its version could not be stored")
         }
-        current.set(Snapshot(policy.toString(), listsBlkB64, trustedNowUnixSecs, clockTampered))
+        val snapshot = Snapshot(policy.toString(), listsBlkB64, trustedNowUnixSecs, clockTampered)
+        current.set(Applied(snapshot, elapsedRealtimeMs))
         return true
     }
 
-    /** The verified policy, or `null` when there is none. `null` means "block". */
-    fun snapshot(): Snapshot? = current.get()
+    /**
+     * The verified policy, or `null` when there is none. `null` means "block".
+     *
+     * Trusted time is the time handed over with the policy plus the time since boot that has passed
+     * since then. The wall clock has no part in it. `ClockGuard` in `vigil-core` should decide this
+     * from both clocks and a server-signed time, but `vigil-ffi` does not expose it yet, so nothing
+     * here notices a wall clock that was changed.
+     */
+    fun snapshot(): Snapshot? {
+        val applied = current.get() ?: return null
+        val elapsedSecs = (SystemClock.elapsedRealtime() - applied.elapsedRealtimeMs) / 1000L
+        return applied.snapshot.copy(
+            trustedNowUnixSecs = applied.snapshot.trustedNowUnixSecs + elapsedSecs,
+        )
+    }
 
     private fun refuse(context: Context, reason: String): Boolean {
         VigilTelemetryBridge.emit(
@@ -100,11 +123,44 @@ object VigilTelemetryBridge {
     @Volatile
     var listener: ((kind: String, severity: String, detail: String) -> Unit)? = null
 
+    private data class Event(val unixSecs: Long, val kind: String, val severity: String, val detail: String)
+
+    private class Entry(val key: String, var count: Int)
+
+    /** Entries written during [entriesUnixSecs], so that a repeat in the same second is counted. */
+    private val entries = HashMap<Event, Entry>()
+    private var entriesUnixSecs = 0L
+
+    /**
+     * Store an event, then pass it to [listener].
+     *
+     * Each event gets a key of its own. Identical events within one second share an entry that counts
+     * them, because a blocked app can cause thousands per second and each entry costs a rewrite of
+     * the file.
+     */
     fun emit(context: Context, kind: String, severity: String, detail: String) {
+        store(context, Event(System.currentTimeMillis() / 1000L, kind, severity, detail))
         listener?.invoke(kind, severity, detail)
-        val prefs = context.getSharedPreferences("vigil_telemetry_queue", Context.MODE_PRIVATE)
-        val ts = System.currentTimeMillis() / 1000L
-        prefs.edit().putString("last_event_$ts", "$severity|$kind|$detail").apply()
+    }
+
+    @Synchronized
+    private fun store(context: Context, event: Event) {
+        if (event.unixSecs != entriesUnixSecs) {
+            entries.clear()
+            entriesUnixSecs = event.unixSecs
+        }
+        val entry = entries.getOrPut(event) { Entry("event_${event.unixSecs}_${UUID.randomUUID()}", 0) }
+        entry.count += 1
+        val value = JSONObject()
+            .put("ts", event.unixSecs)
+            .put("kind", event.kind)
+            .put("severity", event.severity)
+            .put("detail", event.detail)
+            .put("count", entry.count)
+        context.getSharedPreferences("vigil_telemetry_queue", Context.MODE_PRIVATE)
+            .edit()
+            .putString(entry.key, value.toString())
+            .apply()
     }
 }
 
@@ -234,20 +290,12 @@ class VigilVpnService : VpnService() {
 
             if (!resp.optBoolean("ok", false)) return
             val data = resp.optJSONObject("data") ?: return
-            val tamperKind = data.optString("tamper_kind", "")
-            if (tamperKind.isNotEmpty()) {
-                VigilTelemetryBridge.emit(
-                    context = this,
-                    kind = tamperKind,
-                    severity = data.optString("tamper_severity", "HIGH_TAMPER"),
-                    detail = data.optString("reason", "dns_bypass_blocked"),
-                )
-            }
+            reportFinding(data, "dns_bypass_blocked")
 
             val action = data.optString("action", "block")
             if (action == "block" || action == "rewrite_safesearch") {
-                val replyB64 = data.optString("response_packet_b64", "")
-                if (replyB64.isNotEmpty()) {
+                val replyB64 = data.stringOrNull("response_packet_b64")
+                if (!replyB64.isNullOrEmpty()) {
                     // An undecodable reply must not end the reader thread, and the tunnel with it.
                     val dnsReply = runCatching { Base64.decode(replyB64, Base64.DEFAULT) }.getOrNull()
                         ?: return
@@ -276,15 +324,18 @@ class VigilVpnService : VpnService() {
 
         if (!sniResp.optBoolean("ok", false)) return
         val data = sniResp.optJSONObject("data") ?: return
-        val tamperKind = data.optString("tamper_kind", "")
-        if (tamperKind.isNotEmpty()) {
-            VigilTelemetryBridge.emit(
-                context = this,
-                kind = tamperKind,
-                severity = data.optString("tamper_severity", "HIGH_TAMPER"),
-                detail = data.optString("reason", "transport_bypass_blocked"),
-            )
-        }
+        reportFinding(data, "transport_bypass_blocked")
+    }
+
+    /** Report the event that Rust returned with a decision, if there is one. */
+    private fun reportFinding(decision: JSONObject, defaultDetail: String) {
+        val tamperKind = decision.stringOrNull("tamper_kind") ?: return
+        VigilTelemetryBridge.emit(
+            context = this,
+            kind = tamperKind,
+            severity = decision.stringOrNull("tamper_severity") ?: "HIGH_TAMPER",
+            detail = decision.stringOrNull("reason") ?: defaultDetail,
+        )
     }
 
     private data class ParsedIpPacket(

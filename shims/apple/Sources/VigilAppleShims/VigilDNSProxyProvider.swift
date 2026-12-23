@@ -12,6 +12,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
     private let ffi = VigilFFI.shared
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEDNSProxyProvider")
+    private let findings = VigilFindingReporter(provider: "NEDNSProxyProvider")
 
     /// Optional hook to queue tamper telemetry to the container app / daemon.
     public var onTamperSignal: ((String, String) -> Void)?
@@ -75,9 +76,11 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
             let decision = try ffi.evaluateDNSPacket(
                 policyJSON: snap.policyJSON,
                 packet: packet,
+                listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
+            findings.report(kind: decision.tamperKind, detail: decision.reason, to: onTamperSignal)
 
             // If Rust returned a synthetic block (NXDOMAIN) or SafeSearch CNAME rewrite,
             // write it immediately back to the requesting client flow.
@@ -128,9 +131,15 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
                 if let filtered = try? self.ffi.evaluateDNSPacket(
                     policyJSON: snap.policyJSON,
                     packet: response,
+                    listsBlkB64: snap.listsBlkB64,
                     trustedNow: snap.trustedNow,
                     clockTampered: snap.clockTampered
                 ) {
+                    self.findings.report(
+                        kind: filtered.tamperKind,
+                        detail: filtered.reason,
+                        to: self.onTamperSignal
+                    )
                     if let rewrittenB64 = filtered.responsePacketB64,
                        let rewritten = Data(base64Encoded: rewrittenB64)
                     {
