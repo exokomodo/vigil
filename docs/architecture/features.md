@@ -73,7 +73,7 @@ the crate named in the section heading.
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
 | F-066 | Permanent record of silent periods | Planned | #24 |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
-| F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others |
+| F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
 | F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
@@ -83,7 +83,7 @@ the crate named in the section heading.
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |
-| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret; device certificates are not verified. Does not send push notifications |
+| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret; device certificates are not verified. Commands of a moderator who lost their role are cancelled. Does not send push notifications |
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
@@ -95,7 +95,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-090 | Release checked against a stored grant | Implemented | `crates/vigil-server/src/api.rs` (`has_valid_release_grant`) |
+| F-090 | Release checked against a stored grant or a generated offline code | Implemented | `crates/vigil-server/src/api.rs` (`release_basis`). Codes made with `vigilctl` are not recognized |
 | F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role |
 | F-092 | Two signatures checked by the device | Planned | #28 |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |

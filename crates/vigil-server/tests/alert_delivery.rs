@@ -1,0 +1,422 @@
+//! Alerts are delivered to each channel independently, without holding up whoever raised them, and
+//! every alert that does not arrive is recorded.
+
+use std::io;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::sync::Arc;
+
+use async_trait::async_trait;
+use axum::Router;
+use axum::body::{Body, to_bytes};
+use axum::http::{Request, StatusCode, header};
+use serde_json::{Value, json};
+use tokio::net::TcpListener;
+use tokio::sync::mpsc;
+use tokio::time::{Duration, Instant};
+use tower::ServiceExt;
+use uuid::Uuid;
+use vigil_core::{
+    DeviceKeypair, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier, ServerKeypair,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, sign_device_request,
+    sign_heartbeat,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::{AlertChannelRecord, Database, NewDevice};
+use vigil_server::deadman::sweep_deadman_switch;
+use vigil_server::destination::{DestinationPolicy, HostResolver};
+use vigil_server::notify::{
+    AlertDetails, AlertDispatcher, AlertMessage, DELIVERY_TIMEOUT, Deliveries,
+};
+use vigil_server::{AppState, build_app, generate_master_key};
+
+const T0: u64 = 1_797_600_000;
+const SAM: &str = "usr_sam";
+const ALLY: &str = "mod_ally";
+const COLLEAGUE: &str = "mod_colleague";
+const DEVICES: [&str; 3] = ["dev_laptop", "dev_phone", "dev_tablet"];
+/// Looking this host up never ends.
+const UNRESPONSIVE: &str = "https://unresponsive.example.test";
+
+fn random() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+struct UnresponsiveResolver;
+
+#[async_trait]
+impl HostResolver for UnresponsiveResolver {
+    async fn resolve(&self, _host: &str, _port: u16) -> io::Result<Vec<SocketAddr>> {
+        std::future::pending().await
+    }
+}
+
+struct Harness {
+    state: Arc<AppState>,
+    clock: Arc<ManualServerClock>,
+    keypair: DeviceKeypair,
+    app: Router,
+    session: String,
+}
+
+/// Two moderators assigned to Sam, who has three devices.
+fn seed(db: &Database, keypair: &DeviceKeypair) {
+    for id in [ALLY, COLLEAGUE] {
+        db.create_moderator(id, id, id, &random(), &random(), &random(), T0)
+            .expect("moderator");
+    }
+    db.create_user(SAM, SAM, None, T0).expect("user");
+    for id in [ALLY, COLLEAGUE] {
+        db.assign_moderator(id, SAM, "primary", T0).expect("assign");
+    }
+    for id in DEVICES {
+        db.create_device(&NewDevice {
+            id,
+            user_id: SAM,
+            name: id,
+            platform: "linux",
+            device_pk_b64: &keypair.public_key().to_base64url(),
+            offline_secret: &OfflineSecret::parse_encoded(&(random() + &random())).expect("secret"),
+            protection_tier: "TIER_2_HARDENED",
+            heartbeat_grace_sec: 3_600,
+            enrolled_at: T0,
+        })
+        .expect("device");
+    }
+}
+
+fn serve(db: Database, keypair: DeviceKeypair, allowed: &[&str]) -> Harness {
+    let session = random();
+    db.create_moderator_session(&session, ALLY, T0, T0 + 86_400)
+        .expect("session");
+    let allowed = allowed
+        .iter()
+        .map(|text| text.parse().expect("destination"))
+        .collect();
+    let policy = DestinationPolicy::new(allowed).with_resolver(Arc::new(UnresponsiveResolver));
+    let clock = Arc::new(ManualServerClock::new(T0));
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        clock.clone(),
+        AlertDispatcher::new().with_destinations(policy),
+    ));
+    Harness {
+        app: build_app(Arc::clone(&state)),
+        state,
+        clock,
+        keypair,
+        session,
+    }
+}
+
+fn harness(allowed: &[&str]) -> Harness {
+    let db = Database::open_in_memory(generate_master_key()).expect("db");
+    let keypair = DeviceKeypair::generate();
+    seed(&db, &keypair);
+    serve(db, keypair, allowed)
+}
+
+fn channel(id: &str, moderator: &str, config: &str) -> AlertChannelRecord {
+    AlertChannelRecord {
+        id: id.to_owned(),
+        moderator_id: moderator.to_owned(),
+        kind: "ntfy".to_owned(),
+        config_json: Some(config.to_owned()),
+        min_severity: "WARN".to_owned(),
+        digest_mode: "instant".to_owned(),
+        enabled: true,
+    }
+}
+
+fn ntfy(base_url: &str) -> String {
+    json!({ "base_url": base_url, "topic": random() }).to_string()
+}
+
+fn alert(severity: TelemetrySeverity) -> AlertMessage {
+    AlertMessage::new(
+        severity,
+        TamperEventKind::FirewallRuleTamper,
+        DEVICES[0],
+        SAM,
+        T0,
+        &AlertDetails::None,
+    )
+}
+
+/// A web server on loopback that announces every request it gets.
+async fn sink() -> (String, mpsc::UnboundedReceiver<()>) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let router = Router::new().fallback(move || {
+        let _ = sender.send(());
+        std::future::ready(StatusCode::OK)
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, receiver)
+}
+
+impl Harness {
+    fn add_channel(&self, id: &str, moderator: &str, config: &str) {
+        let channel = channel(id, moderator, config);
+        self.state.db.create_alert_channel(&channel).expect("save");
+    }
+
+    async fn dispatch(&self, severity: TelemetrySeverity) -> Deliveries {
+        self.state
+            .dispatcher
+            .dispatch_for_user(&self.state.db, SAM, &alert(severity))
+            .await
+    }
+
+    async fn heartbeat(&self, events: Vec<TelemetryEvent>) -> StatusCode {
+        let payload = HeartbeatPayload {
+            device_id: DEVICES[0].to_owned(),
+            seq: 1,
+            device_unix_ts: T0,
+            monotonic_uptime_sec: 100,
+            active_policy_version: 0,
+            active_policy_sha256: String::new(),
+            platform: "linux".to_owned(),
+            os_version: "6.12".to_owned(),
+            client_version: "0.2.0".to_owned(),
+            protection_tier: ProtectionTier::Tier2Hardened,
+            health_flags: HealthFlags::default(),
+            counters_since_last: TelemetryCounters::default(),
+            events,
+        };
+        let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
+        let body = serde_json::to_vec(&signed).expect("body");
+        let path = "/api/v1/heartbeat";
+        let signature = sign_device_request(&self.keypair, "POST", path, T0, &body);
+        let request = Request::builder()
+            .method("POST")
+            .uri(path)
+            .header("X-Device-Id", DEVICES[0])
+            .header("X-Device-Timestamp", T0.to_string())
+            .header("X-Device-Signature", signature)
+            .body(Body::from(body))
+            .expect("request");
+        let response = self.app.clone().oneshot(request).await.expect("response");
+        response.status()
+    }
+
+    async fn channels(&self, method: &str, body: &Value) -> (StatusCode, Value) {
+        let request = Request::builder()
+            .method(method)
+            .uri("/api/v1/mod/alerts/channels")
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.session))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let response = self.app.clone().oneshot(request).await.expect("response");
+        let status = response.status();
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        (status, serde_json::from_slice(&bytes).expect("json"))
+    }
+
+    /// The channel and details of each audit entry for `action`, oldest first.
+    fn audited(&self, action: &str) -> Vec<(String, Value)> {
+        let mut entries = self.state.db.list_audit_log(1_000).expect("audit");
+        entries.reverse();
+        entries
+            .into_iter()
+            .filter(|entry| entry.action == action)
+            .map(|entry| {
+                let details = serde_json::from_str(&entry.details_json).expect("details");
+                (entry.target_id.expect("target"), details)
+            })
+            .collect()
+    }
+}
+
+#[tokio::test]
+async fn an_unresponsive_channel_does_not_delay_the_others() {
+    let (url, mut received) = sink().await;
+    let h = harness(&[&url]);
+    h.add_channel("chn_a", ALLY, &ntfy(UNRESPONSIVE));
+    h.add_channel("chn_b", ALLY, &ntfy(&url));
+    h.add_channel("chn_c", COLLEAGUE, &ntfy(&url));
+
+    let _ = h.dispatch(TelemetrySeverity::HighTamper).await;
+    received.recv().await.expect("the other channel");
+    received.recv().await.expect("the other moderator");
+    // The first delivery has neither succeeded nor failed yet.
+    assert_eq!(h.audited("ALERT_DELIVERY_FAILED").len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn heartbeats_and_the_sweep_do_not_wait_for_a_destination() {
+    let h = harness(&[]);
+    h.add_channel("chn_a", ALLY, &ntfy(UNRESPONSIVE));
+    // Paused time only moves when something waits for a timer.
+    let started = Instant::now();
+
+    let event = TelemetryEvent {
+        event_id: "evt_1".to_owned(),
+        ts: T0,
+        severity: TelemetrySeverity::HighTamper,
+        kind: TamperEventKind::FirewallRuleTamper,
+        metadata: json!({}),
+    };
+    assert_eq!(h.heartbeat(vec![event]).await, StatusCode::OK);
+    h.clock.advance(10_000);
+    let transitions = sweep_deadman_switch(&h.state).await.expect("sweep");
+    assert_eq!(transitions.len(), DEVICES.len());
+    assert_eq!(started.elapsed(), Duration::ZERO);
+
+    h.state.dispatcher.idle().await;
+    assert!(started.elapsed() <= DELIVERY_TIMEOUT);
+    let failed = h.audited("ALERT_DELIVERY_FAILED");
+    assert_eq!(failed.len(), 1 + DEVICES.len());
+    assert!(failed.iter().all(|(channel, _)| channel == "chn_a"));
+    assert_eq!(
+        failed[0].1,
+        json!({
+            "kind": "ntfy",
+            "reason": "alert not sent: the destination host could not be resolved",
+            "alert": "FIREWALL_RULE_TAMPER",
+            "severity": "HIGH_TAMPER",
+            "device_id": DEVICES[0],
+        })
+    );
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_destination_that_never_answers_is_given_up_and_recorded() {
+    // Connections are accepted by the system, and nothing reads them.
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("address");
+    let (web, mail) = (format!("http://{addr}"), format!("smtp://{addr}"));
+    let h = harness(&[&web, &mail]);
+    h.add_channel("chn_web", ALLY, &ntfy(&web));
+    let mut email = channel("chn_mail", ALLY, "");
+    email.kind = "smtp".to_owned();
+    let settings = json!({
+        "host": addr.ip().to_string(),
+        "port": addr.port(),
+        "from": "vigil@example.test",
+        "to": "ally@example.test",
+        "starttls": false,
+    });
+    email.config_json = Some(settings.to_string());
+    h.state.db.create_alert_channel(&email).expect("save");
+
+    let started = Instant::now();
+    let _ = h.dispatch(TelemetrySeverity::HighTamper).await;
+    h.state.dispatcher.idle().await;
+    assert!(started.elapsed() <= DELIVERY_TIMEOUT + Duration::from_millis(10));
+    let failed = h.audited("ALERT_DELIVERY_FAILED");
+    assert_eq!(failed.len(), 2);
+}
+
+#[tokio::test(start_paused = true)]
+async fn many_minor_alerts_neither_displace_nor_delay_a_severe_one() {
+    let h = harness(&[]);
+    h.add_channel("chn_a", ALLY, &ntfy(UNRESPONSIVE));
+    for _ in 0..300 {
+        let _ = h.dispatch(TelemetrySeverity::Warn).await;
+    }
+    let _ = h.dispatch(TelemetrySeverity::HighTamper).await;
+    h.state.dispatcher.idle().await;
+
+    let failed = h.audited("ALERT_DELIVERY_FAILED");
+    let severe = failed
+        .iter()
+        .position(|(_, details)| details["severity"] == "HIGH_TAMPER");
+    assert!(severe.expect("the severe alert") < 10);
+    // Each alert is accounted for: by an entry of its own, or in a count of those not accepted.
+    let minor = failed
+        .iter()
+        .filter(|(_, details)| details["severity"] == "WARN")
+        .count();
+    let refused: u64 = failed
+        .iter()
+        .filter_map(|(_, details)| details["alert_count"].as_u64())
+        .sum();
+    assert!(refused > 0);
+    assert_eq!(minor as u64 + refused, 300);
+}
+
+#[tokio::test(start_paused = true)]
+async fn stopping_records_the_alerts_that_were_still_waiting() {
+    let h = harness(&[]);
+    h.add_channel("chn_a", ALLY, &ntfy(UNRESPONSIVE));
+    for _ in 0..10 {
+        let _ = h.dispatch(TelemetrySeverity::HighTamper).await;
+    }
+    // Let the first deliveries begin.
+    tokio::time::sleep(Duration::from_millis(1)).await;
+
+    let started = Instant::now();
+    h.state.dispatcher.stop().await;
+    assert!(started.elapsed() <= DELIVERY_TIMEOUT);
+    let stopped = |h: &Harness| {
+        let failed = h.audited("ALERT_DELIVERY_FAILED");
+        let stopped = failed.iter().filter(|(_, details)| {
+            details["reason"] == "the server stopped before the alert was sent"
+        });
+        (failed.len(), stopped.count())
+    };
+    let (failed, waiting) = stopped(&h);
+    assert_eq!(failed, 10);
+    assert!((1..10).contains(&waiting));
+
+    let _ = h.dispatch(TelemetrySeverity::Warn).await;
+    h.state.dispatcher.idle().await;
+    assert_eq!(stopped(&h), (11, waiting + 1));
+}
+
+fn reopen(path: &Path) -> Database {
+    Database::open(path, generate_master_key()).expect("db")
+}
+
+#[tokio::test]
+async fn an_unusable_channel_is_recorded_and_shown_and_the_others_still_deliver() {
+    let (url, mut received) = sink().await;
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let keypair = DeviceKeypair::generate();
+    let topic = random();
+    {
+        // Settings saved under another master key cannot be decrypted.
+        let db = reopen(&path);
+        seed(&db, &keypair);
+        let config = json!({ "base_url": url, "topic": topic }).to_string();
+        db.create_alert_channel(&channel("chn_a", ALLY, &config))
+            .expect("save");
+    }
+    let h = serve(reopen(&path), keypair, &[&url]);
+    h.add_channel("chn_b", ALLY, &topic);
+    h.add_channel("chn_c", ALLY, &ntfy(&url));
+
+    let _ = h.dispatch(TelemetrySeverity::HighTamper).await;
+    received.recv().await.expect("the usable channel");
+    let unusable = h.audited("ALERT_CHANNEL_UNUSABLE");
+    let ids: Vec<&str> = unusable.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["chn_a", "chn_b"]);
+    for (_, details) in &unusable {
+        assert!(!details.to_string().contains(&topic), "settings in audit");
+        assert_eq!(details["alert"], "FIREWALL_RULE_TAMPER");
+    }
+
+    let (status, listed) = h.channels("GET", &json!({})).await;
+    assert_eq!(status, StatusCode::OK);
+    let shown: Vec<&Value> = (0..3).map(|i| &listed[i]["status"]).collect();
+    assert_eq!(shown, ["unusable", "unusable", "ready"]);
+    assert_eq!(listed[0]["config_json"], Value::Null);
+
+    // The owner repairs a channel by saving its settings again.
+    let config = json!({ "base_url": url, "topic": random() });
+    let update = json!({ "id": "chn_a", "kind": "ntfy", "config": config });
+    let (status, saved) = h.channels("PUT", &update).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["status"], "ready");
+    let _ = h.dispatch(TelemetrySeverity::HighTamper).await;
+    h.state.dispatcher.idle().await;
+    assert_eq!(h.audited("ALERT_CHANNEL_UNUSABLE").len(), 3);
+    assert_eq!(h.audited("ALERT_DELIVERY_FAILED").len(), 0);
+}

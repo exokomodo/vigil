@@ -17,7 +17,8 @@ The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of 
 [gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator).
 
 It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
-keys: both server keys are regenerated on every start (#44). It is single-tenant (#46).
+keys: both server keys are regenerated on every start (#44). It is single-tenant (#46). Ctrl-C, or `SIGTERM`
+on Unix, stops it after [the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
 | --- | --- |
@@ -65,6 +66,7 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `quorum_requests` | Two-person release requests |
 | `quorum_approvals` | Approvals for those requests, with any attached grant |
 | `check_ins` | Notes and moods posted by the user or a moderator |
+| `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
 
 No table has a column for images, page content or usage time.
 
@@ -170,6 +172,10 @@ server chooses its ID. `PUT` with an `id` updates one of the caller's own channe
 whether it is unknown or belongs to another moderator. There is no route that deletes a channel. Set
 `enabled` to false instead.
 
+Each channel has a `status`. `unusable` means that its stored settings cannot be decrypted or read, so it gets
+no alerts. After a restart that is every channel (#44). If they cannot be decrypted, `config_json` is null.
+Saving the channel again with its `id` repairs it. `ready` says nothing about whether the destination answers.
+
 ### User sessions
 
 An assigned moderator other than a `viewer` creates a login code
@@ -193,11 +199,13 @@ a `viewer`, or have no assignment:
 | Unused enrollment token | Refused with 409. The token is not used up |
 | Unused login code | Refused with 401, like an expired one |
 | Two-person request, or an approval of one | The request stays open, but [their approval does not count](./trust-and-keys.md#two-moderators) |
+| MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
+| Generated offline release code | Not accepted as the reason for a release. [The device still accepts the code](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Unexpired grant | Not relayed, not accepted as the reason for a release, and not counted as a travel window. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Published policy, enrolled device, user session, completed release | Unchanged |
 
-Nothing is deleted or marked, so what has not expired counts again if the moderator gets an acting role
-back.
+Apart from a cancelled MDM command, nothing is deleted or marked, so what has not expired counts again if the
+moderator gets an acting role back.
 
 ### Lifetimes a moderator can choose
 
@@ -243,8 +251,8 @@ Devices sign each request. See [protocol.md](./protocol.md#device-request-signin
 | `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
 | `travel` | A sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
-| `tamper_suspected` | A heartbeat sequence did not increase, a release claim had no valid grant, or a device reported a kind that only the server records |
-| `unenrolled` | The device reported a release that matches a stored grant |
+| `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
+| `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
 
 Any accepted heartbeat sets the state to `healthy` or `degraded` again. The health flags sent by the
 daemon are mostly constants today (#22).
@@ -252,19 +260,32 @@ daemon are mostly constants today (#22).
 ## Reported events
 
 `ingest_device_events` in `api.rs` handles the events in a heartbeat and those sent to `/events`. What a
-device may report is described in [protocol.md](./protocol.md#events). One refused event does not affect the
-others or the heartbeat:
+device may report is described in [protocol.md](./protocol.md#events).
+
+A heartbeat's sequence number, its events and what follows from them are stored in one transaction, and so is
+a batch sent to `/events`. If anything cannot be stored, nothing is, the response is a 500, and the device can
+send the same request again. Alerts are sent after the transaction. The dead-man's switch and an MDM
+`CheckOut` store their event together with the state change in the same way.
+
+One refused event does not affect the others or the heartbeat:
 
 | Report | Stored as | Audit entry |
 | --- | --- | --- |
 | A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
-| `CLEAN_UNENROLL` without a valid release grant | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| `CLEAN_UNENROLL` without a valid release grant or a matching offline code | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
 
 The first three alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
 the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID
 alone are kept as they are, and a repeat of one from the same device is still recognized.
+
+### Which events a moderator sees
+
+`GET /api/v1/mod/events` lists the latest 200 events and, in addition, the latest 200 at `HIGH_TAMPER` or
+above, so minor events never push a severe one out. The dashboard does the same with 100. The number left out
+is in the `X-Events-Not-Shown` and `X-Severe-Events-Not-Shown` headers of the list, and in `events_not_shown`
+and `severe_events_not_shown` of the dashboard, which the console shows below the table.
 
 ## Dead-man's switch
 
@@ -366,15 +387,33 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | Reported events, releases and MDM removal | None |
 
-Failures are logged and not retried. The log names the channel by ID and kind, and its destination by scheme
-and host. It leaves out the rest of the address, which can hold a token, and the other server's reply. The `digest_mode` setting is stored but nothing reads it, so every
-alert is sent immediately.
+The `digest_mode` setting is stored but nothing reads it, so every alert is sent immediately.
+
+### Delivery and failures
+
+Each delivery runs in a background task. The request or sweep that raised the alert does not wait for it.
+
+- **Time limits.** The host lookup, and each attempt to connect, may take 5 seconds. A delivery may take 15
+  seconds in total.
+- **Queues.** Each channel makes up to 4 deliveries at a time and holds up to 256 alerts, counting those under
+  way. Alerts at `HIGH_TAMPER` or above have a queue of their own with the same limits. No channel waits for
+  another.
+- **Failures are not retried.** Each one is written to the audit log as `ALERT_DELIVERY_FAILED`, with the channel's
+  ID and kind, the reason, and the alert's kind, severity and device. Alerts that a full queue did not accept are
+  recorded together, with an `alert_count`. The entry has the time of the alert, not of the failure.
+- **An unusable channel is skipped** and recorded as `ALERT_CHANNEL_UNUSABLE` for each alert it did not get.
+- **When the server is stopped**, deliveries under way get to finish, and alerts still waiting are recorded as failed.
+  The queue is only in memory. If the process is killed or crashes, alerts that were waiting or under way are not
+  sent, and no entry says so. The events behind them are already stored and appear in the console.
+
+The server log also names the destination of a failed delivery, by scheme and host. It leaves out the rest of the
+address, which can hold a token, and the other server's reply.
 
 ## Digest
 
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
-check-ins. It is calculated on request and is not sent on a schedule. It contains no time-use data
+check-ins. Events are counted in the database without a limit. It is calculated on request and is not sent on a schedule. It contains no time-use data
 (#35).
 
 ## DNS gateway
@@ -435,7 +474,13 @@ until the device next connects.
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
 quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts, releases,
-[refused sign-ins](#sign-in-attempts) by moderators and [refused alert destinations](#where-alerts-may-go).
+[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go) and
+[alerts that were not delivered](#delivery-and-failures).
+
+**Every moderator on the server can read the log, so an entry holds no text that a device or user supplied.** It
+has identifiers, numbers, and values from fixed lists. A platform the server does not know is logged as `other`,
+an Apple UDID only if it looks like one, and the response to an MDM command names the command only if it exists.
+Entries that an earlier version wrote are kept as they are.
 
 A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
 not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who

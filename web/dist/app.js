@@ -104,7 +104,7 @@ async function loadDashboard() {
         populateModeratorUsers(data.users ?? [], data.digests ?? []);
         renderDevices(data.devices);
         renderRequests(data.pending_requests);
-        renderEvents(data.recent_events);
+        renderEvents(data);
         setStatus(`Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
@@ -247,7 +247,8 @@ function renderRequests(requests) {
         });
     });
 }
-function renderEvents(events) {
+function renderEvents(data) {
+    const events = data.recent_events;
     const tbody = byId("events-tbody");
     if (events.length === 0) {
         tbody.innerHTML = `<tr><td colspan="5" class="muted">No tamper events reported.</td></tr>`;
@@ -263,6 +264,9 @@ function renderEvents(events) {
         <td><code>${escapeHtml(ev.metadata_json)}</code></td>
       </tr>`)
         .join("");
+    if (data.events_not_shown > 0) {
+        tbody.innerHTML += `<tr><td colspan="5" class="muted">${data.events_not_shown} more events are not shown, ${data.severe_events_not_shown} of them HIGH_TAMPER or above.</td></tr>`;
+    }
 }
 function renderUserSummary(summary) {
     const streak = summary.clean_streak_days ?? 0;

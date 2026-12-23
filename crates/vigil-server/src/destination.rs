@@ -9,12 +9,16 @@ use std::io;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr, UdpSocket};
 use std::str::FromStr;
 use std::sync::Arc;
+use std::time::Duration;
 
 use async_trait::async_trait;
 use reqwest::redirect::Policy as RedirectPolicy;
 use reqwest::{Client, Url};
 
 use crate::notify::NotifyError;
+
+/// Longest time to look up a host, and to connect to one of its addresses.
+pub(crate) const CONNECT_TIMEOUT: Duration = Duration::from_secs(5);
 
 /// Virtual address of the platform agent on Azure machines, which is outside every reserved range.
 const AZURE_PLATFORM: Ipv4Addr = Ipv4Addr::new(168, 63, 129, 16);
@@ -230,13 +234,14 @@ impl DestinationPolicy {
         if !allowed && !destination.scheme.is_encrypted() {
             return Err(DestinationError::Unencrypted);
         }
-        let addresses = match destination.host().parse::<IpAddr>() {
-            Ok(ip) => vec![SocketAddr::new(ip, destination.port)],
-            Err(_) => self
-                .resolver
-                .resolve(destination.host(), destination.port)
+        let addresses = if let Ok(ip) = destination.host().parse::<IpAddr>() {
+            vec![SocketAddr::new(ip, destination.port)]
+        } else {
+            let lookup = self.resolver.resolve(destination.host(), destination.port);
+            tokio::time::timeout(CONNECT_TIMEOUT, lookup)
                 .await
-                .map_err(|_| DestinationError::Unresolved)?,
+                .map_err(|_| DestinationError::Unresolved)?
+                .map_err(|_| DestinationError::Unresolved)?
         };
         if addresses.is_empty() {
             return Err(DestinationError::Unresolved);
@@ -281,6 +286,7 @@ impl HttpEndpoint {
         Client::builder()
             .redirect(RedirectPolicy::none())
             .no_proxy()
+            .connect_timeout(CONNECT_TIMEOUT)
             .resolve_to_addrs(self.destination.host(), &addresses)
             .build()
             .map_err(NotifyError::from)

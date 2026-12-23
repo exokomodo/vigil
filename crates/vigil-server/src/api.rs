@@ -26,11 +26,12 @@ use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
     AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
-    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
-    QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord,
-    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, sha256_hex,
+    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, OfflineReleaseCode,
+    PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals,
+    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
+    is_acting_role, sha256_hex,
 };
-use crate::destination::DestinationError;
+use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
 use crate::grant_limits::check_grant_limits;
 use crate::login::check_new_password;
@@ -79,6 +80,10 @@ const MOD_LOGIN_AUDIT_LIMIT: RateLimit = RateLimit {
     max_requests: 1,
     window_secs: MOD_LOGIN_LIMIT.window_secs,
 };
+
+/// How long after a moderator generated an offline release code the server accepts it as the reason for a
+/// release (24 hours). The device may take a while to get back online and report.
+const OFFLINE_RELEASE_CODE_TTL_SECS: u64 = 86_400;
 
 /// API error mapped cleanly to JSON HTTP responses.
 #[derive(Debug, thiserror::Error)]
@@ -465,7 +470,7 @@ async fn mod_create_user(
         &moderator.id,
         "USER_CREATED",
         Some(&user.id),
-        &serde_json::json!({ "display_name": user.display_name }),
+        &serde_json::json!({}),
         now,
     )?;
 
@@ -522,13 +527,15 @@ async fn mod_assign_user(
             .db
             .change_assignment(&caller.id, &req.moderator_id, &req.user_id, &req.role, now);
     if let Err(DbError::AssignmentRefused(refusal)) = &changed {
+        // The rules are checked first, so the caller may have named anyone.
+        let target = state.db.get_moderator_by_id(&req.moderator_id)?;
         state.db.append_audit_log(
             "moderator",
             &caller.id,
             "ASSIGNMENT_CHANGE_REFUSED",
             Some(&req.user_id),
             &serde_json::json!({
-                "moderator_id": req.moderator_id,
+                "moderator_id": target.map(|m| m.id),
                 "role": req.role,
                 "reason": refusal.to_string(),
             }),
@@ -693,6 +700,10 @@ struct DashboardResp {
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
     recent_events: Vec<TamperEventRecord>,
+    /// Events that `recent_events` leaves out.
+    events_not_shown: u64,
+    /// Those of them at `HIGH_TAMPER` or above.
+    severe_events_not_shown: u64,
     triage: Vec<TriageItem>,
     digests: Vec<AccountabilityDigest>,
 }
@@ -705,7 +716,7 @@ async fn mod_dashboard(
     let users = state.db.list_users_for_moderator(&moderator.id)?;
     let devices = state.db.list_devices(Some(&moderator.id))?;
     let pending_requests = state.db.list_pending_requests(&moderator.id)?;
-    let recent_events = state.db.list_tamper_events(&moderator.id, 100)?;
+    let events = visible_events(&state, &moderator.id, 100)?;
 
     let now = state.clock.now_unix_ts();
     let mut digests = Vec::with_capacity(users.len());
@@ -725,7 +736,9 @@ async fn mod_dashboard(
         users,
         devices,
         pending_requests,
-        recent_events,
+        recent_events: events.shown,
+        events_not_shown: events.not_shown,
+        severe_events_not_shown: events.severe_not_shown,
         triage,
         digests,
     }))
@@ -1460,14 +1473,25 @@ async fn mod_offline_code(
     let response_code = compute_response_code(&secret, &device.id, &challenge, action);
 
     let now = state.clock.now_unix_ts();
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "OFFLINE_CODE_GENERATED",
-        Some(&device.id),
-        &serde_json::json!({ "action": action.name(), "counter": challenge.counter }),
-        now,
-    )?;
+    state.db.in_transaction(|tx| {
+        if action == OfflineAction::CleanUnenroll {
+            tx.insert_offline_release_code(&OfflineReleaseCode {
+                id: format!("orc_{}", Uuid::new_v4().simple()),
+                device_id: device.id.clone(),
+                moderator_id: moderator.id.clone(),
+                challenge_counter: challenge.counter,
+                created_at: now,
+            })?;
+        }
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "OFFLINE_CODE_GENERATED",
+            Some(&device.id),
+            &serde_json::json!({ "action": action.name(), "counter": challenge.counter }),
+            now,
+        )
+    })?;
 
     Ok(Json(OfflineCodeResp {
         device_id: device.id,
@@ -1477,12 +1501,48 @@ async fn mod_offline_code(
     }))
 }
 
+struct VisibleEvents {
+    shown: Vec<TamperEventRecord>,
+    not_shown: u64,
+    severe_not_shown: u64,
+}
+
+/// The events of [`Database::list_tamper_events`], with the number of those it leaves out.
+fn visible_events(
+    state: &AppState,
+    moderator_id: &str,
+    limit: usize,
+) -> Result<VisibleEvents, ApiError> {
+    let shown = state.db.list_tamper_events(moderator_id, limit)?;
+    let totals = state.db.count_tamper_events(moderator_id)?;
+    let is_severe = |event: &&TamperEventRecord| {
+        TelemetrySeverity::parse(&event.severity)
+            .is_some_and(|s| s >= TelemetrySeverity::HighTamper)
+    };
+    let severe = shown.iter().filter(is_severe).count();
+    Ok(VisibleEvents {
+        not_shown: totals.all.saturating_sub(shown.len() as u64),
+        severe_not_shown: totals.severe.saturating_sub(severe as u64),
+        shown,
+    })
+}
+
 async fn mod_list_events(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<TamperEventRecord>>, ApiError> {
+) -> Result<impl IntoResponse, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    Ok(Json(state.db.list_tamper_events(&moderator.id, 200)?))
+    let events = visible_events(&state, &moderator.id, 200)?;
+    Ok((
+        [
+            ("x-events-not-shown", events.not_shown.to_string()),
+            (
+                "x-severe-events-not-shown",
+                events.severe_not_shown.to_string(),
+            ),
+        ],
+        Json(events.shown),
+    ))
 }
 
 async fn mod_list_audit(
@@ -1519,19 +1579,46 @@ fn default_instant() -> String {
     "instant".to_owned()
 }
 
+/// An alert channel as its owner sees it.
+#[derive(Debug, Serialize)]
+struct AlertChannelEntry {
+    #[serde(flatten)]
+    channel: AlertChannelRecord,
+    /// `ready`, or `unusable` if the stored settings cannot be read, so that no alert is sent. This
+    /// does not say whether the destination answers.
+    status: &'static str,
+}
+
+impl AlertChannelEntry {
+    fn new(channel: AlertChannelRecord, policy: &Arc<DestinationPolicy>) -> Self {
+        let status = match build_notifier_from_channel(&channel, policy) {
+            Ok(_) => "ready",
+            Err(_) => "unusable",
+        };
+        Self { channel, status }
+    }
+}
+
 async fn mod_list_alert_channels(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<AlertChannelRecord>>, ApiError> {
+) -> Result<Json<Vec<AlertChannelEntry>>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    Ok(Json(state.db.list_alert_channels(&moderator.id)?))
+    let policy = state.dispatcher.destinations();
+    let entries = state
+        .db
+        .list_alert_channels(&moderator.id)?
+        .into_iter()
+        .map(|channel| AlertChannelEntry::new(channel, policy))
+        .collect();
+    Ok(Json(entries))
 }
 
 async fn mod_upsert_alert_channel(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(req): Json<UpsertAlertChannelReq>,
-) -> Result<Json<AlertChannelRecord>, ApiError> {
+) -> Result<Json<AlertChannelEntry>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     let min_sev = TelemetrySeverity::parse(&req.min_severity).ok_or_else(|| {
         ApiError::BadRequest(format!("invalid min_severity '{}'", req.min_severity))
@@ -1544,8 +1631,9 @@ async fn mod_upsert_alert_channel(
             .unwrap_or_else(|| format!("chn_{}", Uuid::new_v4().simple())),
         moderator_id: moderator.id.clone(),
         kind: req.kind.to_ascii_lowercase(),
-        config_json: serde_json::to_string(&req.config)
-            .map_err(|e| ApiError::BadRequest(e.to_string()))?,
+        config_json: Some(
+            serde_json::to_string(&req.config).map_err(|e| ApiError::BadRequest(e.to_string()))?,
+        ),
         min_severity: min_sev.as_str().to_owned(),
         digest_mode: req.digest_mode,
         enabled: req.enabled,
@@ -1589,7 +1677,7 @@ async fn mod_upsert_alert_channel(
         }),
         state.clock.now_unix_ts(),
     )?;
-    Ok(Json(record))
+    Ok(Json(AlertChannelEntry::new(record, policy)))
 }
 
 // ---------------------------------------------------------------------------
@@ -1961,7 +2049,7 @@ async fn device_enroll(
         Some(&device_id),
         &serde_json::json!({
             "user_id": token_rec.user_id,
-            "platform": req.platform,
+            "platform": known_platform(&req.platform),
             "protection_tier": tier_str,
         }),
         now,
@@ -1984,6 +2072,14 @@ async fn device_enroll(
             server_time_sig_ed25519: server_time_sig,
         }),
     ))
+}
+
+/// `platform` as it may appear in the audit log, which holds no text that a device chose.
+fn known_platform(platform: &str) -> &'static str {
+    ["linux", "macos", "windows", "ios", "android"]
+        .into_iter()
+        .find(|known| *known == platform)
+        .unwrap_or("other")
 }
 
 async fn device_latest_policy(
@@ -2023,51 +2119,6 @@ async fn device_heartbeat(
 
     let now = state.clock.now_unix_ts();
 
-    // Enforce strictly monotonic sequence number.
-    if signed_hb.payload.seq <= device.last_heartbeat_seq {
-        let meta = serde_json::json!({
-            "incoming_seq": signed_hb.payload.seq,
-            "last_heartbeat_seq": device.last_heartbeat_seq,
-        });
-        let evt = TamperEventRecord {
-            id: format!("evt_{}", Uuid::new_v4().simple()),
-            device_id: device.id.clone(),
-            seq: signed_hb.payload.seq,
-            event_ts: now,
-            received_at: now,
-            severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
-            kind: TamperEventKind::ClockTamper.as_str().to_owned(),
-            metadata_json: serde_json::to_string(&meta).unwrap_or_default(),
-        };
-        state.db.insert_tamper_event(&evt)?;
-        state
-            .db
-            .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
-        let _ = state
-            .dispatcher
-            .dispatch_for_user(
-                &state.db,
-                &device.user_id,
-                &AlertMessage::new(
-                    TelemetrySeverity::HighTamper,
-                    TamperEventKind::ClockTamper,
-                    device.id.clone(),
-                    device.user_id.clone(),
-                    now,
-                    &AlertDetails::StaleSequence {
-                        incoming_seq: signed_hb.payload.seq,
-                        last_heartbeat_seq: device.last_heartbeat_seq,
-                    },
-                ),
-            )
-            .await;
-
-        return Err(ApiError::Conflict(format!(
-            "heartbeat seq {} must be strictly greater than {}",
-            signed_hb.payload.seq, device.last_heartbeat_seq
-        )));
-    }
-
     let latest_policy = state
         .db
         .get_latest_policy(&device.user_id, Some(&device.id))?;
@@ -2088,7 +2139,7 @@ async fn device_heartbeat(
     let counters_json = serde_json::to_string(&signed_hb.payload.counters_since_last)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    state.db.record_heartbeat(&NewHeartbeat {
+    let heartbeat = NewHeartbeat {
         device_id: &device.id,
         seq: signed_hb.payload.seq,
         device_unix_ts: signed_hb.payload.device_unix_ts,
@@ -2100,16 +2151,27 @@ async fn device_heartbeat(
         counters_json: &counters_json,
         deadman_state: new_state,
         heartbeat_grace_sec: policy_grace_sec,
-    })?;
+    };
 
-    ingest_device_events(
-        &state,
-        &device,
-        signed_hb.payload.seq,
-        &signed_hb.payload.events,
-        now,
-    )
-    .await?;
+    // The sequence number and the events are stored together. If either fails, the device can send the
+    // same heartbeat again.
+    let accepted = state.db.in_transaction(|tx| {
+        if !tx.record_heartbeat(&heartbeat)? {
+            return Ok::<_, ApiError>(None);
+        }
+        ingest_device_events(
+            tx,
+            &device,
+            signed_hb.payload.seq,
+            &signed_hb.payload.events,
+            now,
+        )
+        .map(Some)
+    })?;
+    let Some(alerts) = accepted else {
+        return Err(refuse_stale_heartbeat(&state, &device.id, signed_hb.payload.seq, now).await?);
+    };
+    send_alerts(&state, &device.user_id, &alerts).await;
 
     let active_grants = state.db.list_active_grants(&device.id, now)?;
     let pending_grant_ids = active_grants.into_iter().map(|g| g.id).collect();
@@ -2126,6 +2188,52 @@ async fn device_heartbeat(
         pending_grant_ids,
         server_time_sig_ed25519: server_time_sig,
     }))
+}
+
+/// Record a heartbeat whose sequence number did not increase, alert, and build the response.
+async fn refuse_stale_heartbeat(
+    state: &AppState,
+    device_id: &str,
+    incoming_seq: u64,
+    now: u64,
+) -> Result<ApiError, ApiError> {
+    let device = state
+        .db
+        .get_device(device_id)?
+        .ok_or_else(|| ApiError::Internal("device missing".to_owned()))?;
+    let last_heartbeat_seq = device.last_heartbeat_seq;
+    let meta = serde_json::json!({
+        "incoming_seq": incoming_seq,
+        "last_heartbeat_seq": last_heartbeat_seq,
+    });
+    state.db.in_transaction(|tx| {
+        tx.insert_tamper_event(&TamperEventRecord {
+            id: new_event_id(),
+            device_id: device.id.clone(),
+            seq: incoming_seq,
+            event_ts: now,
+            received_at: now,
+            severity: TelemetrySeverity::HighTamper.as_str().to_owned(),
+            kind: TamperEventKind::ClockTamper.as_str().to_owned(),
+            metadata_json: meta.to_string(),
+        })?;
+        tx.set_device_deadman_state(&device.id, "tamper_suspected", None)
+    })?;
+    let alert = AlertMessage::new(
+        TelemetrySeverity::HighTamper,
+        TamperEventKind::ClockTamper,
+        device.id,
+        device.user_id.clone(),
+        now,
+        &AlertDetails::StaleSequence {
+            incoming_seq,
+            last_heartbeat_seq,
+        },
+    );
+    send_alerts(state, &device.user_id, &[alert]).await;
+    Ok(ApiError::Conflict(format!(
+        "heartbeat seq {incoming_seq} must be strictly greater than {last_heartbeat_seq}"
+    )))
 }
 
 #[derive(Debug, Deserialize)]
@@ -2150,7 +2258,10 @@ async fn device_submit_events(
         serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     let now = state.clock.now_unix_ts();
 
-    ingest_device_events(&state, &device, device.last_heartbeat_seq, &req.events, now).await?;
+    let alerts = state.db.in_transaction(|tx| {
+        ingest_device_events(tx, &device, device.last_heartbeat_seq, &req.events, now)
+    })?;
+    send_alerts(&state, &device.user_id, &alerts).await;
 
     Ok(Json(SubmitEventsResp {
         ingested: req.events.len(),
@@ -2198,7 +2309,6 @@ async fn device_create_access_request(
         Some(&record.id),
         &serde_json::json!({
             "device_id": device.id,
-            "scope": record.requested_scope,
             "ttl_s": record.requested_ttl_s,
         }),
         now,
@@ -2255,24 +2365,61 @@ async fn device_active_grants(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-fn has_valid_release_grant(
-    state: &AppState,
+/// The `mechanism` that a device reports for a release by offline code. It has no grant to name.
+const OFFLINE_RELEASE_MECHANISM: &str = "offline_action_9";
+
+/// Why the server accepts a release that a device reports.
+enum ReleaseBasis {
+    /// An active `unenroll` grant with this ID.
+    Grant(String),
+    /// An offline release code that a moderator generated for the device, with this record ID.
+    OfflineCode(String),
+}
+
+impl ReleaseBasis {
+    fn audit_details(&self) -> serde_json::Value {
+        match self {
+            Self::Grant(id) => serde_json::json!({ "grant_id": id }),
+            Self::OfflineCode(id) => serde_json::json!({ "offline_release_code_id": id }),
+        }
+    }
+}
+
+/// Find what supports the release that `event` reports, or say why nothing does.
+///
+/// The server cannot check that an offline code was entered on the device. It accepts such a release if
+/// a moderator recently generated a release code for the challenge that the device reports, and uses the
+/// record up.
+fn release_basis(
+    tx: &WriteTransaction<'_>,
     device_id: &str,
     event: &TelemetryEvent,
     now: u64,
-) -> Result<bool, ApiError> {
-    let Some(grant_id) = event.metadata.get("grant_id").and_then(|v| v.as_str()) else {
-        return Ok(false);
+) -> Result<Result<ReleaseBasis, &'static str>, ApiError> {
+    let field = |name: &str| event.metadata.get(name);
+    if field("grant_id").is_none()
+        && field("mechanism").and_then(|v| v.as_str()) == Some(OFFLINE_RELEASE_MECHANISM)
+    {
+        let not_before = now.saturating_sub(OFFLINE_RELEASE_CODE_TTL_SECS);
+        let code = tx.consume_offline_release_code(device_id, not_before, now)?;
+        return Ok(code
+            .map(ReleaseBasis::OfflineCode)
+            .ok_or("offline_release_without_matching_generated_code"));
+    }
+    let grant = match field("grant_id").and_then(|v| v.as_str()) {
+        Some(grant_id) => tx
+            .list_active_grants(device_id, now)?
+            .into_iter()
+            .find(|grant| {
+                grant.id == grant_id
+                    && serde_json::from_str::<GrantScope>(&grant.scope_json)
+                        .is_ok_and(|scope| scope == GrantScope::Unenroll)
+            }),
+        None => None,
     };
-    Ok(state
-        .db
-        .list_active_grants(device_id, now)?
-        .iter()
-        .any(|grant| {
-            grant.id == grant_id
-                && serde_json::from_str::<GrantScope>(&grant.scope_json)
-                    .is_ok_and(|scope| scope == GrantScope::Unenroll)
-        }))
+    Ok(grant
+        .map(|grant| ReleaseBasis::Grant(grant.id))
+        .ok_or("clean_unenroll_without_valid_release_grant"))
 }
 
 fn new_event_id() -> String {
@@ -2329,52 +2476,43 @@ fn device_event_record(
     }
 }
 
-async fn ingest_device_events(
-    state: &AppState,
+/// Record the events that a device reported, and return the alerts to send once `tx` is committed.
+fn ingest_device_events(
+    tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
     seq: u64,
     events: &[TelemetryEvent],
     now: u64,
-) -> Result<(), ApiError> {
+) -> Result<Vec<AlertMessage>, ApiError> {
+    let mut alerts = Vec::new();
     for reported in events {
-        ingest_device_event(state, device, seq, reported, now).await?;
+        alerts.extend(ingest_device_event(tx, device, seq, reported, now)?);
     }
-    Ok(())
+    Ok(alerts)
 }
 
-/// Why the server does not accept `event` as reported, with the audit action that records it.
-fn claim_rejection(
-    state: &AppState,
-    device: &DeviceRecord,
-    event: &TelemetryEvent,
-    now: u64,
-) -> Result<Option<(&'static str, &'static str)>, ApiError> {
-    if !event.kind.report_rule().device_may_report {
-        return Ok(Some(("server_only_event_kind", "EVENT_KIND_REJECTED")));
+/// Send alerts about what is already stored.
+async fn send_alerts(state: &AppState, user_id: &str, alerts: &[AlertMessage]) {
+    for alert in alerts {
+        let _ = state
+            .dispatcher
+            .dispatch_for_user(&state.db, user_id, alert)
+            .await;
     }
-    if event.kind == TamperEventKind::CleanUnenroll
-        && !has_valid_release_grant(state, &device.id, event, now)?
-    {
-        return Ok(Some((
-            "clean_unenroll_without_valid_release_grant",
-            "CLEAN_UNENROLL_REJECTED",
-        )));
-    }
-    Ok(None)
 }
 
-/// Record one event that a device reported, and alert on it.
+/// Record one event that a device reported, and return the alert it calls for.
 ///
 /// [`TamperEventKind::report_rule`] decides whether the device may report the kind and how severe it
 /// is at least. A refused claim is recorded as a tamper event of its own and is not an error, because
 /// an error would refuse the whole heartbeat and the other events in it.
-async fn ingest_device_event(
-    state: &AppState,
+fn ingest_device_event(
+    tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
     seq: u64,
     reported: &TelemetryEvent,
     now: u64,
-) -> Result<(), ApiError> {
+) -> Result<Option<AlertMessage>, ApiError> {
     let mut event = reported.clone();
     event.severity = event.severity.max(reported.kind.report_rule().min_severity);
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
@@ -2383,52 +2521,48 @@ async fn ingest_device_event(
     // grant no longer counts.
     if release_claim
         && device.unenrolled_at.is_some()
-        && state
-            .db
-            .has_device_event(&device_event_record(device, seq, &event, now))?
+        && tx.has_device_event(&device_event_record(device, seq, &event, now))?
     {
-        return Ok(());
+        return Ok(None);
     }
 
-    let rejection = claim_rejection(state, device, reported, now)?;
-    let released = release_claim && rejection.is_none();
+    let mut release = None;
+    let mut rejection = None;
+    if !event.kind.report_rule().device_may_report {
+        rejection = Some(("server_only_event_kind", "EVENT_KIND_REJECTED"));
+    } else if release_claim {
+        match release_basis(tx, &device.id, reported, now)? {
+            Ok(basis) => release = Some(basis),
+            Err(reason) => rejection = Some((reason, "CLEAN_UNENROLL_REJECTED")),
+        }
+    }
 
     if let Some((reason, audit_action)) = rejection {
         event = rejected_claim_event(reported, reason, now);
-        state
-            .db
-            .insert_tamper_event(&device_event_record(device, seq, &event, now))?;
-        state
-            .db
-            .set_device_deadman_state(&device.id, "tamper_suspected", None)?;
-        let details = if release_claim {
-            event.metadata.clone()
-        } else {
-            serde_json::json!({ "event_id": event.event_id, "reported_kind": reported.kind })
-        };
-        state.db.append_audit_log(
+        tx.insert_tamper_event(&device_event_record(device, seq, &event, now))?;
+        tx.set_device_deadman_state(&device.id, "tamper_suspected", None)?;
+        tx.append_audit_log(
             "device",
             &device.id,
             audit_action,
             Some(&device.id),
-            &details,
+            &serde_json::json!({
+                "event_id": event.event_id,
+                "reported_kind": reported.kind,
+                "reason": reason,
+            }),
             now,
         )?;
     } else {
-        match state
-            .db
-            .record_device_event(&device_event_record(device, seq, &event, now))?
-        {
+        match tx.record_device_event(&device_event_record(device, seq, &event, now))? {
             DeviceEventOutcome::Stored => {}
-            // The first report of a release may have failed before the device was marked released.
-            DeviceEventOutcome::Repeated if released => {}
-            DeviceEventOutcome::Repeated => return Ok(()),
+            // Earlier versions could store the report of a release without marking the device released.
+            DeviceEventOutcome::Repeated if release.is_some() => {}
+            DeviceEventOutcome::Repeated => return Ok(None),
             DeviceEventOutcome::Conflict => {
                 event = id_conflict_event(&event);
-                state
-                    .db
-                    .insert_tamper_event(&device_event_record(device, seq, &event, now))?;
-                state.db.append_audit_log(
+                tx.insert_tamper_event(&device_event_record(device, seq, &event, now))?;
+                tx.append_audit_log(
                     "device",
                     &device.id,
                     "EVENT_ID_CONFLICT",
@@ -2440,38 +2574,29 @@ async fn ingest_device_event(
         }
     }
 
-    if released {
-        state
-            .db
-            .set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
-        state.db.append_audit_log(
+    if let Some(basis) = &release {
+        tx.set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
+        tx.append_audit_log(
             "device",
             &device.id,
             "CLEAN_UNENROLL",
             Some(&device.id),
-            &reported.metadata,
+            &basis.audit_details(),
             now,
         )?;
     }
 
-    if event.severity >= TelemetrySeverity::Warn || released {
-        let _ = state
-            .dispatcher
-            .dispatch_for_user(
-                &state.db,
-                &device.user_id,
-                &AlertMessage::new(
-                    event.severity,
-                    event.kind,
-                    device.id.clone(),
-                    device.user_id.clone(),
-                    now,
-                    &AlertDetails::None,
-                ),
-            )
-            .await;
-    }
-    Ok(())
+    let alerts = event.severity >= TelemetrySeverity::Warn || release.is_some();
+    Ok(alerts.then(|| {
+        AlertMessage::new(
+            event.severity,
+            event.kind,
+            device.id.clone(),
+            device.user_id.clone(),
+            now,
+            &AlertDetails::None,
+        )
+    }))
 }
 
 fn verify_and_store_grant(

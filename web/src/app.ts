@@ -87,6 +87,8 @@ interface DashboardResponse {
   devices: DeviceSummary[];
   pending_requests: AccessRequestSummary[];
   recent_events: EventSummary[];
+  events_not_shown: number;
+  severe_events_not_shown: number;
   triage?: TriageItem[];
   digests?: AccountabilityDigest[];
 }
@@ -226,7 +228,7 @@ async function loadDashboard(): Promise<void> {
     populateModeratorUsers(data.users ?? [], data.digests ?? []);
     renderDevices(data.devices);
     renderRequests(data.pending_requests);
-    renderEvents(data.recent_events);
+    renderEvents(data);
     setStatus(`Connected as moderator ${data.moderator_id}`);
   } catch (err) {
     setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
@@ -394,7 +396,8 @@ function renderRequests(requests: AccessRequestSummary[]): void {
   });
 }
 
-function renderEvents(events: EventSummary[]): void {
+function renderEvents(data: DashboardResponse): void {
+  const events = data.recent_events;
   const tbody = byId<HTMLTableSectionElement>("events-tbody");
   if (events.length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" class="muted">No tamper events reported.</td></tr>`;
@@ -412,6 +415,9 @@ function renderEvents(events: EventSummary[]): void {
       </tr>`
     )
     .join("");
+  if (data.events_not_shown > 0) {
+    tbody.innerHTML += `<tr><td colspan="5" class="muted">${data.events_not_shown} more events are not shown, ${data.severe_events_not_shown} of them HIGH_TAMPER or above.</td></tr>`;
+  }
 }
 
 function renderUserSummary(summary: UserPortalSummary): void {

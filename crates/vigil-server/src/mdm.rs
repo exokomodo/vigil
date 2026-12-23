@@ -253,6 +253,13 @@ fn refuse_mdm_request(
     ))
 }
 
+/// `udid` as it may appear in the audit log, or `None` if it does not look like one. The device chooses
+/// the text when it first authenticates.
+fn audited_udid(udid: &str) -> Option<&str> {
+    let plausible = udid.len() <= 64 && udid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-');
+    plausible.then_some(udid)
+}
+
 /// Handle Apple MDM Check-In requests (`PUT /api/v1/mdm/checkin`), authenticated by the enrollment secret:
 /// - `Authenticate`: bind the secret to the UDID and register UDID + Topic for the secret's device
 /// - `TokenUpdate`: persist `PushMagic`, `Token`, and optional `UnlockToken`
@@ -309,13 +316,12 @@ pub async fn mdm_checkin(
             };
             state.db.append_audit_log(
                 "device",
-                enrollment.device_id.as_deref().unwrap_or(udid),
+                &secret.device_id,
                 "MDM_AUTHENTICATE",
-                Some(udid),
+                Some(&secret.device_id),
                 &serde_json::json!({
-                    "udid": udid,
+                    "udid": audited_udid(udid),
                     "device_id": enrollment.device_id,
-                    "topic": topic,
                 }),
                 now,
             )?;
@@ -355,13 +361,12 @@ pub async fn mdm_checkin(
             )?;
             state.db.append_audit_log(
                 "device",
-                enrollment.device_id.as_deref().unwrap_or(udid),
+                &secret.device_id,
                 "MDM_TOKEN_UPDATE",
-                Some(udid),
+                Some(&secret.device_id),
                 &serde_json::json!({
-                    "udid": udid,
+                    "udid": audited_udid(udid),
                     "device_id": enrollment.device_id,
-                    "topic": topic,
                     "has_unlock_token": unlock_token_b64.is_some(),
                 }),
                 now,
@@ -373,8 +378,6 @@ pub async fn mdm_checkin(
             let device = state.db.get_device(&secret.device_id)?.ok_or_else(|| {
                 ApiError::Internal("MDM enrollment secret has no device".to_owned())
             })?;
-            state.db.mark_mdm_checkout(udid, now)?;
-
             let metadata = serde_json::json!({
                 "udid": udid,
                 "topic": topic,
@@ -391,19 +394,23 @@ pub async fn mdm_checkin(
                 kind: TamperEventKind::MdmProfileRemoved.as_str().to_owned(),
                 metadata_json: serde_json::to_string(&metadata).unwrap_or_default(),
             };
-            state.db.insert_tamper_event(&evt)?;
-            state
-                .db
-                .set_device_deadman_state(&device.id, "degraded", None)?;
-
-            state.db.append_audit_log(
-                "device",
-                &device.id,
-                "MDM_PROFILE_REMOVED",
-                Some(udid),
-                &metadata,
-                now,
-            )?;
+            // The check-out revokes the secret, so the device could not repeat it to report the event.
+            state.db.in_transaction(|tx| {
+                tx.mark_mdm_checkout(udid, now)?;
+                tx.insert_tamper_event(&evt)?;
+                tx.set_device_deadman_state(&device.id, "degraded", None)?;
+                tx.append_audit_log(
+                    "device",
+                    &device.id,
+                    "MDM_PROFILE_REMOVED",
+                    Some(&device.id),
+                    &serde_json::json!({
+                        "udid": audited_udid(udid),
+                        "source": "apple_mdm_checkout",
+                    }),
+                    now,
+                )
+            })?;
 
             let _ = state
                 .dispatcher
@@ -483,17 +490,18 @@ pub async fn mdm_connect(
                 _ => "not_now",
             };
             if let Some(cmd_uuid) = command_uuid {
-                state
+                let command = state
                     .db
                     .update_mdm_command_result(cmd_uuid, udid, db_status, xml, now)?;
                 state.db.append_audit_log(
                     "device",
                     &secret.device_id,
                     "MDM_COMMAND_RESPONSE",
-                    Some(cmd_uuid),
+                    command.as_ref().map(|c| c.command_uuid.as_str()),
                     &serde_json::json!({
-                        "udid": udid,
+                        "udid": audited_udid(udid),
                         "status": status,
+                        "known_command": command.is_some(),
                     }),
                     now,
                 )?;
