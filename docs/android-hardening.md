@@ -43,8 +43,12 @@ Compute the base64url SHA-256 signing certificate checksum for QR provisioning:
 
 ```sh
 apksigner verify --print-certs app/build/outputs/apk/release/app-release.apk \
-  | grep "SHA-256 digest"
+  | perl -ne 'print pack("H*", $1) if /^Signer #1 certificate SHA-256 digest: ([0-9a-f]+)/' \
+  | base64 | tr '+/' '-_' | tr -d '='
 ```
+
+`apksigner` prints the digest in hex. The pipeline turns it into the 43 characters of URL-safe base64 that
+provisioning reads.
 
 ---
 
@@ -64,6 +68,11 @@ vigilctl android-qr \
   --wifi-password "WiFiPassword" \
   --out android-provisioning.json
 ```
+
+`vigilctl` refuses a moderator key that Vigil's parser does not accept, an APK URL that is not `https`, a
+checksum that is not a SHA-256 digest in URL-safe base64 and a server URL that is not `http` or `https`. It cannot
+tell whether a well-formed value is the right one, so compare the key with your `.pub` file before you reset the
+phone.
 
 3. Render `android-provisioning.json` as a QR code (e.g., `qrencode -t ANSIUTF8 < android-provisioning.json`).
 4. Factory-reset the Android phone. On the **"Hi there" Welcome screen**, tap **6 times** anywhere on the screen to launch Android's built-in QR Device Owner scanner, then scan the QR code.

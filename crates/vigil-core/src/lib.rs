@@ -7,6 +7,8 @@ pub mod blocklist;
 pub mod clock;
 pub mod crypto;
 pub mod dns;
+pub mod grant_limits;
+pub mod input_check;
 pub mod jcs;
 pub mod mobileconfig;
 pub mod offline;
@@ -40,6 +42,14 @@ pub use dns::{
     TYPE_AAAA, TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB, build_nxdomain_response, build_query,
     build_safesearch_cname_response, build_zero_ip_response, extract_cname_targets, parse_query,
     strip_ech_from_response,
+};
+pub use grant_limits::{
+    GrantLimitError, MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS, check_grant_limits,
+    max_grant_lifetime_secs,
+};
+pub use input_check::{
+    InputError, validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url,
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,

@@ -7,8 +7,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use vigil_core::{
-    Challenge, GrantScope, ModeratorPublicKey, OfflineAction, OfflineSecret, OfflineVerifier,
-    SignedEnvelope, verify_grant,
+    Challenge, GrantScope, ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret,
+    OfflineVerifier, SignedEnvelope, verify_grant,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -322,6 +322,8 @@ fn cli_compile_lists_verify_lists_and_corrupt_rejection() {
 fn cli_android_qr_generates_device_owner_provisioning_json() {
     let dir = unique_temp_dir("android-qr");
     let out_path = dir.join("android-qr.json");
+    let public_key = ModeratorKeypair::generate().public_key().to_base64url();
+    let checksum = "A".repeat(43);
 
     let output = Command::new(vigilctl_bin())
         .args([
@@ -329,13 +331,13 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
             "--apk-url",
             "https://vigil.example.test/downloads/vigil.apk",
             "--apk-checksum",
-            "ABCDEF1234567890checksum",
+            &checksum,
             "--server-url",
             "https://vigil.example.test",
             "--enrollment-token",
             "enr_testtoken123",
             "--moderator-pk",
-            "modpk_base64url_test",
+            &public_key,
             "--wifi-ssid",
             "HomeNet",
             "--wifi-password",
@@ -360,7 +362,11 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_DEVICE_ADMIN_SIGNATURE_CHECKSUM"],
-        "ABCDEF1234567890checksum"
+        checksum.as_str()
+    );
+    assert_eq!(
+        parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_moderator_pk_b64"],
+        public_key.as_str()
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
@@ -495,6 +501,221 @@ fn cli_init_policy_and_sign_grant_round_trips() {
         GrantScope::AllowDomain("docs.example.test".to_owned())
     );
     assert!(verified_grant.grant.single_use);
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Run `vigilctl` and require that it fails, prints nothing and names `expected` in the error.
+fn assert_refused(args: &[&str], expected: &str) {
+    let output = Command::new(vigilctl_bin())
+        .args(args)
+        .output()
+        .expect("run vigilctl");
+    assert!(!output.status.success(), "{expected} was accepted");
+    assert_eq!(output.stdout.len(), 0);
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(expected),
+        "error does not mention {expected}"
+    );
+}
+
+#[test]
+fn cli_android_qr_refuses_values_that_would_fail_after_the_reset() {
+    let public_key = ModeratorKeypair::generate().public_key().to_base64url();
+    let enrollment = ModeratorKeypair::generate().key_id().to_owned();
+    let checksum = "A".repeat(43);
+    let truncated = &public_key[..public_key.len() - 2];
+    let lengthened = format!("{public_key}AA");
+    let mistyped = format!("!{}", &public_key[1..]);
+    let apk = "https://vigil.example.test/vigil.apk";
+    let server = "https://vigil.example.test";
+    let hex = "0a".repeat(32);
+
+    for (apk_url, apk_checksum, server_url, moderator_pk, expected) in [
+        (apk, checksum.as_str(), server, truncated, "--moderator-pk"),
+        (apk, &checksum, server, &lengthened, "--moderator-pk"),
+        (apk, &checksum, server, &mistyped, "--moderator-pk"),
+        (
+            "http://vigil.example.test/vigil.apk",
+            &checksum,
+            server,
+            &public_key,
+            "--apk-url",
+        ),
+        (apk, &hex, server, &public_key, "--apk-checksum"),
+        (
+            apk,
+            &checksum,
+            "vigil.example.test",
+            &public_key,
+            "--server-url",
+        ),
+    ] {
+        assert_refused(
+            &[
+                "android-qr",
+                "--apk-url",
+                apk_url,
+                "--apk-checksum",
+                apk_checksum,
+                "--server-url",
+                server_url,
+                "--enrollment-token",
+                &enrollment,
+                "--moderator-pk",
+                moderator_pk,
+            ],
+            expected,
+        );
+    }
+}
+
+#[test]
+fn cli_refuses_malformed_device_ids_urls_and_digests() {
+    let dir = unique_temp_dir("refusals");
+    let key_path = dir.join("moderator.json");
+    let key = key_path.to_str().expect("key path utf8");
+    let keygen = Command::new(vigilctl_bin())
+        .args(["keygen", "--out", key])
+        .output()
+        .expect("run keygen");
+    assert!(keygen.status.success());
+    let offline = ModeratorKeypair::generate().secret_base64url();
+
+    assert_refused(
+        &["init-policy", "--user-id", "usr_01", "--device-id", "01MAC"],
+        "device ID",
+    );
+    assert_refused(
+        &[
+            "sign-grant",
+            "--device-id",
+            "dev_01 MAC",
+            "--scope",
+            "unenroll",
+            "--reason",
+            "test",
+            "--key",
+            key,
+        ],
+        "device ID",
+    );
+    assert_refused(
+        &[
+            "offline-code",
+            "--secret",
+            &offline,
+            "--device-id",
+            "usr_01",
+            "--challenge",
+            "0000-0000-0000-0001-0100",
+            "--action",
+            "pause_1h",
+        ],
+        "device ID",
+    );
+    for (device_id, server_url, expected) in [
+        ("dev_", "https://vigil.example.test", "device ID"),
+        ("dev_01MAC", "vigil.example.test", "--server-url"),
+    ] {
+        assert_refused(
+            &[
+                "mobileconfig",
+                "--device-id",
+                device_id,
+                "--device-name",
+                "Mac",
+                "--team-id",
+                "TEAM987654",
+                "--server-url",
+                server_url,
+            ],
+            expected,
+        );
+    }
+
+    let policy_path = dir.join("policy.json");
+    let init = Command::new(vigilctl_bin())
+        .args(["init-policy", "--user-id", "usr_01", "--format", "json"])
+        .output()
+        .expect("run init-policy");
+    assert!(init.status.success());
+    let policy: Value = serde_json::from_slice(&init.stdout).expect("policy json");
+    for (pointer, value, expected) in [
+        ("device_id", "01MAC", "device ID"),
+        ("list_bundle_sha256", "abc123", "list_bundle_sha256"),
+    ] {
+        let mut broken = policy.clone();
+        if pointer == "device_id" {
+            broken[pointer] = value.into();
+        } else {
+            broken["categories"][pointer] = value.into();
+        }
+        fs::write(&policy_path, broken.to_string()).expect("write policy");
+        assert_refused(
+            &[
+                "sign-policy",
+                "--policy",
+                policy_path.to_str().expect("policy path utf8"),
+                "--key",
+                key,
+            ],
+            expected,
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_sign_grant_refuses_what_the_server_will_not_relay() {
+    let dir = unique_temp_dir("grant-limits");
+    let key_path = dir.join("moderator.json");
+    let key = key_path.to_str().expect("key path utf8");
+    let keygen = Command::new(vigilctl_bin())
+        .args(["keygen", "--out", key])
+        .output()
+        .expect("run keygen");
+    assert!(keygen.status.success());
+
+    let day = 86_400_u64;
+    let over = (day + 1).to_string();
+    let at_limit = day.to_string();
+    let base = [
+        "sign-grant",
+        "--device-id",
+        "dev_01MAC",
+        "--scope",
+        "pause_all",
+        "--reason",
+        "test",
+        "--key",
+        key,
+        "--ttl-secs",
+    ];
+
+    assert_refused(
+        &[&base[..], &[over.as_str()]].concat(),
+        "--server-will-not-relay",
+    );
+    // A start that is years away.
+    assert_refused(
+        &[&base[..], &["60", "--now", "4000000000"]].concat(),
+        "--server-will-not-relay",
+    );
+
+    for extra in [
+        vec![at_limit.as_str()],
+        vec![over.as_str(), "--server-will-not-relay"],
+    ] {
+        let output = Command::new(vigilctl_bin())
+            .args(base)
+            .args(extra)
+            .output()
+            .expect("run sign-grant");
+        assert!(output.status.success());
+        let _: SignedEnvelope = serde_json::from_slice(&output.stdout).expect("grant envelope");
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

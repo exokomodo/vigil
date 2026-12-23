@@ -30,7 +30,7 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
 | `login.rs` | Rules for new moderator passwords, and password checks |
-| `grant_limits.rs` | How long a grant may last |
+| `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
@@ -227,9 +227,10 @@ The signer chooses the validity window of a grant. The server refuses one with 4
 | `unenroll` | 14 days | A two-person request can take 7 days, and a switched-off device then has a week to fetch it |
 | `allow_domain`, `allow_app` | 30 days | An exception needed for longer belongs in the policy |
 
-It also refuses a grant whose `not_before` is more than 7 days ahead. `check_grant_limits` in
-`grant_limits.rs` applies both rules wherever a grant is submitted, including one attached to a two-person
-request.
+It also refuses a grant whose `not_before` is more than 7 days ahead. Both rules are defined in
+`crates/vigil-core/src/grant_limits.rs`. The server applies them wherever a grant is submitted, including one
+attached to a two-person request. `vigilctl sign-grant` refuses to sign outside them unless it is given
+`--server-will-not-relay`.
 
 A grant stored by an earlier version stays valid until it expires, except that a longer travel window stops
 holding off the dead-man's switch 7 days after its `not_before`. An earlier grant attached to a two-person

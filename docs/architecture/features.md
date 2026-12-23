@@ -89,7 +89,7 @@ the crate named in the section heading.
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`). Not shown in the console |
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
-| F-121 | Limits on grant lifetimes | Partial | `src/grant_limits.rs`. The server refuses longer grants. Devices do not check |
+| F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
 
 ## Release and key handling
 

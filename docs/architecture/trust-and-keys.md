@@ -112,7 +112,9 @@ device checks it without the server.
 ### Grants that last too long
 
 The server [limits how long a grant may last](./server.md#lifetimes-a-moderator-can-choose) when a
-moderator submits it. That is a server rule only. **A device that receives a longer grant by another route
+moderator submits it. The limits are defined once, in `crates/vigil-core/src/grant_limits.rs`, and
+`vigilctl sign-grant` applies them too unless it is told that the server will not relay the grant. No device
+applies them. **A device that receives a longer grant by another route
 still honours it until it expires**, because the device checks that it is inside the validity window and not
 how long the window is. This stays so until devices enforce limits themselves.
 

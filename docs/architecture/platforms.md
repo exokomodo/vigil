@@ -83,7 +83,9 @@ When the policy blocks QUIC, the SNI function also blocks a QUIC connection with
 port, and returns a tamper kind. The policy has no setting for TLS connections without a name.
 
 When Rust returns an error, the shims drop the traffic and report it: the first error of a kind of call at once, and
-those that follow as one report a minute with their number.
+those that follow as one report a minute with their number. The packet tunnel and the Android VPN service report
+the packets that they drop because they cannot parse them, those of protocols other than TCP and UDP included, in
+the same way. The Apple shims bound what Rust flags along with a decision like this too, for each kind.
 
 There is no C function for enrollment, heartbeat signing, grant verification or clock checks, so the shims cannot
 do those yet. They count trusted time forward from the time that came with the policy, on a monotonic clock, and
@@ -231,7 +233,8 @@ cargo build --release -p vigil-daemon
 - The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
 - Tamper events go to a local preferences file and an optional listener, not to the server. Nothing empties
   the file. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
-  kind.
+  kind. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
+  repeat within the same second, are written asynchronously. What Rust flags is not rate-bounded here.
 - There is no app screen and no usage reporting (#31).
 - The app cannot release a device: nothing clears Device Owner or lifts its locks (#28).
 

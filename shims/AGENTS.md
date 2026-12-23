@@ -31,12 +31,14 @@ Swift.
   existing error paths do. So does a flow type the shim does not know, a missing endpoint or URL, and an action
   that is not on the list. Compare with `allow` and drop the rest.
 - **Report every error from Rust that drops traffic**, through `VigilFFIErrorReporter` in Swift or
-  `VigilFfiErrorReporter` in Kotlin. The first error of an operation is reported at once. Later ones are counted and
-  reported together, at most once a minute for each operation. Do not swallow an error with `try?` or `getOrNull`.
+  `VigilFfiErrorReporter` in Kotlin. Do not swallow an error with `try?` or `getOrNull`.
+- **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`.
+- **Bound a report that traffic can repeat with `VigilReportLimiter`.** The first of a kind is sent at once. Later
+  ones are counted and sent together, at most once a minute for each kind.
 - **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,
   through `VigilMissingPolicySignal` in Swift or `VigilTelemetryBridge` in Kotlin.
-- **Pass on every finding.** When Rust returns a `tamper_kind` with a decision, report it once for that decision,
-  through `VigilFindingReporter` in Swift or `reportFinding` in Kotlin. Read optional fields in Kotlin with
+- **Pass on every finding.** When Rust returns a `tamper_kind` with a decision, hand it over once for that decision,
+  to `VigilFindingReporter` in Swift, which bounds it by kind, or `reportFinding` in Kotlin, which does not. Read optional fields in Kotlin with
   `stringOrNull`: `optString` turns a JSON `null` into the text "null".
 - **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing, Rust
   decides what to block and flags it. Do not check for it in the shim.
@@ -56,7 +58,8 @@ Swift.
 - **Take no curfew times from a caller.** `VigilFamilyControlsBridge.swift` lists what must exist before a schedule
   can be registered.
 - **A local event queue has a limit and counts what it drops.** `VigilTelemetryBridge` gives up its mildest entries
-  first. Nothing else may write to its file.
+  first. Nothing else may write to its file. A new entry more severe than `WARN` is written with `commit`, so that it
+  survives the process being killed.
 - **Report lost protection.** When the system revokes a permission, stops the VPN or unbinds a service, emit a
   tamper event with a kind that `TamperEventKind` in `vigil-core` knows.
 - **Do not read or keep screen content.** `VigilAccessibilityGuard.kt` looks at package and class names only.
