@@ -122,7 +122,7 @@ Vigil does not add a `bridge` table of its own. The daemon cannot tell which bri
 
 **`DoH` by address and by name.** The address sets are fixed lists and cannot name every resolver. The second control is the DNS proxy, which answers `NXDOMAIN` for the `DoH` hostnames of each provider above, over either address family. It applies only to names looked up through the proxy, so it does not cover a client that connects to a resolver by address. The addresses and hostnames of each provider are kept together in [`antibypass.rs`](../crates/vigil-core/src/antibypass.rs).
 
-If `table inet vigil` is ever flushed or altered out-of-band, `FirewallWatchdog::verify_and_reconcile` atomically re-applies the expected ruleset and dispatches a `HIGH_TAMPER: FIREWALL_RULE_TAMPER` alert to the Moderator.
+If `table inet vigil` is ever flushed or altered out-of-band, `FirewallWatchdog::verify_and_reconcile` atomically re-applies the expected ruleset and dispatches a `HIGH_TAMPER: FIREWALL_RULE_TAMPER` alert to the Moderator. It checks before each heartbeat, and compares what the rules mean, not how they are written. For this it briefly loads a second table named `inet vigil_expected`, which filters nothing.
 
 ---
 

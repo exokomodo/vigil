@@ -125,6 +125,15 @@ do not notice that the wall clock was changed.
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 
+Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
+when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`
+print both sides: it loads the expected rules into a second table, `inet vigil_expected`, lists that and deletes
+it. The second table has the `dormant` flag, so it filters nothing. Packet counters, line breaks and the order
+of a set's elements are ignored, and any other difference is reported as `FIREWALL_RULE_TAMPER` and undone. That
+includes a missing table, a removed, added or moved rule, a changed set element and a table switched to dormant.
+The event says whether loading the rules again worked. If the table cannot be read at all, that is reported once
+until it can. Other tables are not checked.
+
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
 [Linux guide](../linux-hardening.md) describes. Forwarded DNS is rejected, not redirected to the proxy, so a
 container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
@@ -135,9 +144,6 @@ container or virtual machine needs a resolver on the host that it can reach. TLS
 - A failed heartbeat ends the process with an error instead of retrying.
 - The systemd unit in `crates/vigil-daemon/templates/` does not pass `--server-url`,
   `--enrollment-token` or `--moderator-pk`, which `run` requires. It needs editing before it starts.
-- Each heartbeat reports `FIREWALL_RULE_TAMPER` even when nothing changed. The check compares a hash of
-  the generated ruleset with a hash of `nft list` output, and `nft` prints rules in a different format.
-  This was observed with `nftables` 1.0.9.
 
 **Build.**
 

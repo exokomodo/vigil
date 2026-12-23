@@ -139,6 +139,7 @@ pub struct DaemonAgent {
     heartbeat_seq: u64,
     pending_events: Vec<TelemetryEvent>,
     unenrolled: bool,
+    firewall_unreadable: bool,
 }
 
 impl DaemonAgent {
@@ -279,6 +280,7 @@ impl DaemonAgent {
             heartbeat_seq: 0,
             pending_events: Vec::new(),
             unenrolled: false,
+            firewall_unreadable: false,
         })
     }
 
@@ -348,13 +350,33 @@ impl DaemonAgent {
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError::Firewall`] if re-application fails.
+    /// Returns [`DaemonError::Firewall`] if the rules cannot be checked.
     pub fn reconcile_firewall(&mut self, now_ts: u64) -> Result<bool, DaemonError> {
         if let Some(evt) = self.firewall.verify_and_reconcile(now_ts)? {
             self.pending_events.push(evt);
             return Ok(true);
         }
         Ok(false)
+    }
+
+    /// Record that nobody can tell whether the firewall rules are in force, once until they can be read
+    /// again.
+    fn report_unreadable_firewall(&mut self, err: &DaemonError, now_ts: u64) {
+        tracing::error!(error = %err, "could not check the firewall rules");
+        if std::mem::replace(&mut self.firewall_unreadable, true) {
+            return;
+        }
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::FirewallRuleTamper,
+            metadata: serde_json::json!({
+                "target": "inet vigil",
+                "reason": "The firewall rules could not be checked",
+                "error": err.to_string(),
+            }),
+        });
     }
 
     /// Fetch the latest Moderator-signed policy from `vigil-server`, verify Ed25519 signature and
@@ -408,12 +430,16 @@ impl DaemonAgent {
             Err(err) => return Err(DaemonError::Crypto(err)),
         };
 
-        self.firewall
-            .apply_policy(&verified.policy, &self.nft_config)?;
+        // The guard already counts this version as applied, so it is not fetched again. If its firewall
+        // rules cannot be loaded, the watchdog reports that and keeps trying.
+        let firewall = self
+            .firewall
+            .apply_policy(&verified.policy, &self.nft_config);
         self.dns_proxy
             .update_policy(verified.policy.clone(), self.active_grants.clone());
         self.active_policy_sha256 = verified.payload_sha256_hex;
         self.active_policy = Some(verified.policy);
+        firewall?;
         Ok(true)
     }
 
@@ -440,7 +466,17 @@ impl DaemonAgent {
 
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
         let clock_tamper_detected = clock_health.is_tampered();
-        let firewall_tamper_remediated = self.reconcile_firewall(clock_health.trusted_now())?;
+        let trusted_now = clock_health.trusted_now();
+        let firewall_tamper_remediated = match self.reconcile_firewall(trusted_now) {
+            Ok(remediated) => {
+                self.firewall_unreadable = false;
+                remediated
+            }
+            Err(err) => {
+                self.report_unreadable_firewall(&err, trusted_now);
+                false
+            }
+        };
 
         let (counters, dns_events) = self.dns_proxy.drain_telemetry();
         let mut events = std::mem::take(&mut self.pending_events);

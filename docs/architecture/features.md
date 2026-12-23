@@ -39,7 +39,7 @@ the crate named in the section heading.
 | F-022 | SafeSearch rewriting | Implemented | `src/dns_proxy.rs` |
 | F-023 | CNAME checks and ECH stripping | Implemented | `src/dns_proxy.rs` |
 | F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs` |
-| F-025 | Firewall tamper detection and repair | Partial | `src/firewall.rs`. Also reports tampering when nothing changed |
+| F-025 | Firewall tamper detection and repair | Implemented | `src/firewall.rs`. Checked at each heartbeat. Covers the `inet vigil` table only |
 | F-026 | Signed heartbeats | Implemented | `src/agent.rs` |
 | F-027 | Measured health flags | Partial | `src/agent.rs`. Only the clock flag is measured (#22) |
 | F-028 | State that survives a restart | Planned | #23 |

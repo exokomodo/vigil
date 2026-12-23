@@ -195,8 +195,8 @@ exit
 
 ### What to expect
 
-- Every heartbeat logs `tamper=true` and stores a `FIREWALL_RULE_TAMPER` event, even though nothing
-  changed. See [platforms.md](./architecture/platforms.md#linux).
+- A heartbeat logs `tamper=true` and stores a `FIREWALL_RULE_TAMPER` event only after something changed the
+  `inet vigil` table. Try `nft delete table inet vigil`: the next heartbeat reports it and restores the table.
 - Stopping and restarting the daemon needs a new enrollment token and creates a new device (#23).
 
 ## 6. Change the console
