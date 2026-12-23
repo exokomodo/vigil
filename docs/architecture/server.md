@@ -108,6 +108,8 @@ still sends the former `auto_assign_primary` option has it ignored.
 the change and 409 when it would leave nobody who may act for the user. No route removes an assignment,
 and no route can assign a moderator to a user who has none with an acting role.
 
+`POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user.
+
 #### Fields withheld from a viewer
 
 A `viewer` sees that a release request or an MDM command exists, its state and its timestamps, but not
@@ -142,6 +144,32 @@ log.
 
 A separate operator role is planned in #39.
 
+### What outlasts a role
+
+Whatever a moderator issued for a user is checked against their role again when it is used. If they are now
+a `viewer`, or have no assignment:
+
+| Issued earlier | What happens |
+| --- | --- |
+| Unused enrollment token | Refused with 409. The token is not used up |
+| Unused login code | Refused with 401, like an expired one |
+| Two-person request, or an approval of one | The request stays open, but [their approval does not count](./trust-and-keys.md#two-moderators) |
+| Unexpired grant | Not relayed, not accepted as the reason for a release, and not counted as a travel window. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
+| Published policy, enrolled device, user session, completed release | Unchanged |
+
+Nothing is deleted or marked, so what has not expired counts again if the moderator gets an acting role
+back.
+
+### Lifetimes a moderator can choose
+
+| Item | Default | Maximum |
+| --- | --- | --- |
+| Enrollment token (`ttl_secs`) | 30 minutes | 24 hours |
+| Two-person release request (`ttl_secs`) | 24 hours | 7 days |
+
+A longer one is refused with 400. The limits apply when the item is created, so one that an earlier version
+created with a longer lifetime keeps it. The lifetime of a login code cannot be chosen.
+
 ### Device requests
 
 Devices sign each request. See [protocol.md](./protocol.md#device-request-signing).
@@ -156,11 +184,28 @@ Devices sign each request. See [protocol.md](./protocol.md#device-request-signin
 | `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
 | `travel` | A sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
-| `tamper_suspected` | A heartbeat sequence did not increase, or a release claim had no valid grant |
+| `tamper_suspected` | A heartbeat sequence did not increase, a release claim had no valid grant, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported a release that matches a stored grant |
 
 Any accepted heartbeat sets the state to `healthy` or `degraded` again. The health flags sent by the
 daemon are mostly constants today (#22).
+
+## Reported events
+
+`ingest_device_events` in `api.rs` handles the events in a heartbeat and those sent to `/events`. What a
+device may report is described in [protocol.md](./protocol.md#events). One refused event does not affect the
+others or the heartbeat:
+
+| Report | Stored as | Audit entry |
+| --- | --- | --- |
+| A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
+| `CLEAN_UNENROLL` without a valid release grant | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
+| An exact repeat of an earlier event | Nothing new, and no second alert | None |
+
+The first three alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
+the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID
+alone are kept as they are, and a repeat of one from the same device is still recognized.
 
 ## Dead-man's switch
 
@@ -168,9 +213,9 @@ daemon are mostly constants today (#22).
 `unenrolled` or already `missing`:
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
-2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only when its
-   stored scope parses as `travel_window`. A scope that does not parse does not count, and is logged as a
-   warning.
+2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only while the
+   moderator who issued it has an acting role, and only when its stored scope parses as `travel_window`.
+   A scope that does not parse does not count, and is logged as a warning.
 3. If the silence is longer than the device's grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
 
@@ -304,7 +349,11 @@ A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSE
 not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
 counted and those whose role had lapsed.
 
-Sign-ins by moderators, check-ins they post and alert channel changes are not logged.
+Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
+`ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
+ID, kind, minimum severity and whether it is enabled, and never its destination or credentials.
+
+Sign-ins by moderators and check-ins they post are not logged.
 
 The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
 checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.

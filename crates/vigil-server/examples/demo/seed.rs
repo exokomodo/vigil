@@ -138,7 +138,7 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
             ),
             event(
                 TamperEventKind::OfflineUnlockUsed,
-                TelemetrySeverity::Info,
+                TelemetrySeverity::Warn,
                 json!({ "action": "unlock_temp_15m" }),
             ),
         ])
@@ -185,7 +185,7 @@ async fn seed_degraded_device(moderator: &Moderator, user_id: &str) -> Result<()
     let events = vec![
         event(
             TamperEventKind::DaemonKilledRestarted,
-            TelemetrySeverity::Warn,
+            TelemetrySeverity::HighTamper,
             json!({ "restarts": 2 }),
         ),
         event(

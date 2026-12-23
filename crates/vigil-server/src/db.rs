@@ -273,10 +273,23 @@ pub struct AccessRequestRecord {
     pub resolved_at: Option<u64>,
 }
 
+/// What [`Database::record_device_event`] did with an event.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum DeviceEventOutcome {
+    /// The event is new and was stored.
+    Stored,
+    /// The device sent the same event before. Nothing was stored.
+    Repeated,
+    /// The device used the ID before for a different event. Nothing was stored, so the caller has to
+    /// record this event under an ID of its own.
+    Conflict,
+}
+
 /// Stored tamper / telemetry event row (`tamper_events`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct TamperEventRecord {
-    /// Unique event ID.
+    /// Unique event ID. For an event that a device reported, the device ID, a colon and the ID the
+    /// device chose. Rows from earlier versions hold the chosen ID alone.
     pub id: String,
     /// Source device ID.
     pub device_id: String,
@@ -1184,6 +1197,8 @@ impl Database {
 
     /// Atomically consume a sign-in code at `now_ts`, returning its user ID if it was usable.
     ///
+    /// A code is usable only while the moderator who created it has an acting role for the user.
+    ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
@@ -1193,16 +1208,27 @@ impl Database {
         raw_code: &str,
         now_ts: u64,
     ) -> Result<Option<String>, DbError> {
+        let code_hash = sha256_hex(raw_code.as_bytes());
         let conn = self.conn.lock().expect("db lock");
-        conn.query_row(
-            "UPDATE user_login_codes SET consumed_at = ?2
-             WHERE code_hash = ?1 AND consumed_at IS NULL AND expires_at >= ?2
-             RETURNING user_id",
-            params![sha256_hex(raw_code.as_bytes()), to_i64(now_ts)],
-            |r| r.get(0),
-        )
-        .optional()
-        .map_err(DbError::from)
+        let usable: Option<(String, String)> = conn
+            .query_row(
+                "SELECT user_id, moderator_id FROM user_login_codes
+                 WHERE code_hash = ?1 AND consumed_at IS NULL AND expires_at >= ?2",
+                params![code_hash, to_i64(now_ts)],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let Some((user_id, moderator_id)) = usable else {
+            return Ok(None);
+        };
+        if !holds_acting_role(&conn, &moderator_id, &user_id)? {
+            return Ok(None);
+        }
+        conn.execute(
+            "UPDATE user_login_codes SET consumed_at = ?2 WHERE code_hash = ?1",
+            params![code_hash, to_i64(now_ts)],
+        )?;
+        Ok(Some(user_id))
     }
 
     /// Store a hashed protected-user session token.
@@ -1456,8 +1482,9 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::NotFound`] if the token does not exist, or [`DbError::Conflict`] if
-    /// already consumed or expired.
+    /// Returns [`DbError::NotFound`] if the token does not exist, or [`DbError::Conflict`] if it is
+    /// already consumed or expired, or if the moderator who created it no longer has an acting role
+    /// for the user.
     #[allow(clippy::missing_panics_doc)]
     pub fn consume_enrollment_token(
         &self,
@@ -1493,6 +1520,12 @@ impl Database {
         }
         if now_ts > rec.expires_at {
             return Err(DbError::Conflict("enrollment token expired".to_owned()));
+        }
+        if !holds_acting_role(&conn, &rec.moderator_id, &rec.user_id)? {
+            return Err(DbError::Conflict(
+                "the moderator who created this enrollment token may no longer act for the user"
+                    .to_owned(),
+            ));
         }
 
         let updated = conn.execute(
@@ -1865,6 +1898,10 @@ impl Database {
 
     /// List all non-revoked active unlock grants for `device_id` at `now_ts`.
     ///
+    /// A grant counts only while the moderator who issued it has an acting role for the device's
+    /// user. This decides what the server relays and accepts. It does not reach a device that
+    /// already holds the grant.
+    ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
@@ -1876,17 +1913,30 @@ impl Database {
     ) -> Result<Vec<UnlockGrantRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
-                    payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
-             FROM unlock_grants
-             WHERE device_id = ?1
-               AND revoked_at IS NULL
-               AND not_before <= ?2
-               AND expires_at >= ?2
-             ORDER BY created_at ASC",
+            "SELECT g.id, g.device_id, g.moderator_id, g.scope_json, g.reason, g.not_before,
+                    g.expires_at, g.payload_jcs, g.moderator_key_id, g.signature_b64, g.revoked_at,
+                    g.created_at, ma.role
+             FROM unlock_grants g
+             JOIN devices d ON d.id = g.device_id
+             JOIN moderator_assignments ma
+               ON ma.moderator_id = g.moderator_id AND ma.user_id = d.user_id
+             WHERE g.device_id = ?1
+               AND g.revoked_at IS NULL
+               AND g.not_before <= ?2
+               AND g.expires_at >= ?2
+             ORDER BY g.created_at ASC",
         )?;
-        let rows = stmt.query_map(params![device_id, to_i64(now_ts)], map_grant)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        let rows = stmt.query_map(params![device_id, to_i64(now_ts)], |r| {
+            Ok((map_grant(r)?, r.get::<_, String>(12)?))
+        })?;
+        let mut grants = Vec::new();
+        for row in rows {
+            let (grant, issuer_role) = row?;
+            if is_acting_role(&issuer_role) {
+                grants.push(grant);
+            }
+        }
+        Ok(grants)
     }
 
     /// Check whether `device_id` has an active non-revoked `travel_window` grant at `now_ts`.
@@ -2044,30 +2094,52 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Record a tamper or telemetry event in `tamper_events`.
+    /// Record a tamper or telemetry event under an ID that the server generated.
+    ///
+    /// An event whose ID a device chose goes through [`Self::record_device_event`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn insert_tamper_event(&self, evt: &TamperEventRecord) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        insert_event(&conn, &evt.id, evt)
+    }
+
+    /// Record an event that a device reported, where `evt.id` is the ID the device chose.
+    ///
+    /// The stored ID includes the device ID, so devices cannot use up each other's IDs. The caller
+    /// must handle [`DeviceEventOutcome::Conflict`], or the event is lost.
     ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
-    pub fn insert_tamper_event(&self, evt: &TamperEventRecord) -> Result<(), DbError> {
+    pub fn record_device_event(
+        &self,
+        evt: &TamperEventRecord,
+    ) -> Result<DeviceEventOutcome, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT OR IGNORE INTO tamper_events (
-                id, device_id, seq, event_ts, received_at, severity, kind, metadata_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
-            params![
-                evt.id,
-                evt.device_id,
-                to_i64(evt.seq),
-                to_i64(evt.event_ts),
-                to_i64(evt.received_at),
-                evt.severity,
-                evt.kind,
-                evt.metadata_json,
-            ],
-        )?;
-        Ok(())
+        let stored_id = device_event_id(evt);
+        if let Some(outcome) = find_device_event(&conn, &stored_id, evt)? {
+            return Ok(outcome);
+        }
+        insert_event(&conn, &stored_id, evt)?;
+        Ok(DeviceEventOutcome::Stored)
+    }
+
+    /// Whether the device has already reported exactly this event, where `evt.id` is the ID the
+    /// device chose.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn has_device_event(&self, evt: &TamperEventRecord) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let found = find_device_event(&conn, &device_event_id(evt), evt)?;
+        Ok(found == Some(DeviceEventOutcome::Repeated))
     }
 
     /// List recent tamper events visible to `moderator_id`.
@@ -3576,6 +3648,77 @@ fn upsert_assignment(
         role: role.to_owned(),
         created_at,
     })
+}
+
+/// Whether `moderator_id` may act for `user_id` now. Whatever a moderator issued for a user is
+/// checked with this when it is used, not only when it is created.
+fn holds_acting_role(
+    conn: &Connection,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<bool, DbError> {
+    Ok(list_assignments(conn, user_id)?
+        .iter()
+        .any(|a| a.moderator_id == moderator_id && is_acting_role(&a.role)))
+}
+
+/// The stored ID of an event whose ID a device chose.
+fn device_event_id(evt: &TamperEventRecord) -> String {
+    format!("{}:{}", evt.device_id, evt.id)
+}
+
+/// Compare `evt` with what is stored under its ID, or return `None` if nothing is. Rows from earlier
+/// versions hold the ID as the device sent it, so those of the same device are compared too.
+fn find_device_event(
+    conn: &Connection,
+    stored_id: &str,
+    evt: &TamperEventRecord,
+) -> Result<Option<DeviceEventOutcome>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT device_id = ?3 AND event_ts = ?4 AND severity = ?5 AND kind = ?6
+                AND metadata_json = ?7
+         FROM tamper_events
+         WHERE id = ?1 OR (id = ?2 AND device_id = ?3)",
+    )?;
+    let rows = stmt.query_map(
+        params![
+            stored_id,
+            evt.id,
+            evt.device_id,
+            to_i64(evt.event_ts),
+            evt.severity,
+            evt.kind,
+            evt.metadata_json,
+        ],
+        |r| r.get::<_, bool>(0),
+    )?;
+    let same = rows.collect::<Result<Vec<_>, _>>()?;
+    Ok(if same.is_empty() {
+        None
+    } else if same.contains(&true) {
+        Some(DeviceEventOutcome::Repeated)
+    } else {
+        Some(DeviceEventOutcome::Conflict)
+    })
+}
+
+fn insert_event(conn: &Connection, id: &str, evt: &TamperEventRecord) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO tamper_events (
+            id, device_id, seq, event_ts, received_at, severity, kind, metadata_json
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            id,
+            evt.device_id,
+            to_i64(evt.seq),
+            to_i64(evt.event_ts),
+            to_i64(evt.received_at),
+            evt.severity,
+            evt.kind,
+            evt.metadata_json,
+        ],
+    )?;
+    Ok(())
 }
 
 fn list_assignments(conn: &Connection, user_id: &str) -> Result<Vec<ModeratorAssignment>, DbError> {

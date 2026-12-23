@@ -367,6 +367,48 @@ impl TamperEventKind {
             Self::LocalAiFlagged => "LOCAL_AI_FLAGGED",
         }
     }
+
+    /// Who may report this kind, and how severe it is at least.
+    #[must_use]
+    pub const fn report_rule(self) -> EventReportRule {
+        let (device_may_report, min_severity) = match self {
+            // Browsers try QUIC on their own, and a clean release is what a moderator asked for.
+            Self::BypassQuicAttempt | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
+            // `BypassDohAttempt` covers iCloud Private Relay lookups, which Apple devices make
+            // without anyone asking.
+            Self::BypassDohAttempt
+            | Self::UnauthorizedBrowserLaunched
+            | Self::OfflineUnlockUsed
+            | Self::LocalAiFlagged => (true, TelemetrySeverity::Warn),
+            Self::UninstallAttempt
+            | Self::MdmProfileRemoved
+            | Self::VpnLockdownRevoked
+            | Self::AccessibilityRevoked
+            | Self::FirewallRuleTamper
+            | Self::DaemonKilledRestarted
+            | Self::SafeModeBoot
+            | Self::ClockTamper
+            | Self::PolicyRollbackAttempt
+            | Self::BypassVpnAttempt
+            | Self::BypassDnsAttempt => (true, TelemetrySeverity::HighTamper),
+            // Both say that a device was silent, which only the server can observe.
+            Self::GatewayWitnessMissing => (false, TelemetrySeverity::HighTamper),
+            Self::CriticalDeadman => (false, TelemetrySeverity::CriticalDeadman),
+        };
+        EventReportRule {
+            device_may_report,
+            min_severity,
+        }
+    }
+}
+
+/// What the server accepts when a device reports a [`TamperEventKind`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventReportRule {
+    /// Whether a device may report the kind. If not, only the server records it.
+    pub device_may_report: bool,
+    /// The lowest severity the kind is recorded at. A device may report a higher one.
+    pub min_severity: TelemetrySeverity,
 }
 
 /// Result produced when [`AntiBypassDetector`] identifies a circumvention or tamper event.
@@ -841,5 +883,36 @@ mod tests {
         assert_eq!(drifted.kind, TamperEventKind::FirewallRuleTamper);
 
         assert!(AntiBypassDetector::check_firewall_tamper("abc123", Some("abc123")).is_none());
+    }
+
+    #[test]
+    fn detector_findings_meet_the_minimum_severity_of_their_kind() {
+        let detector = AntiBypassDetector::new(AntiBypassConfig::default());
+        let ip = Some(IpAddr::V4(Ipv4Addr::new(203, 0, 113, 5)));
+        let findings = [
+            detector.check_domain("mask.icloud.com"),
+            detector.check_domain("dns.google"),
+            detector.check_connection(ip, None, 53, true, false),
+            detector.check_connection(ip, None, 51_820, true, false),
+            detector.check_connection(ip, None, 443, true, true),
+            AntiBypassDetector::check_policy_rollback(&PolicyVersionGuard::new(5, None), 4),
+            AntiBypassDetector::check_firewall_tamper("abc123", None),
+        ];
+        for finding in findings {
+            let finding = finding.expect("finding");
+            let rule = finding.kind.report_rule();
+            assert!(rule.device_may_report);
+            assert!(finding.severity >= rule.min_severity);
+        }
+    }
+
+    #[test]
+    fn only_the_server_reports_that_a_device_was_silent() {
+        for kind in [
+            TamperEventKind::CriticalDeadman,
+            TamperEventKind::GatewayWitnessMissing,
+        ] {
+            assert!(!kind.report_rule().device_may_report);
+        }
     }
 }
