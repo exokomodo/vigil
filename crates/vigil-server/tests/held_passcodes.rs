@@ -63,7 +63,8 @@ fn add_device(db: &Database, id: &str, user: &str, platform: &str) {
 
 fn seed(db: &Database) {
     for id in [PRIMARY, BACKUP, COSIGNER, VIEWER, OTHER] {
-        db.create_moderator(id, id, &format!("Name of {id}"), id, id, id, T0)
+        let password = uuid::Uuid::new_v4().to_string();
+        db.create_moderator(id, id, &format!("Name of {id}"), &password, id, id, T0)
             .expect("moderator");
         db.create_moderator_session(&session(id), id, T0, T0 + 2 * CHECK_AFTER_SECS)
             .expect("session");
