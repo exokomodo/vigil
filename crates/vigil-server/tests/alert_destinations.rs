@@ -4,7 +4,7 @@ use std::collections::HashMap;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Mutex, OnceLock};
 
 use async_trait::async_trait;
 use axum::Router;
@@ -436,6 +436,24 @@ impl MakeWriter<'_> for LogBuffer {
     }
 }
 
+/// The log of the whole test process. A subscriber set for one thread loses events when other tests
+/// reach the same log statements first, so this one is installed for the process and kept. Lines from
+/// other tests land in it too, which the assertions allow for: they look for this test's own values.
+fn process_log() -> LogBuffer {
+    static LOG: OnceLock<LogBuffer> = OnceLock::new();
+    LOG.get_or_init(|| {
+        let log = LogBuffer::default();
+        let subscriber = tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_ansi(false)
+            .with_writer(log.clone())
+            .finish();
+        tracing::subscriber::set_global_default(subscriber).expect("one subscriber");
+        log
+    })
+    .clone()
+}
+
 #[tokio::test]
 async fn failures_name_the_channel_and_host_but_no_secret_part_of_the_address() {
     let (failing, _) = sink(StatusCode::INTERNAL_SERVER_ERROR).await;
@@ -460,15 +478,8 @@ async fn failures_name_the_channel_and_host_but_no_secret_part_of_the_address() 
     }
     h.resolver.set("moved.example.test", LOOPBACK);
 
-    let log = LogBuffer::default();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_ansi(false)
-        .with_writer(log.clone())
-        .finish();
-    let guard = tracing::subscriber::set_default(subscriber);
+    let log = process_log();
     let errors = h.alert().await;
-    drop(guard);
 
     assert_eq!(errors.len(), 3);
     let log = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
