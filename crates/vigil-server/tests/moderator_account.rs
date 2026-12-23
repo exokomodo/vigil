@@ -32,8 +32,14 @@ fn random() -> String {
 
 /// A random password with `chars` characters.
 fn password_of(chars: usize) -> String {
-    let mut password = random();
-    password.truncate(chars);
+    let source = format!("{}{}", random(), random());
+    let mut password = String::new();
+    for c in source.chars() {
+        if password.chars().count() == chars {
+            break;
+        }
+        password.push(c);
+    }
     password
 }
 
@@ -153,8 +159,9 @@ async fn length_is_counted_in_characters_and_not_bytes() {
 #[tokio::test]
 async fn the_email_address_of_the_account_is_refused_as_its_password() {
     let h = harness();
-    for same in [ALLY.to_owned(), ALLY.to_uppercase(), format!(" {ALLY} ")] {
-        let status = h.register(None, ALLY, &same).await;
+    let email = format!("{}@example.test", random());
+    for same in [email.clone(), email.to_uppercase(), format!(" {email} ")] {
+        let status = h.register(None, &email, &same).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
     assert_eq!(h.moderators(), 0);
