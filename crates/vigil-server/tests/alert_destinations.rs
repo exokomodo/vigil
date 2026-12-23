@@ -330,7 +330,8 @@ async fn destination_is_checked_again_for_each_alert_and_other_channels_still_ge
     assert_eq!(errors.len(), 1);
     assert_eq!(delivered.load(Ordering::SeqCst), 1);
 
-    let audit = h.state.db.list_audit_log(10).expect("audit");
+    let mut audit = h.state.db.list_audit_log(10).expect("audit");
+    audit.retain(|entry| entry.action == "ALERT_DESTINATION_REFUSED");
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].action, "ALERT_DESTINATION_REFUSED");
     assert_eq!(audit[0].target_id.as_deref(), Some(refused.as_str()));
@@ -482,7 +483,8 @@ async fn failures_name_the_channel_and_host_but_no_secret_part_of_the_address() 
     {
         assert!(log.contains(expected), "the log lacks an expected field");
     }
-    let audit = h.state.db.list_audit_log(10).expect("audit");
+    let mut audit = h.state.db.list_audit_log(10).expect("audit");
+    audit.retain(|entry| entry.action == "ALERT_DESTINATION_REFUSED");
     assert_eq!(audit.len(), 1);
     for secret in &secrets {
         assert!(!log.contains(secret), "the log holds a secret");

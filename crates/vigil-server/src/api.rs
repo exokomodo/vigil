@@ -29,7 +29,6 @@ use crate::db::{
     ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
     QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals, TamperEventRecord,
     TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, is_acting_role, sha256_hex,
-    verify_password,
 };
 use crate::destination::DestinationError;
 use crate::dns_gateway;
