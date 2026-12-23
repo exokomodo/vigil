@@ -71,11 +71,39 @@ reverse proxy that logs full URLs therefore logs the secret.
 | Device | Report its own state | Change policy, or mark itself released without a stored release grant |
 | User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
 
-Assignment roles are `primary`, `backup`, `quorum_cosigner` and `viewer`. The first three have the same
-authority on the server, and a `viewer` only reads. Only a moderator who holds one of the first three
-for a user may add or change that user's assignments. The routes for each role are listed in
-[server.md](./server.md#moderator-sessions). These are server rules: a device does not know about
-roles, and accepts only what its pinned key signed.
+### Assignment rules
+
+Assignment roles are `primary`, `backup`, `quorum_cosigner` and `viewer`. The first three are acting
+roles. They have the same authority on the server, except over who is `primary`. A `viewer` only reads.
+The routes for each role are listed in [server.md](./server.md#moderator-sessions).
+
+Only a moderator with an acting role for a user may add or change that user's assignments, and:
+
+1. A `primary` keeps that role until they give it up themselves.
+2. Only a `primary` may make someone else `primary`. If the user has no `primary`, any moderator with an
+   acting role may.
+3. At least one moderator must keep an acting role.
+
+To hand over, a `primary` makes the other moderator `primary` and then changes their own role.
+`check_assignment_change` in `crates/vigil-server/src/db.rs` applies the rules in the transaction that
+makes the change.
+
+These are server rules: a device does not know about roles, and accepts only what its pinned key signed.
+
+### A user without a moderator
+
+Every new user has a `primary`, and the rules above keep someone in charge. A database from an earlier
+version can still hold a user with no moderator, or with only a `viewer`. Upgrading does not change such
+a user, because the server cannot know who should be responsible for them. Whoever runs the server can
+name a registered moderator, using the server's own account and database file:
+
+```bash
+vigil-server assign-primary --db vigil.db --user usr_... --moderator mod_...
+```
+
+The server can keep running. The command refuses a user who has a moderator with an acting role, so it
+cannot replace or add to a working assignment. It writes a `MODERATOR_ASSIGNED` audit entry with the
+actor type `operator`.
 
 ## First moderator
 
@@ -140,6 +168,10 @@ moderator other than a `viewer`. The device receives it after its next heartbeat
 3. At least one of the two must attach a signed `unenroll` grant. The server prefers the final
    approver's grant and otherwise uses an earlier one.
 4. The server stores that single grant, and the device picks it up as usual.
+
+An approval, and the grant attached to it, counts only if its moderator still has an acting role for the
+user when the request is completed. Otherwise the new approval is recorded, the request stays pending,
+and another moderator with an acting role can complete it before it expires.
 
 The second approval is a server rule. The device sees one grant with one signature and verifies it
 against its one pinned key. It follows that:

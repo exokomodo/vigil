@@ -5,9 +5,10 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use clap::Parser;
+use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
+use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -24,7 +25,7 @@ struct Args {
     listen: SocketAddr,
 
     /// Path to the `SQLite` WAL database file.
-    #[arg(long, default_value = "vigil.db")]
+    #[arg(long, default_value = "vigil.db", global = true)]
     db: PathBuf,
 
     /// Interval in seconds between dead-man's-switch sweeps.
@@ -36,6 +37,43 @@ struct Args {
     /// Ignored once a moderator exists.
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: Option<PathBuf>,
+
+    /// Without a command, run the server.
+    #[command(subcommand)]
+    command: Option<Command>,
+}
+
+#[derive(Debug, Subcommand)]
+enum Command {
+    /// Give a primary moderator to a user whom no moderator may act for, then exit.
+    ///
+    /// Refused if the user has a moderator with an acting role. The server may keep running.
+    AssignPrimary {
+        /// ID of the user (`usr_...`).
+        #[arg(long)]
+        user: String,
+
+        /// ID of a registered moderator (`mod_...`).
+        #[arg(long)]
+        moderator: String,
+    },
+}
+
+fn assign_primary(
+    db: &Database,
+    user: &str,
+    moderator: &str,
+) -> Result<(), vigil_server::db::DbError> {
+    let now = SystemServerClock.now_unix_ts();
+    db.assign_missing_primary(moderator, user, now)?;
+    db.append_audit_log(
+        "operator",
+        "vigil-server",
+        "MODERATOR_ASSIGNED",
+        Some(user),
+        &serde_json::json!({ "moderator_id": moderator, "role": "primary" }),
+        now,
+    )
 }
 
 #[tokio::main]
@@ -50,6 +88,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args = Args::parse();
     let master_key = generate_master_key();
     let db = Database::open(&args.db, master_key)?;
+    if let Some(Command::AssignPrimary { user, moderator }) = &args.command {
+        assign_primary(&db, user, moderator).map_err(|err| err.to_string())?;
+        println!("{moderator} is now the primary moderator of {user}");
+        return Ok(());
+    }
     let mut state = AppState::new(db);
     let mut generated_token = None;
     if state.db.count_moderators()? == 0 {

@@ -12,6 +12,9 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
 
+`vigil-server assign-primary --db <file> --user <id> --moderator <id>` does not start the server. It
+[gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator).
+
 It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
 keys: both server keys are regenerated on every start (#44). It is single-tenant (#46).
 
@@ -97,9 +100,13 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
-`POST /api/v1/mod/assignments` adds an assignment or changes the role of an existing one. The
-moderator who creates a user becomes its `primary`, unless the request sets `auto_assign_primary` to
-false. No route can assign a moderator to a user who has no moderator with one of the acting roles.
+The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
+still sends the former `auto_assign_primary` option has it ignored.
+
+`POST /api/v1/mod/assignments` adds an assignment or changes the role of an existing one. It enforces the
+[assignment rules](./trust-and-keys.md#assignment-rules), and returns 403 when the caller may not make
+the change and 409 when it would leave nobody who may act for the user. No route removes an assignment,
+and no route can assign a moderator to a user who has none with an acting role.
 
 ### User sessions
 
@@ -269,6 +276,10 @@ until the device next connects.
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
 quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts and releases.
+
+A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
+not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
+counted and those whose role had lapsed.
 
 Sign-ins by moderators, check-ins they post and alert channel changes are not logged.
 
