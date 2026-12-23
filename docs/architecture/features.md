@@ -44,7 +44,7 @@ the crate named in the section heading.
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Planned | #25 |
-| F-030 | Hardening templates for systemd, Polkit and browsers | Partial | `templates/`. The systemd unit lacks required arguments |
+| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. No test runs them in systemd, Polkit or a browser |
 
 ## Other clients
 

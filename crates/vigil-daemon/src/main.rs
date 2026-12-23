@@ -31,6 +31,14 @@ const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
 /// Wait before the next heartbeat when there is more to report than the last one could say.
 const FOLLOW_UP_DELAY: Duration = Duration::from_secs(1);
 
+/// Exit code after a request to stop, as for a process that SIGTERM ended. A supervisor that did not make
+/// the request can tell it from a release, which ends with 0, and start the daemon again.
+const STOPPED_EXIT_CODE: u8 = 143;
+
+/// Shortest time between two watchdog messages.
+#[cfg(unix)]
+const MIN_KEEPALIVE: Duration = Duration::from_millis(100);
+
 #[derive(Debug, Parser)]
 #[command(
     name = "vigil-daemon",
@@ -149,8 +157,9 @@ enum Commands {
         #[arg(long, default_value = "/usr/local/bin/vigil-daemon")]
         binary_path: String,
 
-        /// Path to daemon configuration file on macOS.
-        #[arg(long, default_value = "/etc/vigil/daemon.toml")]
+        /// Path to the daemon settings file on macOS, with `VIGIL_SERVER_URL`, `VIGIL_MODERATOR_PK` and
+        /// `VIGIL_ENROLLMENT_TOKEN`.
+        #[arg(long, default_value = "/etc/vigil/daemon.env")]
         config_path: String,
     },
 
@@ -164,8 +173,8 @@ enum Commands {
         #[arg(long, default_value = "/usr/local/bin/vigil-daemon")]
         binary_path: String,
 
-        /// Daemon config TOML path referenced by templates.
-        #[arg(long, default_value = "/etc/vigil/daemon.toml")]
+        /// Path to the daemon settings file referenced by templates.
+        #[arg(long, default_value = "/etc/vigil/daemon.env")]
         config_path: String,
 
         /// Organization or accountability group display name for `.mobileconfig`.
@@ -189,7 +198,7 @@ async fn main() -> ExitCode {
 
     let cli = Cli::parse();
     match execute(cli).await {
-        Ok(()) => ExitCode::SUCCESS,
+        Ok(code) => code,
         Err(err) => {
             eprintln!("error: {err}");
             ExitCode::FAILURE
@@ -198,7 +207,7 @@ async fn main() -> ExitCode {
 }
 
 #[allow(clippy::too_many_lines)]
-async fn execute(cli: Cli) -> Result<(), String> {
+async fn execute(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
         Commands::PrintTemplates { kind } => {
             match kind.as_str() {
@@ -226,7 +235,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
                     ));
                 }
             }
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Commands::RenderNft {
             policy,
@@ -242,7 +251,7 @@ async fn execute(cli: Cli) -> Result<(), String> {
                 ..NftablesConfig::default()
             };
             println!("{}", render_nftables_ruleset(&bundle, &cfg));
-            Ok(())
+            Ok(ExitCode::SUCCESS)
         }
         Commands::Run {
             server_url,
@@ -281,25 +290,39 @@ async fn execute(cli: Cli) -> Result<(), String> {
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
             .await
+            .map(|ended| match ended {
+                Ended::Released => ExitCode::SUCCESS,
+                Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
+            })
         }
         Commands::Status {
             json,
             status_file,
             portal_url,
-        } => handle_status(json, status_file.as_deref(), portal_url),
+        } => handle_status(json, status_file.as_deref(), portal_url).map(|()| ExitCode::SUCCESS),
         Commands::PrintMacosTemplates {
             kind,
             binary_path,
             config_path,
-        } => handle_print_macos_templates(&kind, &binary_path, &config_path),
+        } => handle_print_macos_templates(&kind, &binary_path, &config_path)
+            .map(|()| ExitCode::SUCCESS),
         Commands::MacosBundle {
             out_dir,
             binary_path,
             config_path,
             org,
             server_url,
-        } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url),
+        } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url)
+            .map(|()| ExitCode::SUCCESS),
     }
+}
+
+/// Why the daemon ended without an error.
+enum Ended {
+    /// A moderator released the device, and the server knows.
+    Released,
+    /// The process was asked to stop.
+    Stopped,
 }
 
 struct RunOptions {
@@ -314,7 +337,9 @@ struct RunOptions {
 
 /// Enforce and report until the device is released or the process is asked to stop. A failure to reach
 /// the server ends neither.
-async fn run_daemon(options: RunOptions) -> Result<(), String> {
+async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
+    #[cfg(unix)]
+    keep_supervisor_informed();
     let mut stop = std::pin::pin!(stop_requested());
     let store = StateStore::open(&options.state_dir).map_err(|e| e.to_string())?;
     let started = Instant::now();
@@ -413,7 +438,7 @@ async fn run_daemon(options: RunOptions) -> Result<(), String> {
     }
     agent.stop();
     tracing::info!("stopping; the state is saved");
-    Ok(())
+    Ok(Ended::Stopped)
 }
 
 /// See that the server learns of a release, however long that takes. Enforcement has ended.
@@ -421,7 +446,7 @@ async fn report_release(
     agent: &mut DaemonAgent,
     heartbeat_interval: Duration,
     mut stop: Pin<&mut impl Future<Output = ()>>,
-) -> Result<(), String> {
+) -> Result<Ended, String> {
     let mut failures = 0u32;
     while let Err(err) = agent.finish_release(unix_now()).await {
         failures = failures.saturating_add(1);
@@ -433,13 +458,44 @@ async fn report_release(
         );
         tokio::select! {
             () = &mut stop => {
-                return Err("stopped before the release was reported; the report is saved".to_owned());
+                tracing::warn!("stopped before the release was reported; the report is saved");
+                return Ok(Ended::Stopped);
             }
             () = tokio::time::sleep(delay) => {}
         }
     }
     tracing::info!("clean unenrollment verified; exiting");
-    Ok(())
+    Ok(Ended::Released)
+}
+
+/// Tell systemd at intervals that this process is running, if the unit sets `WatchdogSec`. A process
+/// that was frozen is then killed and started again.
+#[cfg(unix)]
+fn keep_supervisor_informed() {
+    let Some(socket) = std::env::var_os("NOTIFY_SOCKET").map(PathBuf::from) else {
+        return;
+    };
+    let limit = std::env::var("WATCHDOG_USEC").ok();
+    let Some(limit) = limit.and_then(|usec| usec.parse().ok()) else {
+        return;
+    };
+    tokio::spawn(async move {
+        let mut due = tokio::time::interval((Duration::from_micros(limit) / 2).max(MIN_KEEPALIVE));
+        loop {
+            due.tick().await;
+            if let Err(err) = send_keepalive(&socket) {
+                tracing::warn!(error = %err, "could not reach the systemd watchdog");
+            }
+        }
+    });
+}
+
+/// Send one watchdog message as `sd_notify(3)` describes it.
+#[cfg(unix)]
+fn send_keepalive(socket: &Path) -> std::io::Result<()> {
+    std::os::unix::net::UnixDatagram::unbound()?
+        .send_to(b"WATCHDOG=1", socket)
+        .map(drop)
 }
 
 /// Completes when the process is asked to end.
@@ -455,8 +511,10 @@ async fn stop_requested() {
         }
     }
     #[cfg(not(unix))]
-    if tokio::signal::ctrl_c().await.is_err() {
-        std::future::pending::<()>().await;
+    {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
     }
 }
 
@@ -645,4 +703,134 @@ fn unix_now() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .map_or(0, |d| d.as_secs())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const SERVER: &str = "https://vigil.example";
+
+    /// Values for the settings that the service definitions refer to. The key stands for a real one, which
+    /// `run` checks after the command line was parsed.
+    fn settings(token: &str) -> [(&'static str, String); 3] {
+        [
+            ("VIGIL_SERVER_URL", SERVER.to_owned()),
+            ("VIGIL_MODERATOR_PK", uuid::Uuid::new_v4().to_string()),
+            ("VIGIL_ENROLLMENT_TOKEN", token.to_owned()),
+        ]
+    }
+
+    /// Parse a command line from a service definition, and check what it does with the settings.
+    fn assert_runs(command_line: &[String], settings: &[(&str, String); 3], expected_dir: &str) {
+        let cli = Cli::try_parse_from(command_line).expect("the daemon accepts the command line");
+        let Commands::Run {
+            server_url,
+            enrollment_token,
+            moderator_pk,
+            state_dir,
+            ..
+        } = cli.command
+        else {
+            panic!("the service does not run the daemon");
+        };
+        let received = [
+            server_url,
+            moderator_pk,
+            enrollment_token.unwrap_or_default(),
+        ];
+        let sent = settings.each_ref().map(|(_, value)| value.clone());
+        assert!(received.eq(&sent), "a setting did not arrive unchanged");
+        assert_eq!(state_dir, Path::new(expected_dir));
+    }
+
+    /// With a token for the first start, and without one for all others.
+    fn both_starts() -> [[(&'static str, String); 3]; 2] {
+        [settings(&uuid::Uuid::new_v4().to_string()), settings("")]
+    }
+
+    #[test]
+    fn the_systemd_unit_starts_the_daemon() {
+        let value = |key: &str| {
+            SYSTEMD_UNIT_TEMPLATE
+                .lines()
+                .find_map(|line| line.strip_prefix(key))
+                .expect("setting in the unit")
+        };
+        assert_eq!(value("EnvironmentFile="), "/etc/vigil/daemon.env");
+        for settings in both_starts() {
+            // As systemd does: a word is split off first, and `${NAME}` never splits further.
+            let command_line: Vec<String> = value("ExecStart=")
+                .split_whitespace()
+                .map(|word| {
+                    settings
+                        .iter()
+                        .fold(word.to_owned(), |word, (name, value)| {
+                            word.replace(&format!("${{{name}}}"), value)
+                        })
+                })
+                .collect();
+            assert!(!command_line.iter().any(|word| word.contains('$')));
+            assert_runs(&command_line, &settings, "/var/lib/vigil");
+        }
+    }
+
+    /// Runs the job as launchd would, with a program in place of the daemon that prints its arguments.
+    #[cfg(unix)]
+    #[test]
+    fn the_launch_daemon_starts_the_daemon() {
+        use std::os::unix::fs::PermissionsExt as _;
+
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let program = tmp.path().join("vigil & daemon");
+        fs::write(&program, "#!/bin/sh\nprintf '%s\\n' \"$0\" \"$@\"\n").expect("program");
+        fs::set_permissions(&program, fs::Permissions::from_mode(0o755)).expect("chmod");
+        let config = tmp.path().join("daemon.env");
+
+        let path = |path: &Path| path.to_str().expect("utf-8 path").to_owned();
+        let plist = render_launchdaemon_plist(&path(&program), &path(&config));
+        let (_, arguments) = plist
+            .split_once("<key>ProgramArguments</key>")
+            .expect("arguments");
+        let (arguments, _) = arguments.split_once("</array>").expect("end of arguments");
+        let arguments: Vec<String> = arguments
+            .split("<string>")
+            .skip(1)
+            .map(|rest| {
+                let (text, _) = rest.split_once("</string>").expect("end of string");
+                text.replace("&lt;", "<")
+                    .replace("&gt;", ">")
+                    .replace("&quot;", "\"")
+                    .replace("&apos;", "'")
+                    .replace("&amp;", "&")
+            })
+            .collect();
+
+        for settings in both_starts() {
+            let lines = settings
+                .each_ref()
+                .map(|(name, value)| format!("{name}={value}\n"));
+            fs::write(&config, lines.concat()).expect("settings");
+            let output = std::process::Command::new(&arguments[0])
+                .args(&arguments[1..])
+                .output()
+                .expect("run the job");
+            assert!(output.status.success());
+            let printed = String::from_utf8(output.stdout).expect("utf-8");
+            let command_line: Vec<String> = printed.lines().map(str::to_owned).collect();
+            assert_runs(&command_line, &settings, "/var/db/vigil");
+        }
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn a_watchdog_message_is_what_systemd_expects() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let path = tmp.path().join("notify");
+        let systemd = std::os::unix::net::UnixDatagram::bind(&path).expect("bind");
+        send_keepalive(&path).expect("send");
+        let mut message = [0; 64];
+        let length = systemd.recv(&mut message).expect("receive");
+        assert_eq!(message[..length], *b"WATCHDOG=1");
+    }
 }

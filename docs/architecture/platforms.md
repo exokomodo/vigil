@@ -158,14 +158,18 @@ the grant expired is recorded as `UNINSTALL_ATTEMPT`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
+**Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
+key and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
+macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported
+release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
+`WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
+
 **Known limits today.**
 
 - That the DNS proxy answers does not show that the system sends its lookups there.
 - Active grants are not saved. After a restart they apply again from the first heartbeat on.
 - The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
   enforcing and sending, but forgets no event, and gets no new policy, grant or release.
-- The systemd unit in `crates/vigil-daemon/templates/` does not pass `--server-url`,
-  `--enrollment-token` or `--moderator-pk`, which `run` requires. It needs editing before it starts.
 
 **Build.**
 
@@ -200,7 +204,8 @@ cargo build --release -p vigil-daemon
 - The filter makes no exception for the daemon's own connections. The daemon has to hand over the policy it saved
   earlier, and nothing does that yet.
 - The filter does not examine inbound connections.
-- The generated `LaunchDaemon` starts the daemon with `--config`, an option the daemon does not have.
+- The generated `LaunchDaemon` starts `vigil-daemon run` with the settings in `/etc/vigil/daemon.env`. Because of the
+  first point above, it loads no firewall rules, and it reports that.
 - The repository has no Xcode project, extension target or entitlements.
 
 **Build.** On a Mac with Swift:

@@ -45,10 +45,25 @@ vigil-daemon print-templates --kind systemd | sudo tee /etc/systemd/system/vigil
 vigil-daemon print-templates --kind polkit  | sudo tee /etc/polkit-1/rules.d/50-vigil-lockdown.rules
 ```
 
+Create `/etc/vigil/daemon.env`, which the unit reads. systemd reads it as `root`, so nobody else needs access:
+
+```sh
+sudo install -d -m 0755 /etc/vigil
+sudo install -m 0600 /dev/null /etc/vigil/daemon.env
+sudo tee /etc/vigil/daemon.env > /dev/null <<'EOF'
+VIGIL_SERVER_URL=https://vigil.example.org
+VIGIL_MODERATOR_PK=<the Moderator's public key>
+VIGIL_ENROLLMENT_TOKEN=<enrollment token from the console>
+EOF
+```
+
+The enrollment token is used once, on the first start. The daemon then continues from `/var/lib/vigil`, so remove
+that line afterwards.
+
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 
 - Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root.
-- `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes and emit `DAEMON_KILLED_RESTARTED`.
+- `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that a Moderator signed ends it for good.
 - `ProtectSystem=strict`, `NoNewPrivileges=true`, `ProtectHome=true`, and `StateDirectoryMode=0700` isolate device identity keys and anti-rollback state in `/var/lib/vigil`.
 - [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from managing `vigil-daemon.service`, `nftables.service`, NetworkManager DNS overrides, or `timedatectl` clock edits.
 
