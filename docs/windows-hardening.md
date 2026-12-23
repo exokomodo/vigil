@@ -79,10 +79,12 @@ Rule precedence (highest weight wins inside `VIGIL_WFP_SUBLAYER`):
 2. **Weight 950:** Permit loopback (`127.0.0.1` / `::1`) so local DNS proxy (`127.0.0.1:53`) works seamlessly.
 3. **Weight 900:** Permit configured `vigil-server` control-plane IP/port.
 4. **Weight 600:** Block unauthorized direct outbound UDP/TCP `53`, TCP `853` (`DoT`) and UDP `853` (DNS over QUIC), over IPv4 and IPv6.
-5. **Weight 550:** Block known public `DoH` resolver addresses (IPv4: Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD; IPv6: the same except OpenDNS and Mullvad) on TCP `80`/`443`/`8443` and UDP `443`.
+5. **Weight 550:** Block known public `DoH` resolver addresses (IPv4: Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD, CleanBrowsing; IPv6: the same except OpenDNS) on TCP and UDP `80`/`443`/`8443`. The Linux rules use the same address and port lists.
 6. **Weight 500:** Block outbound UDP `443` (QUIC/HTTP3) when `block_quic_for_monitored` is enabled so browsers cleanly fall back to inspectable TCP TLS SNI.
 7. **Weight 450:** Permit Moderator-allowlisted `allowed_vpn_endpoints` (e.g., corporate WireGuard/OpenVPN).
 8. **Weight 400:** Block unauthorized VPN and Tor ports (`500`, `1194`, `1701`, `1723`, `4500`, `51820`, `9001`, `9030`, `9050`, `9150`).
+
+**Forwarded traffic is not covered.** These layers see only connections that the machine itself makes. Traffic it forwards for Internet Connection Sharing, or for Hyper-V and WSL guests behind NAT, passes none of the filters above. The forwarding layers `FWPM_LAYER_IPFORWARD_V4` and `FWPM_LAYER_IPFORWARD_V6` cannot carry the same rules, because Windows [offers no protocol or port condition there](https://learn.microsoft.com/en-us/windows/win32/fwp/filtering-conditions-available-at-each-filtering-layer). Until this is solved, leave Internet Connection Sharing off, and do not install Hyper-V or WSL on a Protected User's machine.
 
 `WfpWatchdog` subscribes via `FwpmFilterSubscribeChanges0`: any out-of-band filter deletion or modification triggers immediate atomic re-application and emits a `HIGH_TAMPER: FIREWALL_RULE_TAMPER` alert.
 

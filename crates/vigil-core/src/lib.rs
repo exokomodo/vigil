@@ -18,9 +18,10 @@ pub mod sni;
 pub mod url_filter;
 
 pub use antibypass::{
-    AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, ICLOUD_PRIVATE_RELAY_DOMAINS,
-    KNOWN_DOH_DOMAINS, KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS,
-    TamperEventKind, TelemetrySeverity, is_known_doh_ip,
+    AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS, DOH_PROVIDERS, DohProvider,
+    FIREFOX_DOH_CANARY_DOMAIN, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS,
+    TamperEventKind, TelemetrySeverity, is_known_doh_ip, known_doh_domains, known_doh_ipv4,
+    known_doh_ipv6,
 };
 pub use blocklist::{
     BLOCKLIST_ENTRY_LEN, BLOCKLIST_HEADER_LEN, BLOCKLIST_MAGIC, BlocklistBuilder, BlocklistError,

@@ -15,76 +15,234 @@ use crate::policy::{AntiBypassConfig, normalize_domain};
 /// active: plain DNS (53), and `DoT` (TCP) and DNS over QUIC (UDP), which share 853.
 pub const DIRECT_DNS_PORTS: &[u16] = &[53, 853];
 
-/// Well-known public `DoH` resolver IPv4 addresses blocked when `block_doh_endpoints` is active.
-pub const KNOWN_DOH_IPV4: &[Ipv4Addr] = &[
-    // Cloudflare
-    Ipv4Addr::new(1, 1, 1, 1),
-    Ipv4Addr::new(1, 0, 0, 1),
-    // Google
-    Ipv4Addr::new(8, 8, 8, 8),
-    Ipv4Addr::new(8, 8, 4, 4),
-    // Quad9
-    Ipv4Addr::new(9, 9, 9, 9),
-    Ipv4Addr::new(149, 112, 112, 112),
-    // OpenDNS / Cisco Umbrella
-    Ipv4Addr::new(208, 67, 222, 222),
-    Ipv4Addr::new(208, 67, 220, 220),
-    // AdGuard DNS
-    Ipv4Addr::new(94, 140, 14, 14),
-    Ipv4Addr::new(94, 140, 15, 15),
-    // NextDNS
-    Ipv4Addr::new(45, 90, 28, 0),
-    Ipv4Addr::new(45, 90, 30, 0),
-    // Mullvad DNS
-    Ipv4Addr::new(194, 242, 2, 2),
-    Ipv4Addr::new(194, 242, 2, 3),
-    // ControlD
-    Ipv4Addr::new(76, 76, 2, 0),
+/// Destination ports blocked over both UDP and TCP on known `DoH` resolver addresses when
+/// `block_doh_endpoints` is active: `DoH` itself (443), the alternative HTTPS port (8443) and
+/// unencrypted HTTP (80). Over UDP these are the HTTP/3 forms.
+pub const DOH_PORTS: &[u16] = &[80, 443, 8443];
+
+/// A public encrypted DNS service: the addresses and the hostnames that reach it.
+///
+/// Keeping both on one record is what stops a provider from being blocked by name but not by
+/// address, or the reverse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DohProvider {
+    /// Provider name, for documentation and test output.
+    pub name: &'static str,
+    /// Resolver IPv4 addresses.
+    pub ipv4: &'static [Ipv4Addr],
+    /// Resolver IPv6 addresses.
+    pub ipv6: &'static [Ipv6Addr],
+    /// Resolver hostnames. A listed name also covers its subdomains.
+    pub hostnames: &'static [&'static str],
+}
+
+/// Well-known public `DoH` providers blocked when `block_doh_endpoints` is active.
+///
+/// Add an entry only after checking it against something the provider publishes itself, and add its
+/// addresses and hostnames together.
+pub const DOH_PROVIDERS: &[DohProvider] = &[
+    // Source: the 1.1.1.1 pages in `cloudflare/cloudflare-docs`.
+    DohProvider {
+        name: "Cloudflare",
+        ipv4: &[
+            Ipv4Addr::new(1, 1, 1, 1),
+            Ipv4Addr::new(1, 0, 0, 1),
+            // Malware filter
+            Ipv4Addr::new(1, 1, 1, 2),
+            Ipv4Addr::new(1, 0, 0, 2),
+            // Malware and adult content filter
+            Ipv4Addr::new(1, 1, 1, 3),
+            Ipv4Addr::new(1, 0, 0, 3),
+        ],
+        ipv6: &[
+            Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
+            Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1001),
+            Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1112),
+            Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1002),
+            Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1113),
+            Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1003),
+        ],
+        hostnames: &[
+            "cloudflare-dns.com",
+            "mozilla.cloudflare-dns.com",
+            "1dot1dot1dot1.cloudflare-dns.com",
+            "security.cloudflare-dns.com",
+            "family.cloudflare-dns.com",
+            "one.one.one.one",
+        ],
+    },
+    // Source: `net/dns/public/doh_provider_entry.cc` in `chromium/chromium`, which Google maintains.
+    DohProvider {
+        name: "Google",
+        ipv4: &[Ipv4Addr::new(8, 8, 8, 8), Ipv4Addr::new(8, 8, 4, 4)],
+        ipv6: &[
+            Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
+            Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8844),
+            // DNS64
+            Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x0064),
+            Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x6464),
+        ],
+        hostnames: &[
+            "dns.google",
+            "dns.google.com",
+            "dns64.dns.google",
+            "8888.google",
+        ],
+    },
+    // Source: `docs/en/services.md` in `Quad9DNS/documentation`.
+    DohProvider {
+        name: "Quad9",
+        ipv4: &[
+            Ipv4Addr::new(9, 9, 9, 9),
+            Ipv4Addr::new(149, 112, 112, 112),
+            Ipv4Addr::new(9, 9, 9, 10),
+            Ipv4Addr::new(149, 112, 112, 10),
+            Ipv4Addr::new(9, 9, 9, 11),
+            Ipv4Addr::new(149, 112, 112, 11),
+            Ipv4Addr::new(9, 9, 9, 12),
+            Ipv4Addr::new(149, 112, 112, 12),
+        ],
+        ipv6: &[
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x00fe),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0009),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0010),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0x00fe, 0x0010),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0011),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0x00fe, 0x0011),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0012),
+            Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0x00fe, 0x0012),
+        ],
+        hostnames: &[
+            "dns.quad9.net",
+            "dns9.quad9.net",
+            "dns10.quad9.net",
+            "dns11.quad9.net",
+            "dns12.quad9.net",
+        ],
+    },
+    // Source for the addresses: `opendns/OpenResolve`. No source of its own could be read for its
+    // IPv6 addresses.
+    DohProvider {
+        name: "OpenDNS",
+        ipv4: &[
+            Ipv4Addr::new(208, 67, 222, 222),
+            Ipv4Addr::new(208, 67, 220, 220),
+        ],
+        ipv6: &[],
+        hostnames: &["doh.opendns.com"],
+    },
+    // Source: `AdguardTeam/KnowledgeBaseDNS`.
+    DohProvider {
+        name: "AdGuard",
+        ipv4: &[
+            Ipv4Addr::new(94, 140, 14, 14),
+            Ipv4Addr::new(94, 140, 15, 15),
+            // Family protection
+            Ipv4Addr::new(94, 140, 14, 15),
+            Ipv4Addr::new(94, 140, 15, 16),
+            // Non-filtering
+            Ipv4Addr::new(94, 140, 14, 140),
+            Ipv4Addr::new(94, 140, 14, 141),
+            // Private service
+            Ipv4Addr::new(94, 140, 14, 49),
+            Ipv4Addr::new(94, 140, 14, 59),
+        ],
+        ipv6: &[
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad1, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad2, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0xbad1, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0xbad2, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0001, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0002, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ded, 0x00ff),
+            Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0dad, 0x00ff),
+        ],
+        hostnames: &[
+            "dns.adguard.com",
+            "dns-unfiltered.adguard.com",
+            "dns.adguard-dns.com",
+            "family.adguard-dns.com",
+            "unfiltered.adguard-dns.com",
+            "d.adguard-dns.com",
+        ],
+    },
+    // Source: `run.go` in `nextdns/nextdns`.
+    DohProvider {
+        name: "NextDNS",
+        ipv4: &[Ipv4Addr::new(45, 90, 28, 0), Ipv4Addr::new(45, 90, 30, 0)],
+        ipv6: &[
+            Ipv6Addr::new(0x2a07, 0xa8c0, 0, 0, 0, 0, 0, 0),
+            Ipv6Addr::new(0x2a07, 0xa8c1, 0, 0, 0, 0, 0, 0),
+        ],
+        hostnames: &["dns.nextdns.io", "dns1.nextdns.io", "dns2.nextdns.io"],
+    },
+    // Source: the profiles in `mullvad/encrypted-dns-profiles`. Mullvad announced that the public
+    // service closed on 2 November 2026. The entries stay until the addresses are known to be unused.
+    DohProvider {
+        name: "Mullvad",
+        ipv4: &[
+            Ipv4Addr::new(194, 242, 2, 2),
+            Ipv4Addr::new(194, 242, 2, 3),
+            Ipv4Addr::new(194, 242, 2, 4),
+            Ipv4Addr::new(194, 242, 2, 5),
+            Ipv4Addr::new(194, 242, 2, 6),
+            Ipv4Addr::new(194, 242, 2, 9),
+        ],
+        ipv6: &[
+            Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0002),
+            Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0003),
+            Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0004),
+            Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0005),
+            Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0006),
+            Ipv6Addr::new(0x2a07, 0xe340, 0, 0, 0, 0, 0, 0x0009),
+        ],
+        hostnames: &["dns.mullvad.net", "doh.mullvad.net"],
+    },
+    // Source: `config.go` and `resolver.go` in `Control-D-Inc/ctrld`.
+    DohProvider {
+        name: "ControlD",
+        ipv4: &[
+            Ipv4Addr::new(76, 76, 2, 0),
+            Ipv4Addr::new(76, 76, 2, 11),
+            Ipv4Addr::new(76, 76, 2, 22),
+        ],
+        ipv6: &[
+            Ipv6Addr::new(0x2606, 0x1a40, 0, 0, 0, 0, 0, 0x0011),
+            Ipv6Addr::new(0x2606, 0x1a40, 0, 0, 0, 0, 0, 0x0022),
+        ],
+        hostnames: &["freedns.controld.com", "dns.controld.com"],
+    },
+    // Source for the addresses: `dnstest.sh` in `cleanbrowsing/dnsperftest`.
+    DohProvider {
+        name: "CleanBrowsing",
+        ipv4: &[Ipv4Addr::new(185, 228, 168, 168)],
+        ipv6: &[Ipv6Addr::new(0x2a0d, 0x2a00, 0x0001, 0, 0, 0, 0, 0x0001)],
+        hostnames: &["doh.cleanbrowsing.org"],
+    },
 ];
 
-/// Well-known public `DoH` resolver IPv6 addresses blocked when `block_doh_endpoints` is active.
-pub const KNOWN_DOH_IPV6: &[Ipv6Addr] = &[
-    // Cloudflare
-    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1111),
-    Ipv6Addr::new(0x2606, 0x4700, 0x4700, 0, 0, 0, 0, 0x1001),
-    // Google
-    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8888),
-    Ipv6Addr::new(0x2001, 0x4860, 0x4860, 0, 0, 0, 0, 0x8844),
-    // Quad9
-    Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x00fe),
-    Ipv6Addr::new(0x2620, 0x00fe, 0, 0, 0, 0, 0, 0x0009),
-    // AdGuard
-    Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad1, 0x00ff),
-    Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad2, 0x00ff),
-    // NextDNS
-    Ipv6Addr::new(0x2a07, 0xa8c0, 0, 0, 0, 0, 0, 0),
-    Ipv6Addr::new(0x2a07, 0xa8c1, 0, 0, 0, 0, 0, 0),
-    // ControlD
-    Ipv6Addr::new(0x2606, 0x1a40, 0, 0, 0, 0, 0, 0x0011),
-    Ipv6Addr::new(0x2606, 0x1a40, 0, 0, 0, 0, 0, 0x0022),
-];
+/// The name Firefox looks up to learn whether the network objects to its built-in `DoH`. It belongs
+/// to no resolver, so it has no address.
+pub const FIREFOX_DOH_CANARY_DOMAIN: &str = "use-application-dns.net";
 
-/// Well-known public `DoH` resolver hostnames.
-pub const KNOWN_DOH_DOMAINS: &[&str] = &[
-    "dns.google",
-    "dns.google.com",
-    "dns64.dns.google",
-    "cloudflare-dns.com",
-    "mozilla.cloudflare-dns.com",
-    "one.one.one.one",
-    "1dot1dot1dot1.cloudflare-dns.com",
-    "dns.quad9.net",
-    "dns9.quad9.net",
-    "dns.adguard.com",
-    "dns.adguard-dns.com",
-    "dns.nextdns.io",
-    "doh.opendns.com",
-    "dns.mullvad.net",
-    "doh.mullvad.net",
-    "freedns.controld.com",
-    "doh.cleanbrowsing.org",
-    "use-application-dns.net",
-];
+/// IPv4 addresses of every provider in [`DOH_PROVIDERS`].
+pub fn known_doh_ipv4() -> impl Iterator<Item = Ipv4Addr> {
+    DOH_PROVIDERS.iter().flat_map(|p| p.ipv4).copied()
+}
+
+/// IPv6 addresses of every provider in [`DOH_PROVIDERS`].
+pub fn known_doh_ipv6() -> impl Iterator<Item = Ipv6Addr> {
+    DOH_PROVIDERS.iter().flat_map(|p| p.ipv6).copied()
+}
+
+/// Hostnames of every provider in [`DOH_PROVIDERS`], and [`FIREFOX_DOH_CANARY_DOMAIN`].
+pub fn known_doh_domains() -> impl Iterator<Item = &'static str> {
+    DOH_PROVIDERS
+        .iter()
+        .flat_map(|p| p.hostnames)
+        .copied()
+        .chain([FIREFOX_DOH_CANARY_DOMAIN])
+}
 
 /// iCloud Private Relay canary domains (returning `NXDOMAIN` signals Apple OS to disable Private Relay).
 pub const ICLOUD_PRIVATE_RELAY_DOMAINS: &[&str] = &[
@@ -263,9 +421,7 @@ impl AntiBypassDetector {
         }
 
         if self.config.block_doh_endpoints
-            && KNOWN_DOH_DOMAINS
-                .iter()
-                .any(|d| matches_domain_or_subdomain(&norm, d))
+            && known_doh_domains().any(|d| matches_domain_or_subdomain(&norm, d))
         {
             return Some(BypassFinding {
                 kind: TamperEventKind::BypassDohAttempt,
@@ -305,7 +461,7 @@ impl AntiBypassDetector {
 
         // 2. Known public DoH resolver IPv4/IPv6 endpoints (ports 443 / 8443 / 80)
         if self.config.block_doh_endpoints
-            && matches!(dst_port, 80 | 443 | 8443)
+            && DOH_PORTS.contains(&dst_port)
             && let Some(ip) = dst_ip
             && is_known_doh_ip(ip)
         {
@@ -430,8 +586,8 @@ impl AntiBypassDetector {
 #[must_use]
 pub fn is_known_doh_ip(ip: IpAddr) -> bool {
     match ip {
-        IpAddr::V4(v4) => KNOWN_DOH_IPV4.contains(&v4),
-        IpAddr::V6(v6) => KNOWN_DOH_IPV6.contains(&v6),
+        IpAddr::V4(v4) => known_doh_ipv4().any(|known| known == v4),
+        IpAddr::V6(v6) => known_doh_ipv6().any(|known| known == v6),
     }
 }
 
@@ -452,6 +608,8 @@ fn format_endpoint(dst_ip: Option<IpAddr>, dst_host: Option<&str>, dst_port: u16
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
 
     #[test]
@@ -578,6 +736,91 @@ mod tests {
                     );
                 }
             }
+        }
+    }
+
+    #[test]
+    fn every_doh_provider_is_listed_by_address_and_by_hostname() {
+        for provider in DOH_PROVIDERS {
+            let name = provider.name;
+            assert_ne!(provider.hostnames.len(), 0, "{name} needs a hostname");
+            assert_ne!(provider.ipv4.len(), 0, "{name} needs an IPv4 address");
+        }
+        let without_ipv6: Vec<&str> = DOH_PROVIDERS
+            .iter()
+            .filter(|provider| provider.ipv6.is_empty())
+            .map(|provider| provider.name)
+            .collect();
+        // Its IPv6 addresses have not been checked against a source of its own.
+        assert_eq!(without_ipv6, ["OpenDNS"]);
+    }
+
+    #[test]
+    fn doh_providers_do_not_repeat_or_share_entries() {
+        let addresses: Vec<IpAddr> = known_doh_ipv4()
+            .map(IpAddr::V4)
+            .chain(known_doh_ipv6().map(IpAddr::V6))
+            .collect();
+        let distinct: BTreeSet<&IpAddr> = addresses.iter().collect();
+        assert_eq!(distinct.len(), addresses.len());
+
+        let hostnames: Vec<&str> = known_doh_domains().collect();
+        let distinct: BTreeSet<&&str> = hostnames.iter().collect();
+        assert_eq!(distinct.len(), hostnames.len());
+        for hostname in hostnames {
+            assert_eq!(normalize_domain(hostname), hostname);
+        }
+    }
+
+    #[test]
+    fn every_listed_doh_address_and_hostname_is_blocked() {
+        let detector = AntiBypassDetector::new(AntiBypassConfig::default());
+        for hostname in known_doh_domains() {
+            let finding = detector.check_domain(hostname).expect("hostname blocked");
+            assert_eq!(finding.kind, TamperEventKind::BypassDohAttempt);
+        }
+        for ip in known_doh_ipv4()
+            .map(IpAddr::V4)
+            .chain(known_doh_ipv6().map(IpAddr::V6))
+        {
+            for &port in DOH_PORTS {
+                for is_udp in [true, false] {
+                    let finding = detector
+                        .check_connection(Some(ip), None, port, is_udp, false)
+                        .expect("address blocked");
+                    assert_eq!(finding.kind, TamperEventKind::BypassDohAttempt);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn controld_and_nextdns_are_blocked_by_every_published_address_and_hostname() {
+        let detector = AntiBypassDetector::new(AntiBypassConfig::default());
+        for ip in [
+            "76.76.2.0",
+            "76.76.2.11",
+            "76.76.2.22",
+            "2606:1a40::11",
+            "2606:1a40::22",
+            "45.90.28.0",
+            "45.90.30.0",
+            "2a07:a8c0::",
+            "2a07:a8c1::",
+        ] {
+            assert!(is_known_doh_ip(ip.parse().expect("test address")), "{ip}");
+        }
+        for hostname in [
+            "freedns.controld.com",
+            "dns.controld.com",
+            "dns.nextdns.io",
+            "dns1.nextdns.io",
+            "dns2.nextdns.io",
+        ] {
+            assert!(detector.check_domain(hostname).is_some(), "{hostname}");
+        }
+        for unrelated in ["controld.com", "nextdns.io", "adguard-dns.com"] {
+            assert!(detector.check_domain(unrelated).is_none(), "{unrelated}");
         }
     }
 
