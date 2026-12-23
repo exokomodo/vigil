@@ -1,4 +1,4 @@
-//! The demo's cast: one moderator, one protected user, and a device in every state.
+//! The demo's cast: two moderators, one protected user, and a device in every state.
 
 use std::fmt;
 use std::time::{Duration, Instant};
@@ -10,7 +10,8 @@ use vigil_core::{
 };
 
 use crate::client::{
-    Api, Device, MODERATOR_EMAIL, MODERATOR_PASSWORD, Moderator, Result, event, unix_now,
+    Api, COSIGNER_EMAIL, Device, MODERATOR_EMAIL, MODERATOR_PASSWORD, Moderator, Result, event,
+    key_holders, unix_now,
 };
 
 const USER_NAME: &str = "Sam (demo user)";
@@ -37,6 +38,7 @@ impl fmt::Display for Seeded {
   Console:        {url}/
   Email:          {MODERATOR_EMAIL}
   Password:       {MODERATOR_PASSWORD}
+  Second key:     {COSIGNER_EMAIL}, same password
 
   User view:      {url}/?tab=user
   Sign-in code:   {code}
@@ -84,6 +86,7 @@ pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
     let user = moderator
         .create_user(USER_NAME, "sam@vigil.example")
         .await?;
+    let cosigner = moderator.add_cosigner(&user.id).await?;
     moderator
         .publish_policy(&build_starter_policy(
             StarterProfileKind::Standard,
@@ -98,7 +101,7 @@ pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
     seed_healthy_device(&moderator, &user.id).await?;
     seed_degraded_device(&moderator, &user.id).await?;
     seed_tampered_device(&moderator, &user.id).await?;
-    seed_unenrolled_device(&moderator, &user.id).await?;
+    seed_unenrolled_device(&moderator, &cosigner, &user.id).await?;
     let travelling = seed_travelling_device(&moderator, &user.id).await?;
     let missing = seed_missing_device(&moderator, &user.id).await?;
     seed_check_ins(api, &moderator, &user.id).await?;
@@ -129,6 +132,7 @@ async fn enroll_and_beat(
 async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()> {
     let tier = ProtectionTier::Tier2Hardened;
     let device = enroll_and_beat(moderator, user_id, "Work laptop", "linux", tier).await?;
+    device.sync_release(&key_holders(true)?).await?;
     device
         .report(&[
             event(
@@ -178,6 +182,7 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
 async fn seed_degraded_device(moderator: &Moderator, user_id: &str) -> Result<()> {
     let tier = ProtectionTier::Tier1Standard;
     let mut device = enroll_and_beat(moderator, user_id, "Family desktop", "windows", tier).await?;
+    device.sync_release(&key_holders(false)?).await?;
     let health = HealthFlags {
         network_filter_active: false,
         ..HealthFlags::default()
@@ -205,19 +210,19 @@ async fn seed_tampered_device(moderator: &Moderator, user_id: &str) -> Result<()
         .await
 }
 
-async fn seed_unenrolled_device(moderator: &Moderator, user_id: &str) -> Result<()> {
+async fn seed_unenrolled_device(
+    moderator: &Moderator,
+    cosigner: &Moderator,
+    user_id: &str,
+) -> Result<()> {
     let tier = ProtectionTier::Tier2Hardened;
     let device = enroll_and_beat(moderator, user_id, "Traded-in phone", "android", tier).await?;
-    let grant_id = moderator
-        .grant_unenroll(device.id(), "Phone was traded in")
+    let holders = key_holders(true)?;
+    device.sync_release(&holders).await?;
+    moderator
+        .release(cosigner, device.id(), "Phone was traded in")
         .await?;
-    device
-        .report(&[event(
-            TamperEventKind::CleanUnenroll,
-            TelemetrySeverity::Info,
-            json!({ "grant_id": grant_id }),
-        )])
-        .await
+    device.accept_release(&holders).await
 }
 
 async fn seed_travelling_device(moderator: &Moderator, user_id: &str) -> Result<String> {

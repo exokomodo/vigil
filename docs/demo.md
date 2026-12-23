@@ -26,16 +26,17 @@ make demo/seed      # Terminal 2
 | Account | Sign-in |
 | --- | --- |
 | Moderator | `moderator@vigil.example` / `vigil-demo-password` |
+| Second release key holder | `cosigner@vigil.example` / `vigil-demo-password` |
 | Protected user, "Sam (demo user)" | The single-use code that the seed prints. It expires after 15 minutes. Create another with **Create Sign-In Code** in the console. |
 
-Both can sign out in the console. **Sign Out Everywhere** also ends their sessions on other devices.
+All can sign out in the console. **Sign Out Everywhere** also ends their sessions on other devices.
 
 | Device | Platform | State | How it got there |
 | --- | --- | --- | --- |
-| Work laptop | `linux` | `healthy` | Sent a healthy heartbeat |
-| Family desktop | `windows` | `degraded` | Reported its network filter as off, and runs at Tier 1 |
+| Work laptop | `linux` | `healthy` | Sent a healthy heartbeat. Can be released by two key holders |
+| Family desktop | `windows` | `degraded` | Reported its network filter as off, and runs at Tier 1. Cannot be released, because it has one key holder |
 | Old MacBook | `macos` | `tamper_suspected` | Replayed a heartbeat |
-| Traded-in phone | `android` | `unenrolled` | Redeemed a signed unenroll grant |
+| Traded-in phone | `android` | `unenrolled` | Checked a release that both moderators signed |
 | Travel tablet | `ios` | `travel` | Has a signed three-day travel window |
 | Pocket phone | `android` | `missing` | Has a signed policy with a one-second grace window, and went silent |
 

@@ -1,0 +1,222 @@
+//! `sign-release`, `sign-key-holders` and `cosign`: messages that several key holders have to sign.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use clap::Args;
+use vigil_core::{
+    CosignedEnvelope, CosignedKind, KeyHolderChange, MAX_COSIGNED_LIFETIME_SECS,
+    MIN_RELEASE_THRESHOLD, ModeratorKeypair, ModeratorPublicKey, ReleaseGrant, ReleaseKeyHolders,
+};
+
+use crate::{ID_SEQ, check_device_id, load_keypair, load_public_key, unix_now_secs};
+
+/// How far the start of the validity lies in the past, so that a server whose clock is a little behind
+/// accepts the message at once.
+const CLOCK_ALLOWANCE_SECS: u64 = 300;
+
+#[derive(Debug, Args)]
+pub struct Message {
+    /// Target device identifier (`dev_...`).
+    #[arg(long)]
+    device_id: String,
+
+    /// Why. The other key holders read this before they sign.
+    #[arg(long)]
+    reason: String,
+
+    /// How long the message is valid in seconds, at most 14 days. Everybody has to sign in this time.
+    #[arg(long, default_value_t = 3 * 86_400)]
+    ttl_secs: u64,
+
+    /// Path to your keypair JSON file (from `vigilctl keygen`).
+    #[arg(long)]
+    key: PathBuf,
+
+    /// Write the message with your signature to this path instead of stdout.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+#[derive(Debug, Args)]
+pub struct SignRelease {
+    #[command(flatten)]
+    message: Message,
+
+    /// Current version of the device's key holders, from `GET /api/v1/mod/devices/{id}/key-holders`.
+    #[arg(long)]
+    holders_version: u64,
+
+    /// How many key holders have to sign. At least as many as the device pinned.
+    #[arg(long, default_value_t = MIN_RELEASE_THRESHOLD)]
+    threshold: u32,
+}
+
+#[derive(Debug, Args)]
+pub struct SignKeyHolders {
+    #[command(flatten)]
+    message: Message,
+
+    /// Version of the new set: one more than the current version.
+    #[arg(long)]
+    version: u64,
+
+    /// How many of the new key holders have to sign a release.
+    #[arg(long, default_value_t = MIN_RELEASE_THRESHOLD)]
+    threshold: u32,
+
+    /// Public key of a key holder (base64url, or path to a keypair or public key file). Name every holder of
+    /// the new set, also those who are one already.
+    #[arg(long = "holder", required = true)]
+    holders: Vec<String>,
+}
+
+#[derive(Debug, Args)]
+pub struct Cosign {
+    /// The message that another key holder signed.
+    #[arg(long)]
+    envelope: PathBuf,
+
+    /// Path to your keypair JSON file (from `vigilctl keygen`).
+    #[arg(long)]
+    key: PathBuf,
+
+    /// Write the message with your signature added to this path instead of stdout.
+    #[arg(long)]
+    out: Option<PathBuf>,
+}
+
+struct Prepared {
+    keypair: ModeratorKeypair,
+    reason: String,
+    not_before: u64,
+    expires_at: u64,
+}
+
+fn prepare(message: &Message) -> Result<Prepared, String> {
+    check_device_id(&message.device_id)?;
+    let reason = message.reason.trim();
+    if reason.is_empty() {
+        return Err("the reason must not be empty".to_owned());
+    }
+    let longest = MAX_COSIGNED_LIFETIME_SECS - CLOCK_ALLOWANCE_SECS;
+    if !(60..=longest).contains(&message.ttl_secs) {
+        return Err(format!("--ttl-secs must be from 60 to {longest}"));
+    }
+    let now = unix_now_secs();
+    Ok(Prepared {
+        keypair: load_keypair(&message.key)?,
+        reason: reason.to_owned(),
+        not_before: now.saturating_sub(CLOCK_ALLOWANCE_SECS),
+        expires_at: now.saturating_add(message.ttl_secs),
+    })
+}
+
+pub fn sign_release(args: &SignRelease) -> Result<(), String> {
+    if args.threshold < MIN_RELEASE_THRESHOLD {
+        return Err(format!(
+            "--threshold must be at least {MIN_RELEASE_THRESHOLD}"
+        ));
+    }
+    let prepared = prepare(&args.message)?;
+    let seq = ID_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let release = ReleaseGrant {
+        release_id: format!(
+            "rel_{}_{}_{seq}",
+            unix_now_secs(),
+            prepared.keypair.key_id()
+        ),
+        device_id: args.message.device_id.clone(),
+        holders_version: args.holders_version,
+        threshold: args.threshold,
+        reason: prepared.reason,
+        not_before: prepared.not_before,
+        expires_at: prepared.expires_at,
+    };
+    let envelope = release
+        .sign(&prepared.keypair)
+        .map_err(|e| format!("signing failed: {e}"))?;
+    write_envelope(&envelope, args.message.out.as_deref())
+}
+
+pub fn sign_key_holders(args: &SignKeyHolders) -> Result<(), String> {
+    let prepared = prepare(&args.message)?;
+    let keys = args
+        .holders
+        .iter()
+        .map(|holder| load_public_key(holder))
+        .collect::<Result<Vec<_>, _>>()?;
+    if keys.len() < 2 {
+        return Err("name at least two key holders".to_owned());
+    }
+    ReleaseKeyHolders::at_enrollment(keys.clone(), args.threshold).map_err(|e| e.to_string())?;
+    let change = KeyHolderChange {
+        device_id: args.message.device_id.clone(),
+        version: args.version,
+        threshold: args.threshold,
+        holders: keys.iter().map(ModeratorPublicKey::to_base64url).collect(),
+        reason: prepared.reason,
+        not_before: prepared.not_before,
+        expires_at: prepared.expires_at,
+    };
+    let envelope = change
+        .sign(&prepared.keypair)
+        .map_err(|e| format!("signing failed: {e}"))?;
+    write_envelope(&envelope, args.message.out.as_deref())
+}
+
+pub fn cosign(args: &Cosign) -> Result<(), String> {
+    let raw = fs::read_to_string(&args.envelope)
+        .map_err(|e| format!("failed to read {}: {e}", args.envelope.display()))?;
+    let mut envelope: CosignedEnvelope = serde_json::from_str(&raw)
+        .map_err(|e| format!("failed to parse {}: {e}", args.envelope.display()))?;
+    let (kind, summary) = describe(&envelope)?;
+    let keypair = load_keypair(&args.key)?;
+    eprintln!("{summary}");
+    envelope
+        .add_signature(kind, &keypair)
+        .map_err(|e| format!("signing failed: {e}"))?;
+    write_envelope(&envelope, args.out.as_deref())
+}
+
+/// What a person puts their signature under.
+fn describe(envelope: &CosignedEnvelope) -> Result<(CosignedKind, String), String> {
+    if let Ok(release) = ReleaseGrant::read_unverified(envelope) {
+        return Ok((
+            CosignedKind::Release,
+            format!(
+                "You are signing the RELEASE of device {}. Vigil stops protecting it.\n  reason: {:?}\n  signatures needed: {}\n  valid until: {} (Unix time)",
+                release.device_id, release.reason, release.threshold, release.expires_at
+            ),
+        ));
+    }
+    let change = KeyHolderChange::read_unverified(envelope)
+        .map_err(|e| format!("neither a release nor a change of the key holders: {e}"))?;
+    let holders = change
+        .holders
+        .iter()
+        .map(|key| {
+            ModeratorPublicKey::from_base64url(key)
+                .map(|key| format!("\n    {} ({})", key.to_base64url(), key.key_id()))
+                .map_err(|e| format!("invalid key in the new set: {e}"))
+        })
+        .collect::<Result<String, _>>()?;
+    Ok((
+        CosignedKind::KeyHolders,
+        format!(
+            "You are signing version {} of the KEY HOLDERS who can release device {}.\n  reason: {:?}\n  signatures needed for a release from then on: {}\n  valid until: {} (Unix time)\n  key holders:{holders}",
+            change.version, change.device_id, change.reason, change.threshold, change.expires_at
+        ),
+    ))
+}
+
+fn write_envelope(envelope: &CosignedEnvelope, out: Option<&Path>) -> Result<(), String> {
+    let rendered = serde_json::to_string_pretty(envelope)
+        .map_err(|e| format!("failed to serialize the message: {e}"))?;
+    if let Some(path) = out {
+        return fs::write(path, format!("{rendered}\n"))
+            .map_err(|e| format!("failed to write {}: {e}", path.display()));
+    }
+    println!("{rendered}");
+    Ok(())
+}

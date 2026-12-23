@@ -10,7 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use vigil_core::{
-    MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, render_mobileconfig,
+    MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
+    render_mobileconfig,
 };
 use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::templates::{
@@ -98,6 +99,16 @@ enum Commands {
         /// Pinned Moderator Ed25519 public key (base64url). A device keeps the key it enrolled with.
         #[arg(long)]
         moderator_pk: String,
+
+        /// Public keys (base64url, separated by commas) of the others who can release this device
+        /// together with the pinned Moderator. Used at enrollment only. Without any, the device cannot be
+        /// released until a second key holder is added.
+        #[arg(long, default_value = "")]
+        release_holders: String,
+
+        /// How many key holders have to sign a release. At least 2. Used at enrollment only.
+        #[arg(long, default_value_t = vigil_core::MIN_RELEASE_THRESHOLD)]
+        release_threshold: u32,
 
         /// Human-readable device name.
         #[arg(long, default_value_t = default_device_name())]
@@ -257,6 +268,8 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             server_url,
             enrollment_token,
             moderator_pk,
+            release_holders,
+            release_threshold,
             device_name,
             platform,
             dns_bind,
@@ -276,6 +289,11 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     platform,
                     os_version: std::env::consts::OS.to_owned(),
                     protection_tier: ProtectionTier::Tier2Hardened,
+                    release_holders: parse_release_holders(
+                        &pinned_mod_pk,
+                        &release_holders,
+                        release_threshold,
+                    )?,
                     pinned_moderator_pk: pinned_mod_pk,
                     nft_config: NftablesConfig {
                         local_dns_port: dns_bind.port(),
@@ -315,6 +333,24 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url)
             .map(|()| ExitCode::SUCCESS),
     }
+}
+
+/// The pinned moderator and the `others`, whose keys are separated by commas.
+fn parse_release_holders(
+    pinned: &ModeratorPublicKey,
+    others: &str,
+    threshold: u32,
+) -> Result<ReleaseKeyHolders, String> {
+    let others = others
+        .split(',')
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(ModeratorPublicKey::from_base64url)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("invalid --release-holders: {e}"))?;
+    let keys = std::iter::once(pinned.clone()).chain(others).collect();
+    ReleaseKeyHolders::at_enrollment(keys, threshold)
+        .map_err(|e| format!("invalid --release-holders or --release-threshold: {e}"))
 }
 
 /// Why the daemon ended without an error.
@@ -713,21 +749,31 @@ mod tests {
 
     /// Values for the settings that the service definitions refer to. The key stands for a real one, which
     /// `run` checks after the command line was parsed.
-    fn settings(token: &str) -> [(&'static str, String); 3] {
+    fn settings(token: &str) -> [(&'static str, String); 4] {
         [
             ("VIGIL_SERVER_URL", SERVER.to_owned()),
             ("VIGIL_MODERATOR_PK", uuid::Uuid::new_v4().to_string()),
             ("VIGIL_ENROLLMENT_TOKEN", token.to_owned()),
+            (
+                "VIGIL_RELEASE_HOLDERS",
+                if token.is_empty() {
+                    ""
+                } else {
+                    "key-one,key-two"
+                }
+                .to_owned(),
+            ),
         ]
     }
 
     /// Parse a command line from a service definition, and check what it does with the settings.
-    fn assert_runs(command_line: &[String], settings: &[(&str, String); 3], expected_dir: &str) {
+    fn assert_runs(command_line: &[String], settings: &[(&str, String); 4], expected_dir: &str) {
         let cli = Cli::try_parse_from(command_line).expect("the daemon accepts the command line");
         let Commands::Run {
             server_url,
             enrollment_token,
             moderator_pk,
+            release_holders,
             state_dir,
             ..
         } = cli.command
@@ -738,14 +784,41 @@ mod tests {
             server_url,
             moderator_pk,
             enrollment_token.unwrap_or_default(),
+            release_holders,
         ];
         let sent = settings.each_ref().map(|(_, value)| value.clone());
         assert!(received.eq(&sent), "a setting did not arrive unchanged");
         assert_eq!(state_dir, Path::new(expected_dir));
     }
 
+    #[test]
+    fn release_holders_are_checked_before_the_token_is_used() {
+        let key = || {
+            vigil_core::ModeratorKeypair::generate()
+                .public_key()
+                .clone()
+        };
+        let (pinned, second, third) = (key(), key(), key());
+        let others = format!("{}, {}", second.to_base64url(), third.to_base64url());
+        let holders = parse_release_holders(&pinned, &others, 2).expect("holders");
+        assert_eq!(holders.keys(), [pinned.clone(), second, third]);
+        assert!(
+            parse_release_holders(&pinned, "", 2)
+                .expect("one holder")
+                .has_only_one_holder()
+        );
+        for (others, threshold) in [
+            (others.as_str(), 1),
+            (others.as_str(), 4),
+            ("not a key", 2),
+            (pinned.to_base64url().as_str(), 2),
+        ] {
+            assert!(parse_release_holders(&pinned, others, threshold).is_err());
+        }
+    }
+
     /// With a token for the first start, and without one for all others.
-    fn both_starts() -> [[(&'static str, String); 3]; 2] {
+    fn both_starts() -> [[(&'static str, String); 4]; 2] {
         [settings(&uuid::Uuid::new_v4().to_string()), settings("")]
     }
 

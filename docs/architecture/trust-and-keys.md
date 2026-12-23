@@ -67,10 +67,10 @@ reverse proxy that logs full URLs therefore logs the secret.
 
 | Party | Can | Cannot |
 | --- | --- | --- |
-| Moderator | Sign policy, grants and releases for assigned users, and assign other moderators to them | Sign for a device that pinned another moderator's key, or act for a user they are not assigned to |
+| Moderator | Sign policy and grants for assigned users, sign releases together with other key holders, and assign other moderators | Release a device alone, sign for a device that did not pin their key, or act for a user they are not assigned to |
 | Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, get an offline code or login code, or read signed grants and MDM command contents |
-| Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy or grant |
-| Device | Report its own state | Change policy, or mark itself released without a stored release grant or a recently generated offline release code |
+| Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy, a grant or a release |
+| Device | Report its own state | Change policy, or mark itself released without a release that enough key holders signed |
 | User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
 
 ### Assignment rules
@@ -99,13 +99,15 @@ A grant is signed by the moderator and verified by the device, so the server can
 issuer loses their acting role, the server only stops using the grant itself:
 
 - It no longer relays the grant, so a device that has not fetched it does not get it from the server.
-- It no longer accepts the grant as the reason for a release. A device that fetched a release grant just
-  before the change and reports afterwards is recorded as an `UNINSTALL_ATTEMPT`.
 - It no longer lets the grant hold off the dead-man's switch. This part needs nothing from the device.
 
 A device that already holds the grant can keep applying it until it expires. Nor does the change reach the
 moderator's key: a device that pinned it still accepts whatever it signs. To stop trusting the key, the
 device has to be enrolled again with another moderator. A device that was already released stays released.
+
+A signature on [a release](#release) works the same way: it counts on the server only while its moderator has an
+acting role. A device that applied the release just before the change and reports afterwards is recorded as an
+`UNINSTALL_ATTEMPT`.
 
 An offline code that was given out earlier also keeps working for the challenge it answers, because the
 device checks it without the server.
@@ -165,81 +167,106 @@ random token of the required length cannot be found by guessing.
 1. A moderator assigned to the user, other than as `viewer`, creates an enrollment token
    (`POST /api/v1/mod/enrollment-tokens`). It is single use and lasts 30 minutes by default, and
    [24 hours at most](./server.md#lifetimes-a-moderator-can-choose).
-2. The moderator passes the token and their public key to the device by some other route, such as a
-   command line or a QR code.
+2. The moderator passes the token, their public key and the public keys of the other
+   [release key holders](#who-can-release-a-device) to the device by some other route, such as a command line.
+   A QR code for Android carries only the moderator's own key.
 3. The device generates its key and posts the token and its public key to `/api/v1/enroll`.
 4. The server consumes the token, creates the device and returns the moderator's public key, its own
    public key, the offline secret, the latest user-wide policy and a signed time.
 5. The device compares the returned moderator key with the one it was given in step 2. If they differ,
    enrollment fails.
 
-After this the device has pinned **one** moderator key. It is the only key whose policies and grants
-it accepts. The server key is accepted as delivered in the response, not checked against a separate
+After this the device has pinned **one** moderator key, the only one whose policies and grants it accepts, and
+the set of keys that can release it together. The server key is accepted as delivered in the response, not checked against a separate
 copy.
 
 The tier in the token (`expected_tier`) is stored but not compared with the tier the device reports.
 
-## Release today
+## Release
 
-Release means a device stops enforcing and the server stops expecting heartbeats. There are three
-paths.
+Release means a device stops enforcing and the server stops expecting heartbeats. **No single key can do this.** The
+device keeps a list of key holders and the number of signatures it needs, checks every signature itself, and does
+not rely on the server for any of it. The format is in [protocol.md](./protocol.md#releases).
 
-### One moderator
+### Who can release a device
 
-`POST /api/v1/mod/devices/{id}/unenroll` takes one signed grant with scope `unenroll` from an assigned
-moderator other than a `viewer`. The device receives it after its next heartbeat.
+`vigil-daemon run` pins the key holders at enrollment: `--release-holders` names their public keys, separated by
+commas, and `--release-threshold` says how many have to sign. The threshold is 2 or more, and 2 if not given. The
+moderator's own key is always one of the holders. After enrollment these options are ignored.
 
-### Two moderators
+**Name three people and keep the threshold at 2.** If more holders lose their key than the threshold allows for, the
+device can never be released, and nobody can repair that from outside. The device cannot tell whether two keys
+belong to two people. That is for the moderators to make sure of.
 
-1. A moderator with a role other than `viewer` opens a request with
-   `POST /api/v1/mod/devices/{id}/unenroll-quorum`. This counts as the first approval. The request
-   expires after 24 hours by default, and after 7 days at most.
-2. A different moderator with such a role approves it with `POST /api/v1/mod/quorum/{id}/approve`.
-3. At least one of the two must attach a signed `unenroll` grant. The server prefers the final
-   approver's grant and otherwise uses an earlier one.
-4. The server stores that single grant, and the device picks it up as usual.
+### Signing a release
 
-An approval, and the grant attached to it, counts only if its moderator still has an acting role for the
-user when the request is completed. Otherwise the new approval is recorded, the request stays pending,
-and another moderator with an acting role can complete it before it expires.
+1. A holder signs a release with `vigilctl sign-release` and sends it to
+   `POST /api/v1/mod/devices/{id}/unenroll-quorum`. The request stays open for 24 hours, or for up to 7 days.
+2. Another holder gets it from `GET /api/v1/mod/quorum`, reads what `vigilctl cosign` shows, and sends the message
+   with the added signature to `POST /api/v1/mod/quorum/{id}/approve`.
+3. When there are enough signatures, the device gets the message after its next heartbeat and checks it.
 
-The second approval is a server rule. The device sees one grant with one signature and verifies it
-against its one pinned key. It follows that:
+Everybody signs the same message. The server refuses one that the device would refuse, such as one for another
+device or for an earlier set of holders. To sign through the server, a holder needs a moderator account with an
+acting role for the user. A signature counts there only while they have that role, even after the request was
+approved.
 
-- the device cannot tell a two-person release from a one-person release,
-- the grant must be signed by the pinned moderator, or the device rejects it.
+### Changing the key holders
 
-Making the device require two signatures, and removing the single-key paths, is #28.
+`vigilctl sign-key-holders` makes a message with the complete new set and the new threshold. It goes to
+`POST /api/v1/mod/devices/{id}/key-holders` and is completed like a release. The device accepts it when:
 
-### Offline code
+- as many of the present holders signed it as a release needs,
+- every key that is added signed it too, which proves that somebody has that key,
+- its version is exactly one higher than the present one, so an earlier set can never come back.
 
-Action 9 releases the device locally without the server. See
-[protocol.md](./protocol.md#offline-codes). The server generates a code only for a challenge that the named device
-issued. When a moderator generates a release code on the server, the server
-remembers the device, the challenge counter, the moderator and the time, but not the code.
+A change cancels every release signed before it, because a release names the version it was signed for.
+
+The server alerts the moderators when a device reports a new set. If no approved change leads to that set, it
+records a `POLICY_ROLLBACK_ATTEMPT` at `HIGH_TAMPER`.
+
+### A device with one key holder
+
+Every device that was enrolled before there were key holders trusts one key, and a new one may be enrolled with one,
+so that somebody with a single moderator can still be protected. **Such a device keeps working and cannot be
+released.** The console and the user's own page say so.
+
+The one holder can only add others, with a signature from each. After that the device accepts no release for 14
+days, so one person who adds a second key of their own cannot use it at once, and the moderators and the user see the
+change in the meantime. A way for a user to leave on their own, slowly and with notice to their moderators, is
+planned in #29. It does not exist today.
+
+The device counts these 14 days in the time that the server signs. Whoever runs the server could move that time
+forward, but would still need the signatures.
+
+### Devices that only MDM manages
+
+An iPhone or iPad that is managed by MDM alone runs no Vigil code that could check a release. `RemoveProfile` lifts
+its protection, so the server asks for a release first, signed by two moderators with an acting role for the user.
+Here the server decides, not the device. The release names version 0 of the key holders, which no device accepts.
+
+### Without the server
+
+An offline code can pause filtering, but not release a device. A device that will never reach its server again cannot
+be released with signatures.
+
+### Versions that do not match
+
+| Daemon | Server | What happens |
+| --- | --- | --- |
+| Earlier | This one | The device stays protected. It never reports key holders, so the server refuses to open a release until the daemon is updated |
+| This one | Earlier | The device stays protected. It logs that the server is too old, and refuses a release with one signature |
+
+Update the server first. A release that is under way should be finished before the update: a request that was opened
+by an earlier version cannot be completed and has to be opened again. An earlier daemon can still accept an offline
+release code made with an earlier `vigilctl`. An updated one does not.
 
 ### What the server records
 
-When a device finishes releasing, it sends a `CLEAN_UNENROLL` event. `release_basis` in
-`crates/vigil-server/src/api.rs` accepts it in two cases:
-
-- **It names a grant**, which must be an active `unenroll` grant stored for that device and issued by a moderator
-  who still has an acting role.
-- **It says that an offline code was used.** The device must also have reported an `OFFLINE_UNLOCK_USED` event for
-  a release, and a moderator who still has an acting role must have generated a release code on the server for that
-  challenge counter in the last 24 hours. Accepting the release uses up every code generated for the device.
-
-Otherwise it stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps
-the dead-man's switch armed. The `reason` in its metadata tells an offline release without a matching code from
-a release without a valid grant.
-
-**The server cannot verify that an offline code was entered.** It relies on a moderator having decided to release
-the device, as it does for a grant. A code made with `vigilctl offline-code` leaves no record on the server, and
-neither does one from before the server kept these records, so a release by either is recorded as an
-`UNINSTALL_ATTEMPT`. So is one that reaches the server more than 24 hours after the code was generated.
+When a device finishes releasing, it sends a `CLEAN_UNENROLL` event with the `release_id`. `supporting_release` in
+`crates/vigil-server/src/api.rs` accepts it if that release was approved and the device would still accept it now.
+Otherwise it stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps the
+dead-man's switch armed.
 
 Once it has accepted a release, the server
 [refuses further reports from that device](./server.md#device-states). Only a new enrollment brings it back.
-
-A way for a user to leave on their own, slowly and with notice to their moderators, is planned in #29.
-It does not exist today.

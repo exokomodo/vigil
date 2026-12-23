@@ -53,9 +53,14 @@ sudo install -m 0600 /dev/null /etc/vigil/daemon.env
 sudo tee /etc/vigil/daemon.env > /dev/null <<'EOF'
 VIGIL_SERVER_URL=https://vigil.example.org
 VIGIL_MODERATOR_PK=<the Moderator's public key>
+VIGIL_RELEASE_HOLDERS=<public keys of the other key holders, separated by commas>
 VIGIL_ENROLLMENT_TOKEN=<enrollment token from the console>
 EOF
 ```
+
+Two of the key holders together, the Moderator included, can release the device. Name at least two others, so that a
+lost key does not make the device impossible to release. Without any, it cannot be released until one is added. See
+[Who can release a device](./architecture/trust-and-keys.md#who-can-release-a-device).
 
 The enrollment token is used once, on the first start. The daemon then continues from `/var/lib/vigil`, so remove
 that line afterwards.
@@ -63,7 +68,7 @@ that line afterwards.
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 
 - Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root.
-- `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that a Moderator signed ends it for good.
+- `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that enough key holders signed ends it for good.
 - `ProtectSystem=strict`, `NoNewPrivileges=true`, `ProtectHome=true`, and `StateDirectoryMode=0700` isolate device identity keys and anti-rollback state in `/var/lib/vigil`.
 - [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from managing `vigil-daemon.service`, `nftables.service`, NetworkManager DNS overrides, or `timedatectl` clock edits.
 
@@ -156,5 +161,5 @@ Execute every check below from the **non-`sudo` daily user** account:
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |
 | Daemon stop denied | `systemctl stop vigil-daemon` | Polkit access denied |
 | Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
-| Clean unenroll | Moderator issues `UnenrollGrant` | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
-| Offline unenroll | Moderator provides offline code `9` | `inet vigil` cleanly flushed; with no stored release grant to reference, the server records `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` and keeps the dead-man's switch armed |
+| Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
+| Release with one signature | Moderator signs alone | Refused by the server and the daemon |

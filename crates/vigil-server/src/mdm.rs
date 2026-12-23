@@ -524,11 +524,28 @@ pub async fn mdm_connect(
     }
 }
 
+/// Require a release of the device that enough key holders signed.
+fn ensure_released(state: &AppState, device_id: Option<&str>) -> Result<(), ApiError> {
+    let now = state.clock.now_unix_ts();
+    let released = match device_id {
+        Some(device_id) => state.db.has_approved_release(device_id, now)?,
+        None => false,
+    };
+    if !released {
+        return Err(ApiError::Conflict(
+            "removing a profile releases the device, so enough key holders have to sign a release first"
+                .to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 /// Moderator endpoint: enqueue an Apple MDM command (`POST /api/v1/mod/mdm/devices/{udid}/commands`).
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if unauthorized, the UDID is unknown or has no linked device, or persistence fails.
+/// Returns [`ApiError`] if unauthorized, the UDID is unknown or has no linked device, a profile is to be
+/// removed without an approved release, or persistence fails.
 pub async fn mod_enqueue_mdm_command(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -536,8 +553,11 @@ pub async fn mod_enqueue_mdm_command(
     Json(req): Json<EnqueueMdmCommandReq>,
 ) -> Result<(StatusCode, Json<MdmCommandRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let (_, user_id) = find_linked_enrollment(&state, &udid)?;
+    let (enrollment, user_id) = find_linked_enrollment(&state, &udid)?;
     ensure_moderator_signing_role(&state, &moderator.id, &user_id)?;
+    if matches!(req.command, MdmCommand::RemoveProfile { .. }) {
+        ensure_released(&state, enrollment.device_id.as_deref())?;
+    }
 
     let command_uuid = req
         .command_uuid

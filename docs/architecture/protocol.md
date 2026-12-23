@@ -25,6 +25,8 @@ valid for another. Every prefix ends with a newline byte.
 | --- | --- | --- | --- | --- |
 | Policy | Moderator | `exokomodo-vigil:policy:v1\n` | SHA-256 of the canonical payload | `crypto.rs` |
 | Grant | Moderator | `exokomodo-vigil:grant:v1\n` | SHA-256 of the canonical payload | `crypto.rs` |
+| Release | Several key holders | `exokomodo-vigil:release:v1\n` | SHA-256 of the canonical payload | `release.rs` |
+| Change of the key holders | Several key holders | `exokomodo-vigil:key-holders:v1\n` | SHA-256 of the canonical payload | `release.rs` |
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
@@ -38,6 +40,8 @@ payload behaves differently by type:
 - Policies and grants are verified over the `payload_jcs` text as received, then parsed. A device
   that does not know a new field accepts the signature and ignores the field, so a new restriction is
   silently not enforced on that device.
+- Releases and changes of the key holders are verified over the text as received too, but a device refuses one with a
+  field that it does not know.
 - Heartbeats are verified over a re-serialization of the parsed payload. A field one side does not know
   changes the bytes that are checked, so verification fails until both sides are updated, unless the
   field is omitted when absent. A heartbeat with an [unknown event kind](#events) is the exception: it is verified
@@ -99,7 +103,7 @@ issuing moderator, a scope, a reason, `not_before`, `expires_at` and `single_use
 | `captive_portal_bypass` | Allows all domains while active |
 | `pause_filtering` | Allows all domains while active |
 | `travel_window` | Suspends the dead-man's switch on the server (#26 plans to change this) |
-| `unenroll` | Releases the device |
+| `unenroll` | None any more. The server and the daemon refuse it. [A release](#releases) needs several signatures |
 
 In the daemon, known DNS-over-HTTPS and iCloud Private Relay names are checked before grants, so they
 stay blocked during a pause. The firewall rules also stay in place.
@@ -237,6 +241,39 @@ This has effects that are not faults:
 - `/etc/sudoers` is readable by root only. A daemon that runs as `_vigil` therefore reports
   `device_owner_or_mdm_active: false` wherever `sudo` is installed. The flag does not affect the state.
 
+## Releases
+
+`crates/vigil-core/src/release.rs` defines two messages that need several signatures. Both travel as a
+`CosignedEnvelope`, which has `payload_jcs` and a list of `signatures`, each with a `moderator_key_id` and a
+`signature_ed25519` over the same payload.
+
+| Message | Payload |
+| --- | --- |
+| Release (`ReleaseGrant`) | `release_id`, `device_id`, `holders_version`, `threshold`, `reason`, `not_before`, `expires_at` |
+| Change of the key holders (`KeyHolderChange`) | `device_id`, `version`, `threshold`, `holders` (public keys), `reason`, `not_before`, `expires_at` |
+
+`verify_release` refuses the whole message if any of these is true, whatever the other signatures are worth:
+
+- a key signed twice, or a key that is not a pinned holder signed,
+- a signature is not valid for this payload and this kind of message,
+- there are fewer signatures than the pinned threshold, or than the higher threshold that the payload may ask for,
+- the payload is not canonical or has an unknown field,
+- it names another device, another version of the key holders, or a threshold below the pinned one,
+- it is not valid now, or its validity is longer than 14 days,
+- the device has one key holder, or is still in the 14 days after it had one.
+
+`verify_key_holder_change` checks a change in the same way.
+[trust-and-keys.md](./trust-and-keys.md#changing-the-key-holders) says who has to sign it.
+A signed example is in `release_kat.json`, next to the source in `crates/vigil-core`.
+
+### Fetching a release
+
+After each accepted heartbeat the daemon posts the key holders that it pinned to `/api/v1/release/sync`: `version`,
+`threshold`, `holders` and `release_not_before`. The answer has a `key_holder_change` and a `release`, each a
+`CosignedEnvelope` or null. The daemon verifies both itself. If it takes over a change, it asks again. It reports what it
+refuses once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `release_not_applied` or
+`key_holder_change_not_applied`, except a message that is only early or late.
+
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
@@ -279,14 +316,11 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 2 | `pause_1h` | Allows all domains for 1 hour |
 | 3 | `pause_24h` | Allows all domains for 24 hours |
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
-| 9 | `clean_unenroll` | Removes enforcement and stops the agent |
 
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
-A release by code 9 has no stored grant to refer to. The server accepts it if a moderator recently generated
-the code there, and otherwise
-[records it as an `UNINSTALL_ATTEMPT`](./trust-and-keys.md#what-the-server-records). #28 plans to remove code 9.
+No code releases a device. Code 9 did in earlier versions. It is refused now, and the number is not used again.
 
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes

@@ -27,7 +27,7 @@ Check:
   `crates/vigil-server/src/db.rs`.
 - Time-based checks use trusted time from `ClockGuard` where the existing code does, and failures
   deny rather than allow.
-- Offline code and release behaviour is not widened.
+- Offline code and release behaviour is not widened. No path releases a device with one signature.
 - No key, secret or offline secret appears in a log, error message, `Debug` output or wire type.
 - There are tests for old-to-new and new-to-old compatibility and for tampered input, and
   `docs/architecture/protocol.md` matches the code.

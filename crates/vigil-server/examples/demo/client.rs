@@ -8,10 +8,11 @@ use serde::de::DeserializeOwned;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use vigil_core::{
-    DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorKeypair,
-    PolicyBundle, ProtectionTier, SignedEnvelope, TamperEventKind, TelemetryCounters,
+    CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload,
+    HeartbeatResponse, MIN_RELEASE_THRESHOLD, ModeratorKeypair, PolicyBundle, ProtectionTier,
+    ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, TamperEventKind, TelemetryCounters,
     TelemetryEvent, TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant,
-    sign_heartbeat, sign_policy, verify_policy,
+    sign_heartbeat, sign_policy, verify_policy, verify_release,
 };
 use vigil_server::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use vigil_server::db::{AccessRequestRecord, UserRecord};
@@ -21,7 +22,12 @@ pub type Result<T> = std::result::Result<T, Box<dyn std::error::Error + Send + S
 pub const MODERATOR_EMAIL: &str = "moderator@vigil.example";
 pub const MODERATOR_PASSWORD: &str = "vigil-demo-password";
 
+/// The second moderator, who signs releases together with the first. The password is the same.
+pub const COSIGNER_EMAIL: &str = "cosigner@vigil.example";
+
 const HEARTBEAT_PATH: &str = "/api/v1/heartbeat";
+
+const RELEASE_SYNC_PATH: &str = "/api/v1/release/sync";
 
 pub fn unix_now() -> u64 {
     SystemTime::now()
@@ -37,6 +43,22 @@ fn demo_key(label: &str) -> [u8; 32] {
 
 fn moderator_keypair() -> ModeratorKeypair {
     ModeratorKeypair::from_secret_bytes(&demo_key("moderator"))
+}
+
+fn cosigner_keypair() -> ModeratorKeypair {
+    ModeratorKeypair::from_secret_bytes(&demo_key("cosigner"))
+}
+
+/// The moderator alone, or together with the second one.
+pub fn key_holders(with_cosigner: bool) -> Result<ReleaseKeyHolders> {
+    let mut keys = vec![moderator_keypair().public_key().clone()];
+    if with_cosigner {
+        keys.push(cosigner_keypair().public_key().clone());
+    }
+    Ok(ReleaseKeyHolders::at_enrollment(
+        keys,
+        MIN_RELEASE_THRESHOLD,
+    )?)
 }
 
 fn random_id(prefix: &str) -> String {
@@ -135,10 +157,14 @@ impl Api {
     }
 
     pub async fn sign_in_moderator(&self) -> Result<Moderator> {
+        self.sign_in(MODERATOR_EMAIL, moderator_keypair()).await
+    }
+
+    async fn sign_in(&self, email: &str, keypair: ModeratorKeypair) -> Result<Moderator> {
         let session: Value = send(
             self.request(Method::POST, "/api/v1/mod/login")
                 .json(&json!({
-                    "email": MODERATOR_EMAIL,
+                    "email": email,
                     "password": MODERATOR_PASSWORD,
                 })),
         )
@@ -147,7 +173,7 @@ impl Api {
             api: self.clone(),
             token: text(&session, "token")?,
             id: text(&session, "moderator_id")?,
-            keypair: moderator_keypair(),
+            keypair,
         })
     }
 
@@ -290,13 +316,49 @@ impl Moderator {
             .map(drop)
     }
 
-    pub async fn grant_unenroll(&self, device_id: &str, reason: &str) -> Result<String> {
-        let (grant_id, envelope) =
-            self.sign_grant(device_id, GrantScope::Unenroll, reason, 3_600)?;
-        let path = format!("/api/v1/mod/devices/{device_id}/unenroll");
-        self.post::<Value>(&path, &serde_json::to_value(envelope)?)
-            .await?;
-        Ok(grant_id)
+    /// Register a second moderator who may sign releases for the user.
+    pub async fn add_cosigner(&self, user_id: &str) -> Result<Moderator> {
+        let body = json!({
+            "email": COSIGNER_EMAIL,
+            "display_name": "Riley (demo co-signer)",
+            "password": MODERATOR_PASSWORD,
+            "signing_pk_b64": cosigner_keypair().public_key().to_base64url(),
+        });
+        self.post::<Value>("/api/v1/mod/register", &body).await?;
+        let cosigner = self.api.sign_in(COSIGNER_EMAIL, cosigner_keypair()).await?;
+        let body = json!({
+            "moderator_id": cosigner.id,
+            "user_id": user_id,
+            "role": "quorum_cosigner",
+        });
+        self.post::<Value>("/api/v1/mod/assignments", &body).await?;
+        Ok(cosigner)
+    }
+
+    /// Sign the release of a device together with `cosigner`.
+    pub async fn release(&self, cosigner: &Moderator, device_id: &str, reason: &str) -> Result<()> {
+        let now = unix_now();
+        let release = ReleaseGrant {
+            release_id: random_id("rel"),
+            device_id: device_id.to_owned(),
+            holders_version: 1,
+            threshold: MIN_RELEASE_THRESHOLD,
+            reason: reason.to_owned(),
+            not_before: now,
+            expires_at: now + 3_600,
+        };
+        let mut envelope = release.sign(&self.keypair)?;
+        let path = format!("/api/v1/mod/devices/{device_id}/unenroll-quorum");
+        let opened: Value = self.post(&path, &json!({ "envelope": envelope })).await?;
+        envelope.add_signature(CosignedKind::Release, &cosigner.keypair)?;
+        let path = format!(
+            "/api/v1/mod/quorum/{}/approve",
+            text(&opened["quorum"], "id")?
+        );
+        cosigner
+            .post::<Value>(&path, &json!({ "envelope": envelope }))
+            .await
+            .map(drop)
     }
 
     pub async fn approve(&self, request: &AccessRequestRecord, scope: GrantScope) -> Result<()> {
@@ -478,6 +540,31 @@ impl Device {
         send::<Value>(self.signed(Method::POST, "/api/v1/events", body))
             .await
             .map(drop)
+    }
+
+    /// Tell the server which key holders this device pinned. Returns a release if the server has one.
+    pub async fn sync_release(
+        &self,
+        holders: &ReleaseKeyHolders,
+    ) -> Result<Option<CosignedEnvelope>> {
+        let body = serde_json::to_vec(holders)?;
+        let answer: Value = send(self.signed(Method::POST, RELEASE_SYNC_PATH, body)).await?;
+        Ok(serde_json::from_value(answer["release"].clone())?)
+    }
+
+    /// Fetch the release, check it as a real device does, and report it.
+    pub async fn accept_release(&self, holders: &ReleaseKeyHolders) -> Result<()> {
+        let envelope = self
+            .sync_release(holders)
+            .await?
+            .ok_or("the server has no release for this device")?;
+        let release = verify_release(&envelope, holders, &self.id, unix_now())?;
+        self.report(&[event(
+            TamperEventKind::CleanUnenroll,
+            TelemetrySeverity::Info,
+            json!({ "mechanism": "cosigned_release", "release_id": release.release_id }),
+        )])
+        .await
     }
 
     pub async fn request_access(

@@ -21,6 +21,16 @@ interface DeviceSummary {
   last_heartbeat_seq: number;
 }
 
+// Who can release a device, as the device last reported it.
+interface ReleaseKeys {
+  device_id: string;
+  reported_at: number | null;
+  version: number;
+  threshold: number;
+  holders: string[];
+  release_not_before: number;
+}
+
 interface AccessRequestSummary {
   id: string;
   device_id: string;
@@ -85,6 +95,7 @@ interface DashboardResponse {
   moderator_id: string;
   users?: UserSummaryItem[];
   devices: DeviceSummary[];
+  release_keys?: ReleaseKeys[];
   pending_requests: AccessRequestSummary[];
   recent_events: EventSummary[];
   events_not_shown: number;
@@ -98,6 +109,7 @@ interface UserPortalSummary {
   display_name: string;
   status: string;
   devices: DeviceSummary[];
+  release_keys?: ReleaseKeys[];
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AccessRequestSummary[];
@@ -165,6 +177,22 @@ function stateBadgeClass(state: string): string {
   if (state === "healthy") return "badge badge-ok";
   if (state === "travel" || state === "degraded") return "badge badge-warn";
   return "badge badge-bad";
+}
+
+function releaseBadge(device: DeviceSummary, keys: ReleaseKeys[]): string {
+  if (device.deadman_state === "unenrolled") return `<span class="badge badge-info">Released</span>`;
+  const known = keys.find((k) => k.device_id === device.id);
+  if (!known || known.holders.length === 0) {
+    return `<span class="badge badge-warn">Release keys not reported</span>`;
+  }
+  if (known.holders.length < known.threshold) {
+    return `<span class="badge badge-bad">Cannot be released: only one key holder</span>`;
+  }
+  const needed = `Release needs ${known.threshold} of ${known.holders.length} key holders`;
+  if (known.release_not_before * 1000 > Date.now()) {
+    return `<span class="badge badge-warn">${needed}, from ${formatTs(known.release_not_before)}</span>`;
+  }
+  return `<span class="badge badge-ok">${needed}</span>`;
 }
 
 function triageBadgeClass(severity: string): string {
@@ -238,7 +266,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderModeratorKpis(data);
     renderTriage(byId<HTMLDivElement>("triage-list"), data.triage ?? []);
     populateModeratorUsers(data.users ?? [], data.digests ?? []);
-    renderDevices(data.devices);
+    renderDevices(data.devices, data.release_keys ?? []);
     renderRequests(data.pending_requests);
     renderEvents(data);
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
@@ -347,10 +375,10 @@ function renderCheckIns(container: HTMLDivElement, items: CheckInItem[]): void {
     .join("");
 }
 
-function renderDevices(devices: DeviceSummary[]): void {
+function renderDevices(devices: DeviceSummary[], releaseKeys: ReleaseKeys[]): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
-    tbody.innerHTML = `<tr><td colspan="6" class="muted">No enrolled devices yet.</td></tr>`;
+    tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
     return;
   }
   tbody.innerHTML = devices
@@ -361,6 +389,7 @@ function renderDevices(devices: DeviceSummary[]): void {
         <td>${escapeHtml(d.platform)}</td>
         <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
         <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
+        <td>${releaseBadge(d, releaseKeys)}</td>
         <td>v${d.active_policy_version}</td>
         <td>${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})</td>
       </tr>`
@@ -462,6 +491,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
           <div class="actions">
             <span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span>
             <span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span>
+            ${releaseBadge(d, summary.release_keys ?? [])}
           </div>
         </div>`
       )

@@ -4,7 +4,7 @@
 // Enforces Always-On Lockdown VPN, Private DNS lock, uninstall block, Safe Mode block,
 // ADB debugging lock, date/time lock, and secondary-user lock per Design 0001 Section 2.4.
 //
-// This shim only applies locks. It cannot release the device (issue #28).
+// This shim only applies locks. It cannot release the device.
 
 package com.exokomodo.vigil
 
@@ -113,8 +113,8 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             return true
         }
 
-        // There is no release function here. Releasing the device or dropping a lock requires an FFI
-        // function that verifies a moderator-signed release grant for this device against the pinned
-        // moderator key. `vigil-ffi` has none yet (issue #28).
+        // There is no release function here. Releasing the device or dropping a lock requires a
+        // release that `VigilNative.verifyRelease` accepted for the key holders pinned on this device.
+        // This app pins none.
     }
 }

@@ -34,7 +34,7 @@ vigil/
 │   ├── vigil-server/          # Single-binary self-hosted control plane (SQLite WAL, Axum REST API,
 │   │                          # built-in Apple MDM server, RFC 8484 DoH / RFC 7858 DoT / WireGuard DNS gateway,
 │   │                          # GatewayWitness, dead-man's-switch scheduler, Webhook/ntfy/SMTP/Matrix/Signal
-│   │                          # notifiers, multi-moderator fan-out & 2-of-2 unenroll quorum, embedded web UI)
+│   │                          # notifiers, multi-moderator fan-out & collecting release signatures, embedded web UI)
 │   ├── vigil-daemon/          # Cross-platform desktop daemon (Linux nftables, macOS LaunchDaemon watchdog,
 │   │                          # Windows WFP sublayer/filter compiler & DACL/GPO templates, DNS proxy, heartbeats)
 │   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, compile-lists,
@@ -58,7 +58,7 @@ The phases below record when code was added. For what each feature does today, i
 - **Phase 1 (Implemented):** `vigil-core` DNS/SNI/ECH/SafeSearch/anti-bypass extensions, self-hosted `vigil-server` control plane (SQLite WAL, REST API, dead-man's-switch scheduler, HMAC webhook/`ntfy`/SMTP alerts), embedded TypeScript Web Portal + Transparent User View, and Linux `nftables`/systemd `vigil-daemon` + Tier-2 hardening guide ([docs/linux-hardening.md](./docs/linux-hardening.md)).
 - **Phase 2 (Implemented):** Desktop parity for macOS (thin Swift Network System Extension + `vigil-ffi` C ABI bridge + Rust `LaunchDaemon` watchdog + `.mobileconfig` server endpoint & CLI + [docs/macos-hardening.md](./docs/macos-hardening.md)), Windows (declarative boot-time WFP filter compiler & tamper watchdog + Service DACL SDDL + Chrome/Edge/Firefox GPO templates + [docs/windows-hardening.md](./docs/windows-hardening.md)), and optional MV3 TypeScript `browser-ext/`.
 - **Phase 3 (Implemented):** Mobile clients for Android (thin Kotlin Device Owner + Always-On Lockdown `VpnService` + [docs/android-hardening.md](./docs/android-hardening.md)) and iOS/iPadOS (Tier 1 `FamilyControls` + Tier 2 Supervised MDM built into `vigil-server` + [docs/ios-hardening.md](./docs/ios-hardening.md)), plus zero-allocation `lists.blk` binary blocklists (`vigil_core::BlocklistRef`).
-- **Phase 4 (Implemented):** Optional self-hosted DNS gateway (`POST`/`GET /dns-query` RFC 8484 DoH, RFC 7858 DoT framing, WireGuard DNS-only split-tunnel config generator, and `GatewayWitness` cross-check — [docs/dns-gateway.md](./docs/dns-gateway.md)), optional metadata-only on-device local AI (`crates/vigil-ai/` with `zeroize` `VolatileFrame`, `SensitiveAppGuard`, `ResourceBudgetGuard`, and quantized INT8 reference scorers — [docs/local-ai-privacy.md](./docs/local-ai-privacy.md)), Matrix & Signal alert adapters, multi-moderator alert fan-out (primary + backup), and 2-of-2 Unenroll Quorum REST workflows.
+- **Phase 4 (Implemented):** Optional self-hosted DNS gateway (`POST`/`GET /dns-query` RFC 8484 DoH, RFC 7858 DoT framing, WireGuard DNS-only split-tunnel config generator, and `GatewayWitness` cross-check — [docs/dns-gateway.md](./docs/dns-gateway.md)), optional metadata-only on-device local AI (`crates/vigil-ai/` with `zeroize` `VolatileFrame`, `SensitiveAppGuard`, `ResourceBudgetGuard`, and quantized INT8 reference scorers — [docs/local-ai-privacy.md](./docs/local-ai-privacy.md)), Matrix & Signal alert adapters, multi-moderator alert fan-out (primary + backup), and routes that collect the signatures for a release.
 
 ## `vigilctl` & Control-Plane Quickstart
 
@@ -96,11 +96,11 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
   --action pause_1h
 ```
 
-### 4. Multi-Moderator Alerting, DNS Gateway & 2-of-2 Unenroll Quorum
+### 4. Multi-Moderator Alerting, DNS Gateway & Two-Signature Release
 
 - Configure **Webhook**, **`ntfy`**, **SMTP**, **Matrix**, or **Signal** channels per moderator via `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`).
 - Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query` and `/dns-query/{profile_id}`, with `GatewayWitness` detecting home-enrolled devices that stop querying the gateway while actively heartbeating.
-- Require two distinct assigned moderators to authorize device unenrollment via `POST /api/v1/mod/devices/{id}/unenroll-quorum`, `GET /api/v1/mod/quorum`, and `POST /api/v1/mod/quorum/{id}/approve`.
+- Releasing a device takes signatures from at least two of the key holders it pinned at enrollment, and the device checks them itself. Sign with `vigilctl sign-release` and `vigilctl cosign`. See [Release](./docs/architecture/trust-and-keys.md#release).
 
 ### 5. Daily Accountability Digest, Starter Profiles & macOS Companion
 

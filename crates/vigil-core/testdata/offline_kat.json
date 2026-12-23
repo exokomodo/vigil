@@ -16,7 +16,9 @@
       "captive_15m": "1-GS8N-SFFJ",
       "pause_1h": "2-QPHJ-B6MS",
       "pause_24h": "3-9FZC-B83Q",
-      "allow_temp_network": "4-PAQC-D4F8",
+      "allow_temp_network": "4-PAQC-D4F8"
+    },
+    "removed": {
       "clean_unenroll": "9-5DV4-QYW7"
     }
   }

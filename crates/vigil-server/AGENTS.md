@@ -56,7 +56,7 @@ forgets to check is public**. Every new route needs a decision, made in the hand
 - **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. The
   audit list is visible to every moderator on the server today.
 - **Rows in `audit_log` and `tamper_events` are only ever inserted.** Do not add an update or delete.
-- **A rejected claim is itself an event.** When a device claims a release that no stored grant supports, the server
+- **A rejected claim is itself an event.** When a device claims a release that was not approved, the server
   stores an `UNINSTALL_ATTEMPT` and keeps the dead-man's switch armed. Follow that: record the refusal, do not only
   return an error.
 - **Any state that stops the sweep in `src/deadman.rs` is a way to go dark.** Do not add one, or lengthen a grace

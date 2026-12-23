@@ -1,4 +1,9 @@
-//! A real server, one moderator with one user, and a connection to the server that can be broken.
+//! A real server, two moderators with one user, and a connection to the server that can be broken.
+
+#![allow(dead_code)]
+
+#[path = "../../../vigil-server/tests/cosigned/mod.rs"]
+pub mod cosigned;
 
 use std::net::SocketAddr;
 use std::path::Path;
@@ -11,8 +16,9 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ServerKeypair, SignedEnvelope,
-    StarterProfileKind, UnlockGrant, build_starter_policy, sign_grant, sign_policy,
+    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ReleaseGrant, ReleaseKeyHolders,
+    ServerKeypair, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
+    sign_grant, sign_policy,
 };
 use vigil_daemon::{
     DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
@@ -29,7 +35,8 @@ pub const T0: u64 = 1_797_600_000;
 pub const UPTIME: u64 = 100;
 
 const ALLY: &str = "mod_ally";
-const USER: &str = "usr_sam";
+pub const COSIGNER: &str = "mod_cosigner";
+pub const USER: &str = "usr_sam";
 
 pub fn random() -> String {
     Uuid::new_v4().simple().to_string()
@@ -109,6 +116,8 @@ pub struct World {
     pub state: Arc<AppState>,
     pub clock: Arc<ManualServerClock>,
     pub moderator: ModeratorKeypair,
+    /// Signs releases together with `moderator`.
+    pub cosigner: ModeratorKeypair,
     pub firewall: Arc<InMemoryFirewallBackend>,
     server: SocketAddr,
     server_task: JoinHandle<()>,
@@ -129,20 +138,17 @@ impl Drop for World {
 impl World {
     pub async fn new() -> Self {
         let db = Database::open_in_memory(generate_master_key()).expect("db");
-        let moderator = ModeratorKeypair::generate();
-        let public_key = moderator.public_key();
-        db.create_moderator(
-            ALLY,
-            ALLY,
-            ALLY,
-            &random(),
-            &public_key.to_base64url(),
-            public_key.key_id(),
-            T0,
-        )
-        .expect("moderator");
+        let [moderator, cosigner] = [ALLY, COSIGNER].map(|id| {
+            let keypair = ModeratorKeypair::generate();
+            let key = keypair.public_key();
+            db.create_moderator(id, id, id, &random(), &key.to_base64url(), key.key_id(), T0)
+                .expect("moderator");
+            keypair
+        });
         db.create_user_with_primary(USER, USER, None, ALLY, T0)
             .expect("user");
+        db.assign_moderator(COSIGNER, USER, "quorum_cosigner", T0)
+            .expect("assign");
         let clock = Arc::new(ManualServerClock::new(T0));
         let state = Arc::new(AppState::with_components(
             db,
@@ -161,6 +167,7 @@ impl World {
             state,
             clock,
             moderator,
+            cosigner,
             firewall: Arc::new(InMemoryFirewallBackend::new()),
             server,
             server_task,
@@ -254,6 +261,22 @@ impl World {
         self.state.db.insert_unlock_grant(&record).expect("grant");
     }
 
+    /// The keys of both moderators, as pinned at enrollment.
+    pub fn holders(&self) -> ReleaseKeyHolders {
+        cosigned::holders(&[&self.moderator, &self.cosigner], 2)
+    }
+
+    /// Store `release` on the server as signed by both moderators.
+    pub fn approve(&self, release: &ReleaseGrant) {
+        let signers = [(ALLY, &self.moderator), (COSIGNER, &self.cosigner)];
+        cosigned::store_release(&self.state.db, USER, release, &signers, "approved", T0);
+    }
+
+    /// Release the device with the signatures of both moderators.
+    pub fn release(&self, device_id: &str) {
+        self.approve(&cosigned::release(device_id, (T0, T0 + 100_000)));
+    }
+
     pub fn options(&self, enrollment_token: String) -> EnrollOptions {
         EnrollOptions {
             server_url: format!("http://{}", self.link_addr),
@@ -263,6 +286,7 @@ impl World {
             os_version: "6.12".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
             pinned_moderator_pk: self.moderator.public_key().clone(),
+            release_holders: self.holders(),
             nft_config: NftablesConfig::default(),
         }
     }

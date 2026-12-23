@@ -1,0 +1,43 @@
+{
+  "change": {
+    "payload_jcs": "{\"device_id\":\"dev_release\",\"expires_at\":1797536400,\"holders\":[\"iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w\",\"gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q\",\"7UkoxijRwsbq6QM4kFmVYSlZJzpcY_k2NsFGFKyHN9E\"],\"not_before\":1797532800,\"reason\":\"new ally\",\"threshold\":2,\"version\":2}",
+    "signatures": [
+      {
+        "moderator_key_id": "modkey_NHUPmL1Z_PyUbaRa",
+        "signature_ed25519": "odhhCF-H8lc2RrAY1rRpTpdUz7jhOSu_ztETyyeUtb5SR7eLIDJefpBjVO0SwyedYK0Fkh1OO50qsnlKeWudAA"
+      },
+      {
+        "moderator_key_id": "modkey_ajgD1fBZkCocba-8",
+        "signature_ed25519": "ioAmPV_V3ycwjUeAOz6BFXSAaV6MIrSa285AidG4vr5b-FscTUou9mQZEJ1qYnZ3S73WCRbt1aAXM006nl97DQ"
+      },
+      {
+        "moderator_key_id": "modkey_ti6Gf6LzOv5i1dax",
+        "signature_ed25519": "EtULGdcW7CHCCEyfEGDwTb3NJnntCnL-j7cy1OByktG4IR-06wBSlpnP4zDLOaWskk6gqqUdkBLw0k4YPYaiCw"
+      }
+    ]
+  },
+  "device_id": "dev_release",
+  "holders": {
+    "holders": [
+      "iojj3XQJ8ZX9UtstPLpdcspnCb8dlBIb83SIAbQPb1w",
+      "gTl3Dqh9F19Wo1Rmw0x-zMuNipG07jeiXfYPW4_Js5Q"
+    ],
+    "release_not_before": 0,
+    "threshold": 2,
+    "version": 1
+  },
+  "now": 1797532800,
+  "release": {
+    "payload_jcs": "{\"device_id\":\"dev_release\",\"expires_at\":1797536400,\"holders_version\":1,\"not_before\":1797532800,\"reason\":\"laptop sold\",\"release_id\":\"rel_1\",\"threshold\":2}",
+    "signatures": [
+      {
+        "moderator_key_id": "modkey_NHUPmL1Z_PyUbaRa",
+        "signature_ed25519": "iWYJpcXRtpiojpYmgBy9alHNFsfbWAqFqn6k7DZ1ArlAtjj2V1P0dhm2tjknODwjHVAkROUhkeYb1DwRTRq6AQ"
+      },
+      {
+        "moderator_key_id": "modkey_ajgD1fBZkCocba-8",
+        "signature_ed25519": "M8ceEiQnRrcKOpR9c9DUd8BmQ-fPONzrl1h_pJWfyoQLcGOY-655V-PK7qsf55FzKyYZmbVhYC6fMMzFcSO7BA"
+      }
+    ]
+  }
+}

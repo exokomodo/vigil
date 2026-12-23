@@ -47,12 +47,13 @@ Swift.
   `vigil-core`, which `vigil-ffi` does not expose yet.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
   `VigilRuntimeState.applySignedPolicy`. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
-  no grants until `vigil-ffi` can verify one (#28).
+  no grants until `vigil-ffi` can verify one.
 - **The moderator key is pinned once, and only after Rust has accepted it.** Call `validateModeratorKey` before you
   store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` does both, and refuses and reports a
   second call. The Apple shims store no key yet.
   Device Owner locks are not applied without it, and that is reported.
-- **Release needs proof that Rust has checked.** Never clear Device Owner, remove a shield or disable the VPN on
+- **Release needs proof that Rust has checked.** Only `vigil_ffi_verify_release`, with the key holders that the device
+  pinned, gives that. Never clear Device Owner, remove a shield or disable the VPN on
   the strength of a string or a flag passed in by other code. The same goes for weakening one: `applyShields` only
   adds.
 - **Take no curfew times from a caller.** `VigilFamilyControlsBridge.swift` lists what must exist before a schedule

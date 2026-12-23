@@ -139,8 +139,8 @@ Because `CheckOutWhenRemoved = true` is set in the MDM enrollment profile, any u
 
 ## 5. Clean Unenrollment
 
-1. **The iOS shim cannot lift Tier 1 `ManagedSettings` shields today.** That needs a function in `vigil-ffi` that verifies a moderator-signed release grant for this device against the pinned moderator key ([#28](https://github.com/exokomodo/vigil/issues/28)).
-2. For Tier 2 Supervised devices, Moderator queues a `RemoveProfile` MDM command via `POST /api/v1/mod/mdm/devices/{udid}/commands` (`{"request_type":"RemoveProfile","identifier":"com.exokomodo.vigil.profile.<device_id>"}`) to cleanly lift the locked `.mobileconfig`.
+1. **The iOS shim cannot lift Tier 1 `ManagedSettings` shields today.** `vigil-ffi` can verify a release that enough key holders signed (`vigil_ffi_verify_release`), but the shim pins no key holders and does not call it.
+2. For Tier 2 Supervised devices, two moderators [sign a release](./architecture/trust-and-keys.md#devices-that-only-mdm-manages) first, with `--holders-version 0`. The server refuses the next step without it. Then a moderator queues a `RemoveProfile` MDM command via `POST /api/v1/mod/mdm/devices/{udid}/commands` (`{"request_type":"RemoveProfile","identifier":"com.exokomodo.vigil.profile.<device_id>"}`) to cleanly lift the locked `.mobileconfig`.
 
 ---
 

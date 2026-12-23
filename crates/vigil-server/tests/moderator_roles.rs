@@ -1,5 +1,7 @@
 //! What each moderator assignment role may do, and who may change assignments.
 
+mod cosigned;
+
 use std::collections::HashMap;
 use std::sync::Arc;
 
@@ -8,13 +10,12 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, PolicyBundle,
-    ServerKeypair, UnlockGrant, device_short_id, sign_grant, sign_policy,
+    Challenge, CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, ModeratorKeypair,
+    OfflineSecret, PolicyBundle, ServerKeypair, UnlockGrant, device_short_id, sign_grant,
+    sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{
-    AccessRequestRecord, Database, NewDevice, QuorumApprovalRecord, QuorumRequestRecord,
-};
+use vigil_server::db::{AccessRequestRecord, Database, NewDevice};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
@@ -32,7 +33,9 @@ type Moderators = HashMap<&'static str, Credentials>;
 
 const UDID: &str = "UDID-SAM";
 const REQUEST: &str = "req_sam";
-const QUORUM: &str = "qrm_sam";
+/// The pending request for [`RELEASE`].
+const QUORUM: &str = "qrm_rel_sam";
+const RELEASE: &str = "rel_sam";
 
 /// Moderators assigned to Sam with a role that may act.
 const ACTING: [(&str, &str); 3] = [
@@ -107,7 +110,7 @@ fn seed_moderators(db: &Database) -> Moderators {
     moderators
 }
 
-fn seed_device(db: &Database) {
+fn seed_device(db: &Database, moderators: &HashMap<&'static str, Credentials>) {
     db.create_device(&NewDevice {
         id: DEVICE,
         user_id: SAM,
@@ -143,36 +146,18 @@ fn seed_device(db: &Database) {
         resolved_at: None,
     })
     .expect("access request");
-    db.create_quorum_request(&QuorumRequestRecord {
-        id: QUORUM.to_owned(),
-        device_id: DEVICE.to_owned(),
-        user_id: SAM.to_owned(),
-        action: "unenroll".to_owned(),
-        reason: "test".to_owned(),
-        requested_by: OPENER.to_owned(),
-        required_approvals: 2,
-        status: "pending".to_owned(),
-        grant_id: None,
-        created_at: T0,
-        expires_at: T0 + 86_400,
-        resolved_at: None,
-    })
-    .expect("quorum request");
-    db.add_quorum_approval(&QuorumApprovalRecord {
-        quorum_id: QUORUM.to_owned(),
-        moderator_id: OPENER.to_owned(),
-        moderator_key_id: "kid".to_owned(),
-        grant_payload_jcs: None,
-        signature_b64: None,
-        approved_at: T0,
-    })
-    .expect("first approval");
+    let keys: Vec<_> = moderators.values().map(|m| &m.keypair).collect();
+    cosigned::report_holders(db, DEVICE, &cosigned::holders(&keys, 2), T0);
+    let mut release = cosigned::release(DEVICE, (T0, T0 + 600));
+    RELEASE.clone_into(&mut release.release_id);
+    let opener = [(OPENER, &moderators[OPENER].keypair)];
+    cosigned::store_release(db, SAM, &release, &opener, "pending", T0);
 }
 
 async fn harness() -> Harness {
     let db = Database::open_in_memory(generate_master_key()).expect("db");
     let moderators = seed_moderators(&db);
-    seed_device(&db);
+    seed_device(&db, &moderators);
 
     let state = Arc::new(AppState::with_components(
         db,
@@ -220,6 +205,18 @@ fn signed_policy(key: &ModeratorKeypair) -> Value {
     serde_json::to_value(sign_policy(&policy, key).expect("sign policy")).expect("envelope")
 }
 
+/// The message of the seeded request, signed by [`OPENER`] and by `key`.
+fn signed_by_opener_and(h: &Harness, key: &ModeratorKeypair) -> CosignedEnvelope {
+    let db = &h.state.db;
+    let seeded = db.get_quorum_request(QUORUM).expect("db").expect("request");
+    let collected = db.collected_signatures(&seeded).expect("db");
+    let mut envelope = collected.expect("signatures").envelope;
+    envelope
+        .add_signature(CosignedKind::Release, key)
+        .expect("sign");
+    envelope
+}
+
 /// One call to every route that acts for Sam, apart from assignment. Each is signed with the
 /// moderator's own key, so only the role decides the outcome.
 fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
@@ -243,6 +240,9 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
     ];
     let challenge = Challenge::new(device_short_id(DEVICE), 1, nonce).encode();
     let device = format!("mod/devices/{DEVICE}");
+    let window = (T0, T0 + 600);
+    let everyone: Vec<_> = h.moderators.values().map(|m| &m.keypair).collect();
+    let change = cosigned::change(DEVICE, &everyone, 3, window);
     vec![
         post("enroll/start".to_owned(), json!({ "user_id": SAM })),
         post(
@@ -264,16 +264,16 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
             signed_grant(key, "grt_issue", GrantScope::PauseFiltering),
         ),
         post(
-            format!("{device}/unenroll"),
-            signed_grant(key, "grt_unenroll", GrantScope::Unenroll),
+            format!("{device}/unenroll-quorum"),
+            json!({ "envelope": cosigned::release(DEVICE, window).sign(key).expect("sign") }),
         ),
         post(
-            format!("{device}/unenroll-quorum"),
-            json!({ "reason": "test" }),
+            format!("{device}/key-holders"),
+            json!({ "envelope": change.sign(key).expect("sign") }),
         ),
         post(
             format!("mod/quorum/{QUORUM}/approve"),
-            json!({ "grant_envelope": signed_grant(key, "grt_quorum", GrantScope::Unenroll) }),
+            json!({ "envelope": signed_by_opener_and(h, key) }),
         ),
         post(
             format!("mod/requests/{REQUEST}/resolve"),

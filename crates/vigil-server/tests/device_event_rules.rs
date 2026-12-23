@@ -1,6 +1,8 @@
 //! What the server accepts from a device that reports events: which kinds, at what severity, and what
 //! it does with an event ID that is already in use.
 
+mod cosigned;
+
 use std::sync::Arc;
 
 use axum::Router;
@@ -11,12 +13,12 @@ use sha2::{Digest, Sha256};
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GrantScope, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HeartbeatPayload,
-    OfflineSecret, ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, canonicalize_value, sign_device_request, sign_heartbeat,
+    DeviceKeypair, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HeartbeatPayload, OfflineSecret,
+    ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, canonicalize_value, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice, TamperEventRecord, UnlockGrantRecord};
+use vigil_server::db::{Database, NewDevice, TamperEventRecord};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -398,39 +400,24 @@ async fn an_existing_database_keeps_its_events_and_their_ids() {
 }
 
 #[tokio::test]
-async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
+async fn a_completed_release_survives_a_retry_after_its_signatures_lapse() {
     let h = harness();
-    let grant = |id: &str, window: (u64, u64)| UnlockGrantRecord {
-        id: id.to_owned(),
-        device_id: LAPTOP.to_owned(),
-        moderator_id: ALLY.to_owned(),
-        scope_json: serde_json::to_string(&GrantScope::Unenroll).expect("scope"),
-        reason: "test".to_owned(),
-        not_before: window.0,
-        expires_at: window.1,
-        payload_jcs: "{}".to_owned(),
-        moderator_key_id: random(),
-        signature_b64: String::new(),
-        revoked_at: None,
-        created_at: T0,
-    };
-    h.state
-        .db
-        .insert_unlock_grant(&grant("grt_1", (T0, T0 + 600)))
-        .expect("grant");
+    let release = cosigned::release(LAPTOP, (T0, T0 + 600));
+    cosigned::approve_release(&h.state.db, "usr_sam", &release, T0);
+    let metadata = json!({ "release_id": release.release_id });
     let release = event(
         "evt_1",
         TamperEventKind::CleanUnenroll,
         TelemetrySeverity::Info,
-        json!({ "grant_id": "grt_1" }),
+        metadata.clone(),
     );
     h.report(LAPTOP, std::slice::from_ref(&release)).await;
     assert_eq!(h.device_state(), "unenrolled");
 
-    // The issuer may no longer act for the user, so the grant no longer counts.
+    // One signer may no longer act for the user, so the release no longer counts.
     h.state
         .db
-        .assign_moderator(ALLY, "usr_sam", "viewer", T0)
+        .assign_moderator(cosigned::SIGNERS[0], "usr_sam", "viewer", T0)
         .expect("assign");
     // Nothing that the device reports after its release is stored or changes its state.
     let status = h.report_status(LAPTOP, &[release]).await;
@@ -442,7 +429,7 @@ async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
         "evt_2",
         TamperEventKind::CleanUnenroll,
         TelemetrySeverity::Info,
-        json!({ "grant_id": "grt_1" }),
+        metadata,
     );
     let status = h.report_status(LAPTOP, &[other]).await;
     assert_eq!(status, StatusCode::FORBIDDEN);

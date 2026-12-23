@@ -51,8 +51,8 @@ their own machine.
    heartbeat arrives within the grace window, 4 hours unless the policy says otherwise. This works
    even if the client was removed.
 4. **Exceptions are signed grants.** A grant names one device, one scope and a time window. Releasing
-   a device is a grant too. A server workflow can collect two approvals, but the device itself
-   checks one signature today (#28).
+   a device takes more: signatures from at least two of the key holders that the device pinned, which it
+   checks itself.
 5. **Protection tiers are stated, not implied.** No client can fully resist someone with
    administrator rights, so each device reports a tier and the console shows it. The tier is
    reported by the client, not attested. See [platforms.md](./docs/architecture/platforms.md).

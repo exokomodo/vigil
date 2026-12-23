@@ -1,5 +1,7 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod release;
+
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -14,6 +16,11 @@ use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
+
+pub use release::{
+    CollectedSignatures, KEY_HOLDERS_ACTION, RELEASE_ACTION, ReportedKeyHolders, cosigned_kind,
+    is_complete,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -605,22 +612,6 @@ pub struct NewHeartbeat<'a> {
     pub heartbeat_grace_sec: Option<u64>,
 }
 
-/// A generated offline code that releases a device (`offline_release_codes`). The code itself is not
-/// stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OfflineReleaseCode {
-    /// Unique ID (`orc_...`).
-    pub id: String,
-    /// The device whose challenge the code answers.
-    pub device_id: String,
-    /// The moderator who generated the code.
-    pub moderator_id: String,
-    /// Counter of the challenge.
-    pub challenge_counter: u32,
-    /// When the code was generated.
-    pub created_at: u64,
-}
-
 /// How many events a moderator may see, whatever a list shows of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventTotals {
@@ -860,76 +851,6 @@ impl WriteTransaction<'_> {
         insert_audit(
             &self.0, actor_type, actor_id, action, target_id, details, created_at,
         )
-    }
-
-    /// Remember that a moderator generated an offline code that releases a device.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn insert_offline_release_code(&self, code: &OfflineReleaseCode) -> Result<(), DbError> {
-        self.0.execute(
-            "INSERT INTO offline_release_codes
-                (id, device_id, moderator_id, challenge_counter, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                code.id,
-                code.device_id,
-                code.moderator_id,
-                code.challenge_counter,
-                to_i64(code.created_at),
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Find the offline release code that `device_id` reported redeeming, and return its ID. This uses
-    /// up every code generated for the device so far.
-    ///
-    /// The code must have been generated at `not_before` or later by a moderator who still has an
-    /// acting role for the device's user. Since then the device must have reported an
-    /// `OFFLINE_UNLOCK_USED` event for a release with the same challenge counter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn consume_offline_release_code(
-        &self,
-        device_id: &str,
-        not_before: u64,
-        now_ts: u64,
-    ) -> Result<Option<String>, DbError> {
-        let mut stmt = self.0.prepare(
-            "SELECT c.id, c.moderator_id, d.user_id
-             FROM offline_release_codes c
-             JOIN devices d ON d.id = c.device_id
-             WHERE c.device_id = ?1 AND c.consumed_at IS NULL AND c.created_at >= ?2
-               AND EXISTS (
-                   SELECT 1 FROM tamper_events te
-                   WHERE te.device_id = c.device_id
-                     AND te.kind = 'OFFLINE_UNLOCK_USED'
-                     AND te.received_at >= c.created_at
-                     AND json_extract(te.metadata_json, '$.action') = 'clean_unenroll'
-                     AND json_extract(te.metadata_json, '$.challenge_counter') = c.challenge_counter
-               )
-             ORDER BY c.created_at DESC, c.rowid DESC",
-        )?;
-        let candidates = stmt
-            .query_map(params![device_id, to_i64(not_before)], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<Result<Vec<(String, String, String)>, _>>()?;
-        for (id, moderator_id, user_id) in candidates {
-            if holds_acting_role(&self.0, &moderator_id, &user_id)? {
-                self.0.execute(
-                    "UPDATE offline_release_codes SET consumed_at = ?2
-                     WHERE device_id = ?1 AND consumed_at IS NULL",
-                    params![device_id, to_i64(now_ts)],
-                )?;
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
     }
 }
 
@@ -1213,17 +1134,11 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_check_ins_user_created
                 ON check_ins(user_id, created_at DESC);
 
-            CREATE TABLE IF NOT EXISTS offline_release_codes (
-                id                TEXT PRIMARY KEY,
-                device_id         TEXT NOT NULL REFERENCES devices(id),
-                moderator_id      TEXT NOT NULL REFERENCES moderators(id),
-                challenge_counter INTEGER NOT NULL,
-                created_at        INTEGER NOT NULL,
-                consumed_at       INTEGER
+            CREATE TABLE IF NOT EXISTS device_release_holders (
+                device_id    TEXT PRIMARY KEY REFERENCES devices(id),
+                holders_json TEXT NOT NULL,
+                reported_at  INTEGER NOT NULL
             );
-
-            CREATE INDEX IF NOT EXISTS idx_offline_release_codes_device
-                ON offline_release_codes (device_id);
 
             -- Earlier versions let a heartbeat change the state of a released device.
             UPDATE devices SET deadman_state = 'unenrolled'
@@ -2930,7 +2845,8 @@ impl Database {
     /// atomically marking it `sent` with `sent_at = now_ts`.
     ///
     /// A command is deliverable only while the moderator who queued it has an acting role for the
-    /// device's user. Others are marked `cancelled`, each with an `MDM_COMMAND_NOT_DELIVERED` audit
+    /// device's user. A `RemoveProfile` command also needs an approved release for the device. Others are
+    /// marked `cancelled`, each with an `MDM_COMMAND_NOT_DELIVERED` audit
     /// entry.
     ///
     /// # Errors
@@ -2944,24 +2860,37 @@ impl Database {
     ) -> Result<Option<MdmCommandRecord>, DbError> {
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
-        let user_id: Option<String> = tx
+        let device: Option<(String, String)> = tx
             .query_row(
-                "SELECT d.user_id FROM mdm_enrollments e JOIN devices d ON d.id = e.device_id
+                "SELECT d.id, d.user_id FROM mdm_enrollments e JOIN devices d ON d.id = e.device_id
                  WHERE e.udid = ?1",
                 params![udid],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let released = match &device {
+            Some((device_id, _)) => {
+                release::approved_release(&tx, device_id, None, now_ts)?.is_some()
+            }
+            None => false,
+        };
         let mut deliverable = None;
         while let Some(mut cmd) = oldest_undelivered_mdm_command(&tx, udid)? {
-            let may_deliver = match (&cmd.queued_by, &user_id) {
+            let issuer_may_act = match (&cmd.queued_by, &device) {
                 (None, _) => true,
-                (Some(moderator_id), Some(user_id)) => {
+                (Some(moderator_id), Some((_, user_id))) => {
                     holds_acting_role(&tx, moderator_id, user_id)?
                 }
                 (Some(_), None) => false,
             };
-            if may_deliver {
+            let refusal = if !issuer_may_act {
+                Some("issuer_has_no_acting_role")
+            } else if cmd.request_type == "RemoveProfile" && !released {
+                Some("no_release_signed_by_enough_key_holders")
+            } else {
+                None
+            };
+            let Some(reason) = refusal else {
                 tx.execute(
                     "UPDATE mdm_commands SET status = 'sent', sent_at = ?2 WHERE command_uuid = ?1",
                     params![&cmd.command_uuid, to_i64(now_ts)],
@@ -2970,7 +2899,7 @@ impl Database {
                 cmd.sent_at = Some(now_ts);
                 deliverable = Some(cmd);
                 break;
-            }
+            };
             tx.execute(
                 "UPDATE mdm_commands SET status = 'cancelled', completed_at = ?2
                  WHERE command_uuid = ?1",
@@ -2986,7 +2915,7 @@ impl Database {
                     "udid": cmd.udid,
                     "request_type": cmd.request_type,
                     "queued_by": cmd.queued_by,
-                    "reason": "issuer_has_no_acting_role",
+                    "reason": reason,
                 }),
                 now_ts,
             )?;
@@ -3169,27 +3098,7 @@ impl Database {
     #[allow(clippy::missing_panics_doc)]
     pub fn create_quorum_request(&self, req: &QuorumRequestRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO quorum_requests (
-                id, device_id, user_id, action, reason, requested_by,
-                required_approvals, status, grant_id, created_at, expires_at, resolved_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                req.id,
-                req.device_id,
-                req.user_id,
-                req.action,
-                req.reason,
-                req.requested_by,
-                i64::from(req.required_approvals),
-                req.status,
-                req.grant_id,
-                to_i64(req.created_at),
-                to_i64(req.expires_at),
-                req.resolved_at.map(to_i64),
-            ],
-        )?;
-        Ok(())
+        insert_quorum_request(&conn, req)
     }
 
     /// Fetch a quorum request by ID.
@@ -3228,42 +3137,7 @@ impl Database {
         approval: &QuorumApprovalRecord,
     ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let existing: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
-                params![approval.quorum_id, approval.moderator_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if existing.is_some() {
-            return Err(DbError::Conflict(format!(
-                "moderator {} has already approved quorum request {}",
-                approval.moderator_id, approval.quorum_id
-            )));
-        }
-
-        conn.execute(
-            "INSERT INTO quorum_approvals (
-                quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                approval.quorum_id,
-                approval.moderator_id,
-                approval.moderator_key_id,
-                approval.grant_payload_jcs,
-                approval.signature_b64,
-                to_i64(approval.approved_at),
-            ],
-        )?;
-
-        let mut stmt = conn.prepare(
-            "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
-             FROM quorum_approvals
-             WHERE quorum_id = ?1
-             ORDER BY approved_at ASC, moderator_id ASC",
-        )?;
-        let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        insert_quorum_approval(&conn, approval)
     }
 
     /// List all recorded approvals for `quorum_id`.
@@ -3301,18 +3175,7 @@ impl Database {
         resolved_at: u64,
     ) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let updated = conn.execute(
-            "UPDATE quorum_requests
-             SET status = ?1, grant_id = ?2, resolved_at = ?3
-             WHERE id = ?4 AND status = 'pending'",
-            params![status, grant_id, to_i64(resolved_at), quorum_id],
-        )?;
-        if updated != 1 {
-            return Err(DbError::Conflict(format!(
-                "quorum request {quorum_id} is not pending or does not exist"
-            )));
-        }
-        Ok(())
+        resolve_quorum(&conn, quorum_id, status, grant_id, resolved_at)
     }
 
     /// List all quorum requests (with their approvals) visible to `moderator_id`.
@@ -4112,6 +3975,93 @@ fn check_assignment_change(
             .any(|a| a.moderator_id != target && is_acting_role(&a.role));
     if !someone_can_act {
         return Err(AssignmentRefusal::LastActing);
+    }
+    Ok(())
+}
+
+fn insert_quorum_request(conn: &Connection, req: &QuorumRequestRecord) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO quorum_requests (
+            id, device_id, user_id, action, reason, requested_by,
+            required_approvals, status, grant_id, created_at, expires_at, resolved_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            req.id,
+            req.device_id,
+            req.user_id,
+            req.action,
+            req.reason,
+            req.requested_by,
+            i64::from(req.required_approvals),
+            req.status,
+            req.grant_id,
+            to_i64(req.created_at),
+            to_i64(req.expires_at),
+            req.resolved_at.map(to_i64),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_quorum_approval(
+    conn: &Connection,
+    approval: &QuorumApprovalRecord,
+) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
+            params![approval.quorum_id, approval.moderator_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing.is_some() {
+        return Err(DbError::Conflict(format!(
+            "moderator {} has already approved quorum request {}",
+            approval.moderator_id, approval.quorum_id
+        )));
+    }
+
+    conn.execute(
+        "INSERT INTO quorum_approvals (
+            quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            approval.quorum_id,
+            approval.moderator_id,
+            approval.moderator_key_id,
+            approval.grant_payload_jcs,
+            approval.signature_b64,
+            to_i64(approval.approved_at),
+        ],
+    )?;
+
+    let mut stmt = conn.prepare(
+        "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+         FROM quorum_approvals
+         WHERE quorum_id = ?1
+         ORDER BY approved_at ASC, moderator_id ASC",
+    )?;
+    let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+fn resolve_quorum(
+    conn: &Connection,
+    quorum_id: &str,
+    status: &str,
+    grant_id: Option<&str>,
+    resolved_at: u64,
+) -> Result<(), DbError> {
+    let updated = conn.execute(
+        "UPDATE quorum_requests
+         SET status = ?1, grant_id = ?2, resolved_at = ?3
+         WHERE id = ?4 AND status = 'pending'",
+        params![status, grant_id, to_i64(resolved_at), quorum_id],
+    )?;
+    if updated != 1 {
+        return Err(DbError::Conflict(format!(
+            "quorum request {quorum_id} is not pending or does not exist"
+        )));
     }
     Ok(())
 }

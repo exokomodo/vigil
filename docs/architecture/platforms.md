@@ -74,6 +74,8 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_verify_offline_response` | Check an offline code |
+| `vigil_ffi_verify_release` | Check a release that several key holders signed |
+| `vigil_ffi_verify_key_holder_change` | Check a change of the key holders and return the new set |
 
 When a policy denies categories and names a compiled blocklist, the DNS, SNI and URL functions need that list. If
 the caller passes none, they block every domain that no other rule decides and return a tamper kind to report.
@@ -140,26 +142,27 @@ The daemon does not redirect DNS traffic. The system resolver has to be pointed 
 container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
 
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
-private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
+private key and offline secret, the pinned moderator key and release key holders, the sequence number, the policy in force, the latest trusted
 time, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, and every 15 seconds if something happened. A lock lets only one daemon use the directory.
 
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
-daemon does not start, because enrolling again would leave the old device looking as if it went silent.
+daemon does not start, because enrolling again would leave the old device looking as if it went silent. That is also
+what an earlier daemon does with a file from this version, since it would lose the key holders.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
 directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it deletes the saved
 device and exits. The server compares the report with
-[grants that are active when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
-the grant expired is recorded as `UNINSTALL_ATTEMPT`.
+[releases that are valid when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
+the release expired is recorded as `UNINSTALL_ATTEMPT`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
-key and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
+key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
 macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported
 release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
 `WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
@@ -257,7 +260,7 @@ cargo build --release -p vigil-daemon
 - Nothing reads the saved provisioning settings, so the app does not enroll.
 - Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops all packets and
   reports it. The way in, `applySignedPolicy`, has Rust verify the signature against the moderator key pinned at
-  provisioning. It takes no grants, because the C ABI cannot verify one (#28).
+  provisioning. It takes no grants, because the C ABI cannot verify one.
 - Rust checks the moderator key before it is pinned. A key that it refuses is not stored, no locks are applied, and
   that is reported.
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
@@ -269,7 +272,8 @@ cargo build --release -p vigil-daemon
   kind. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags is not rate-bounded here.
 - There is no app screen and no usage reporting (#31).
-- The app cannot release a device: nothing clears Device Owner or lifts its locks (#28).
+- The app cannot release a device: nothing clears Device Owner or lifts its locks. The C ABI can verify a release, but
+  the app pins no release key holders and does not call it.
 
 **Build.** This needs the Android SDK and `libvigil_ffi.so` for each ABI in
 `shims/android/app/src/main/jniLibs/`. `make build/shims/android` builds the debug app without the libraries,
@@ -292,7 +296,8 @@ which compiles but cannot call Rust. See the [Android guide](../android-hardenin
   the filter drop all traffic and report it once.
 - The packet tunnel answers blocked DNS queries but has no code to forward allowed traffic.
 - No curfew is registered. Schedules have to come from a verified policy, and the C ABI cannot derive them yet.
-- Nothing in the shim removes or narrows a shield, because the C ABI cannot verify a release grant (#28).
+- Nothing in the shim removes or narrows a shield. The C ABI can verify a release, but the shim pins no release key
+  holders and does not call it.
 - There is no app target, extension target or entitlements in the repository.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
 

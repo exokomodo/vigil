@@ -96,6 +96,29 @@ fn device_states(devices: &Value) -> BTreeMap<&str, &str> {
         .collect()
 }
 
+fn release_key_counts(dashboard: &Value) -> BTreeMap<&str, usize> {
+    let names: BTreeMap<_, _> = dashboard["devices"]
+        .as_array()
+        .expect("devices")
+        .iter()
+        .map(|d| {
+            (
+                d["id"].as_str().expect("id"),
+                d["name"].as_str().expect("name"),
+            )
+        })
+        .collect();
+    dashboard["release_keys"]
+        .as_array()
+        .expect("release keys")
+        .iter()
+        .map(|r| {
+            let id = r["device_id"].as_str().expect("device");
+            (names[id], r["holders"].as_array().expect("holders").len())
+        })
+        .collect()
+}
+
 #[tokio::test]
 async fn seeded_server_shows_every_state_in_the_console() {
     let server = Server::start().await;
@@ -122,6 +145,16 @@ async fn seeded_server_shows_every_state_in_the_console() {
         ("Pocket phone", "missing"),
     ]);
     assert_eq!(device_states(&dashboard["devices"]), expected);
+    assert_eq!(
+        release_key_counts(&dashboard),
+        BTreeMap::from([
+            ("Work laptop", 2),
+            ("Family desktop", 1),
+            ("Old MacBook", 0),
+            ("Travel tablet", 0),
+            ("Pocket phone", 0),
+        ])
+    );
     assert_eq!(
         strings(&dashboard["users"], "id"),
         BTreeSet::from([seeded.user_id.as_str()])
@@ -161,6 +194,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
     let path = format!("/api/v1/user/{}/summary", seeded.user_id);
     let summary = server.get(&path, &session).await;
     assert_eq!(summary["active_policy_version"], 1);
+    assert_eq!(summary["release_keys"], dashboard["release_keys"]);
     assert_eq!(
         strings(&summary["recent_requests"], "status"),
         BTreeSet::from(["approved", "denied", "pending"])

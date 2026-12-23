@@ -77,6 +77,22 @@ USER_ID=$(curl -fsS $VIGIL/api/v1/mod/users -H "Authorization: Bearer $TOKEN" \
 echo "$USER_ID"
 ```
 
+Releasing a device takes two people, so register a second moderator with a key of their own:
+
+```sh
+./target/debug/vigilctl keygen --out target/dev/second.key.json --pub-out target/dev/second.pub
+SECOND_ID=$(curl -fsS $VIGIL/api/v1/mod/register -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"email\":\"second@example.test\",\"display_name\":\"Second Moderator\",
+       \"password\":\"dev-only-password\",\"signing_pk_b64\":\"$(cat target/dev/second.pub)\"}" \
+  | jq -r .moderator.id)
+curl -fsS $VIGIL/api/v1/mod/assignments -H "Authorization: Bearer $TOKEN" \
+  -H 'Content-Type: application/json' \
+  -d "{\"moderator_id\":\"$SECOND_ID\",\"user_id\":\"$USER_ID\",\"role\":\"quorum_cosigner\"}" | jq .
+SECOND_TOKEN=$(curl -fsS $VIGIL/api/v1/mod/login -H 'Content-Type: application/json' \
+  -d '{"email":"second@example.test","password":"dev-only-password"}' | jq -r .token)
+```
+
 Create, sign, verify and publish a policy:
 
 ```sh
@@ -145,7 +161,8 @@ create an enrollment token and start the daemon:
 ENROLL=$(curl -fsS $VIGIL/api/v1/mod/enrollment-tokens -H "Authorization: Bearer $TOKEN" \
   -H 'Content-Type: application/json' -d "{\"user_id\":\"$USER_ID\"}" | jq -r .enrollment_token)
 ./target/debug/vigil-daemon run --server-url $VIGIL --enrollment-token "$ENROLL" \
-  --moderator-pk "$(cat target/dev/moderator.pub)" --heartbeat-secs 10 \
+  --moderator-pk "$(cat target/dev/moderator.pub)" \
+  --release-holders "$(cat target/dev/second.pub)" --heartbeat-secs 10 \
   --state-dir target/dev/state \
   > target/dev/daemon.log 2>&1 &
 sleep 12
@@ -173,14 +190,20 @@ for (const n of ["dns.google", "www.google.com"])
 `dns.google` is blocked and gives `ENOTFOUND`. `www.google.com` gives `forcesafesearch.google.com`. Names
 that need the upstream resolver time out, because the namespace has no outside network.
 
-Release the device with a signed grant:
+Release the device. Both moderators sign the same message, one after the other:
 
 ```sh
 DEVICE_ID=$(curl -fsS $VIGIL/api/v1/mod/devices -H "Authorization: Bearer $TOKEN" | jq -r '.[0].id')
-./target/debug/vigilctl sign-grant --device-id "$DEVICE_ID" --scope unenroll \
-  --reason "dev teardown" --key target/dev/moderator.key.json --out target/dev/unenroll.json
-curl -fsS $VIGIL/api/v1/mod/devices/$DEVICE_ID/unenroll -H "Authorization: Bearer $TOKEN" \
-  -H 'Content-Type: application/json' -d @target/dev/unenroll.json | jq '{id, scope_json}'
+./target/debug/vigilctl sign-release --device-id "$DEVICE_ID" --holders-version 1 \
+  --reason "dev teardown" --key target/dev/moderator.key.json --out target/dev/release.json
+REQUEST_ID=$(jq '{envelope: .}' target/dev/release.json \
+  | curl -fsS $VIGIL/api/v1/mod/devices/$DEVICE_ID/unenroll-quorum -H "Authorization: Bearer $TOKEN" \
+    -H 'Content-Type: application/json' -d @- | jq -r .quorum.id)
+./target/debug/vigilctl cosign --envelope target/dev/release.json \
+  --key target/dev/second.key.json --out target/dev/release.both.json
+jq '{envelope: .}' target/dev/release.both.json \
+  | curl -fsS $VIGIL/api/v1/mod/quorum/$REQUEST_ID/approve -H "Authorization: Bearer $SECOND_TOKEN" \
+    -H 'Content-Type: application/json' -d @- | jq .quorum.status
 sleep 12
 tail -n 1 target/dev/daemon.log
 ```

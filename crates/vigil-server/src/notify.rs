@@ -65,6 +65,8 @@ pub enum NoticeKind {
     /// A device reported an event of a kind this server does not know. The alert does not name the kind,
     /// because the device chose the text.
     UnknownEventKind,
+    /// A device pinned other key holders, as enough of the previous ones had signed.
+    ReleaseKeysChanged,
 }
 
 impl AlertKind {
@@ -76,6 +78,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "ACCESS_REQUEST_SUBMITTED",
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
+            Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
         }
     }
 
@@ -91,6 +94,9 @@ impl AlertKind {
             Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
             Self::Notice(NoticeKind::UnknownEventKind) => {
                 "Device reported something this server is too old to understand"
+            }
+            Self::Notice(NoticeKind::ReleaseKeysChanged) => {
+                "The keys that can release a device changed"
             }
         }
     }
@@ -1435,6 +1441,7 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");
             assert_eq!(json, kind.as_str());

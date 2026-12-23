@@ -290,6 +290,7 @@ fn acting_routes() -> Vec<(Method, String, Value)> {
         "moderator_key_id": random(),
         "signature_ed25519": random(),
     });
+    let cosigned = json!({ "envelope": { "payload_jcs": "{}", "signatures": [] } });
     let device = format!("mod/devices/{LAPTOP}");
     let user = json!({ "user_id": SAM });
     let post = |path: String, body: Value| (Method::POST, path, body);
@@ -323,13 +324,10 @@ fn acting_routes() -> Vec<(Method, String, Value)> {
             format!("{device}/offline-code"),
             json!({ "challenge": "", "action": "pause_1h" }),
         ),
-        post(format!("{device}/unenroll"), envelope.clone()),
-        post(
-            format!("{device}/unenroll-quorum"),
-            json!({ "reason": "test" }),
-        ),
+        post(format!("{device}/unenroll-quorum"), cosigned.clone()),
+        post(format!("{device}/key-holders"), cosigned.clone()),
         post(format!("{device}/grants"), envelope),
-        post("mod/quorum/qrm_1/approve".to_owned(), empty()),
+        post("mod/quorum/qrm_1/approve".to_owned(), cosigned),
         post(
             "mod/requests/req_1/resolve".to_owned(),
             json!({ "approve": false }),

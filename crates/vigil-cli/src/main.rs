@@ -1,5 +1,7 @@
 //! `vigilctl` — Operator and Moderator CLI for Vigil.
 
+mod release;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
@@ -75,7 +77,7 @@ enum Commands {
         #[arg(long)]
         device_id: String,
 
-        /// Grant scope (`pause_all`, `captive_portal_bypass`, `travel_window`, `unenroll`, `domain:<host>`, or `app:<id>`).
+        /// Grant scope (`pause_all`, `captive_portal_bypass`, `travel_window`, `domain:<host>`, or `app:<id>`).
         #[arg(long)]
         scope: String,
 
@@ -116,6 +118,15 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Sign the release of a device as the first key holder. The others add theirs with `cosign`.
+    SignRelease(release::SignRelease),
+
+    /// Sign a new set of key holders for a device, as the first of them.
+    SignKeyHolders(release::SignKeyHolders),
+
+    /// Show a release or a change of the key holders that somebody else signed, and sign it as well.
+    Cosign(release::Cosign),
 
     /// Generate a new Ed25519 Moderator signing keypair.
     Keygen {
@@ -180,7 +191,7 @@ enum Commands {
         #[arg(long)]
         challenge: String,
 
-        /// Action code (`1`/`captive_15m`, `2`/`pause_1h`, `3`/`pause_24h`, `4`/`allow_temp_network`, `9`/`clean_unenroll`).
+        /// Action code (`1`/`captive_15m`, `2`/`pause_1h`, `3`/`pause_24h`, `4`/`allow_temp_network`).
         #[arg(long)]
         action: String,
     },
@@ -388,6 +399,9 @@ fn run(cli: Cli) -> Result<(), String> {
             server_will_not_relay,
             out: out.as_deref(),
         }),
+        Commands::SignRelease(args) => release::sign_release(&args),
+        Commands::SignKeyHolders(args) => release::sign_key_holders(&args),
+        Commands::Cosign(args) => release::cosign(&args),
         Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
         Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
         Commands::VerifyPolicy {
@@ -548,9 +562,12 @@ fn parse_cli_grant_scope(raw: &str) -> Result<GrantScope, String> {
         "pause_all" | "pause_filtering" => Ok(GrantScope::PauseFiltering),
         "captive_portal_bypass" | "captive" => Ok(GrantScope::CaptivePortalBypass),
         "travel_window" | "travel" => Ok(GrantScope::TravelWindow),
-        "unenroll" => Ok(GrantScope::Unenroll),
+        "unenroll" => Err(
+            "one signature releases no device. Use sign-release, and have the other key holders run cosign"
+                .to_owned(),
+        ),
         other => Err(format!(
-            "unknown grant scope '{other}' (expected pause_all, captive_portal_bypass, travel_window, unenroll, domain:<host>, or app:<id>)"
+            "unknown grant scope '{other}' (expected pause_all, captive_portal_bypass, travel_window, domain:<host>, or app:<id>)"
         )),
     }
 }
@@ -585,17 +602,7 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
         eprintln!("warning: the server will not relay this grant: {limit}");
     }
 
-    let key_raw = fs::read_to_string(args.key_path)
-        .map_err(|e| format!("failed to read key {}: {e}", args.key_path.display()))?;
-    let key_file: KeypairFile = serde_json::from_str(&key_raw).map_err(|e| {
-        format!(
-            "failed to parse keypair JSON {}: {e}",
-            args.key_path.display()
-        )
-    })?;
-    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
-        .map_err(|e| format!("invalid secret key in {}: {e}", args.key_path.display()))?;
-
+    let keypair = load_keypair(args.key_path)?;
     let envelope =
         sign_grant(&grant, &keypair).map_err(|e| format!("grant signing failed: {e}"))?;
     let rendered = serde_json::to_string_pretty(&envelope)
@@ -612,6 +619,15 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
         println!("{rendered}");
     }
     Ok(())
+}
+
+fn load_keypair(path: &Path) -> Result<ModeratorKeypair, String> {
+    let raw = fs::read_to_string(path)
+        .map_err(|e| format!("failed to read key {}: {e}", path.display()))?;
+    let file: KeypairFile = serde_json::from_str(&raw)
+        .map_err(|e| format!("failed to parse keypair JSON {}: {e}", path.display()))?;
+    ModeratorKeypair::from_secret_base64url(&file.secret_key_b64)
+        .map_err(|e| format!("invalid secret key in {}: {e}", path.display()))
 }
 
 fn check_device_id(device_id: &str) -> Result<(), String> {
