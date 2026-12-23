@@ -142,6 +142,8 @@ function byId<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+const loginForm = byId<HTMLFormElement>("login-form");
+
 function escapeHtml(text: string): string {
   return text
     .replaceAll("&", "&amp;")
@@ -233,6 +235,7 @@ async function loadProfiles(): Promise<void> {
 }
 
 async function loadDashboard(notice?: string): Promise<void> {
+  const token = sessionToken;
   try {
     const data = await apiFetch<DashboardResponse>("/api/v1/mod/dashboard");
     renderModeratorKpis(data);
@@ -243,6 +246,10 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderEvents(data);
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
   } catch (err) {
+    if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
+      sessionToken = null;
+      showSessionControls();
+    }
     setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
   }
 }
@@ -472,7 +479,14 @@ function renderUserSummary(summary: UserPortalSummary): void {
 }
 
 function showSessionControls(): void {
-  byId<HTMLDivElement>("mod-session").hidden = sessionToken === null;
+  const modSession = byId<HTMLDivElement>("mod-session");
+  modSession.hidden = sessionToken === null;
+  if (sessionToken !== null) {
+    loginForm.remove();
+  } else if (!loginForm.isConnected) {
+    loginForm.reset();
+    modSession.before(loginForm);
+  }
   byId<HTMLDivElement>("user-session").hidden = userToken === null;
 }
 
@@ -500,8 +514,7 @@ async function handleLogout(view: "mod" | "user", everywhere: boolean): Promise<
   window.location.replace(`/?tab=${view}`);
 }
 
-async function handleLogin(ev: Event): Promise<void> {
-  ev.preventDefault();
+async function handleLogin(): Promise<void> {
   const email = byId<HTMLInputElement>("login-email").value.trim();
   const password = byId<HTMLInputElement>("login-password").value;
   try {
@@ -519,8 +532,7 @@ async function handleLogin(ev: Event): Promise<void> {
   }
 }
 
-async function handleOfflineCalc(ev: Event): Promise<void> {
-  ev.preventDefault();
+async function handleOfflineCalc(): Promise<void> {
   const deviceId = byId<HTMLInputElement>("offline-device-id").value.trim();
   const challenge = byId<HTMLInputElement>("offline-challenge").value.trim();
   const action = byId<HTMLSelectElement>("offline-action").value;
@@ -549,8 +561,7 @@ async function fetchUserSummary(userId: string): Promise<void> {
   setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
 }
 
-async function handleUserLogin(ev: Event): Promise<void> {
-  ev.preventDefault();
+async function handleUserLogin(): Promise<void> {
   const codeEl = byId<HTMLInputElement>("user-login-code");
   try {
     const res = await apiFetch<{ token: string; user_id: string }>(
@@ -590,8 +601,7 @@ async function handleCreateLoginCode(): Promise<void> {
   }
 }
 
-async function handleUserSummary(ev: Event): Promise<void> {
-  ev.preventDefault();
+async function handleUserSummary(): Promise<void> {
   const userId = byId<HTMLInputElement>("user-portal-id").value.trim();
   try {
     await fetchUserSummary(userId);
@@ -600,8 +610,7 @@ async function handleUserSummary(ev: Event): Promise<void> {
   }
 }
 
-async function handleModCheckIn(ev: Event): Promise<void> {
-  ev.preventDefault();
+async function handleModCheckIn(): Promise<void> {
   const userId = byId<HTMLSelectElement>("mod-checkin-user").value.trim();
   const mood = byId<HTMLSelectElement>("mod-checkin-mood").value;
   const noteEl = byId<HTMLTextAreaElement>("mod-checkin-note");
@@ -624,8 +633,7 @@ async function handleModCheckIn(ev: Event): Promise<void> {
   }
 }
 
-async function handleUserCheckIn(ev: Event): Promise<void> {
-  ev.preventDefault();
+async function handleUserCheckIn(): Promise<void> {
   const userId = byId<HTMLInputElement>("user-portal-id").value.trim();
   const mood = byId<HTMLSelectElement>("user-checkin-mood").value;
   const noteEl = byId<HTMLTextAreaElement>("user-checkin-note");
@@ -670,30 +678,30 @@ function setupTabs(): void {
   });
 }
 
+function onSubmit(form: HTMLFormElement, handler: () => Promise<void>): void {
+  let pending = false;
+  form.addEventListener("submit", (ev) => {
+    ev.preventDefault();
+    if (pending) return;
+    pending = true;
+    void handler().finally(() => {
+      pending = false;
+    });
+  });
+}
+
 window.addEventListener("DOMContentLoaded", () => {
   setupTabs();
-  byId<HTMLFormElement>("login-form").addEventListener("submit", (e) => void handleLogin(e));
-  byId<HTMLFormElement>("offline-form").addEventListener("submit", (e) => void handleOfflineCalc(e));
-  byId<HTMLFormElement>("user-login-form").addEventListener(
-    "submit",
-    (e) => void handleUserLogin(e)
-  );
+  onSubmit(loginForm, handleLogin);
+  onSubmit(byId<HTMLFormElement>("offline-form"), handleOfflineCalc);
+  onSubmit(byId<HTMLFormElement>("user-login-form"), handleUserLogin);
   byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
     "click",
     () => void handleCreateLoginCode()
   );
-  byId<HTMLFormElement>("user-portal-form").addEventListener(
-    "submit",
-    (e) => void handleUserSummary(e)
-  );
-  byId<HTMLFormElement>("mod-checkin-form").addEventListener(
-    "submit",
-    (e) => void handleModCheckIn(e)
-  );
-  byId<HTMLFormElement>("user-checkin-form").addEventListener(
-    "submit",
-    (e) => void handleUserCheckIn(e)
-  );
+  onSubmit(byId<HTMLFormElement>("user-portal-form"), handleUserSummary);
+  onSubmit(byId<HTMLFormElement>("mod-checkin-form"), handleModCheckIn);
+  onSubmit(byId<HTMLFormElement>("user-checkin-form"), handleUserCheckIn);
   byId<HTMLSelectElement>("mod-checkin-user").addEventListener("change", (e) => {
     const target = e.currentTarget as HTMLSelectElement;
     void loadModeratorCheckIns(target.value);

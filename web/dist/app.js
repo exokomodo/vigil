@@ -19,6 +19,7 @@ function byId(id) {
     }
     return el;
 }
+const loginForm = byId("login-form");
 function escapeHtml(text) {
     return text
         .replaceAll("&", "&amp;")
@@ -106,6 +107,7 @@ async function loadProfiles() {
     }
 }
 async function loadDashboard(notice) {
+    const token = sessionToken;
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
         renderModeratorKpis(data);
@@ -117,6 +119,10 @@ async function loadDashboard(notice) {
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
+        if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
+            sessionToken = null;
+            showSessionControls();
+        }
         setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
     }
 }
@@ -311,7 +317,15 @@ function renderUserSummary(summary) {
     byId("user-portal-output").textContent = JSON.stringify(summary, null, 2);
 }
 function showSessionControls() {
-    byId("mod-session").hidden = sessionToken === null;
+    const modSession = byId("mod-session");
+    modSession.hidden = sessionToken === null;
+    if (sessionToken !== null) {
+        loginForm.remove();
+    }
+    else if (!loginForm.isConnected) {
+        loginForm.reset();
+        modSession.before(loginForm);
+    }
     byId("user-session").hidden = userToken === null;
 }
 // End the session on the server first. If that fails, the token still works, so the page keeps it and
@@ -338,8 +352,7 @@ async function handleLogout(view, everywhere) {
     sessionStorage.setItem(SIGNED_OUT_NOTICE, notice);
     window.location.replace(`/?tab=${view}`);
 }
-async function handleLogin(ev) {
-    ev.preventDefault();
+async function handleLogin() {
     const email = byId("login-email").value.trim();
     const password = byId("login-password").value;
     try {
@@ -357,8 +370,7 @@ async function handleLogin(ev) {
         setStatus(`Login failed: ${String(err)}`, true);
     }
 }
-async function handleOfflineCalc(ev) {
-    ev.preventDefault();
+async function handleOfflineCalc() {
     const deviceId = byId("offline-device-id").value.trim();
     const challenge = byId("offline-challenge").value.trim();
     const action = byId("offline-action").value;
@@ -379,8 +391,7 @@ async function fetchUserSummary(userId) {
     renderUserSummary(summary);
     setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
 }
-async function handleUserLogin(ev) {
-    ev.preventDefault();
+async function handleUserLogin() {
     const codeEl = byId("user-login-code");
     try {
         const res = await apiFetch("/api/v1/user/login", {
@@ -413,8 +424,7 @@ async function handleCreateLoginCode() {
         setStatus(`Could not create sign-in code: ${String(err)}`, true);
     }
 }
-async function handleUserSummary(ev) {
-    ev.preventDefault();
+async function handleUserSummary() {
     const userId = byId("user-portal-id").value.trim();
     try {
         await fetchUserSummary(userId);
@@ -423,8 +433,7 @@ async function handleUserSummary(ev) {
         setStatus(`Could not load user summary: ${String(err)}`, true);
     }
 }
-async function handleModCheckIn(ev) {
-    ev.preventDefault();
+async function handleModCheckIn() {
     const userId = byId("mod-checkin-user").value.trim();
     const mood = byId("mod-checkin-mood").value;
     const noteEl = byId("mod-checkin-note");
@@ -447,8 +456,7 @@ async function handleModCheckIn(ev) {
         setStatus(`Failed to post ally note: ${String(err)}`, true);
     }
 }
-async function handleUserCheckIn(ev) {
-    ev.preventDefault();
+async function handleUserCheckIn() {
     const userId = byId("user-portal-id").value.trim();
     const mood = byId("user-checkin-mood").value;
     const noteEl = byId("user-checkin-note");
@@ -487,15 +495,27 @@ function setupTabs() {
         });
     });
 }
+function onSubmit(form, handler) {
+    let pending = false;
+    form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (pending)
+            return;
+        pending = true;
+        void handler().finally(() => {
+            pending = false;
+        });
+    });
+}
 window.addEventListener("DOMContentLoaded", () => {
     setupTabs();
-    byId("login-form").addEventListener("submit", (e) => void handleLogin(e));
-    byId("offline-form").addEventListener("submit", (e) => void handleOfflineCalc(e));
-    byId("user-login-form").addEventListener("submit", (e) => void handleUserLogin(e));
+    onSubmit(loginForm, handleLogin);
+    onSubmit(byId("offline-form"), handleOfflineCalc);
+    onSubmit(byId("user-login-form"), handleUserLogin);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
-    byId("user-portal-form").addEventListener("submit", (e) => void handleUserSummary(e));
-    byId("mod-checkin-form").addEventListener("submit", (e) => void handleModCheckIn(e));
-    byId("user-checkin-form").addEventListener("submit", (e) => void handleUserCheckIn(e));
+    onSubmit(byId("user-portal-form"), handleUserSummary);
+    onSubmit(byId("mod-checkin-form"), handleModCheckIn);
+    onSubmit(byId("user-checkin-form"), handleUserCheckIn);
     byId("mod-checkin-user").addEventListener("change", (e) => {
         const target = e.currentTarget;
         void loadModeratorCheckIns(target.value);
