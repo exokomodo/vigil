@@ -2,13 +2,13 @@
 
 use std::fmt::Write as _;
 use std::path::Path;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use argon2::password_hash::SaltString;
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{OsRng, RngCore};
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, OptionalExtension, Transaction, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
@@ -274,7 +274,7 @@ pub struct AccessRequestRecord {
     pub resolved_at: Option<u64>,
 }
 
-/// What [`Database::record_device_event`] did with an event.
+/// What [`WriteTransaction::record_device_event`] did with an event.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum DeviceEventOutcome {
     /// The event is new and was stored.
@@ -395,8 +395,8 @@ pub struct AlertChannelRecord {
     pub moderator_id: String,
     /// Channel kind (`email | webhook | ntfy | matrix | signal`).
     pub kind: String,
-    /// Decrypted JSON config string.
-    pub config_json: String,
+    /// Decrypted JSON config string, or `None` if the stored settings cannot be decrypted.
+    pub config_json: Option<String>,
     /// Minimum severity threshold.
     pub min_severity: String,
     /// Digest mode (`instant | daily | weekly`).
@@ -606,10 +606,274 @@ pub struct NewHeartbeat<'a> {
     pub heartbeat_grace_sec: Option<u64>,
 }
 
-/// Thread-safe `SQLite` WAL control-plane store.
+/// A generated offline code that releases a device (`offline_release_codes`). The code itself is not
+/// stored.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OfflineReleaseCode {
+    /// Unique ID (`orc_...`).
+    pub id: String,
+    /// The device whose challenge the code answers.
+    pub device_id: String,
+    /// The moderator who generated the code.
+    pub moderator_id: String,
+    /// Counter of the challenge.
+    pub challenge_counter: u32,
+    /// When the code was generated.
+    pub created_at: u64,
+}
+
+/// How many events a moderator may see, whatever a list shows of them.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct EventTotals {
+    /// Events of any severity.
+    pub all: u64,
+    /// Events at `HIGH_TAMPER` or above.
+    pub severe: u64,
+}
+
+/// What the digest needs to know about a user's events.
+struct EventAssessment {
+    window_count: u64,
+    window_severe_count: u64,
+    latest_severe_at: Option<u64>,
+}
+
+/// Thread-safe `SQLite` WAL control-plane store. Clones share one connection.
+#[derive(Clone)]
 pub struct Database {
-    conn: Mutex<Connection>,
+    conn: Arc<Mutex<Connection>>,
     master_key: [u8; 32],
+}
+
+/// Writes that are stored together or not at all. See [`Database::in_transaction`].
+pub struct WriteTransaction<'a>(Transaction<'a>);
+
+impl WriteTransaction<'_> {
+    /// Record a verified heartbeat and update the device's live state, unless its sequence number does
+    /// not exceed the last accepted one. Returns whether it was recorded.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn record_heartbeat(&self, hb: &NewHeartbeat<'_>) -> Result<bool, DbError> {
+        let updated = self.0.execute(
+            "UPDATE devices
+             SET last_heartbeat_at = ?1,
+                 last_heartbeat_seq = ?2,
+                 active_policy_version = ?3,
+                 protection_tier = ?4,
+                 deadman_state = ?5,
+                 heartbeat_grace_sec = COALESCE(?6, heartbeat_grace_sec)
+             WHERE id = ?7 AND last_heartbeat_seq < ?2",
+            params![
+                to_i64(hb.received_at),
+                to_i64(hb.seq),
+                to_i64(hb.active_policy_version),
+                hb.protection_tier,
+                hb.deadman_state,
+                hb.heartbeat_grace_sec.map(to_i64),
+                hb.device_id,
+            ],
+        )?;
+        if updated == 0 {
+            return Ok(false);
+        }
+        self.0.execute(
+            "INSERT INTO heartbeats (
+                device_id, seq, device_unix_ts, received_at, monotonic_uptime_sec,
+                active_policy_version, protection_tier, health_flags_json, counters_json
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
+            params![
+                hb.device_id,
+                to_i64(hb.seq),
+                to_i64(hb.device_unix_ts),
+                to_i64(hb.received_at),
+                to_i64(hb.monotonic_uptime_sec),
+                to_i64(hb.active_policy_version),
+                hb.protection_tier,
+                hb.health_flags_json,
+                hb.counters_json,
+            ],
+        )?;
+        Ok(true)
+    }
+
+    /// Record an event that a device reported, where `evt.id` is the ID the device chose.
+    ///
+    /// The stored ID includes the device ID, so devices cannot use up each other's IDs. The caller
+    /// must handle [`DeviceEventOutcome::Conflict`], or the event is lost.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn record_device_event(
+        &self,
+        evt: &TamperEventRecord,
+    ) -> Result<DeviceEventOutcome, DbError> {
+        let stored_id = device_event_id(evt);
+        if let Some(outcome) = find_device_event(&self.0, &stored_id, evt)? {
+            return Ok(outcome);
+        }
+        insert_event(&self.0, &stored_id, evt)?;
+        Ok(DeviceEventOutcome::Stored)
+    }
+
+    /// Whether the device has already reported exactly this event, where `evt.id` is the ID the
+    /// device chose.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn has_device_event(&self, evt: &TamperEventRecord) -> Result<bool, DbError> {
+        let found = find_device_event(&self.0, &device_event_id(evt), evt)?;
+        Ok(found == Some(DeviceEventOutcome::Repeated))
+    }
+
+    /// Record an Apple MDM `CheckOut` check-in (MDM profile removed by device/user) and revoke the
+    /// enrollment secrets bound to `udid`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn mark_mdm_checkout(&self, udid: &str, now_ts: u64) -> Result<(), DbError> {
+        self.0.execute(
+            "UPDATE mdm_enrollments
+             SET status = 'checked_out', last_checkin_at = ?2, checked_out_at = ?2
+             WHERE udid = ?1",
+            params![udid, to_i64(now_ts)],
+        )?;
+        self.0.execute(
+            "UPDATE mdm_enrollment_secrets SET revoked_at = ?2
+             WHERE udid = ?1 AND revoked_at IS NULL",
+            params![udid, to_i64(now_ts)],
+        )?;
+        Ok(())
+    }
+
+    /// See [`Database::set_device_deadman_state`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn set_device_deadman_state(
+        &self,
+        device_id: &str,
+        state: &str,
+        unenrolled_at: Option<u64>,
+    ) -> Result<(), DbError> {
+        set_deadman_state(&self.0, device_id, state, unenrolled_at)
+    }
+
+    /// See [`Database::list_active_grants`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn list_active_grants(
+        &self,
+        device_id: &str,
+        now_ts: u64,
+    ) -> Result<Vec<UnlockGrantRecord>, DbError> {
+        active_grants(&self.0, device_id, now_ts)
+    }
+
+    /// See [`Database::insert_tamper_event`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use.
+    pub fn insert_tamper_event(&self, evt: &TamperEventRecord) -> Result<(), DbError> {
+        insert_event(&self.0, &evt.id, evt)
+    }
+
+    /// See [`Database::append_audit_log`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn append_audit_log(
+        &self,
+        actor_type: &str,
+        actor_id: &str,
+        action: &str,
+        target_id: Option<&str>,
+        details: &serde_json::Value,
+        created_at: u64,
+    ) -> Result<(), DbError> {
+        insert_audit(
+            &self.0, actor_type, actor_id, action, target_id, details, created_at,
+        )
+    }
+
+    /// Remember that a moderator generated an offline code that releases a device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn insert_offline_release_code(&self, code: &OfflineReleaseCode) -> Result<(), DbError> {
+        self.0.execute(
+            "INSERT INTO offline_release_codes
+                (id, device_id, moderator_id, challenge_counter, created_at)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
+            params![
+                code.id,
+                code.device_id,
+                code.moderator_id,
+                code.challenge_counter,
+                to_i64(code.created_at),
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Find the offline release code that `device_id` reported redeeming, and return its ID. This uses
+    /// up every code generated for the device so far.
+    ///
+    /// The code must have been generated at `not_before` or later by a moderator who still has an
+    /// acting role for the device's user. Since then the device must have reported an
+    /// `OFFLINE_UNLOCK_USED` event for a release with the same challenge counter.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn consume_offline_release_code(
+        &self,
+        device_id: &str,
+        not_before: u64,
+        now_ts: u64,
+    ) -> Result<Option<String>, DbError> {
+        let mut stmt = self.0.prepare(
+            "SELECT c.id, c.moderator_id, d.user_id
+             FROM offline_release_codes c
+             JOIN devices d ON d.id = c.device_id
+             WHERE c.device_id = ?1 AND c.consumed_at IS NULL AND c.created_at >= ?2
+               AND EXISTS (
+                   SELECT 1 FROM tamper_events te
+                   WHERE te.device_id = c.device_id
+                     AND te.kind = 'OFFLINE_UNLOCK_USED'
+                     AND te.received_at >= c.created_at
+                     AND json_extract(te.metadata_json, '$.action') = 'clean_unenroll'
+                     AND json_extract(te.metadata_json, '$.challenge_counter') = c.challenge_counter
+               )
+             ORDER BY c.created_at DESC, c.rowid DESC",
+        )?;
+        let candidates = stmt
+            .query_map(params![device_id, to_i64(not_before)], |r| {
+                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
+            })?
+            .collect::<Result<Vec<(String, String, String)>, _>>()?;
+        for (id, moderator_id, user_id) in candidates {
+            if holds_acting_role(&self.0, &moderator_id, &user_id)? {
+                self.0.execute(
+                    "UPDATE offline_release_codes SET consumed_at = ?2
+                     WHERE device_id = ?1 AND consumed_at IS NULL",
+                    params![device_id, to_i64(now_ts)],
+                )?;
+                return Ok(Some(id));
+            }
+        }
+        Ok(None)
+    }
 }
 
 impl Database {
@@ -891,13 +1155,46 @@ impl Database {
 
             CREATE INDEX IF NOT EXISTS idx_check_ins_user_created
                 ON check_ins(user_id, created_at DESC);
+
+            CREATE TABLE IF NOT EXISTS offline_release_codes (
+                id                TEXT PRIMARY KEY,
+                device_id         TEXT NOT NULL REFERENCES devices(id),
+                moderator_id      TEXT NOT NULL REFERENCES moderators(id),
+                challenge_counter INTEGER NOT NULL,
+                created_at        INTEGER NOT NULL,
+                consumed_at       INTEGER
+            );
+
+            CREATE INDEX IF NOT EXISTS idx_offline_release_codes_device
+                ON offline_release_codes (device_id);
             ",
         )?;
 
         Ok(Self {
-            conn: Mutex::new(conn),
+            conn: Arc::new(Mutex::new(conn)),
             master_key,
         })
+    }
+
+    /// Run `work` in one transaction, and commit only if it succeeds.
+    ///
+    /// `work` must use the transaction it is given. Calling a method of this [`Database`] would wait
+    /// for the connection forever.
+    ///
+    /// # Errors
+    ///
+    /// Returns the error of `work`, or [`DbError::Sqlite`] if the transaction fails. Nothing is stored
+    /// in either case.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn in_transaction<T, E: From<DbError>>(
+        &self,
+        work: impl FnOnce(&WriteTransaction<'_>) -> Result<T, E>,
+    ) -> Result<T, E> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = WriteTransaction(conn.transaction().map_err(DbError::from)?);
+        let done = work(&tx)?;
+        tx.0.commit().map_err(DbError::from)?;
+        Ok(done)
     }
 
     /// Count registered moderators (used to detect bootstrap state).
@@ -1680,74 +1977,6 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Record a verified heartbeat and update the device's live state.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn record_heartbeat(&self, hb: &NewHeartbeat<'_>) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO heartbeats (
-                device_id, seq, device_unix_ts, received_at, monotonic_uptime_sec,
-                active_policy_version, protection_tier, health_flags_json, counters_json
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
-            params![
-                hb.device_id,
-                to_i64(hb.seq),
-                to_i64(hb.device_unix_ts),
-                to_i64(hb.received_at),
-                to_i64(hb.monotonic_uptime_sec),
-                to_i64(hb.active_policy_version),
-                hb.protection_tier,
-                hb.health_flags_json,
-                hb.counters_json,
-            ],
-        )?;
-
-        if let Some(grace) = hb.heartbeat_grace_sec {
-            conn.execute(
-                "UPDATE devices
-                 SET last_heartbeat_at = ?1,
-                     last_heartbeat_seq = ?2,
-                     active_policy_version = ?3,
-                     protection_tier = ?4,
-                     deadman_state = ?5,
-                     heartbeat_grace_sec = ?6
-                 WHERE id = ?7",
-                params![
-                    to_i64(hb.received_at),
-                    to_i64(hb.seq),
-                    to_i64(hb.active_policy_version),
-                    hb.protection_tier,
-                    hb.deadman_state,
-                    to_i64(grace),
-                    hb.device_id,
-                ],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE devices
-                 SET last_heartbeat_at = ?1,
-                     last_heartbeat_seq = ?2,
-                     active_policy_version = ?3,
-                     protection_tier = ?4,
-                     deadman_state = ?5
-                 WHERE id = ?6",
-                params![
-                    to_i64(hb.received_at),
-                    to_i64(hb.seq),
-                    to_i64(hb.active_policy_version),
-                    hb.protection_tier,
-                    hb.deadman_state,
-                    hb.device_id,
-                ],
-            )?;
-        }
-        Ok(())
-    }
-
     /// Update a device's dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
     ///
     /// # Errors
@@ -1761,18 +1990,7 @@ impl Database {
         unenrolled_at: Option<u64>,
     ) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        if let Some(ts) = unenrolled_at {
-            conn.execute(
-                "UPDATE devices SET deadman_state = ?1, unenrolled_at = ?2 WHERE id = ?3",
-                params![state, to_i64(ts), device_id],
-            )?;
-        } else {
-            conn.execute(
-                "UPDATE devices SET deadman_state = ?1 WHERE id = ?2",
-                params![state, device_id],
-            )?;
-        }
-        Ok(())
+        set_deadman_state(&conn, device_id, state, unenrolled_at)
     }
 
     /// Publish a verified, Moderator-signed policy version (enforcing strictly monotonic version).
@@ -1913,31 +2131,7 @@ impl Database {
         now_ts: u64,
     ) -> Result<Vec<UnlockGrantRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
-            "SELECT g.id, g.device_id, g.moderator_id, g.scope_json, g.reason, g.not_before,
-                    g.expires_at, g.payload_jcs, g.moderator_key_id, g.signature_b64, g.revoked_at,
-                    g.created_at, ma.role
-             FROM unlock_grants g
-             JOIN devices d ON d.id = g.device_id
-             JOIN moderator_assignments ma
-               ON ma.moderator_id = g.moderator_id AND ma.user_id = d.user_id
-             WHERE g.device_id = ?1
-               AND g.revoked_at IS NULL
-               AND g.not_before <= ?2
-               AND g.expires_at >= ?2
-             ORDER BY g.created_at ASC",
-        )?;
-        let rows = stmt.query_map(params![device_id, to_i64(now_ts)], |r| {
-            Ok((map_grant(r)?, r.get::<_, String>(12)?))
-        })?;
-        let mut grants = Vec::new();
-        for row in rows {
-            let (grant, issuer_role) = row?;
-            if is_acting_role(&issuer_role) {
-                grants.push(grant);
-            }
-        }
-        Ok(grants)
+        active_grants(&conn, device_id, now_ts)
     }
 
     /// Check whether `device_id` has an active non-revoked `travel_window` grant at `now_ts`.
@@ -2099,7 +2293,7 @@ impl Database {
 
     /// Record a tamper or telemetry event under an ID that the server generated.
     ///
-    /// An event whose ID a device chose goes through [`Self::record_device_event`].
+    /// An event whose ID a device chose goes through [`WriteTransaction::record_device_event`].
     ///
     /// # Errors
     ///
@@ -2110,42 +2304,9 @@ impl Database {
         insert_event(&conn, &evt.id, evt)
     }
 
-    /// Record an event that a device reported, where `evt.id` is the ID the device chose.
-    ///
-    /// The stored ID includes the device ID, so devices cannot use up each other's IDs. The caller
-    /// must handle [`DeviceEventOutcome::Conflict`], or the event is lost.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn record_device_event(
-        &self,
-        evt: &TamperEventRecord,
-    ) -> Result<DeviceEventOutcome, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        let stored_id = device_event_id(evt);
-        if let Some(outcome) = find_device_event(&conn, &stored_id, evt)? {
-            return Ok(outcome);
-        }
-        insert_event(&conn, &stored_id, evt)?;
-        Ok(DeviceEventOutcome::Stored)
-    }
-
-    /// Whether the device has already reported exactly this event, where `evt.id` is the ID the
-    /// device chose.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn has_device_event(&self, evt: &TamperEventRecord) -> Result<bool, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        let found = find_device_event(&conn, &device_event_id(evt), evt)?;
-        Ok(found == Some(DeviceEventOutcome::Repeated))
-    }
-
-    /// List recent tamper events visible to `moderator_id`.
+    /// List tamper events visible to `moderator_id`, newest first: the latest `limit` of any severity,
+    /// and the latest `limit` at `HIGH_TAMPER` or above. Many events of a low severity therefore never
+    /// push a severe one out.
     ///
     /// # Errors
     ///
@@ -2158,14 +2319,24 @@ impl Database {
     ) -> Result<Vec<TamperEventRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT te.id, te.device_id, te.seq, te.event_ts, te.received_at,
-                    te.severity, te.kind, te.metadata_json
-             FROM tamper_events te
-             JOIN devices d ON d.id = te.device_id
-             JOIN moderator_assignments ma ON ma.user_id = d.user_id
-             WHERE ma.moderator_id = ?1
-             ORDER BY te.received_at DESC, te.event_ts DESC
-             LIMIT ?2",
+            "WITH visible AS (
+                 SELECT te.*, te.severity IN ('HIGH_TAMPER', 'CRITICAL_DEADMAN') AS severe
+                 FROM tamper_events te
+                 JOIN devices d ON d.id = te.device_id
+                 JOIN moderator_assignments ma ON ma.user_id = d.user_id
+                 WHERE ma.moderator_id = ?1
+             ), ranked AS (
+                 SELECT *,
+                        ROW_NUMBER() OVER (ORDER BY received_at DESC, event_ts DESC) AS place,
+                        ROW_NUMBER() OVER (
+                            PARTITION BY severe ORDER BY received_at DESC, event_ts DESC
+                        ) AS place_in_class
+                 FROM visible
+             )
+             SELECT id, device_id, seq, event_ts, received_at, severity, kind, metadata_json
+             FROM ranked
+             WHERE place <= ?2 OR (severe AND place_in_class <= ?2)
+             ORDER BY place",
         )?;
         let rows = stmt.query_map(params![moderator_id, to_i64(limit as u64)], |r| {
             Ok(TamperEventRecord {
@@ -2182,14 +2353,67 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
+    /// Count every tamper event visible to `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn count_tamper_events(&self, moderator_id: &str) -> Result<EventTotals, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT COUNT(*),
+                    COUNT(*) FILTER (WHERE te.severity IN ('HIGH_TAMPER', 'CRITICAL_DEADMAN'))
+             FROM tamper_events te
+             JOIN devices d ON d.id = te.device_id
+             JOIN moderator_assignments ma ON ma.user_id = d.user_id
+             WHERE ma.moderator_id = ?1",
+            params![moderator_id],
+            |r| {
+                Ok(EventTotals {
+                    all: from_i64(r.get(0)?),
+                    severe: from_i64(r.get(1)?),
+                })
+            },
+        )
+        .map_err(DbError::from)
+    }
+
+    /// Assess every event of `user_id`. There is no limit, so no number of events hides another.
+    fn assess_events(&self, user_id: &str, window_start: u64) -> Result<EventAssessment, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT COUNT(*) FILTER (WHERE received_at >= ?2),
+                    COUNT(*) FILTER (WHERE received_at >= ?2 AND severe),
+                    MAX(received_at) FILTER (WHERE severe)
+             FROM (
+                 SELECT te.received_at,
+                        te.severity IN ('HIGH_TAMPER', 'CRITICAL_DEADMAN') AS severe
+                 FROM tamper_events te
+                 JOIN devices d ON d.id = te.device_id
+                 WHERE d.user_id = ?1
+             )",
+            params![user_id, to_i64(window_start)],
+            |r| {
+                Ok(EventAssessment {
+                    window_count: from_i64(r.get(0)?),
+                    window_severe_count: from_i64(r.get(1)?),
+                    latest_severe_at: r.get::<_, Option<i64>>(2)?.map(from_i64),
+                })
+            },
+        )
+        .map_err(DbError::from)
+    }
+
     /// Store a new alert channel configuration (encrypted at rest).
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use.
+    /// Returns [`DbError::Sqlite`] on failure, including when the ID is already in use, or
+    /// [`DbError::Conflict`] if the channel has no settings.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_alert_channel(&self, channel: &AlertChannelRecord) -> Result<(), DbError> {
-        let config_enc = encrypt_secret(&self.master_key, channel.config_json.as_bytes());
+        let config_enc = self.encrypt_channel_config(channel)?;
         let conn = self.conn.lock().expect("db lock");
         conn.execute(
             "INSERT INTO alert_channels (id, moderator_id, kind, config_enc, min_severity, digest_mode, enabled)
@@ -2213,10 +2437,11 @@ impl Database {
     /// # Errors
     ///
     /// Returns [`DbError::NotFound`] if that moderator has no channel with this ID, whether or not
-    /// another moderator does, or [`DbError::Sqlite`] on failure.
+    /// another moderator does, [`DbError::Conflict`] if the channel has no settings, or
+    /// [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn update_alert_channel(&self, channel: &AlertChannelRecord) -> Result<(), DbError> {
-        let config_enc = encrypt_secret(&self.master_key, channel.config_json.as_bytes());
+        let config_enc = self.encrypt_channel_config(channel)?;
         let conn = self.conn.lock().expect("db lock");
         let updated = conn.execute(
             "UPDATE alert_channels
@@ -2241,7 +2466,18 @@ impl Database {
         Ok(())
     }
 
+    /// Encrypt the settings of `channel`. A record read without its settings cannot be written back.
+    fn encrypt_channel_config(&self, channel: &AlertChannelRecord) -> Result<Vec<u8>, DbError> {
+        let config = channel.config_json.as_ref().ok_or_else(|| {
+            DbError::Conflict(format!("alert channel {} has no settings", channel.id))
+        })?;
+        Ok(encrypt_secret(&self.master_key, config.as_bytes()))
+    }
+
     /// List configured alert channels for `moderator_id`.
+    ///
+    /// A channel whose settings cannot be decrypted is listed without them, so it does not hide the
+    /// others.
     ///
     /// # Errors
     ///
@@ -2271,9 +2507,9 @@ impl Database {
         let mut out = Vec::new();
         for row in raw_rows {
             let (id, mod_id, kind, enc, min_severity, digest_mode, enabled) = row?;
-            let plain = decrypt_secret(&self.master_key, &enc)?;
-            let config_json =
-                String::from_utf8(plain).map_err(|_| DbError::SecretDecryptionFailed)?;
+            let config_json = decrypt_secret(&self.master_key, &enc)
+                .ok()
+                .and_then(|plain| String::from_utf8(plain).ok());
             out.push(AlertChannelRecord {
                 id,
                 moderator_id: mod_id,
@@ -2302,21 +2538,10 @@ impl Database {
         details: &serde_json::Value,
         created_at: u64,
     ) -> Result<(), DbError> {
-        let details_json = serde_json::to_string(details)?;
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO audit_log (actor_type, actor_id, action, target_id, details_json, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                actor_type,
-                actor_id,
-                action,
-                target_id,
-                details_json,
-                to_i64(created_at),
-            ],
-        )?;
-        Ok(())
+        insert_audit(
+            &conn, actor_type, actor_id, action, target_id, details, created_at,
+        )
     }
 
     /// List recent entries from `audit_log`.
@@ -2562,31 +2787,6 @@ impl Database {
         .map_err(DbError::from)
     }
 
-    /// Record an Apple MDM `CheckOut` check-in (MDM profile removed by device/user) and revoke the
-    /// enrollment secrets bound to `udid`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn mark_mdm_checkout(&self, udid: &str, now_ts: u64) -> Result<(), DbError> {
-        let mut conn = self.conn.lock().expect("db lock");
-        let tx = conn.transaction()?;
-        tx.execute(
-            "UPDATE mdm_enrollments
-             SET status = 'checked_out', last_checkin_at = ?2, checked_out_at = ?2
-             WHERE udid = ?1",
-            params![udid, to_i64(now_ts)],
-        )?;
-        tx.execute(
-            "UPDATE mdm_enrollment_secrets SET revoked_at = ?2
-             WHERE udid = ?1 AND revoked_at IS NULL",
-            params![udid, to_i64(now_ts)],
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// Fetch an Apple MDM enrollment record by `udid`.
     ///
     /// # Errors
@@ -2667,6 +2867,10 @@ impl Database {
     /// Dequeue the oldest deliverable (`pending` or `not_now`) MDM command for `udid`,
     /// atomically marking it `sent` with `sent_at = now_ts`.
     ///
+    /// A command is deliverable only while the moderator who queued it has an acting role for the
+    /// device's user. Others are marked `cancelled`, each with an `MDM_COMMAND_NOT_DELIVERED` audit
+    /// entry.
+    ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
@@ -2676,31 +2880,57 @@ impl Database {
         udid: &str,
         now_ts: u64,
     ) -> Result<Option<MdmCommandRecord>, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        let next = conn
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let user_id: Option<String> = tx
             .query_row(
-                "SELECT command_uuid, udid, request_type, payload_plist, status, response_plist,
-                        queued_by, created_at, sent_at, completed_at
-                 FROM mdm_commands
-                 WHERE udid = ?1 AND status IN ('pending', 'not_now')
-                 ORDER BY created_at ASC, rowid ASC
-                 LIMIT 1",
+                "SELECT d.user_id FROM mdm_enrollments e JOIN devices d ON d.id = e.device_id
+                 WHERE e.udid = ?1",
                 params![udid],
-                map_mdm_command,
+                |r| r.get(0),
             )
             .optional()?;
-
-        let Some(mut cmd) = next else {
-            return Ok(None);
-        };
-
-        conn.execute(
-            "UPDATE mdm_commands SET status = 'sent', sent_at = ?2 WHERE command_uuid = ?1",
-            params![&cmd.command_uuid, to_i64(now_ts)],
-        )?;
-        "sent".clone_into(&mut cmd.status);
-        cmd.sent_at = Some(now_ts);
-        Ok(Some(cmd))
+        let mut deliverable = None;
+        while let Some(mut cmd) = oldest_undelivered_mdm_command(&tx, udid)? {
+            let may_deliver = match (&cmd.queued_by, &user_id) {
+                (None, _) => true,
+                (Some(moderator_id), Some(user_id)) => {
+                    holds_acting_role(&tx, moderator_id, user_id)?
+                }
+                (Some(_), None) => false,
+            };
+            if may_deliver {
+                tx.execute(
+                    "UPDATE mdm_commands SET status = 'sent', sent_at = ?2 WHERE command_uuid = ?1",
+                    params![&cmd.command_uuid, to_i64(now_ts)],
+                )?;
+                "sent".clone_into(&mut cmd.status);
+                cmd.sent_at = Some(now_ts);
+                deliverable = Some(cmd);
+                break;
+            }
+            tx.execute(
+                "UPDATE mdm_commands SET status = 'cancelled', completed_at = ?2
+                 WHERE command_uuid = ?1",
+                params![&cmd.command_uuid, to_i64(now_ts)],
+            )?;
+            insert_audit(
+                &tx,
+                "system",
+                "mdm",
+                "MDM_COMMAND_NOT_DELIVERED",
+                Some(&cmd.command_uuid),
+                &serde_json::json!({
+                    "udid": cmd.udid,
+                    "request_type": cmd.request_type,
+                    "queued_by": cmd.queued_by,
+                    "reason": "issuer_has_no_acting_role",
+                }),
+                now_ts,
+            )?;
+        }
+        tx.commit()?;
+        Ok(deliverable)
     }
 
     /// Update an Apple MDM command status upon receiving `Acknowledged`, `Error`, or `NotNow`.
@@ -3218,7 +3448,7 @@ impl Database {
         let window_start = now_ts.saturating_sub(days.saturating_mul(86_400));
 
         let devices = self.list_devices_for_user(user_id)?;
-        let tamper_events = self.list_tamper_events_for_user(user_id, 500)?;
+        let events = self.assess_events(user_id, window_start)?;
         let check_ins = self.list_check_ins_for_user(user_id, 200)?;
         let requests = self.list_requests_for_user(user_id, 200)?;
 
@@ -3231,15 +3461,8 @@ impl Database {
             .filter(|d| d.deadman_state == "healthy")
             .count();
 
-        let window_events: Vec<&TamperEventRecord> = tamper_events
-            .iter()
-            .filter(|ev| ev.received_at >= window_start)
-            .collect();
-        let tamper_event_count = window_events.len();
-        let high_tamper_count = window_events
-            .iter()
-            .filter(|ev| is_severe_severity(&ev.severity))
-            .count();
+        let tamper_event_count = usize::try_from(events.window_count).unwrap_or(usize::MAX);
+        let high_tamper_count = usize::try_from(events.window_severe_count).unwrap_or(usize::MAX);
         let check_in_count = check_ins
             .iter()
             .filter(|ci| ci.created_at >= window_start)
@@ -3257,12 +3480,9 @@ impl Database {
                 .map(|d| d.enrolled_at)
                 .min()
                 .unwrap_or(user.created_at);
-            let latest_severe_ts = tamper_events
-                .iter()
-                .filter(|ev| is_severe_severity(&ev.severity))
-                .map(|ev| ev.received_at)
-                .max();
-            let streak_since = latest_severe_ts.map_or(start_anchor, |ts| start_anchor.max(ts));
+            let streak_since = events
+                .latest_severe_at
+                .map_or(start_anchor, |ts| start_anchor.max(ts));
             now_ts.saturating_sub(streak_since) / 86_400
         };
 
@@ -3289,13 +3509,6 @@ impl Database {
             recent_check_ins,
         }))
     }
-}
-
-fn is_severe_severity(severity: &str) -> bool {
-    matches!(
-        severity.to_ascii_uppercase().as_str(),
-        "HIGH_TAMPER" | "CRITICAL_DEADMAN"
-    )
 }
 
 fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count: usize) -> u8 {
@@ -3663,6 +3876,94 @@ fn holds_acting_role(
     Ok(list_assignments(conn, user_id)?
         .iter()
         .any(|a| a.moderator_id == moderator_id && is_acting_role(&a.role)))
+}
+
+fn set_deadman_state(
+    conn: &Connection,
+    device_id: &str,
+    state: &str,
+    unenrolled_at: Option<u64>,
+) -> Result<(), DbError> {
+    conn.execute(
+        "UPDATE devices SET deadman_state = ?1, unenrolled_at = COALESCE(?2, unenrolled_at)
+         WHERE id = ?3",
+        params![state, unenrolled_at.map(to_i64), device_id],
+    )?;
+    Ok(())
+}
+
+fn active_grants(
+    conn: &Connection,
+    device_id: &str,
+    now_ts: u64,
+) -> Result<Vec<UnlockGrantRecord>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT g.id, g.device_id, g.moderator_id, g.scope_json, g.reason, g.not_before,
+                g.expires_at, g.payload_jcs, g.moderator_key_id, g.signature_b64, g.revoked_at,
+                g.created_at, ma.role
+         FROM unlock_grants g
+         JOIN devices d ON d.id = g.device_id
+         JOIN moderator_assignments ma
+           ON ma.moderator_id = g.moderator_id AND ma.user_id = d.user_id
+         WHERE g.device_id = ?1
+           AND g.revoked_at IS NULL
+           AND g.not_before <= ?2
+           AND g.expires_at >= ?2
+         ORDER BY g.created_at ASC",
+    )?;
+    let rows = stmt.query_map(params![device_id, to_i64(now_ts)], |r| {
+        Ok((map_grant(r)?, r.get::<_, String>(12)?))
+    })?;
+    let mut grants = Vec::new();
+    for row in rows {
+        let (grant, issuer_role) = row?;
+        if is_acting_role(&issuer_role) {
+            grants.push(grant);
+        }
+    }
+    Ok(grants)
+}
+
+fn insert_audit(
+    conn: &Connection,
+    actor_type: &str,
+    actor_id: &str,
+    action: &str,
+    target_id: Option<&str>,
+    details: &serde_json::Value,
+    created_at: u64,
+) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO audit_log (actor_type, actor_id, action, target_id, details_json, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            actor_type,
+            actor_id,
+            action,
+            target_id,
+            serde_json::to_string(details)?,
+            to_i64(created_at),
+        ],
+    )?;
+    Ok(())
+}
+
+fn oldest_undelivered_mdm_command(
+    conn: &Connection,
+    udid: &str,
+) -> Result<Option<MdmCommandRecord>, DbError> {
+    conn.query_row(
+        "SELECT command_uuid, udid, request_type, payload_plist, status, response_plist,
+                queued_by, created_at, sent_at, completed_at
+         FROM mdm_commands
+         WHERE udid = ?1 AND status IN ('pending', 'not_now')
+         ORDER BY created_at ASC, rowid ASC
+         LIMIT 1",
+        params![udid],
+        map_mdm_command,
+    )
+    .optional()
+    .map_err(DbError::from)
 }
 
 /// The stored ID of an event whose ID a device chose.

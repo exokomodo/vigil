@@ -225,8 +225,9 @@ Offline codes let a moderator approve something when the device cannot reach the
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
-A release by code 9 has no stored grant to refer to, so the server records it as an
-`UNINSTALL_ATTEMPT` rather than a clean release. #28 plans to remove code 9.
+A release by code 9 has no stored grant to refer to. The server accepts it if a moderator recently generated
+the code there, and otherwise
+[records it as an `UNINSTALL_ATTEMPT`](./trust-and-keys.md#what-the-server-records). #28 plans to remove code 9.
 
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes

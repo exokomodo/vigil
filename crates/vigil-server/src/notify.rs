@@ -6,8 +6,10 @@
 //! - Signal adapter (`POST /v2/send` targeting `signal-cli-rest-api`)
 //! - In-memory notifier for deterministic integration tests
 
+use std::collections::HashMap;
 use std::fmt::Write as _;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
@@ -18,13 +20,26 @@ use lettre::{AsyncSmtpTransport, AsyncTransport, Message, Tokio1Executor};
 use reqwest::RequestBuilder;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
+use tokio::sync::{Semaphore, watch};
+use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use crate::db::{AlertChannelRecord, Database};
-use crate::destination::{Destination, DestinationError, DestinationPolicy, HttpEndpoint};
+use crate::destination::{
+    CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
+};
 
 type HmacSha256 = Hmac<Sha256>;
+
+/// Longest time that one delivery may take, from the host lookup to the answer.
+pub const DELIVERY_TIMEOUT: Duration = Duration::from_secs(15);
+
+/// Deliveries that one [`Lane`] makes at the same time.
+const LANE_CONCURRENCY: usize = 4;
+
+/// Alerts that one [`Lane`] holds, counting those being delivered.
+const LANE_CAPACITY: usize = 256;
 
 /// What an alert is about: an event the server recorded, or a notice the server raises itself.
 ///
@@ -318,6 +333,14 @@ pub enum NotifyError {
     /// The server may not contact the destination.
     #[error("alert not sent: {0}")]
     Destination(#[from] DestinationError),
+
+    /// The delivery took longer than [`DELIVERY_TIMEOUT`].
+    #[error("the destination did not answer in time")]
+    TimedOut,
+
+    /// The server stopped before the delivery began.
+    #[error("the server stopped before the alert was sent")]
+    Stopped,
 }
 
 impl From<reqwest::Error> for NotifyError {
@@ -615,6 +638,7 @@ impl Notifier for SmtpNotifier {
             let mut builder =
                 AsyncSmtpTransport::<Tokio1Executor>::builder_dangerous(address.ip().to_string())
                     .port(address.port())
+                    .timeout(Some(CONNECT_TIMEOUT))
                     .tls(tls.clone());
             if let (Some(user), Some(pass)) = (&self.config.username, &self.config.password) {
                 builder = builder.credentials(Credentials::new(user.clone(), pass.clone()));
@@ -777,8 +801,11 @@ pub fn build_notifier_from_channel(
 ) -> Result<Arc<dyn Notifier>, String> {
     let policy = Arc::clone(policy);
     let invalid = |err: DestinationError| err.to_string();
-    let cfg: serde_json::Value =
-        serde_json::from_str(&record.config_json).map_err(|e| e.to_string())?;
+    let config_json = record
+        .config_json
+        .as_deref()
+        .ok_or_else(|| "the stored settings cannot be decrypted".to_owned())?;
+    let cfg: serde_json::Value = serde_json::from_str(config_json).map_err(|e| e.to_string())?;
     match record.kind.as_str() {
         "webhook" => {
             let url = cfg
@@ -895,11 +922,146 @@ impl Notifier for MemoryNotifier {
 
 type NotifierSink = (TelemetrySeverity, Arc<dyn Notifier>);
 
+/// Deliver `alert`, giving up after [`DELIVERY_TIMEOUT`].
+async fn send_in_time(notifier: &dyn Notifier, alert: &AlertMessage) -> Result<(), NotifyError> {
+    tokio::time::timeout(DELIVERY_TIMEOUT, notifier.send(alert))
+        .await
+        .unwrap_or(Err(NotifyError::TimedOut))
+}
+
+/// The alerts waiting for one channel. Severe alerts have a lane of their own, so that a large number
+/// of others neither delays them nor takes their place.
+struct Lane {
+    slots: Semaphore,
+    load: Mutex<LaneLoad>,
+}
+
+#[derive(Default)]
+struct LaneLoad {
+    held: usize,
+    /// Alerts refused because the lane was full, until they are written to the audit log.
+    refused: u64,
+}
+
+/// Which lane an alert waits in: the channel ID, and whether the alert is severe.
+type LaneKey = (String, bool);
+
+#[derive(Default)]
+struct Lanes {
+    open: HashMap<LaneKey, Arc<Lane>>,
+    stopped: bool,
+}
+
+/// Deliveries to the channels of moderators. They run in tasks of their own, so that nothing waits for
+/// a destination.
+#[derive(Default)]
+struct DeliveryQueue {
+    lanes: Mutex<Lanes>,
+    /// How many alerts are held in all lanes together.
+    held: watch::Sender<usize>,
+}
+
+/// An alert's place in its lane, given up on drop.
+struct Place {
+    queue: Arc<DeliveryQueue>,
+    lane: Arc<Lane>,
+}
+
+impl DeliveryQueue {
+    /// Take a place for an alert, or count the alert as refused if the lane is full.
+    fn enter(self: &Arc<Self>, channel_id: &str, severe: bool) -> Option<Place> {
+        let lane = {
+            let mut lanes = self.lanes.lock().expect("lanes lock");
+            let stopped = lanes.stopped;
+            let lane = lanes
+                .open
+                .entry((channel_id.to_owned(), severe))
+                .or_insert_with(|| {
+                    let slots = Semaphore::new(LANE_CONCURRENCY);
+                    if stopped {
+                        slots.close();
+                    }
+                    Arc::new(Lane {
+                        slots,
+                        load: Mutex::default(),
+                    })
+                });
+            Arc::clone(lane)
+        };
+        {
+            let mut load = lane.load.lock().expect("lane lock");
+            if load.held >= LANE_CAPACITY {
+                load.refused += 1;
+                return None;
+            }
+            load.held += 1;
+        }
+        self.held.send_modify(|held| *held += 1);
+        Some(Place {
+            queue: Arc::clone(self),
+            lane,
+        })
+    }
+}
+
+impl Place {
+    /// Wait for a slot, then deliver.
+    async fn deliver(
+        &self,
+        notifier: &dyn Notifier,
+        alert: &AlertMessage,
+    ) -> Result<(), NotifyError> {
+        let _slot = self
+            .lane
+            .slots
+            .acquire()
+            .await
+            .map_err(|_| NotifyError::Stopped)?;
+        send_in_time(notifier, alert).await
+    }
+
+    /// Alerts refused since the last call. Whoever holds a place has to record them.
+    fn take_refused(&self) -> u64 {
+        std::mem::take(&mut self.lane.load.lock().expect("lane lock").refused)
+    }
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.lane.load.lock().expect("lane lock").held -= 1;
+        self.queue.held.send_modify(|held| *held -= 1);
+    }
+}
+
+/// The deliveries of one alert. They go on without this value, which only serves to wait for them.
+#[derive(Default)]
+pub struct Deliveries {
+    errors: Vec<(String, String)>,
+    running: Vec<(String, JoinHandle<Result<(), NotifyError>>)>,
+}
+
+impl Deliveries {
+    /// Wait until every delivery succeeded or failed, and return the failures with the moderator and
+    /// kind of channel.
+    pub async fn finished(self) -> Vec<(String, String)> {
+        let mut errors = self.errors;
+        for (label, delivery) in self.running {
+            match delivery.await {
+                Ok(Ok(())) => {}
+                Ok(Err(err)) => errors.push((label, err.to_string())),
+                Err(err) => errors.push((label, err.to_string())),
+            }
+        }
+        errors
+    }
+}
+
 /// Fan-out alert dispatcher honoring per-channel minimum severity filters.
 #[derive(Default, Clone)]
 pub struct AlertDispatcher {
     sinks: Arc<Mutex<Vec<NotifierSink>>>,
     destinations: Arc<DestinationPolicy>,
+    queue: Arc<DeliveryQueue>,
 }
 
 impl AlertDispatcher {
@@ -923,6 +1085,9 @@ impl AlertDispatcher {
     }
 
     /// Register a notifier with a minimum [`TelemetrySeverity`] threshold.
+    ///
+    /// The caller of [`Self::dispatch`] or [`Self::dispatch_for_user`] waits for registered notifiers,
+    /// for [`DELIVERY_TIMEOUT`] at most. The `vigil-server` binary registers none.
     #[allow(clippy::missing_panics_doc)]
     pub fn add_notifier(&self, min_severity: TelemetrySeverity, notifier: Arc<dyn Notifier>) {
         self.sinks
@@ -931,8 +1096,8 @@ impl AlertDispatcher {
             .push((min_severity, notifier));
     }
 
-    /// Dispatch `alert` to every registered notifier whose `min_severity <= alert.severity`.
-    /// Delivery errors are logged and returned without short-circuiting other sinks.
+    /// Dispatch `alert` to every registered notifier whose `min_severity <= alert.severity`, all at the
+    /// same time. Delivery errors are logged and returned.
     #[allow(clippy::missing_panics_doc)]
     pub async fn dispatch(&self, alert: &AlertMessage) -> Vec<(String, String)> {
         let targets: Vec<Arc<dyn Notifier>> = {
@@ -944,115 +1109,224 @@ impl AlertDispatcher {
                 .collect()
         };
 
-        let mut errors = Vec::new();
+        let mut deliveries = Deliveries::default();
         for notifier in targets {
-            if let Err(err) = notifier.send(alert).await {
-                tracing::warn!(
-                    notifier = notifier.name(),
-                    error = %err,
-                    "alert delivery failed"
-                );
-                errors.push((notifier.name().to_owned(), err.to_string()));
-            }
+            let alert = alert.clone();
+            deliveries.running.push((
+                notifier.name().to_owned(),
+                tokio::spawn(async move {
+                    let result = send_in_time(notifier.as_ref(), &alert).await;
+                    if let Err(err) = &result {
+                        tracing::warn!(
+                            notifier = notifier.name(),
+                            error = %err,
+                            "alert delivery failed"
+                        );
+                    }
+                    result
+                }),
+            ));
         }
-        errors
+        deliveries.finished().await
     }
 
-    /// Dispatch `alert` both to globally registered sinks AND to every enabled alert channel
-    /// belonging to any moderator assigned to `user_id` (`primary`, `backup`, `quorum_cosigner`,
-    /// `viewer`). Delivery errors are logged and collected without short-circuiting other sinks.
+    /// Dispatch `alert` to every enabled alert channel of every moderator assigned to `user_id`
+    /// (`primary`, `backup`, `quorum_cosigner`, `viewer`), and to the registered notifiers.
+    ///
+    /// This does not wait for the channels. Each delivery runs in a task of its own, takes
+    /// [`DELIVERY_TIMEOUT`] at most, and is written to the audit log if it fails. A channel that cannot
+    /// be used is recorded in the same way and does not affect the others.
     pub async fn dispatch_for_user(
         &self,
         db: &Database,
         user_id: &str,
         alert: &AlertMessage,
-    ) -> Vec<(String, String)> {
-        let mut errors = self.dispatch(alert).await;
+    ) -> Deliveries {
+        let mut deliveries = self.start_channel_deliveries(db, user_id, alert);
+        deliveries.errors.extend(self.dispatch(alert).await);
+        deliveries
+    }
 
+    fn start_channel_deliveries(
+        &self,
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let mut deliveries = Deliveries::default();
         let assignments = match db.list_assigned_moderators(user_id) {
             Ok(list) => list,
             Err(err) => {
-                tracing::warn!(user_id, error = %err, "failed to load assigned moderators for alert fanout");
-                return errors;
+                tracing::error!(user_id, error = %err, "failed to load assigned moderators for alert fanout");
+                deliveries
+                    .errors
+                    .push((user_id.to_owned(), err.to_string()));
+                return deliveries;
             }
         };
 
         for assignment in assignments {
             let channels = match db.list_alert_channels(&assignment.moderator_id) {
-                Ok(chs) => chs,
+                Ok(channels) => channels,
                 Err(err) => {
-                    tracing::warn!(
+                    tracing::error!(
                         moderator_id = assignment.moderator_id,
                         error = %err,
                         "failed to load moderator alert channels"
                     );
+                    deliveries
+                        .errors
+                        .push((assignment.moderator_id, err.to_string()));
                     continue;
                 }
             };
-
-            for ch in channels {
-                if !ch.enabled {
+            for channel in channels {
+                let min_severity = TelemetrySeverity::parse(&channel.min_severity)
+                    .unwrap_or(TelemetrySeverity::Warn);
+                if !channel.enabled || alert.severity < min_severity {
                     continue;
                 }
-                let min_sev =
-                    TelemetrySeverity::parse(&ch.min_severity).unwrap_or(TelemetrySeverity::Warn);
-                if alert.severity < min_sev {
-                    continue;
-                }
-                let label = format!("{}:{}", assignment.moderator_id, ch.kind);
-                let Ok(notifier) = build_notifier_from_channel(&ch, &self.destinations) else {
-                    // The reason can quote the configuration, which holds secrets.
-                    tracing::warn!(
-                        moderator_id = assignment.moderator_id,
-                        channel_id = ch.id,
-                        kind = ch.kind,
-                        "invalid persisted alert channel config"
-                    );
-                    errors.push((label, "invalid channel configuration".to_owned()));
-                    continue;
-                };
-                if let Err(err) = notifier.send(alert).await {
-                    tracing::warn!(
-                        moderator_id = assignment.moderator_id,
-                        channel_id = ch.id,
-                        notifier = notifier.name(),
-                        destination = notifier.destination().map(tracing::field::display),
-                        error = %err,
-                        "per-moderator alert delivery failed"
-                    );
-                    if let NotifyError::Destination(
-                        refusal @ (DestinationError::NotPublic | DestinationError::Unencrypted),
-                    ) = err
-                    {
-                        record_refused_destination(db, &ch, refusal, alert.timestamp);
-                    }
-                    errors.push((label, err.to_string()));
+                let label = format!("{}:{}", channel.moderator_id, channel.kind);
+                match self.start_channel_delivery(db, channel, alert) {
+                    Ok(delivery) => deliveries.running.push((label, delivery)),
+                    Err(reason) => deliveries.errors.push((label, reason.to_owned())),
                 }
             }
         }
+        deliveries
+    }
 
-        errors
+    /// Start delivering `alert` to `channel`, or record why that is not possible and return the reason.
+    fn start_channel_delivery(
+        &self,
+        db: &Database,
+        channel: AlertChannelRecord,
+        alert: &AlertMessage,
+    ) -> Result<JoinHandle<Result<(), NotifyError>>, &'static str> {
+        let Ok(notifier) = build_notifier_from_channel(&channel, &self.destinations) else {
+            // The reason can quote the configuration, which holds secrets.
+            tracing::warn!(
+                moderator_id = channel.moderator_id,
+                channel_id = channel.id,
+                kind = channel.kind,
+                "alert not sent: the channel's settings are unusable"
+            );
+            let reason = "the channel's settings are unusable";
+            let details = undelivered_details(&channel, alert, reason);
+            record_undelivered(db, &channel, "ALERT_CHANNEL_UNUSABLE", &details, alert);
+            return Err(reason);
+        };
+        let severe = alert.severity >= TelemetrySeverity::HighTamper;
+        let Some(place) = self.queue.enter(&channel.id, severe) else {
+            // A delivery that is under way records how many alerts were refused.
+            return Err(LANE_FULL);
+        };
+        let (db, alert) = (db.clone(), alert.clone());
+        Ok(tokio::spawn(async move {
+            let result = place.deliver(notifier.as_ref(), &alert).await;
+            if let Err(err) = &result {
+                record_failed_delivery(&db, &channel, notifier.as_ref(), err, &alert);
+            }
+            let refused = place.take_refused();
+            if refused > 0 {
+                tracing::warn!(channel_id = channel.id, refused, "{LANE_FULL}");
+                let details = serde_json::json!({
+                    "kind": channel.kind,
+                    "reason": LANE_FULL,
+                    "alert_count": refused,
+                });
+                record_undelivered(&db, &channel, "ALERT_DELIVERY_FAILED", &details, &alert);
+            }
+            result
+        }))
+    }
+
+    /// Wait until no delivery to a moderator's channel is waiting or under way.
+    pub async fn idle(&self) {
+        let mut held = self.queue.held.subscribe();
+        // An error means that the queue is gone, and the deliveries with it.
+        let _ = held.wait_for(|held| *held == 0).await;
+    }
+
+    /// Begin no more deliveries, and wait until those under way end, which takes
+    /// [`DELIVERY_TIMEOUT`] at most. Every alert that was still waiting, or that arrives later, is
+    /// recorded as a failed delivery.
+    #[allow(clippy::missing_panics_doc)]
+    pub async fn stop(&self) {
+        {
+            let mut lanes = self.queue.lanes.lock().expect("lanes lock");
+            lanes.stopped = true;
+            for lane in lanes.open.values() {
+                lane.slots.close();
+            }
+        }
+        self.idle().await;
     }
 }
 
-/// Write a refused destination to the audit log. Every moderator can read that log, so the entry
-/// names the channel and not its destination.
-fn record_refused_destination(
+const LANE_FULL: &str = "too many alerts were waiting for the channel";
+
+/// Record that `channel` did not get `alert`.
+fn record_failed_delivery(
     db: &Database,
     channel: &AlertChannelRecord,
-    refusal: DestinationError,
-    now: u64,
+    notifier: &dyn Notifier,
+    err: &NotifyError,
+    alert: &AlertMessage,
+) {
+    tracing::warn!(
+        moderator_id = channel.moderator_id,
+        channel_id = channel.id,
+        notifier = notifier.name(),
+        destination = notifier.destination().map(tracing::field::display),
+        error = %err,
+        "per-moderator alert delivery failed"
+    );
+    if let NotifyError::Destination(
+        refusal @ (DestinationError::NotPublic | DestinationError::Unencrypted),
+    ) = err
+    {
+        let details = serde_json::json!({ "kind": channel.kind, "reason": refusal.to_string() });
+        record_undelivered(db, channel, "ALERT_DESTINATION_REFUSED", &details, alert);
+    } else {
+        let details = undelivered_details(channel, alert, &err.to_string());
+        record_undelivered(db, channel, "ALERT_DELIVERY_FAILED", &details, alert);
+    }
+}
+
+/// Which alert did not reach which kind of channel, and why. Every moderator can read the audit log, so
+/// this must not hold the destination or its credentials.
+fn undelivered_details(
+    channel: &AlertChannelRecord,
+    alert: &AlertMessage,
+    reason: &str,
+) -> serde_json::Value {
+    serde_json::json!({
+        "kind": channel.kind,
+        "reason": reason,
+        "alert": alert.kind,
+        "severity": alert.severity,
+        "device_id": alert.device_id,
+    })
+}
+
+fn record_undelivered(
+    db: &Database,
+    channel: &AlertChannelRecord,
+    action: &str,
+    details: &serde_json::Value,
+    alert: &AlertMessage,
 ) {
     let recorded = db.append_audit_log(
         "system",
         "alert-dispatcher",
-        "ALERT_DESTINATION_REFUSED",
+        action,
         Some(&channel.id),
-        &serde_json::json!({ "kind": channel.kind, "reason": refusal.to_string() }),
-        now,
+        details,
+        alert.timestamp,
     );
     if let Err(err) = recorded {
-        tracing::error!(channel_id = channel.id, error = %err, "failed to record a refused alert destination");
+        tracing::error!(channel_id = channel.id, error = %err, "failed to record an undelivered alert");
     }
 }
 

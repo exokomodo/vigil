@@ -69,7 +69,7 @@ reverse proxy that logs full URLs therefore logs the secret.
 | Moderator | Sign policy, grants and releases for assigned users, and assign other moderators to them | Sign for a device that pinned another moderator's key, or act for a user they are not assigned to |
 | Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, get an offline code or login code, or read signed grants and MDM command contents |
 | Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy or grant |
-| Device | Report its own state | Change policy, or mark itself released without a stored release grant |
+| Device | Report its own state | Change policy, or mark itself released without a stored release grant or a recently generated offline release code |
 | User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
 
 ### Assignment rules
@@ -211,15 +211,28 @@ Making the device require two signatures, and removing the single-key paths, is 
 ### Offline code
 
 Action 9 releases the device locally without the server. See
-[protocol.md](./protocol.md#offline-codes).
+[protocol.md](./protocol.md#offline-codes). When a moderator generates such a code on the server, the server
+remembers the device, the challenge counter, the moderator and the time, but not the code.
 
 ### What the server records
 
-When a device finishes releasing, it sends a `CLEAN_UNENROLL` event with the grant ID. The server
-accepts it only if that ID is an active `unenroll` grant stored for that device
-(`has_valid_release_grant` in `crates/vigil-server/src/api.rs`), issued by a moderator who still has an acting
-role. Otherwise it stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected`
-and keeps the dead-man's switch armed.
+When a device finishes releasing, it sends a `CLEAN_UNENROLL` event. `release_basis` in
+`crates/vigil-server/src/api.rs` accepts it in two cases:
+
+- **It names a grant**, which must be an active `unenroll` grant stored for that device and issued by a moderator
+  who still has an acting role.
+- **It says that an offline code was used.** The device must also have reported an `OFFLINE_UNLOCK_USED` event for
+  a release, and a moderator who still has an acting role must have generated a release code on the server for that
+  challenge counter in the last 24 hours. Accepting the release uses up every code generated for the device.
+
+Otherwise it stores an `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, sets the device to `tamper_suspected` and keeps
+the dead-man's switch armed. The `reason` in its metadata tells an offline release without a matching code from
+a release without a valid grant.
+
+**The server cannot verify that an offline code was entered.** It relies on a moderator having decided to release
+the device, as it does for a grant. A code made with `vigilctl offline-code` leaves no record on the server, and
+neither does one from before the server kept these records, so a release by either is recorded as an
+`UNINSTALL_ATTEMPT`. So is one that reaches the server more than 24 hours after the code was generated.
 
 A way for a user to leave on their own, slowly and with notice to their moderators, is planned in #29.
 It does not exist today.

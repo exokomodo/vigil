@@ -153,6 +153,8 @@ impl Harness {
         dispatcher
             .dispatch_for_user(&self.state.db, SAM, &alert)
             .await
+            .finished()
+            .await
     }
 }
 
@@ -394,7 +396,7 @@ async fn email_goes_to_the_checked_address_and_unencrypted_only_if_allowed() {
     let mut channel = h.state.db.list_alert_channels(ALLY).expect("channels");
     let mut channel = channel.pop().expect("channel");
     assert_eq!(channel.id, id);
-    channel.config_json = smtp(host, port, false).to_string();
+    channel.config_json = Some(smtp(host, port, false).to_string());
     let updated = h.state.db.update_alert_channel(&channel);
     updated.expect("update");
     assert_eq!(h.alert().await, []);

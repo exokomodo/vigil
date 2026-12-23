@@ -876,6 +876,7 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     assert_eq!(transitions.len(), 1);
     assert_eq!(transitions[0].to_state, "missing");
 
+    state.dispatcher.idle().await;
     let mx_deliveries = captured_matrix.lock().expect("mx lock").clone();
     assert_eq!(
         mx_deliveries.len(),

@@ -121,7 +121,7 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
     let state = Arc::new(state);
 
-    let _scheduler = spawn_deadman_scheduler(
+    let scheduler = spawn_deadman_scheduler(
         Arc::clone(&state),
         Duration::from_secs(args.sweep_interval_sec.max(5)),
     );
@@ -143,6 +143,33 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         );
     }
 
-    axum::serve(listener, build_app(state)).await?;
+    let dispatcher = state.dispatcher.clone();
+    tokio::select! {
+        served = axum::serve(listener, build_app(state)) => served?,
+        () = stop_requested() => tracing::info!("stopping: finishing the alerts under way"),
+    }
+    scheduler.abort();
+    dispatcher.stop().await;
     Ok(())
+}
+
+/// Wait for Ctrl-C or, on Unix, `SIGTERM`.
+async fn stop_requested() {
+    let interrupt = async {
+        if tokio::signal::ctrl_c().await.is_err() {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    {
+        use tokio::signal::unix::{SignalKind, signal};
+        if let Ok(mut terminate) = signal(SignalKind::terminate()) {
+            tokio::select! {
+                () = interrupt => {}
+                _ = terminate.recv() => {}
+            }
+            return;
+        }
+    }
+    interrupt.await;
 }

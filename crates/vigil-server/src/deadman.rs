@@ -70,10 +70,6 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
 
         if elapsed > device.heartbeat_grace_sec {
             let from_state = device.deadman_state.clone();
-            state
-                .db
-                .set_device_deadman_state(&device.id, "missing", None)?;
-
             let event_id = format!("evt_{}", Uuid::new_v4().simple());
             let metadata = serde_json::json!({
                 "elapsed_sec": elapsed,
@@ -84,25 +80,29 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
             });
             let metadata_json = serde_json::to_string(&metadata)?;
 
-            state.db.insert_tamper_event(&TamperEventRecord {
-                id: event_id.clone(),
-                device_id: device.id.clone(),
-                seq: device.last_heartbeat_seq,
-                event_ts: now,
-                received_at: now,
-                severity: TelemetrySeverity::CriticalDeadman.as_str().to_owned(),
-                kind: TamperEventKind::CriticalDeadman.as_str().to_owned(),
-                metadata_json,
+            // A device that is `missing` is not looked at again, so the state must not be stored
+            // without the event.
+            state.db.in_transaction(|tx| {
+                tx.set_device_deadman_state(&device.id, "missing", None)?;
+                tx.insert_tamper_event(&TamperEventRecord {
+                    id: event_id,
+                    device_id: device.id.clone(),
+                    seq: device.last_heartbeat_seq,
+                    event_ts: now,
+                    received_at: now,
+                    severity: TelemetrySeverity::CriticalDeadman.as_str().to_owned(),
+                    kind: TamperEventKind::CriticalDeadman.as_str().to_owned(),
+                    metadata_json,
+                })?;
+                tx.append_audit_log(
+                    "system",
+                    "deadman-scheduler",
+                    "CRITICAL_DEADMAN",
+                    Some(&device.id),
+                    &metadata,
+                    now,
+                )
             })?;
-
-            state.db.append_audit_log(
-                "system",
-                "deadman-scheduler",
-                "CRITICAL_DEADMAN",
-                Some(&device.id),
-                &metadata,
-                now,
-            )?;
 
             let alert = AlertMessage::new(
                 TelemetrySeverity::CriticalDeadman,
