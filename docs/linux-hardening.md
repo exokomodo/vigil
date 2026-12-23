@@ -99,11 +99,18 @@ Verify inside browsers:
 
 `vigil-daemon` generates and atomically applies an exclusive `table inet vigil` ruleset that:
 
-1. Exempts loopback (`lo`), the `_vigil` daemon UID, and the configured `vigil-server` control-plane endpoint.
-2. Rejects direct outbound UDP/TCP port `53` and `DoT` (TCP port `853`), over IPv4 and IPv6.
-3. Blocks known public `DoH` IPv4/IPv6 resolver sets (Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad, ControlD) on ports `80/443/8443`.
+1. Exempts loopback (`lo`), the `_vigil` daemon UID, and the configured `vigil-server` control-plane endpoint, for traffic the host itself sends.
+2. Rejects direct DNS (UDP/TCP port `53`), `DoT` (TCP port `853`) and DNS over QUIC (UDP port `853`), over IPv4 and IPv6.
+3. Blocks known public `DoH` resolver addresses on ports `80/443/8443`. The IPv4 set covers Cloudflare, Google, Quad9, OpenDNS, AdGuard, NextDNS, Mullvad and ControlD. The IPv6 set covers the same providers except OpenDNS and Mullvad.
 4. Drops UDP/443 (`QUIC`) when `block_quic_for_monitored = true`, causing browsers to gracefully fall back to inspectable TCP TLS SNI.
 5. Permits Moderator-allowlisted work VPN endpoints (`allowed_vpn_endpoints`) while blocking unauthorized VPN/Tor ports (`500`, `1194`, `1701`, `1723`, `4500`, `51820`, `9001`, `9030`, `9050`, `9150`).
+
+**Forwarded traffic.** The same blocks apply to traffic the host routes for containers, virtual machines or a shared connection. Of the exemptions, only the approved VPN endpoints carry over. Two consequences for a host that runs such workloads:
+
+- DNS to any other resolver is rejected, not redirected to the local proxy. Give containers and virtual machines a resolver on the host itself, for example by setting `--dns-bind` to an address they can reach.
+- A service that is published from a container, or used by one container in another network, cannot use a blocked port such as `53`, `853` or `9001`.
+
+**`DoH` by address and by name.** The address sets are fixed lists and cannot name every resolver. The second control is the DNS proxy, which answers `NXDOMAIN` for a list of `DoH` hostnames that includes the main one of each provider above, over either address family. It applies only to names looked up through the proxy, so it does not cover a client that connects to a resolver by address. Both lists are in [`antibypass.rs`](../crates/vigil-core/src/antibypass.rs).
 
 If `table inet vigil` is ever flushed or altered out-of-band, `FirewallWatchdog::verify_and_reconcile` atomically re-applies the expected ruleset and dispatches a `HIGH_TAMPER: FIREWALL_RULE_TAMPER` alert to the Moderator.
 
@@ -117,6 +124,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | --- | --- | --- |
 | Direct DNS blocked | `dig @1.1.1.1 example.com` | Rejected by `inet vigil`; `BYPASS_DNS_ATTEMPT` |
 | Direct DNS over IPv6 blocked | `dig @2606:4700:4700::1111 example.com` | Rejected by `inet vigil` |
+| DNS over TLS and QUIC blocked | `kdig +tls @1.1.1.1 example.com` and `kdig +quic @94.140.14.14 example.com` | Rejected by `inet vigil` |
 | Public DoH IP blocked | `curl -I https://1.1.1.1/dns-query` | TCP reset by `inet vigil` |
 | DoH domain blocked | `dig @127.0.0.1 dns.google` | `NXDOMAIN` + `BYPASS_DOH_ATTEMPT` telemetry |
 | SafeSearch enforced | `dig @127.0.0.1 www.google.com` | CNAME `forcesafesearch.google.com` |

@@ -115,7 +115,7 @@ impl Default for EnforcementConfig {
 #[serde(default)]
 #[allow(clippy::struct_excessive_bools)]
 pub struct AntiBypassConfig {
-    /// Block direct outbound UDP/TCP 53 and `DoT` TCP 853.
+    /// Block direct outbound DNS (UDP/TCP 53), `DoT` (TCP 853) and DNS over QUIC (UDP 853).
     pub block_third_party_dns: bool,
     /// Block known third-party `DoH` resolver endpoints.
     pub block_doh_endpoints: bool,

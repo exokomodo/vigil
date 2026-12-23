@@ -101,12 +101,16 @@ cannot do those yet.
 - A UDP DNS proxy (`crates/vigil-daemon/src/dns_proxy.rs`). It answers blocked names with `NXDOMAIN`,
   rewrites SafeSearch names, checks CNAME targets and strips ECH parameters.
 - An `nftables` table named `inet vigil` (`firewall.rs`). It blocks direct DNS, known DNS-over-HTTPS
-  resolvers, QUIC, and common VPN and Tor ports. Each block applies to IPv4 and IPv6. Loopback and the
-  `_vigil` user are exempt.
+  resolvers, QUIC, and common VPN and Tor ports. Direct DNS means UDP and TCP on ports 53 and 853, which
+  includes DNS over TLS and DNS over QUIC. Each block applies to IPv4 and IPv6, both to traffic the host
+  sends (the `output` chain) and to traffic it routes for containers, virtual machines or a shared
+  connection (the `forward` chain). Loopback and the `_vigil` user are exempt in `output` only. An approved
+  VPN endpoint is allowed in both.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 
 The daemon does not redirect DNS traffic. The system resolver has to be pointed at the proxy, as the
-[Linux guide](../linux-hardening.md) describes. TLS and QUIC inspection are not used on Linux.
+[Linux guide](../linux-hardening.md) describes. Forwarded DNS is rejected, not redirected to the proxy, so a
+container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
 
 **Known limits today.**
 
@@ -165,7 +169,7 @@ The release workflow builds the menu bar app this way in release mode. The shim 
 ## Windows
 
 **What exists.** `crates/vigil-daemon/src/windows.rs` compiles a policy into a Windows Filtering
-Platform ruleset. It also renders service permissions, hardening commands, and Chrome, Edge and Firefox
+Platform ruleset, which covers the same direct DNS ports as Linux in both address families. It also renders service permissions, hardening commands, and Chrome, Edge and Firefox
 policies.
 
 **Known limits today.**

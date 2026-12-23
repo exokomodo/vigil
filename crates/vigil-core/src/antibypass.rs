@@ -11,6 +11,10 @@ use serde::{Deserialize, Serialize};
 use crate::crypto::PolicyVersionGuard;
 use crate::policy::{AntiBypassConfig, normalize_domain};
 
+/// Destination ports of direct DNS, blocked over both UDP and TCP when `block_third_party_dns` is
+/// active: plain DNS (53), and `DoT` (TCP) and DNS over QUIC (UDP), which share 853.
+pub const DIRECT_DNS_PORTS: &[u16] = &[53, 853];
+
 /// Well-known public `DoH` resolver IPv4 addresses blocked when `block_doh_endpoints` is active.
 pub const KNOWN_DOH_IPV4: &[Ipv4Addr] = &[
     // Cloudflare
@@ -52,6 +56,12 @@ pub const KNOWN_DOH_IPV6: &[Ipv6Addr] = &[
     // AdGuard
     Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad1, 0x00ff),
     Ipv6Addr::new(0x2a10, 0x50c0, 0, 0, 0, 0, 0x0ad2, 0x00ff),
+    // NextDNS
+    Ipv6Addr::new(0x2a07, 0xa8c0, 0, 0, 0, 0, 0, 0),
+    Ipv6Addr::new(0x2a07, 0xa8c1, 0, 0, 0, 0, 0, 0),
+    // ControlD
+    Ipv6Addr::new(0x2606, 0x1a40, 0, 0, 0, 0, 0, 0x0011),
+    Ipv6Addr::new(0x2606, 0x1a40, 0, 0, 0, 0, 0, 0x0022),
 ];
 
 /// Well-known public `DoH` resolver hostnames.
@@ -282,8 +292,8 @@ impl AntiBypassDetector {
     ) -> Option<BypassFinding> {
         let host_norm = dst_host.map(normalize_domain);
 
-        // 1. Direct outbound third-party DNS (53) or DoT (853)
-        if self.config.block_third_party_dns && matches!(dst_port, 53 | 853) {
+        // 1. Direct outbound third-party DNS (53), DoT (TCP 853) or DNS over QUIC (UDP 853)
+        if self.config.block_third_party_dns && DIRECT_DNS_PORTS.contains(&dst_port) {
             let target = format_endpoint(dst_ip, host_norm.as_deref(), dst_port);
             return Some(BypassFinding {
                 kind: TamperEventKind::BypassDnsAttempt,
@@ -544,6 +554,31 @@ mod tests {
             )
             .expect("direct DNS blocked");
         assert_eq!(direct_dns.kind, TamperEventKind::BypassDnsAttempt);
+    }
+
+    #[test]
+    fn direct_dns_ports_are_blocked_over_udp_and_tcp_in_both_families() {
+        let detector = AntiBypassDetector::new(AntiBypassConfig::default());
+        let disabled = AntiBypassDetector::new(AntiBypassConfig {
+            block_third_party_dns: false,
+            ..AntiBypassConfig::default()
+        });
+        for ip in ["192.0.2.53", "2001:db8::53"] {
+            let ip: IpAddr = ip.parse().expect("test address");
+            for port in [53, 853] {
+                for is_udp in [true, false] {
+                    let finding = detector
+                        .check_connection(Some(ip), None, port, is_udp, false)
+                        .expect("direct DNS blocked");
+                    assert_eq!(finding.kind, TamperEventKind::BypassDnsAttempt);
+                    assert!(
+                        disabled
+                            .check_connection(Some(ip), None, port, is_udp, false)
+                            .is_none()
+                    );
+                }
+            }
+        }
     }
 
     #[test]

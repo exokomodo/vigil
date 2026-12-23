@@ -12,8 +12,8 @@ use std::sync::{Arc, Mutex};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS,
-    PolicyBundle, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    AntiBypassDetector, DIRECT_DNS_PORTS, KNOWN_DOH_IPV4, KNOWN_DOH_IPV6, KNOWN_TOR_PORTS,
+    KNOWN_VPN_PORTS, PolicyBundle, TamperEventKind, TelemetryEvent, TelemetrySeverity,
 };
 
 /// Errors produced when applying, inspecting, or flushing firewall rules.
@@ -109,17 +109,45 @@ pub fn render_nftables_ruleset(policy: &PolicyBundle, cfg: &NftablesConfig) -> S
         }
     }
 
-    // Block direct third-party DNS (UDP/TCP 53) and DoT (TCP 853)
+    write_dns_and_quic_rules(&mut out, policy);
+    // Allow Moderator-approved work VPN IP endpoints before blocking unauthorized VPN/Tor ports
+    if policy.anti_bypass.block_unauthorized_vpn {
+        write_vpn_rules(&mut out, &policy.anti_bypass.allowed_vpn_endpoints);
+    }
+    let _ = writeln!(out, "    }}");
+
+    // Traffic routed through this host for containers, virtual machines or a shared connection. The
+    // loopback, daemon user and control-plane exemptions exist for the daemon's own traffic, which
+    // is never forwarded, so none of them belongs here.
+    let _ = writeln!(out, "    chain forward {{");
+    let _ = writeln!(
+        out,
+        "        type filter hook forward priority 0; policy accept;"
+    );
+    write_dns_and_quic_rules(&mut out, policy);
+    if policy.anti_bypass.block_unauthorized_vpn {
+        write_forwarded_vpn_reply_rules(&mut out, &policy.anti_bypass.allowed_vpn_endpoints);
+        write_vpn_rules(&mut out, &policy.anti_bypass.allowed_vpn_endpoints);
+    }
+    let _ = writeln!(out, "    }}");
+    let _ = writeln!(out, "}}");
+    out
+}
+
+/// Blocking rules for direct DNS, `DoH` resolvers and QUIC, shared by every chain.
+fn write_dns_and_quic_rules(out: &mut String, policy: &PolicyBundle) {
+    // Block direct third-party DNS, DoT and DNS over QUIC
     if policy.anti_bypass.block_third_party_dns {
+        let dns_ports = join_ports(DIRECT_DNS_PORTS);
         // `icmpx` answers in the packet's own family. `icmp` or `icmpv6` would make `nft` limit the
         // whole rule to that one family.
         let _ = writeln!(
             out,
-            "        udp dport 53 counter reject with icmpx type admin-prohibited comment \"vigil-block-direct-dns\""
+            "        udp dport {{ {dns_ports} }} counter reject with icmpx type admin-prohibited comment \"vigil-block-direct-dns-doq\""
         );
         let _ = writeln!(
             out,
-            "        tcp dport {{ 53, 853 }} counter reject with tcp reset comment \"vigil-block-direct-dns-dot\""
+            "        tcp dport {{ {dns_ports} }} counter reject with tcp reset comment \"vigil-block-direct-dns-dot\""
         );
     }
 
@@ -150,15 +178,30 @@ pub fn render_nftables_ruleset(policy: &PolicyBundle, cfg: &NftablesConfig) -> S
             "        udp dport 443 counter drop comment \"vigil-block-quic\""
         );
     }
+}
 
-    // Allow Moderator-approved work VPN IP endpoints before blocking unauthorized VPN/Tor ports
-    if policy.anti_bypass.block_unauthorized_vpn {
-        write_vpn_rules(&mut out, &policy.anti_bypass.allowed_vpn_endpoints);
+/// Accept what a Moderator-approved VPN endpoint sends back to a forwarded client.
+///
+/// Both directions pass the `forward` hook, and VPN clients often use the VPN port as their source
+/// port, so the port blocks would otherwise match the replies.
+fn write_forwarded_vpn_reply_rules(out: &mut String, allowed_vpn_endpoints: &[String]) {
+    for (ip, port) in allowed_vpn_endpoints
+        .iter()
+        .filter_map(|spec| parse_ip_port(spec))
+    {
+        let family = if ip.is_ipv4() { "ip" } else { "ip6" };
+        for proto in ["udp", "tcp"] {
+            let _ = writeln!(
+                out,
+                "        {family} saddr {ip} {proto} sport {port} accept comment \"vigil-allow-vpn-reply\""
+            );
+        }
     }
+}
 
-    let _ = writeln!(out, "    }}");
-    let _ = writeln!(out, "}}");
-    out
+fn join_ports(ports: &[u16]) -> String {
+    let ports: Vec<String> = ports.iter().map(ToString::to_string).collect();
+    ports.join(", ")
 }
 
 fn write_vpn_rules(out: &mut String, allowed_vpn_endpoints: &[String]) {
@@ -189,20 +232,14 @@ fn write_vpn_rules(out: &mut String, allowed_vpn_endpoints: &[String]) {
         }
     }
 
-    let vpn_ports: Vec<String> = KNOWN_VPN_PORTS
-        .iter()
-        .chain(KNOWN_TOR_PORTS.iter())
-        .map(ToString::to_string)
-        .collect();
+    let vpn_ports = join_ports(&[KNOWN_VPN_PORTS, KNOWN_TOR_PORTS].concat());
     let _ = writeln!(
         out,
-        "        udp dport {{ {} }} counter drop comment \"vigil-block-unauth-vpn-udp\"",
-        vpn_ports.join(", ")
+        "        udp dport {{ {vpn_ports} }} counter drop comment \"vigil-block-unauth-vpn-udp\""
     );
     let _ = writeln!(
         out,
-        "        tcp dport {{ {} }} counter reject with tcp reset comment \"vigil-block-unauth-vpn-tcp\"",
-        vpn_ports.join(", ")
+        "        tcp dport {{ {vpn_ports} }} counter reject with tcp reset comment \"vigil-block-unauth-vpn-tcp\""
     );
 }
 
@@ -547,11 +584,32 @@ mod tests {
         Some((proto, ports))
     }
 
-    /// Every blocked (protocol, port, limited to known resolver addresses) for `family`.
-    fn blocked(ruleset: &str, family: Family) -> BTreeSet<(&'static str, u16, bool)> {
-        ruleset
+    const CHAINS: [&str; 2] = ["output", "forward"];
+
+    /// Rules of `chain`, in order.
+    fn chain_rules<'a>(ruleset: &'a str, chain: &str) -> Vec<&'a str> {
+        let header = format!("chain {chain} {{");
+        let mut lines = ruleset
             .lines()
-            .filter(|rule| rule.contains(" reject ") || rule.contains(" drop "))
+            .map(str::trim)
+            .skip_while(|line| *line != header)
+            .skip(1);
+        assert_eq!(
+            lines.next(),
+            Some(format!("type filter hook {chain} priority 0; policy accept;").as_str())
+        );
+        lines.take_while(|line| *line != "}").collect()
+    }
+
+    fn is_blocking(rule: &str) -> bool {
+        rule.contains(" reject ") || rule.contains(" drop ")
+    }
+
+    /// Every blocked (protocol, port, limited to known resolver addresses) for `family` in `chain`.
+    fn blocked(ruleset: &str, chain: &str, family: Family) -> BTreeSet<(&'static str, u16, bool)> {
+        chain_rules(ruleset, chain)
+            .into_iter()
+            .filter(|rule| is_blocking(rule))
             .filter(|rule| covers_family(rule, family))
             .flat_map(|rule| {
                 let (proto, ports) = matched_ports(rule).expect("blocking rule names its ports");
@@ -564,27 +622,33 @@ mod tests {
     }
 
     #[test]
-    fn direct_dns_and_dot_are_blocked_over_ipv4_and_ipv6() {
+    fn direct_dns_dot_and_doq_are_blocked_in_every_chain_and_family() {
         let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
-        for family in [Family::V4, Family::V6] {
-            let blocked = blocked(&rendered, family);
-            for (proto, port) in [("udp", 53), ("tcp", 53), ("tcp", 853)] {
-                assert!(
-                    blocked.contains(&(proto, port, false)),
-                    "{proto}/{port} must be blocked over {family:?}:\n{rendered}"
-                );
+        for chain in CHAINS {
+            for family in [Family::V4, Family::V6] {
+                let blocked = blocked(&rendered, chain, family);
+                for (proto, port) in [("udp", 53), ("tcp", 53), ("udp", 853), ("tcp", 853)] {
+                    assert!(
+                        blocked.contains(&(proto, port, false)),
+                        "{proto}/{port} must be blocked in {chain} over {family:?}:\n{rendered}"
+                    );
+                }
             }
         }
     }
 
     #[test]
-    fn every_blocked_port_is_blocked_over_both_families() {
+    fn every_blocked_port_is_blocked_in_every_chain_and_family() {
         let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
-        let v4 = blocked(&rendered, Family::V4);
-        assert!(v4.contains(&("tcp", 443, true)));
-        assert!(v4.contains(&("udp", 443, false)));
-        assert!(v4.contains(&("udp", 51820, false)));
-        assert_eq!(v4, blocked(&rendered, Family::V6));
+        let expected = blocked(&rendered, "output", Family::V4);
+        assert!(expected.contains(&("tcp", 443, true)));
+        assert!(expected.contains(&("udp", 443, false)));
+        assert!(expected.contains(&("udp", 51820, false)));
+        for chain in CHAINS {
+            for family in [Family::V4, Family::V6] {
+                assert_eq!(expected, blocked(&rendered, chain, family));
+            }
+        }
         for resolver in KNOWN_DOH_IPV6 {
             assert!(rendered.contains(&resolver.to_string()));
         }
@@ -593,10 +657,10 @@ mod tests {
     #[test]
     fn local_proxy_and_daemon_user_are_exempt_before_any_blocking_rule() {
         let rendered = render_nftables_ruleset(&sample_policy(), &NftablesConfig::default());
-        let rules: Vec<&str> = rendered.lines().map(str::trim).collect();
+        let rules = chain_rules(&rendered, "output");
         let first_block = rules
             .iter()
-            .position(|rule| rule.contains(" reject ") || rule.contains(" drop "))
+            .position(|rule| is_blocking(rule))
             .expect("a blocking rule");
         for exemption in ["oifname \"lo\" accept", "meta skuid \"_vigil\" accept"] {
             let position = rules
@@ -605,6 +669,49 @@ mod tests {
                 .expect("exemption present");
             assert!(position < first_block);
         }
+    }
+
+    #[test]
+    fn forwarded_traffic_is_exempt_only_for_approved_vpn_endpoints() {
+        let mut policy = sample_policy();
+        policy
+            .anti_bypass
+            .allowed_vpn_endpoints
+            .push("[2001:db8::10]:1194".to_owned());
+        let cfg = NftablesConfig {
+            control_plane_ip: Some(IpAddr::V4(Ipv4Addr::new(10, 0, 0, 5))),
+            ..NftablesConfig::default()
+        };
+        let rendered = render_nftables_ruleset(&policy, &cfg);
+        let rules = chain_rules(&rendered, "forward");
+        let accepted: Vec<&str> = rules
+            .iter()
+            .filter_map(|rule| rule.split_once(" accept").map(|(matched, _)| matched))
+            .collect();
+        assert_eq!(
+            accepted,
+            [
+                "ip saddr 198.51.100.10 udp sport 51820",
+                "ip saddr 198.51.100.10 tcp sport 51820",
+                "ip6 saddr 2001:db8::10 udp sport 1194",
+                "ip6 saddr 2001:db8::10 tcp sport 1194",
+                "ip daddr 198.51.100.10 udp dport 51820",
+                "ip daddr 198.51.100.10 tcp dport 51820",
+                "ip6 daddr 2001:db8::10 udp dport 1194",
+                "ip6 daddr 2001:db8::10 tcp dport 1194",
+            ]
+        );
+        // The exemptions relax the VPN port blocks only, so every other block comes first.
+        let first_accept = rules
+            .iter()
+            .position(|rule| rule.contains(" accept "))
+            .expect("an approved endpoint");
+        assert!(
+            rules[first_accept..]
+                .iter()
+                .filter(|rule| is_blocking(rule))
+                .all(|rule| rule.contains("vigil-block-unauth-vpn"))
+        );
     }
 
     #[test]
