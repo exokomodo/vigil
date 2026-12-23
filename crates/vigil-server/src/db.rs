@@ -15,6 +15,10 @@ use vigil_core::{GrantScope, OfflineSecret, SignedEnvelope};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
 
+mod usage;
+
+pub use usage::{UsageQuery, UsageSummary};
+
 type HmacSha256 = Hmac<Sha256>;
 
 /// Database and persistence errors.
@@ -35,6 +39,10 @@ pub enum DbError {
     /// The change would break a rule about who holds which role for a user.
     #[error("{0}")]
     AssignmentRefused(#[from] AssignmentRefusal),
+
+    /// The dates of a usage query are not a period.
+    #[error("from and to must be dates as YYYY-MM-DD, with from not after to")]
+    InvalidUsagePeriod,
 
     /// Password hashing or verification failure.
     #[error("password hash error: {0}")]
@@ -1230,6 +1238,7 @@ impl Database {
              WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
             ",
         )?;
+        conn.execute_batch(usage::SCHEMA)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),

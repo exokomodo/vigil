@@ -60,7 +60,7 @@ their own machine.
    metadata. No wire type or table has a field for screenshots or image data. Automated tests for
    this guarantee are tracked in #40.
 
-There is no usage or screen-time reporting yet (#20).
+The server can store time spent in apps, but no client reports it yet (#20).
 
 ## Where a change goes
 

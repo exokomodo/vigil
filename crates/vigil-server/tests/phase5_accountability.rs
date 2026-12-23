@@ -323,6 +323,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
             health_flags: HealthFlags::default(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         };
         sign_heartbeat(payload, &dev_kp).expect("sign hb")
     };

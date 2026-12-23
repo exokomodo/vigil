@@ -11,6 +11,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
+| `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650 |
 
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
 
@@ -27,6 +28,7 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 | `api.rs` | Router, handlers and authentication |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
+| `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
@@ -68,8 +70,11 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `quorum_approvals` | Approvals for those requests, with any attached grant |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
+| `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
+| `usage_events` | Limits reached or overridden, and sessions after a block |
+| `usage_status` | When each device last reported usage, and how much of it was refused |
 
-No table has a column for images, page content or usage time.
+No table has a column for images or page content.
 
 ## Routes and authentication
 
@@ -87,7 +92,7 @@ All routes are registered in `build_router` in `api.rs`.
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
 | User sign-in | `/api/v1/user/login` | Single-use login code |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
-| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
 | Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
 
@@ -177,7 +182,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read the digest, usage, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
@@ -337,6 +342,30 @@ alone are kept as they are, and a repeat of one from the same device is still re
 above, so minor events never push a severe one out. The dashboard does the same with 100. The number left out
 is in the `X-Events-Not-Shown` and `X-Severe-Events-Not-Shown` headers of the list, and in `events_not_shown`
 and `severe_events_not_shown` of the dashboard, which the console shows below the table.
+
+## Usage
+
+The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. **No client reports
+any yet** (#31, #32, #33), the console does not show it, and the digest does not contain it (#35).
+
+- **Storing** happens after the heartbeat and its events are stored, in a transaction of its own, so nothing about
+  usage can undo them. If it fails, the server logs an error without the content, and the response tells the device to
+  keep the report.
+- **Reading.** `GET /api/v1/mod/users/{user_id}/usage` needs an assignment to the user in any role, and the session in a
+  header. `GET /api/v1/user/{user_id}/usage` is for the user and their own devices, with 30 requests a
+  minute. Both write `USER_USAGE_VIEWED` with the dates to the audit log.
+- **Query.** `from` and `to` are dates as `YYYY-MM-DD` on [the user's calendar](./protocol.md#the-users-day), and
+  `device_id` and `category` narrow the answer. Without dates it covers seven days up to today, by the UTC offset of the user's
+  latest usage. A signed device request cannot have a query, because the signature does not cover it.
+- **Answer.** `totals` has the seconds by day, device and category. `apps` has the 200 apps and websites with the most time,
+  and `events` the latest 200 events, with the number left out in `apps_not_shown` and `events_not_shown`.
+- **No row means that nothing was reported**, not that no time was spent. `devices` says for each device when it last
+  reported usage, or null if it never did, and how many items were refused. An item sent again is counted again.
+- **Retention.** After each sweep the server deletes usage from days more than `--usage-retention-days` before the
+  current day in UTC. A shorter value takes effect at the next start and cannot be undone. Nothing else is
+  deleted: tamper events, the audit log and heartbeats stay. Deleted usage can remain in backups, and in unused parts of the
+  database file until they are overwritten.
+- **The rows are not encrypted**, like events and check-ins, so whoever can read the database file can read them (#38).
 
 ## Dead-man's switch
 
@@ -538,7 +567,7 @@ until the device next connects.
 
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
-quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts, releases,
+quorum steps, offline codes, login codes, user access, views of usage, MDM activity, dead-man alerts, releases,
 [refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go) and
 [alerts that were not delivered](#delivery-and-failures).
 

@@ -233,6 +233,7 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
             health_flags: HealthFlags::default(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         };
         sign_heartbeat(payload, &dev_kp).expect("sign hb")
     };

@@ -16,8 +16,10 @@ pub mod policy;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
+pub mod registrable_domain;
 pub mod sni;
 pub mod url_filter;
+pub mod usage;
 
 pub use antibypass::{
     AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS, DOH_PROVIDERS, DohProvider,
@@ -94,4 +96,8 @@ pub use url_filter::{
     KeywordList, KeywordListRegistry, ParsedUrl, SEARCH_QUERY_PARAMS, UrlDecisionReason,
     UrlFilterDecision, UrlFilterError, UrlFilterEvaluator, contains_whole_term,
     normalize_search_text, parse_url, percent_decode_repeated,
+};
+pub use usage::{
+    AppCategory, AppId, USAGE_SCHEMA_VERSION, UsageAttributes, UsageEvent, UsageEventId,
+    UsageEventName, UsagePeriod, UsageRecord, UsageReport, read_usage_report,
 };

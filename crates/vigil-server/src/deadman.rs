@@ -14,6 +14,7 @@ use vigil_core::{TamperEventKind, TelemetrySeverity};
 use crate::AppState;
 use crate::db::{DbError, TamperEventRecord};
 use crate::notify::{AlertDetails, AlertMessage};
+use crate::usage::prune_usage;
 
 /// Summary of a device state transition performed by a dead-man's-switch sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -142,7 +143,8 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize).
+/// records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize)
+/// and calls [`prune_usage`].
 #[must_use]
 pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -155,6 +157,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             state
                 .refusals
                 .summarize(&state.db, state.clock.now_unix_ts());
+            if let Err(err) = prune_usage(&state) {
+                tracing::error!(error = %err, "deleting old usage failed");
+            }
         }
     })
 }

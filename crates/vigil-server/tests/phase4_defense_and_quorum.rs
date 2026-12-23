@@ -514,6 +514,7 @@ async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
             health_flags: HealthFlags::default(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         },
         &dev_kp,
     )

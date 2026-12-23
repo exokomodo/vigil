@@ -1,0 +1,68 @@
+# Vigil App Categories
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# What a foreground app is mainly for, in usage reports. An app has exactly one category.
+# `AppCategory` in crates/vigil-core/src/usage.rs lists the same names, and a test compares them.
+
+schema_version = 1
+license = "CC0-1.0"
+
+[categories.browsers]
+description = "Web browsers"
+
+[categories.social]
+description = "Social networks, forums and feeds"
+
+[categories.messaging]
+description = "Chat, email and calls"
+
+[categories.dating]
+description = "Dating apps"
+
+[categories.video]
+description = "Watching video, films and live streams"
+
+[categories.audio]
+description = "Music, podcasts and audiobooks"
+
+[categories.games]
+description = "Games, game stores and launchers"
+
+[categories.gambling]
+description = "Betting, casino and lottery apps"
+
+[categories.shopping]
+description = "Shops, marketplaces and auctions"
+
+[categories.news]
+description = "News and magazines"
+
+[categories.reading]
+description = "Books, comics and documents to read"
+
+[categories.education]
+description = "Learning and courses"
+
+[categories.productivity]
+description = "Office work, notes, calendars and files"
+
+[categories.development]
+description = "Writing and running software"
+
+[categories.creativity]
+description = "Making pictures, music, video or designs"
+
+[categories.finance]
+description = "Banking, payments and investments"
+
+[categories.health]
+description = "Health, fitness and medical apps"
+
+[categories.travel]
+description = "Maps, transport and trips"
+
+[categories.system]
+description = "Settings, launchers and other parts of the operating system"
+
+[categories.uncategorized]
+description = "The device does not know what the app is for"
