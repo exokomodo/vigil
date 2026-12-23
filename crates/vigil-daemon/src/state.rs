@@ -1,5 +1,6 @@
 //! What the daemon keeps in its state directory, so that a restart continues as the same device.
 
+use std::collections::BTreeSet;
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
@@ -69,6 +70,8 @@ pub struct DaemonState {
     pub policy: Option<SignedEnvelope>,
     /// Events and counters the server has not acknowledged.
     pub outbox: Outbox,
+    /// Hashes of the grants that were reported as unreadable, so that each is reported once.
+    pub unreadable_grants: BTreeSet<String>,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -99,6 +102,7 @@ impl DaemonState {
             clock_high_water: 0,
             policy: None,
             outbox: Outbox::default(),
+            unreadable_grants: BTreeSet::new(),
             released: false,
             stopped_cleanly: false,
             saved_at: 0,

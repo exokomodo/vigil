@@ -11,8 +11,8 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ServerKeypair, StarterProfileKind,
-    UnlockGrant, build_starter_policy, sign_grant, sign_policy,
+    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ServerKeypair, SignedEnvelope,
+    StarterProfileKind, UnlockGrant, build_starter_policy, sign_grant, sign_policy,
 };
 use vigil_daemon::{
     DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
@@ -190,11 +190,15 @@ impl World {
     }
 
     pub fn publish_policy(&self, version: u64) {
+        self.publish_policy_signed_by(version, &self.moderator);
+    }
+
+    pub fn publish_policy_signed_by(&self, version: u64, signer: &ModeratorKeypair) {
         let policy = PolicyBundle {
             policy_version: version,
             ..build_starter_policy(StarterProfileKind::Standard, "pol", USER, None, T0, 10)
         };
-        let envelope = sign_policy(&policy, &self.moderator).expect("sign");
+        let envelope = sign_policy(&policy, signer).expect("sign");
         self.state
             .db
             .insert_policy(&PolicyRecord {
@@ -213,7 +217,13 @@ impl World {
 
     /// Store a grant on the server, as if the moderator had sent it.
     pub fn grant(&self, device_id: &str, id: &str, scope: GrantScope) {
-        let grant = UnlockGrant {
+        let grant = Self::unsigned_grant(device_id, id, scope);
+        let envelope = sign_grant(&grant, &self.moderator).expect("sign");
+        self.store_grant(grant, envelope);
+    }
+
+    pub fn unsigned_grant(device_id: &str, id: &str, scope: GrantScope) -> UnlockGrant {
+        UnlockGrant {
             grant_id: id.to_owned(),
             device_id: device_id.to_owned(),
             issued_by_moderator_id: ALLY.to_owned(),
@@ -222,8 +232,11 @@ impl World {
             not_before: T0,
             expires_at: T0 + 100_000,
             single_use: false,
-        };
-        let envelope = sign_grant(&grant, &self.moderator).expect("sign");
+        }
+    }
+
+    /// Store `envelope` as the signed form of `grant`, whether it is or not.
+    pub fn store_grant(&self, grant: UnlockGrant, envelope: SignedEnvelope) {
         let record = UnlockGrantRecord {
             id: grant.grant_id,
             device_id: grant.device_id,

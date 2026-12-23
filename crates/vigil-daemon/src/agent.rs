@@ -2,11 +2,13 @@
 //! monotonic heartbeats, clock-tamper checks, firewall drift reconciliation,
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
+use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, ClockGuard, ClockHealth, CryptoError, DeviceKeypair, GrantScope, HealthFlags,
@@ -122,7 +124,8 @@ struct EnrollApiResponse {
 
 #[derive(Debug, Deserialize)]
 struct ActiveGrantsApiResponse {
-    grants: Vec<SignedEnvelope>,
+    /// Read one by one, so that an entry this version does not understand spoils no other.
+    grants: Vec<serde_json::Value>,
     #[allow(dead_code)]
     server_unix_ts: u64,
 }
@@ -224,6 +227,8 @@ pub struct DaemonAgent {
     active_policy_sha256: String,
     policy_envelope: Option<SignedEnvelope>,
     active_grants: Vec<UnlockGrant>,
+    /// Hashes of the grants last seen that were reported as unreadable.
+    unreadable_grants: BTreeSet<String>,
     /// Highest sequence number the server may have seen.
     heartbeat_seq: u64,
     offline_counter: u32,
@@ -340,6 +345,7 @@ impl DaemonAgent {
         agent.offline_counter = offline_counter;
         agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
         agent.pending_events = state.outbox;
+        agent.unreadable_grants = state.unreadable_grants;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -524,6 +530,7 @@ impl DaemonAgent {
             active_policy_sha256: String::new(),
             policy_envelope: None,
             active_grants: Vec::new(),
+            unreadable_grants: BTreeSet::new(),
             heartbeat_seq: 0,
             offline_counter: 0,
             pending_events: Outbox::default(),
@@ -603,6 +610,7 @@ impl DaemonAgent {
         state.clock_high_water = self.clock_guard.high_water_unix_ts();
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
+        state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -893,12 +901,13 @@ impl DaemonAgent {
         );
         self.save(false);
 
+        // A policy that cannot be applied must not hold back the grants, so its error waits.
         let policy_updated =
             if hb_resp.latest_policy_version > self.policy_guard.last_applied_version() {
                 self.poll_and_apply_latest_policy(hb_resp.server_unix_ts)
-                    .await?
+                    .await
             } else {
-                false
+                Ok(false)
             };
 
         let mut unenrolled = false;
@@ -910,7 +919,11 @@ impl DaemonAgent {
             seq,
             server_unix_ts: hb_resp.server_unix_ts,
             latest_policy_version: hb_resp.latest_policy_version,
-            policy_updated,
+            policy_updated: match policy_updated {
+                // After a release, no policy matters any more.
+                Err(_) if unenrolled => false,
+                result => result?,
+            },
             active_grants_count: self.active_grants.len(),
             firewall_tamper_remediated,
             clock_tamper_detected,
@@ -1057,14 +1070,14 @@ impl DaemonAgent {
     }
 
     /// Pull active Moderator-signed [`UnlockGrant`] envelopes from `GET /api/v1/grants/active`,
-    /// verify every signature against the pinned Moderator public key, install valid grants,
-    /// and execute clean unenrollment if a valid [`GrantScope::Unenroll`] grant is present.
+    /// verify every signature against the pinned Moderator public key, install valid grants, report
+    /// each grant that cannot be verified or read once, and execute clean unenrollment if a valid [`GrantScope::Unenroll`] grant is present.
     ///
     /// Returns `true` if a verified `Unenroll` grant triggered clean unenrollment.
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError`] on HTTP or signature verification failure.
+    /// Returns [`DaemonError`] if the server cannot be reached or a release cannot be completed.
     pub async fn sync_active_grants(&mut self, wall_unix_ts: u64) -> Result<bool, DaemonError> {
         let path = "/api/v1/grants/active";
         let resp = self.signed_get(path, wall_unix_ts).await?;
@@ -1084,8 +1097,24 @@ impl DaemonAgent {
         let mut verified_grants = Vec::new();
         let mut release_grant_id = None;
 
-        for env in payload.grants {
-            let verified = verify_grant(&env, &self.pinned_moderator_pk)?;
+        let mut unreadable = BTreeSet::new();
+        for entry in payload.grants {
+            let verified = match serde_json::from_value::<SignedEnvelope>(entry.clone()) {
+                Ok(envelope) => verify_grant(&envelope, &self.pinned_moderator_pk)
+                    .map_err(|err| (err.to_string(), signed_grant_id(&envelope, &err))),
+                Err(err) => Err((err.to_string(), None)),
+            };
+            let verified = match verified {
+                Ok(verified) => verified,
+                Err((error, grant_id)) => {
+                    let fingerprint = sha256_hex(entry.to_string().as_bytes());
+                    if !self.unreadable_grants.contains(&fingerprint) {
+                        self.report_unreadable_grant(&error, grant_id.as_deref(), wall_unix_ts);
+                    }
+                    unreadable.insert(fingerprint);
+                    continue;
+                }
+            };
             if verified.grant.device_id != self.device_id {
                 continue;
             }
@@ -1097,6 +1126,11 @@ impl DaemonAgent {
                 release_grant_id = Some(verified.grant.grant_id.clone());
             }
             verified_grants.push(verified.grant);
+        }
+
+        if self.unreadable_grants != unreadable {
+            self.unreadable_grants = unreadable;
+            self.save(false);
         }
 
         self.active_grants.clone_from(&verified_grants);
@@ -1115,6 +1149,26 @@ impl DaemonAgent {
         }
 
         Ok(false)
+    }
+
+    /// Record that the server handed over a grant that this device does not apply.
+    ///
+    /// No event kind names this. `POLICY_ROLLBACK_ATTEMPT` is the closest: rules arrived that the device
+    /// refused.
+    fn report_unreadable_grant(&mut self, error: &str, grant_id: Option<&str>, now_ts: u64) {
+        tracing::warn!(error, grant_id, "skipped a grant");
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::PolicyRollbackAttempt,
+            metadata: serde_json::json!({
+                "reason": "grant_not_applied",
+                "signed_by_moderator": grant_id.is_some(),
+                "grant_id": grant_id,
+                "error": error,
+            }),
+        });
     }
 
     /// Issue a fresh monotonic offline break-glass challenge for Moderator entry.
@@ -1283,6 +1337,23 @@ impl DaemonAgent {
             .send()
             .await
     }
+}
+
+/// ID of a grant that the moderator signed and this version cannot read, such as one with a new scope.
+/// `None` if the signature is not known to be good, because then nothing in the grant is to be read.
+fn signed_grant_id(envelope: &SignedEnvelope, err: &CryptoError) -> Option<String> {
+    // `verify_grant` reads the payload last, so this error means that everything before it was right.
+    let CryptoError::InvalidPayloadJson(_) = err else {
+        return None;
+    };
+    let payload: serde_json::Value = serde_json::from_str(&envelope.payload_jcs).ok()?;
+    Some(payload["grant_id"].as_str().unwrap_or_default().to_owned())
+}
+
+fn sha256_hex(bytes: &[u8]) -> String {
+    Sha256::digest(bytes)
+        .iter()
+        .fold(String::new(), |hex, byte| hex + &format!("{byte:02x}"))
 }
 
 fn default_placeholder_policy(device_id: &str) -> PolicyBundle {

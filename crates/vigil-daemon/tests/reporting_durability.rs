@@ -6,10 +6,12 @@ mod common;
 use std::cell::Cell;
 
 use common::{Link, T0, UPTIME, World};
+use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, OfflineAction, OfflineError, OfflineSecret, TYPE_A,
-    TamperEventKind, build_query, compute_response_code,
+    DeviceKeypair, GRANT_DOMAIN_PREFIX, GrantScope, ModeratorKeypair, OfflineAction, OfflineError,
+    OfflineSecret, SignedEnvelope, TYPE_A, TamperEventKind, UnlockGrant, build_query,
+    canonicalize_json_str, compute_response_code, sign_grant,
 };
 use vigil_daemon::{DaemonAgent, DaemonError, StateError, StateStore};
 
@@ -261,6 +263,68 @@ async fn rounding_to_whole_seconds_is_not_taken_for_a_clock_that_went_back() {
         assert!(!report.expect("heartbeat").clock_tamper_detected);
     }
     assert!(!world.event_kinds().contains(&CLOCK.to_owned()));
+}
+
+#[tokio::test]
+async fn an_unreadable_grant_is_reported_once_and_stops_no_other() {
+    let world = World::new().await;
+    world.publish_policy(1);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let device_id = agent.device_id().to_owned();
+
+    // One that nobody the device trusts signed, one that a newer version signed, and one between them.
+    let forged = World::unsigned_grant(&device_id, "grt_a_forged", GrantScope::PauseFiltering);
+    let envelope = sign_grant(&forged, &ModeratorKeypair::generate()).expect("sign");
+    world.store_grant(forged, envelope);
+    let scope = GrantScope::AllowDomain("docs.example".to_owned());
+    world.grant(&device_id, "grt_b_good", scope);
+    let newer = World::unsigned_grant(&device_id, "grt_c_newer", GrantScope::PauseFiltering);
+    let envelope = sign_newer_grant(&newer, &world.moderator);
+    world.store_grant(newer, envelope);
+
+    let mut uptime = UPTIME;
+    for _ in 0..3 {
+        uptime += 60;
+        let now = world.clock.advance(60);
+        let report = agent.send_heartbeat(uptime, now).await.expect("heartbeat");
+        assert_eq!(report.active_grants_count, 1);
+    }
+    assert_eq!(agent.active_grants()[0].grant_id, "grt_b_good");
+
+    let mut reported: Vec<_> = world.events();
+    reported.sort_by_key(|(_, metadata)| metadata["signed_by_moderator"] == true);
+    assert_eq!(reported.len(), 2);
+    for (kind, metadata) in &reported {
+        assert_eq!(kind, "POLICY_ROLLBACK_ATTEMPT");
+        assert_eq!(metadata["reason"], "grant_not_applied");
+    }
+    assert!(reported[0].1["grant_id"].is_null());
+    assert_eq!(reported[1].1["grant_id"], "grt_c_newer");
+
+    // The release applies too, even if the newest policy cannot be read either.
+    world.grant(&device_id, "grt_d_release", GrantScope::Unenroll);
+    world.publish_policy_signed_by(2, &ModeratorKeypair::generate());
+    let now = world.clock.advance(60);
+    let report = agent.send_heartbeat(uptime + 60, now).await;
+    assert!(report.expect("heartbeat").unenrolled);
+    assert_eq!(world.device(&device_id).deadman_state, "unenrolled");
+}
+
+/// Sign `grant` with a scope that does not exist in this version.
+fn sign_newer_grant(grant: &UnlockGrant, moderator: &ModeratorKeypair) -> SignedEnvelope {
+    let mut payload = serde_json::to_value(grant).expect("json");
+    payload["scope"] = serde_json::json!({ "type": "scope_from_the_future" });
+    let payload_jcs = canonicalize_json_str(&payload.to_string()).expect("canonical");
+    let mut message = GRANT_DOMAIN_PREFIX.to_vec();
+    message.extend_from_slice(&Sha256::digest(payload_jcs.as_bytes()));
+    // A device key signs any bytes, and both kinds are Ed25519.
+    let signer = DeviceKeypair::from_secret_base64url(&moderator.secret_base64url());
+    SignedEnvelope {
+        payload_jcs,
+        moderator_key_id: moderator.key_id().to_owned(),
+        signature_ed25519: signer.expect("key").sign_raw(&message),
+    }
 }
 
 #[tokio::test]

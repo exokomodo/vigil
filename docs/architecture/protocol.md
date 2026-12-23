@@ -105,7 +105,12 @@ stay blocked during a pause. The firewall rules also stay in place.
 
 A device fetches active grants from `GET /api/v1/grants/active` when a heartbeat response lists
 pending grant IDs. It verifies each one against the pinned moderator key and skips those for another
-device. `single_use` is carried in the payload, but nothing enforces it today. The server has a
+device. A grant that it cannot verify or read, such as one with a scope from a newer version, does not affect
+the others. The daemon reports it once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `grant_not_applied`,
+because no event kind says exactly that. The metadata tells whether the moderator signed it. A policy that cannot
+be applied does not hold back the grants either.
+
+`single_use` is carried in the payload, but nothing enforces it today. The server has a
 `revoked_at` column, but no route sets it.
 
 The message format has no maximum lifetime, and a device does not apply one. The server
