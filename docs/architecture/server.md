@@ -77,7 +77,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/assets/*` | None |
+| Console | `/`, `/key-setup`, `/assets/*` | None |
 | Public | `/api/v1/health`, `/api/v1/profiles` | None |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
@@ -93,6 +93,22 @@ All routes are registered in `build_router` in `api.rs`.
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
+
+### Key setup page
+
+`/key-setup` lets a moderator create their [signing key](./trust-and-keys.md#moderator-signing-key) in their own
+browser, without an account. It shows the key once, offers to copy or print it, puts it in a username and
+password form so that a password manager can save it, and then asks for it back. Only when the saved key
+matches does the page show the public key, which goes into the registration request.
+
+- **The private key stays in the browser.** The page's content security policy lets it load its own script and
+  style and nothing else, so requests and form submissions are blocked. The page stores nothing.
+- **It needs HTTPS**, except on a loopback address. Browsers offer no key functions without it, and someone on the
+  network could change the page.
+- **Whoever runs the server controls the page** and could change it to keep keys. A moderator who does not trust
+  them should use `vigilctl keygen` on their own computer.
+- The console has the same address as this page, so a password manager may fill the signing key into the sign-in
+  form. The console does not send a password that looks like a Vigil key.
 
 ### Moderator sessions
 

@@ -7,7 +7,7 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 
 | Key | Generated | Stored today | Authorizes |
 | --- | --- | --- | --- |
-| Moderator signing key (Ed25519) | `vigilctl keygen` on the moderator's machine | A JSON file, mode 0600 on Unix. The server stores only the public key | Policies, grants and releases |
+| Moderator signing key (Ed25519) | In the moderator's browser at `/key-setup`, or with `vigilctl keygen` | Wherever the moderator keeps it: a password manager, a printed sheet or a file. The server stores only the public key | Policies, grants and releases |
 | Device key (Ed25519) | On the device at enrollment | Daemon state directory. The server stores the public key | That device's requests and heartbeats |
 | Server key (Ed25519) | At every server start | Server memory | Time anchors |
 | Master key (32 random bytes) | At every server start | Server memory | Encrypts secrets in the database |
@@ -22,12 +22,35 @@ signing key are separate: signing in does not let the server sign for the modera
 
 ### Moderator signing key
 
-`cmd_keygen` in `crates/vigil-cli/src/main.rs` writes the secret and public key to a JSON file. The
-signing commands read it with `--key`. The server receives the public key when the moderator
-registers.
+A moderator creates the key in one of two places:
 
-Better storage for these keys is planned: a password-manager-friendly format (#66), reading keys from
-a password manager (#69), and rotation and recovery (#71). There is no rotation path today.
+- **In a browser**, on the server's [key setup page](./server.md#key-setup-page). It suits people who do not
+  use a command line.
+- **With `vigilctl keygen`**, which writes a JSON file (mode 0600 on Unix), or one line of text with
+  `--format text`. `vigilctl key-text --key <file>` prints an existing key as one line, so that it can move
+  into a password manager.
+
+The signing commands read a file in either form with `--key`. The server receives the public key when the
+moderator registers.
+
+Reading keys from a password manager (#69) and rotation and recovery (#71) are planned. There is no rotation
+path today. Keys for release holders who are not moderators come with #28.
+
+#### Text form of the key
+
+The line is `vigil_mod_v1_` followed by 58 characters of Crockford Base32: the 32-byte Ed25519 seed, then the
+first 4 bytes of `SHA256("exokomodo-vigil:key-checksum:mod:v1\n" || seed)`. `mod` is the kind of key and `v1` the
+version of the format.
+
+- Case, spaces, line breaks and hyphens do not matter. `O` is read as `0`, and `I` and `L` as `1`.
+- A wrong prefix, another kind of key, another version, missing characters, extra characters and a checksum
+  that does not match each have their own error. No error repeats any part of the key.
+- The checksum finds mistakes. It does not protect the key: whoever has the line has the key.
+
+`parse_moderator_key` in `crates/vigil-core/src/key_text.rs` reads this form and the JSON file. In a JSON file it
+also checks that the two halves belong together. `web/src/key-text.ts` reads and writes the text form in the
+browser. Both are tested with `crates/vigil-core/testdata/key_text_kat.json`. Saved keys depend on this format,
+so a change needs a new version.
 
 ### Device key
 

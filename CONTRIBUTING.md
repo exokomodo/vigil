@@ -33,10 +33,11 @@ platform hardening guides.
 
 ### TypeScript
 
-Run the browser extension tests with:
+Run the browser extension and console tests with:
 
 ```sh
 make test/unit/browser-ext
+make test/unit/web
 ```
 
 The JavaScript compiled into `web/dist/` and `browser-ext/dist/` is committed, and `vigil-server`

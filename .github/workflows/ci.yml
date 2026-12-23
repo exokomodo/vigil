@@ -178,6 +178,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run web console unit tests
+        run: make test/unit/web
+
       - name: Check the extension package
         run: make check/browser-ext/package
 

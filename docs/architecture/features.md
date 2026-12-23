@@ -100,7 +100,7 @@ the crate named in the section heading.
 | F-092 | Two signatures checked by the device | Planned | #28 |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
 | F-094 | Key generation, and policy and grant signing | Implemented | `crates/vigil-cli/src/main.rs` |
-| F-095 | Keys that suit password managers | Planned | #66, #67, #69 |
+| F-095 | Keys that suit password managers | Partial | `crates/vigil-core/src/key_text.rs`, `web/src/key-setup.ts`. Moderator signing keys only. Saving was tried only in Chromium. Reading keys from a password manager is planned (#69) |
 | F-096 | Passkey sign-in | Planned | #68 |
 | F-097 | Key rotation and recovery | Planned | #71 |
 

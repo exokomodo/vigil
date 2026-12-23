@@ -6,15 +6,18 @@ use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, MobileConfigOptions, ModeratorKeypair,
-    ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyVersionGuard,
-    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, check_grant_limits,
-    compute_response_code, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
-    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url,
+    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MODERATOR_KEY_TEXT_PREFIX,
+    MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret,
+    PolicyBundle, PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant,
+    build_starter_policy, check_grant_limits, compute_response_code, moderator_key_json,
+    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url,
 };
+use zeroize::Zeroizing;
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -87,7 +90,7 @@ enum Commands {
         #[arg(long)]
         reason: String,
 
-        /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
+        /// File with the Moderator signing key: one line of text, or JSON from `vigilctl keygen`.
         #[arg(long)]
         key: PathBuf,
 
@@ -119,13 +122,24 @@ enum Commands {
 
     /// Generate a new Ed25519 Moderator signing keypair.
     Keygen {
-        /// Write the keypair JSON file to this path instead of stdout.
+        /// Write the key to this path instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
 
         /// Also write the base64url public key to this path.
         #[arg(long)]
         pub_out: Option<PathBuf>,
+
+        /// `text` is one line that a password manager can store.
+        #[arg(long, value_enum, default_value_t = KeyFormat::Json)]
+        format: KeyFormat,
+    },
+
+    /// Print an existing Moderator signing key as one line that a password manager can store.
+    KeyText {
+        /// File with the Moderator signing key: one line of text, or JSON from `vigilctl keygen`.
+        #[arg(long)]
+        key: PathBuf,
     },
 
     /// Canonicalize (RFC 8785 JCS) and sign a policy file (TOML or JSON) with a Moderator key.
@@ -134,7 +148,7 @@ enum Commands {
         #[arg(long)]
         policy: PathBuf,
 
-        /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
+        /// File with the Moderator signing key: one line of text, or JSON from `vigilctl keygen`.
         #[arg(long)]
         key: PathBuf,
 
@@ -286,11 +300,15 @@ enum Commands {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct KeypairFile {
-    moderator_key_id: String,
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum KeyFormat {
+    Json,
+    Text,
+}
+
+#[derive(Deserialize)]
+struct PublicHalf {
     public_key_b64: String,
-    secret_key_b64: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -388,7 +406,12 @@ fn run(cli: Cli) -> Result<(), String> {
             server_will_not_relay,
             out: out.as_deref(),
         }),
-        Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
+        Commands::Keygen {
+            out,
+            pub_out,
+            format,
+        } => cmd_keygen(out.as_deref(), pub_out.as_deref(), format),
+        Commands::KeyText { key } => cmd_key_text(&key),
         Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
         Commands::VerifyPolicy {
             envelope,
@@ -585,16 +608,7 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
         eprintln!("warning: the server will not relay this grant: {limit}");
     }
 
-    let key_raw = fs::read_to_string(args.key_path)
-        .map_err(|e| format!("failed to read key {}: {e}", args.key_path.display()))?;
-    let key_file: KeypairFile = serde_json::from_str(&key_raw).map_err(|e| {
-        format!(
-            "failed to parse keypair JSON {}: {e}",
-            args.key_path.display()
-        )
-    })?;
-    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
-        .map_err(|e| format!("invalid secret key in {}: {e}", args.key_path.display()))?;
+    let keypair = load_signing_key(args.key_path)?;
 
     let envelope =
         sign_grant(&grant, &keypair).map_err(|e| format!("grant signing failed: {e}"))?;
@@ -624,32 +638,59 @@ fn unix_now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>) -> Result<(), String> {
+fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>, format: KeyFormat) -> Result<(), String> {
     let keypair = ModeratorKeypair::generate();
-    let record = KeypairFile {
-        moderator_key_id: keypair.key_id().to_owned(),
-        public_key_b64: keypair.public_key().to_base64url(),
-        secret_key_b64: keypair.secret_base64url(),
+    let rendered = match format {
+        KeyFormat::Json => {
+            moderator_key_json(&keypair).map_err(|e| format!("failed to format keypair: {e}"))?
+        }
+        KeyFormat::Text => moderator_key_text(&keypair),
     };
-    let rendered = serde_json::to_string_pretty(&record)
-        .map_err(|e| format!("failed to format keypair: {e}"))?;
 
     if let Some(pub_path) = pub_out {
-        fs::write(pub_path, format!("{}\n", record.public_key_b64))
-            .map_err(|e| format!("failed to write public key to {}: {e}", pub_path.display()))?;
+        fs::write(
+            pub_path,
+            format!("{}\n", keypair.public_key().to_base64url()),
+        )
+        .map_err(|e| format!("failed to write public key to {}: {e}", pub_path.display()))?;
     }
 
     if let Some(out_path) = out {
-        write_secret_file(out_path, &format!("{rendered}\n"))?;
+        write_secret_file(out_path, &Zeroizing::new(format!("{}\n", *rendered)))?;
         println!(
             "wrote moderator keypair ({}) to {}",
-            record.moderator_key_id,
+            keypair.key_id(),
             out_path.display()
         );
     } else {
-        println!("{rendered}");
+        println!("{}", *rendered);
     }
     Ok(())
+}
+
+fn cmd_key_text(key_path: &Path) -> Result<(), String> {
+    let keypair = load_signing_key(key_path)?;
+    println!("{}", *moderator_key_text(&keypair));
+    Ok(())
+}
+
+fn load_signing_key(path: &Path) -> Result<ModeratorKeypair, String> {
+    let content = fs::read_to_string(path).map(Zeroizing::new).map_err(|e| {
+        if holds_key_text(path) {
+            "--key takes the path of a file, not the key itself. Save the key in a file that only you can read"
+                .to_owned()
+        } else {
+            format!("failed to read key {}: {e}", path.display())
+        }
+    })?;
+    parse_moderator_key(&content)
+        .map_err(|e| format!("cannot use the key in {}: {e}", path.display()))
+}
+
+fn holds_key_text(path: &Path) -> bool {
+    path.to_string_lossy()
+        .to_ascii_lowercase()
+        .contains(MODERATOR_KEY_TEXT_PREFIX)
 }
 
 fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> Result<(), String> {
@@ -664,12 +705,7 @@ fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> R
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
 
-    let key_raw = fs::read_to_string(key_path)
-        .map_err(|e| format!("failed to read key {}: {e}", key_path.display()))?;
-    let key_file: KeypairFile = serde_json::from_str(&key_raw)
-        .map_err(|e| format!("failed to parse keypair JSON {}: {e}", key_path.display()))?;
-    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
-        .map_err(|e| format!("invalid secret key in {}: {e}", key_path.display()))?;
+    let keypair = load_signing_key(key_path)?;
 
     let envelope = sign_policy(&policy, &keypair).map_err(|e| format!("signing failed: {e}"))?;
     let rendered = serde_json::to_string_pretty(&envelope)
@@ -985,15 +1021,27 @@ fn parse_policy_file(path: &Path, content: &str) -> Result<PolicyBundle, String>
 fn load_public_key(arg: &str) -> Result<ModeratorPublicKey, String> {
     let candidate = Path::new(arg);
     if candidate.is_file() {
-        let content = fs::read_to_string(candidate).map_err(|e| {
-            format!(
-                "failed to read public key file {}: {e}",
-                candidate.display()
-            )
-        })?;
-        if let Ok(keypair_file) = serde_json::from_str::<KeypairFile>(&content) {
-            return ModeratorPublicKey::from_base64url(&keypair_file.public_key_b64)
+        let content = fs::read_to_string(candidate)
+            .map(Zeroizing::new)
+            .map_err(|e| {
+                format!(
+                    "failed to read public key file {}: {e}",
+                    candidate.display()
+                )
+            })?;
+        if let Ok(key_file) = serde_json::from_str::<PublicHalf>(&content) {
+            return ModeratorPublicKey::from_base64url(&key_file.public_key_b64)
                 .map_err(|e| format!("invalid public key in {}: {e}", candidate.display()));
+        }
+        match parse_moderator_key(&content) {
+            Ok(keypair) => return Ok(keypair.public_key().clone()),
+            Err(KeyTextError::NotAVigilKey) => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot use the key in {}: {e}",
+                    candidate.display()
+                ));
+            }
         }
         return ModeratorPublicKey::from_base64url(content.trim())
             .map_err(|e| format!("invalid public key in {}: {e}", candidate.display()));

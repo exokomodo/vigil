@@ -1,0 +1,155 @@
+// The browser half of crates/vigil-core/src/key_text.rs. Both are tested with the same vectors.
+export const SIGNING_KEY_PREFIX = "vigil_mod_v1_";
+const ALPHABET = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const CHECKSUM_PREFIX = "exokomodo-vigil:key-checksum:mod:v1\n";
+const SEED_BYTES = 32;
+const CHECKSUM_BYTES = 4;
+const BODY_CHARS = 58;
+const ED25519_PKCS8_HEADER = [
+    0x30, 0x2e, 0x02, 0x01, 0x00, 0x30, 0x05, 0x06, 0x03, 0x2b, 0x65, 0x70, 0x04, 0x22, 0x04, 0x20,
+];
+export class KeyTextError extends Error {
+    problem;
+    constructor(problem) {
+        super(`key text refused: ${problem}`);
+        this.name = "KeyTextError";
+        this.problem = problem;
+    }
+}
+function clean(text) {
+    return text
+        .replace(/[\t\n\f\r -]/g, "")
+        .replace(/[A-Z]/g, (letter) => letter.toLowerCase());
+}
+export function looksLikeVigilKey(text) {
+    return /^vigil_[a-z]+_v[0-9]+/.test(clean(text));
+}
+function toBase64Url(bytes) {
+    return btoa(String.fromCharCode(...bytes))
+        .replaceAll("+", "-")
+        .replaceAll("/", "_")
+        .replaceAll("=", "");
+}
+async function sha256(...parts) {
+    const joined = new Uint8Array(parts.reduce((length, part) => length + part.length, 0));
+    let offset = 0;
+    for (const part of parts) {
+        joined.set(part, offset);
+        offset += part.length;
+    }
+    try {
+        return new Uint8Array(await crypto.subtle.digest("SHA-256", joined));
+    }
+    finally {
+        joined.fill(0);
+    }
+}
+async function checksum(seed) {
+    const digest = await sha256(new TextEncoder().encode(CHECKSUM_PREFIX), seed);
+    return digest.slice(0, CHECKSUM_BYTES);
+}
+function encodeBase32(bytes) {
+    let text = "";
+    let buffer = 0;
+    let bits = 0;
+    for (const byte of bytes) {
+        buffer = ((buffer << 8) | byte) & 0xfff;
+        bits += 8;
+        while (bits >= 5) {
+            bits -= 5;
+            text += ALPHABET.charAt((buffer >> bits) & 31);
+        }
+    }
+    return bits > 0 ? text + ALPHABET.charAt((buffer << (5 - bits)) & 31) : text;
+}
+function decodeBase32(body) {
+    const bytes = new Uint8Array(SEED_BYTES + CHECKSUM_BYTES);
+    let length = 0;
+    let buffer = 0;
+    let bits = 0;
+    for (const character of body) {
+        const digit = character
+            .replace("o", "0")
+            .replace(/[il]/, "1")
+            .replace(/[a-z]/, (letter) => letter.toUpperCase());
+        const value = ALPHABET.indexOf(digit);
+        if (value < 0)
+            return null;
+        buffer = ((buffer << 5) | value) & 0xfff;
+        bits += 5;
+        if (bits >= 8) {
+            bits -= 8;
+            bytes[length] = buffer >> bits;
+            length += 1;
+        }
+    }
+    return (buffer & ((1 << bits) - 1)) === 0 ? bytes : null;
+}
+function signingKeyBody(cleaned) {
+    if (cleaned === "")
+        throw new KeyTextError("empty");
+    if (!cleaned.startsWith("vigil_"))
+        throw new KeyTextError("not_a_vigil_key");
+    if (SIGNING_KEY_PREFIX.startsWith(cleaned))
+        throw new KeyTextError("truncated");
+    if (cleaned.split("_")[1] !== "mod")
+        throw new KeyTextError("wrong_kind");
+    if (!cleaned.startsWith(SIGNING_KEY_PREFIX))
+        throw new KeyTextError("unsupported_version");
+    return cleaned.slice(SIGNING_KEY_PREFIX.length);
+}
+export async function encodeSigningKey(seed) {
+    const payload = new Uint8Array(SEED_BYTES + CHECKSUM_BYTES);
+    payload.set(seed);
+    payload.set(await checksum(seed), SEED_BYTES);
+    const text = SIGNING_KEY_PREFIX + encodeBase32(payload);
+    payload.fill(0);
+    return text;
+}
+export async function decodeSigningKey(text) {
+    const body = signingKeyBody(clean(text));
+    const found = [...body].length;
+    if (found < BODY_CHARS)
+        throw new KeyTextError("truncated");
+    if (found > BODY_CHARS)
+        throw new KeyTextError("too_long");
+    const payload = decodeBase32(body);
+    if (!payload)
+        throw new KeyTextError("mistyped");
+    const seed = payload.slice(0, SEED_BYTES);
+    const expected = await checksum(seed);
+    const matches = expected.every((byte, index) => byte === payload[SEED_BYTES + index]);
+    payload.fill(0);
+    if (!matches) {
+        seed.fill(0);
+        throw new KeyTextError("mistyped");
+    }
+    return seed;
+}
+export async function publicHalf(seed) {
+    const pkcs8 = new Uint8Array(ED25519_PKCS8_HEADER.length + SEED_BYTES);
+    pkcs8.set(ED25519_PKCS8_HEADER);
+    pkcs8.set(seed, ED25519_PKCS8_HEADER.length);
+    let publicKey;
+    try {
+        const key = await crypto.subtle.importKey("pkcs8", pkcs8, "Ed25519", true, ["sign"]);
+        publicKey = (await crypto.subtle.exportKey("jwk", key)).x;
+    }
+    finally {
+        pkcs8.fill(0);
+    }
+    if (!publicKey)
+        throw new Error("this browser did not return the public key");
+    const raw = Uint8Array.from(atob(publicKey.replaceAll("-", "+").replaceAll("_", "/")), (character) => character.charCodeAt(0));
+    const digest = await sha256(raw);
+    return { publicKey, keyId: `modkey_${toBase64Url(digest).slice(0, 16)}` };
+}
+export async function createSigningKey() {
+    const seed = crypto.getRandomValues(new Uint8Array(SEED_BYTES));
+    try {
+        return { text: await encodeSigningKey(seed), ...(await publicHalf(seed)) };
+    }
+    finally {
+        seed.fill(0);
+    }
+}

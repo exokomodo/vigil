@@ -150,6 +150,9 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/", get(web::index))
         .route("/assets/app.js", get(web::app_js))
         .route("/assets/styles.css", get(web::styles_css))
+        .route("/key-setup", get(web::key_setup))
+        .route("/assets/key-setup.js", get(web::key_setup_js))
+        .route("/assets/key-text.js", get(web::key_text_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
         .route("/api/v1/profiles", get(list_starter_profiles))
