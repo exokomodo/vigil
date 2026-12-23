@@ -119,27 +119,92 @@ public final class VigilPolicyStore: @unchecked Sendable {
     }
 }
 
-/// Passes on every finding that Rust returns with a decision.
-///
-/// Each provider holds one and calls it once per decision. The hook runs on its own queue, so a slow
-/// one does not hold up traffic. The system log gets the kind in any case, because no hook may be set.
-/// The detail can name a domain, so the log marks it private.
-final class VigilFindingReporter: @unchecked Sendable {
-    private static let log = Logger(subsystem: "com.exokomodo.vigil", category: "finding")
+/// Seconds in which repeats of a report are counted instead of sent.
+private let vigilReportIntervalSeconds = 60
 
-    private let provider: String
-    private let queue = DispatchQueue(label: "com.exokomodo.vigil.findings")
+/// Bounds how often each kind of report is sent, without losing count.
+///
+/// The first occurrence of a key is sent at once. Those that follow within the interval are counted,
+/// and one report gives their number and the last detail when the interval ends. Each key therefore
+/// causes at most one report per interval, so a slow hook cannot make a queue grow. Reports are sent
+/// on a queue of their own, and a hook does not hold up traffic.
+final class VigilReportLimiter<Key: Hashable>: @unchecked Sendable {
+    struct Report {
+        var count = 0
+        var lastDetail = ""
+        var onTamperSignal: ((String, String) -> Void)?
+    }
+
+    private let queue: DispatchQueue
+    private let lock = NSLock()
+    /// What has not been sent yet, for each key whose interval is running.
+    private var pending: [Key: Report] = [:]
+    private let send: (Key, Report) -> Void
+
+    init(label: String, send: @escaping (Key, Report) -> Void) {
+        self.queue = DispatchQueue(label: label)
+        self.send = send
+    }
+
+    func report(_ key: Key, detail: String, to onTamperSignal: ((String, String) -> Void)?) {
+        lock.lock()
+        let isIntervalRunning = pending[key] != nil
+        if isIntervalRunning {
+            pending[key]?.count += 1
+            pending[key]?.lastDetail = detail
+            pending[key]?.onTamperSignal = onTamperSignal
+        } else {
+            pending[key] = Report()
+        }
+        lock.unlock()
+
+        if !isIntervalRunning {
+            let first = Report(count: 1, lastDetail: detail, onTamperSignal: onTamperSignal)
+            queue.async { self.deliver(first, of: key) }
+        }
+    }
+
+    /// Start the interval in which repeats are only counted, then send one report.
+    private func deliver(_ report: Report, of key: Key) {
+        queue.asyncAfter(deadline: .now() + .seconds(vigilReportIntervalSeconds)) {
+            self.endInterval(of: key)
+        }
+        send(key, report)
+    }
+
+    private func endInterval(of key: Key) {
+        lock.lock()
+        let counted = pending[key]
+        let hasRepeats = (counted?.count ?? 0) > 0
+        pending[key] = hasRepeats ? Report() : nil
+        lock.unlock()
+
+        if hasRepeats, let counted {
+            deliver(counted, of: key)
+        }
+    }
+}
+
+/// Passes on the findings that Rust returns with a decision.
+///
+/// Each provider holds one and calls it once per decision. Findings of one kind are rate-bounded by
+/// `VigilReportLimiter`: a report gives how many there were and the last detail. The system log gets
+/// each report, because no hook may be set. The detail can name a domain, so the log marks it private.
+final class VigilFindingReporter: Sendable {
+    private let limiter: VigilReportLimiter<String>
 
     init(provider: String) {
-        self.provider = provider
+        let log = Logger(subsystem: "com.exokomodo.vigil", category: "finding")
+        limiter = VigilReportLimiter(label: "com.exokomodo.vigil.findings") { kind, report in
+            let detail = "\(report.lastDetail) (findings since the last report: \(report.count))"
+            log.error("\(provider, privacy: .public) \(kind, privacy: .public): \(detail, privacy: .private)")
+            report.onTamperSignal?(kind, detail)
+        }
     }
 
     func report(kind: String?, detail: String, to onTamperSignal: ((String, String) -> Void)?) {
         guard let kind else { return }
-        Self.log.error("\(self.provider, privacy: .public) \(kind, privacy: .public): \(detail, privacy: .private)")
-        if let onTamperSignal {
-            queue.async { onTamperSignal(kind, detail) }
-        }
+        limiter.report(kind, detail: detail, to: onTamperSignal)
     }
 }
 
@@ -154,28 +219,20 @@ enum VigilFFIOperation: String {
 /// Reports that `vigil-ffi` returned an error and that the provider dropped the traffic it was asked
 /// about.
 ///
-/// The first error of an operation is reported at once. Errors that follow within `intervalSeconds`
-/// are counted, and one report gives their number and the last message when the interval ends. Each
-/// operation therefore causes at most one report per interval, and no error goes uncounted while the
-/// provider runs. Reports go to the system log and to the hook, on a queue of their own.
-final class VigilFFIErrorReporter: @unchecked Sendable {
-    private struct Pending {
-        var errors = 0
-        var lastMessage = ""
-        var onTamperSignal: ((String, String) -> Void)?
-    }
-
-    private static let log = Logger(subsystem: "com.exokomodo.vigil", category: "ffi")
-    private static let intervalSeconds = 60
-
-    private let provider: String
-    private let queue = DispatchQueue(label: "com.exokomodo.vigil.ffi-errors")
-    private let lock = NSLock()
-    /// Errors not reported yet, for each operation whose interval is running.
-    private var pending: [VigilFFIOperation: Pending] = [:]
+/// Errors of one operation are rate-bounded by `VigilReportLimiter`: a report gives how many there
+/// were and the last message. Reports go to the system log and to the hook.
+final class VigilFFIErrorReporter: Sendable {
+    private let limiter: VigilReportLimiter<VigilFFIOperation>
 
     init(provider: String) {
-        self.provider = provider
+        let log = Logger(subsystem: "com.exokomodo.vigil", category: "ffi")
+        limiter = VigilReportLimiter(label: "com.exokomodo.vigil.ffi-errors") { operation, report in
+            let detail = "\(provider) dropped \(operation.rawValue) because vigil-ffi returned an error: "
+                + "\(report.lastDetail) (errors since the last report: \(report.count))"
+            log.error("\(detail, privacy: .private)")
+            // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
+            report.onTamperSignal?("FIREWALL_RULE_TAMPER", detail)
+        }
     }
 
     func report(
@@ -183,50 +240,31 @@ final class VigilFFIErrorReporter: @unchecked Sendable {
         during operation: VigilFFIOperation,
         to onTamperSignal: ((String, String) -> Void)?
     ) {
-        let message = error.localizedDescription
-        lock.lock()
-        let isIntervalRunning = pending[operation] != nil
-        if isIntervalRunning {
-            pending[operation]?.errors += 1
-            pending[operation]?.lastMessage = message
-            pending[operation]?.onTamperSignal = onTamperSignal
-        } else {
-            pending[operation] = Pending()
-        }
-        lock.unlock()
+        limiter.report(operation, detail: error.localizedDescription, to: onTamperSignal)
+    }
+}
 
-        if !isIntervalRunning {
-            queue.async {
-                self.deliver(
-                    Pending(errors: 1, lastMessage: message, onTamperSignal: onTamperSignal),
-                    during: operation
-                )
-            }
+/// Reports that IP packets were dropped because the shim could not take their headers apart.
+///
+/// Rate-bounded by `VigilReportLimiter`. A report gives how many there were and describes the last
+/// one by its IP version and length only.
+final class VigilUnparsedPacketReporter: Sendable {
+    private let limiter: VigilReportLimiter<String>
+
+    init(provider: String) {
+        let log = Logger(subsystem: "com.exokomodo.vigil", category: "packet")
+        limiter = VigilReportLimiter(label: "com.exokomodo.vigil.unparsed-packets") { _, report in
+            let detail = "\(provider) dropped packets it could not parse, the last with \(report.lastDetail) "
+                + "(packets since the last report: \(report.count))"
+            log.error("\(detail, privacy: .public)")
+            // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
+            report.onTamperSignal?("FIREWALL_RULE_TAMPER", detail)
         }
     }
 
-    /// Send one report and start the interval in which further errors are only counted.
-    private func deliver(_ report: Pending, during operation: VigilFFIOperation) {
-        let detail = "\(provider) dropped \(operation.rawValue) because vigil-ffi returned an error: "
-            + "\(report.lastMessage) (errors since the last report: \(report.errors))"
-        Self.log.error("\(detail, privacy: .private)")
-        queue.asyncAfter(deadline: .now() + .seconds(Self.intervalSeconds)) {
-            self.endInterval(of: operation)
-        }
-        // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
-        report.onTamperSignal?("FIREWALL_RULE_TAMPER", detail)
-    }
-
-    private func endInterval(of operation: VigilFFIOperation) {
-        lock.lock()
-        let counted = pending[operation]
-        let hasErrors = (counted?.errors ?? 0) > 0
-        pending[operation] = hasErrors ? Pending() : nil
-        lock.unlock()
-
-        if hasErrors, let counted {
-            deliver(counted, during: operation)
-        }
+    func report(_ packet: Data, to onTamperSignal: ((String, String) -> Void)?) {
+        let version = packet.first.map { "IP version \($0 >> 4)" } ?? "no IP header"
+        limiter.report("unparsed", detail: "\(version), \(packet.count) bytes", to: onTamperSignal)
     }
 }
 

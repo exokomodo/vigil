@@ -30,6 +30,7 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEPacketTunnelProvider")
     private let findings = VigilFindingReporter(provider: "NEPacketTunnelProvider")
     private let ffiErrors = VigilFFIErrorReporter(provider: "NEPacketTunnelProvider")
+    private let unparsed = VigilUnparsedPacketReporter(provider: "NEPacketTunnelProvider")
     private var isRunning = false
 
     /// Optional hook to queue tamper telemetry (e.g., `VPN_LOCKDOWN_REVOKED`) to the container app / server.
@@ -91,6 +92,8 @@ public final class VigilPacketTunnelProvider: NEPacketTunnelProvider {
             return
         }
         guard let parsed = Self.parseIPTransportPacket(packet) else {
+            // Dropped, fail closed. This includes protocols other than TCP and UDP.
+            unparsed.report(packet, to: onTamperSignal)
             return
         }
 

@@ -15,6 +15,7 @@ import android.net.VpnService
 import android.os.ParcelFileDescriptor
 import android.os.SystemClock
 import android.util.Base64
+import android.util.Log
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.InetAddress
@@ -140,6 +141,7 @@ object VigilTelemetryBridge {
     private const val DROPPED_PREFIX = "dropped_"
     private const val MAX_ENTRIES = 500
     private const val MAX_DETAIL_CHARS = 512
+    private const val LOG_TAG = "VigilTelemetry"
 
     /** Severities that make room before all others. One that is not listed counts as severe. */
     private val EVICTED_FIRST = listOf("INFO", "WARN")
@@ -161,6 +163,10 @@ object VigilTelemetryBridge {
      * Each event gets a key of its own. Identical events within one second share an entry that counts
      * them, because a blocked app can cause thousands per second and each entry costs a rewrite of
      * the file.
+     *
+     * A new entry of a severity that is not in [EVICTED_FIRST] is on disk before this returns, so it
+     * survives the process being killed. Everything else, a repeat that only raises a count
+     * included, is written asynchronously.
      */
     fun emit(context: Context, kind: String, severity: String, detail: String) {
         val unixSecs = System.currentTimeMillis() / 1000L
@@ -183,6 +189,7 @@ object VigilTelemetryBridge {
             key = "$ENTRY_PREFIX${event.unixSecs}_${UUID.randomUUID()}"
             currentKeys[event] = key
         }
+        val isNew = key !in entries
         val entry = entries.getOrPut(key) { Entry(event, 0) }
         entry.count += 1
 
@@ -197,7 +204,12 @@ object VigilTelemetryBridge {
         for ((droppedKey, count) in dropped) {
             editor.putLong(droppedKey, prefs.getLong(droppedKey, 0L) + count)
         }
-        editor.apply()
+        if (!isNew || event.severity in EVICTED_FIRST) {
+            editor.apply()
+        } else if (!editor.commit()) {
+            // Only the log can say so: an event about it would go to the same file.
+            Log.e(LOG_TAG, "Could not store a ${event.severity} ${event.kind} event")
+        }
     }
 
     private fun keyToEvict(entries: Map<String, Entry>): String {
@@ -235,6 +247,58 @@ object VigilTelemetryBridge {
             .toString()
 }
 
+/** Seconds in which repeats of a report are counted instead of sent. */
+private const val REPORT_INTERVAL_SECS = 60L
+
+/**
+ * Bounds how often each kind of report is sent, without losing count.
+ *
+ * The first occurrence of a key is sent at once. Those that follow within [REPORT_INTERVAL_SECS] are
+ * counted, and one report gives their number and the last detail when the interval ends. Each key
+ * therefore causes at most one report per interval, and nothing goes uncounted while the process
+ * runs.
+ */
+internal class VigilReportLimiter<K : Any>(
+    private val send: (context: Context, key: K, count: Int, lastDetail: String) -> Unit,
+) {
+    private class Pending(var count: Int = 0, var lastDetail: String = "")
+
+    /** What has not been sent yet, for each key whose interval is running. */
+    private val pending = HashMap<K, Pending>()
+
+    private val timer = Executors.newSingleThreadScheduledExecutor { task ->
+        Thread(task, "vigil-reports").apply { isDaemon = true }
+    }
+
+    fun report(context: Context, key: K, detail: String) {
+        synchronized(pending) {
+            val running = pending[key]
+            if (running != null) {
+                running.count += 1
+                running.lastDetail = detail
+                return
+            }
+            pending[key] = Pending()
+        }
+        deliver(context.applicationContext, key, count = 1, detail)
+    }
+
+    /** Start the interval in which repeats are only counted, then send one report. */
+    private fun deliver(context: Context, key: K, count: Int, lastDetail: String) {
+        timer.schedule({ endInterval(context, key) }, REPORT_INTERVAL_SECS, TimeUnit.SECONDS)
+        send(context, key, count, lastDetail)
+    }
+
+    private fun endInterval(context: Context, key: K) {
+        val counted = synchronized(pending) {
+            val counted = pending.remove(key)?.takeIf { it.count > 0 } ?: return
+            pending[key] = Pending()
+            counted
+        }
+        deliver(context, key, counted.count, counted.lastDetail)
+    }
+}
+
 /** The calls whose errors make the VPN service drop traffic. */
 internal enum class VigilFfiOperation(val label: String) {
     DNS_QUERY("a DNS query"),
@@ -243,40 +307,10 @@ internal enum class VigilFfiOperation(val label: String) {
 
 /**
  * Reports that `vigil-ffi` returned an error and that the traffic it was asked about was dropped.
- *
- * The first error of an operation is reported at once. Errors that follow within [INTERVAL_SECS] are
- * counted, and one report gives their number and the last message when the interval ends. Each
- * operation therefore causes at most one report per interval, and no error goes uncounted while the
- * process runs.
+ * Errors of one operation are rate-bounded by [VigilReportLimiter].
  */
 internal object VigilFfiErrorReporter {
-    private const val INTERVAL_SECS = 60L
-
-    private class Pending(var errors: Int = 0, var lastMessage: String = "")
-
-    /** Errors not reported yet, for each operation whose interval is running. */
-    private val pending = HashMap<VigilFfiOperation, Pending>()
-
-    private val timer = Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, "vigil-ffi-errors").apply { isDaemon = true }
-    }
-
-    fun report(context: Context, operation: VigilFfiOperation, message: String) {
-        synchronized(pending) {
-            val running = pending[operation]
-            if (running != null) {
-                running.errors += 1
-                running.lastMessage = message
-                return
-            }
-            pending[operation] = Pending()
-        }
-        deliver(context.applicationContext, operation, errors = 1, message)
-    }
-
-    /** Send one report and start the interval in which further errors are only counted. */
-    private fun deliver(context: Context, operation: VigilFfiOperation, errors: Int, message: String) {
-        timer.schedule({ endInterval(context, operation) }, INTERVAL_SECS, TimeUnit.SECONDS)
+    private val limiter = VigilReportLimiter<VigilFfiOperation> { context, operation, errors, message ->
         // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
         VigilTelemetryBridge.emit(
             context = context,
@@ -287,13 +321,32 @@ internal object VigilFfiErrorReporter {
         )
     }
 
-    private fun endInterval(context: Context, operation: VigilFfiOperation) {
-        val counted = synchronized(pending) {
-            val counted = pending.remove(operation)?.takeIf { it.errors > 0 } ?: return
-            pending[operation] = Pending()
-            counted
-        }
-        deliver(context, operation, counted.errors, counted.lastMessage)
+    fun report(context: Context, operation: VigilFfiOperation, message: String) {
+        limiter.report(context, operation, message)
+    }
+}
+
+/**
+ * Reports that IP packets were dropped because the shim could not take their headers apart. This
+ * includes protocols other than TCP and UDP. Rate-bounded by [VigilReportLimiter]. The last packet
+ * is described by its IP version and length only.
+ */
+internal object VigilUnparsedPacketReporter {
+    private val limiter = VigilReportLimiter<Unit> { context, _, packets, lastPacket ->
+        // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
+        VigilTelemetryBridge.emit(
+            context = context,
+            kind = "FIREWALL_RULE_TAMPER",
+            severity = "WARN",
+            detail = "VigilVpnService dropped packets it could not parse, the last with $lastPacket " +
+                "(packets since the last report: $packets)",
+        )
+    }
+
+    fun report(context: Context, packet: ByteArray) {
+        val version = packet.firstOrNull()?.let { "IP version ${(it.toInt() ushr 4) and 0x0F}" }
+            ?: "no IP header"
+        limiter.report(context, Unit, "$version, ${packet.size} bytes")
     }
 }
 
@@ -407,7 +460,11 @@ class VigilVpnService : VpnService() {
             }
             return
         }
-        val parsed = parseIpTransport(packet) ?: return
+        val parsed = parseIpTransport(packet) ?: run {
+            // Dropped, fail closed.
+            VigilUnparsedPacketReporter.report(this, packet)
+            return
+        }
 
         // 1. UDP/53 DNS -> delegate 100% to `VigilNative.evaluateDnsPacket` (+ `lists.blk`).
         if (parsed.isUdp && parsed.dstPort == 53 && parsed.payload.isNotEmpty()) {
