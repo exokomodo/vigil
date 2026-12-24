@@ -77,9 +77,10 @@ make test/unit/shims/apple           # the tests; needs Xcode, and builds vigil-
 ```
 
 `make check` compiles the package for macOS on a Mac and skips it elsewhere. It never builds for iOS. The "Swift
-Package Build" job builds for both on every pull request to `main` that touches `shims/apple/` or
-`crates/vigil-ffi/`, and runs the tests in `Tests/`. They cover code that needs no network extension. That proves that it compiles, not that a network
-extension runs: the repository has no Xcode project, extension target or entitlements. `vigil-menubar` shows what
+Package Build" job builds for both on every pull request to `main` that touches `shims/apple/`, `crates/vigil-ffi/`
+or `crates/vigil-core/`. That proves that it compiles, not that a network extension runs: the repository has no Xcode
+project, extension target or entitlements. The job also runs the tests in `shims/apple/Tests/`, which cover only code
+that needs no network extension. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own.
 
 Put an API that exists on one platform only behind `#if os(...)`, and give the other platform a branch that still
