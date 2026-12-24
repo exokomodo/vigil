@@ -151,6 +151,17 @@ test/unit/browser-ext: ## Run browser extension filter tests
 test/unit/web: ## Run web console tests
 	node --test web/tests/*.test.mjs
 
+# The test bundle links vigil-ffi, which `swift build` of the package does not. Needs Xcode for XCTest.
+.PHONY: test/unit/shims/apple
+test/unit/shims/apple: ## Run the Swift shim tests (macOS with Xcode only)
+ifeq ($(UNAME_S),Darwin)
+	$(CARGO) build -p vigil-ffi
+	swift test --package-path shims/apple -Xlinker "-L$(CURDIR)/target/debug"
+else
+	echo "Error: the Swift shim tests run only on macOS (found $(UNAME_S))." >&2
+	exit 1
+endif
+
 .PHONY: test/integration
 test/integration: ## Run workspace integration tests
 	$(CARGO) test --workspace --test '*'
