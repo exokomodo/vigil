@@ -199,6 +199,13 @@ where a password is the only factor. It must not be the account's email address.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
 working. No route changes a password. Registration is only in the API: the console has no form for it.
 
+#### Console errors
+
+`web/src/failure-messages.ts` picks what the console says about a failed request, from what the person was doing and
+the status. The `error` text of an answer goes only to the browser console, without long random strings, and not at
+all for sign-in, sign-in codes and offline codes. When a change got no answer, the console says that the result is not
+known.
+
 #### Console forms
 
 Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
