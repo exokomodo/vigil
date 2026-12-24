@@ -11,10 +11,15 @@ use vigil_server::gaps::GapCover;
 const INTERVAL: u64 = 900;
 const USER: &str = "usr_sam";
 
+fn random_bytes() -> [u8; 4] {
+    let [a, b, c, d, ..] = *uuid::Uuid::new_v4().as_bytes();
+    [a, b, c, d]
+}
+
 async fn redeem(world: &World, agent: &mut DaemonAgent, action: OfflineAction, now: u64) {
     let device = world.device(agent.device_id());
     let secret = world.state.db.decrypt_device_offline_secret(&device);
-    let challenge = agent.issue_offline_challenge([1, 2, 3, 4]);
+    let challenge = agent.issue_offline_challenge(random_bytes());
     let code = compute_response_code(&secret.expect("secret"), &device.id, &challenge, action);
     let redeemed = agent.redeem_offline_code(&challenge, &code, now).await;
     assert_eq!(redeemed.expect("redeem"), action);
