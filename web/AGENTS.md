@@ -68,3 +68,5 @@ before you add anything, and reuse what is there.
 
 The homepage and the console must not promise what the software does not do. Check
 [`features.md`](../docs/architecture/features.md) before writing a claim, and mark planned features as planned.
+When a status there changes, update the lists under "Where it stands" and the platform cards in `site/index.html` in
+the same change.
