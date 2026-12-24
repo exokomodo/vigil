@@ -1,7 +1,7 @@
 //! Dead-man's-switch scheduler and sweep evaluator (Design 0001 Section 2.3).
 //!
-//! Periodically evaluates enrolled devices against `heartbeat_grace_sec`, respecting
-//! Moderator-signed `travel_window` grants, marking overdue devices `missing`,
+//! Periodically evaluates enrolled devices against `heartbeat_grace_sec`, which a Moderator-signed
+//! `travel_window` grant raises to [`TRAVEL_GRACE_SECS`], marking overdue devices `missing`,
 //! and dispatching `CRITICAL_DEADMAN` alerts.
 
 use std::sync::Arc;
@@ -19,6 +19,10 @@ use crate::usage::prune_usage;
 
 /// How often a device that stays `missing` is reported again.
 pub const REMINDER_INTERVAL_SECS: u64 = 86_400;
+
+/// How long a device may be silent during a travel window before it is reported: a day, enough for the
+/// longest flight with its transfers. It counts from the last heartbeat, so further windows do not add to it.
+pub const TRAVEL_GRACE_SECS: u64 = 86_400;
 
 /// Summary of a device state transition performed by a dead-man's-switch sweep.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -43,15 +47,24 @@ pub(crate) fn state_for_travel_window(state: &str, window_active: bool) -> &str 
     }
 }
 
+/// How long a device may be silent before it is reported.
+fn allowed_silence_secs(heartbeat_grace_sec: u64, window_active: bool) -> u64 {
+    if window_active {
+        heartbeat_grace_sec.max(TRAVEL_GRACE_SECS)
+    } else {
+        heartbeat_grace_sec
+    }
+}
+
 /// Execute a single dead-man's-switch sweep at the server clock's current timestamp.
 ///
 /// - Devices in `unenrolled` are skipped.
 /// - Devices already `missing` stay so, and are reported again every [`REMINDER_INTERVAL_SECS`].
-/// - Devices covered by an active, non-revoked `travel_window` grant never fire
-///   `CRITICAL_DEADMAN`. A `healthy` one transitions to `travel`; any other state is kept.
 /// - Devices silent for more than `heartbeat_grace_sec` transition to `missing`,
 ///   persist a `CRITICAL_DEADMAN` event to `tamper_events` & `audit_log`,
 ///   and dispatch a `CRITICAL_DEADMAN` alert to all configured notifiers.
+/// - An active, non-revoked `travel_window` grant raises that limit to [`TRAVEL_GRACE_SECS`] if it is
+///   lower. Until then, a `healthy` device transitions to `travel`; any other state is kept.
 ///
 /// # Errors
 ///
@@ -71,12 +84,24 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
 
         if device.deadman_state == "missing" {
             if is_reminder_due(state, &device, now)? {
-                report_missing(state, &device, now, elapsed).await?;
+                report_missing(state, &device, now, elapsed, device.heartbeat_grace_sec).await?;
             }
             continue;
         }
 
-        if state.db.has_active_travel_window(&device.id, now)? {
+        let window_active = state.db.has_active_travel_window(&device.id, now)?;
+        let allowed_secs = allowed_silence_secs(device.heartbeat_grace_sec, window_active);
+
+        if elapsed > allowed_secs {
+            if report_missing(state, &device, now, elapsed, allowed_secs).await? {
+                transitions.push(DeadmanTransition {
+                    device_id: device.id,
+                    from_state: device.deadman_state,
+                    to_state: "missing".to_owned(),
+                    elapsed_secs: elapsed,
+                });
+            }
+        } else if window_active {
             let to_state = state_for_travel_window(&device.deadman_state, true);
             if to_state != device.deadman_state
                 && state.db.replace_device_deadman_state(
@@ -93,45 +118,32 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
                     elapsed_secs: elapsed,
                 });
             }
-            continue;
-        }
-
-        if elapsed > device.heartbeat_grace_sec {
-            if !report_missing(state, &device, now, elapsed).await? {
-                continue;
-            }
-            transitions.push(DeadmanTransition {
-                device_id: device.id,
-                from_state: device.deadman_state,
-                to_state: "missing".to_owned(),
-                elapsed_secs: elapsed,
-            });
         }
     }
 
     Ok(transitions)
 }
 
-/// Whether it is time to report a `missing` device again. A travel window holds the report off, as it
-/// does the first one.
+/// Whether it is time to report a `missing` device again. A travel window does not hold this off, because
+/// the device was reported before.
 fn is_reminder_due(state: &AppState, device: &DeviceRecord, now: u64) -> Result<bool, DbError> {
     let reported_at = state.db.last_missing_report_at(&device.id)?.unwrap_or(0);
-    Ok(now.saturating_sub(reported_at) >= REMINDER_INTERVAL_SECS
-        && !state.db.has_active_travel_window(&device.id, now)?)
+    Ok(now.saturating_sub(reported_at) >= REMINDER_INTERVAL_SECS)
 }
 
-/// Mark an overdue device `missing`, record it and alert. Returns `false`, having done nothing, if the
-/// device was heard or released since `device` was read.
+/// Mark a device that was silent for longer than `allowed_secs` `missing`, record it and alert. Returns
+/// `false`, having done nothing, if the device was heard or released since `device` was read.
 async fn report_missing(
     state: &AppState,
     device: &DeviceRecord,
     now: u64,
     elapsed: u64,
+    allowed_secs: u64,
 ) -> Result<bool, DbError> {
     let metadata = serde_json::json!({
         "elapsed_sec": elapsed,
         "server_down_sec": state.db.server_down_secs(now.saturating_sub(elapsed), now)?,
-        "heartbeat_grace_sec": device.heartbeat_grace_sec,
+        "heartbeat_grace_sec": allowed_secs,
         "last_heartbeat_at": device.last_heartbeat_at,
         "last_heartbeat_seq": device.last_heartbeat_seq,
         "previous_state": device.deadman_state,
@@ -177,7 +189,7 @@ async fn report_missing(
         now,
         &AlertDetails::MissedHeartbeat {
             elapsed_sec: elapsed,
-            heartbeat_grace_sec: device.heartbeat_grace_sec,
+            heartbeat_grace_sec: allowed_secs,
             last_heartbeat_at: device.last_heartbeat_at,
             last_heartbeat_seq: device.last_heartbeat_seq,
         },
@@ -254,7 +266,19 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
 
 #[cfg(test)]
 mod tests {
-    use super::state_for_travel_window;
+    use super::{TRAVEL_GRACE_SECS, allowed_silence_secs, state_for_travel_window};
+
+    #[test]
+    fn a_window_raises_the_grace_to_a_fixed_limit_and_never_lowers_it() {
+        for (grace, in_window) in [
+            (1_800, TRAVEL_GRACE_SECS),
+            (TRAVEL_GRACE_SECS, TRAVEL_GRACE_SECS),
+            (2 * TRAVEL_GRACE_SECS, 2 * TRAVEL_GRACE_SECS),
+        ] {
+            assert_eq!(allowed_silence_secs(grace, true), in_window);
+            assert_eq!(allowed_silence_secs(grace, false), grace);
+        }
+    }
 
     #[test]
     fn travel_replaces_only_healthy_and_only_during_a_window() {

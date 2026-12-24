@@ -20,6 +20,7 @@ const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
 const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
+const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -90,6 +91,11 @@ pub async fn tab_url_js() -> Response {
 /// Serve the icon that browsers show for the console.
 pub async fn favicon() -> Response {
     ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG).into_response()
+}
+
+/// Serve the module that describes pauses and travel windows.
+pub async fn pauses_js() -> Response {
+    script(PAUSES_JS)
 }
 
 fn script(source: &'static str) -> Response {

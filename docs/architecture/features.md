@@ -70,11 +70,11 @@ the crate named in the section heading.
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`, `user_session`). The console loads the summary again after a reload |
 | F-063 | Separate operator role | Planned | #39 |
 | F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
-| F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing |
-| F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
+| F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing. A travel window raises the grace to 24 hours and does not suspend it |
+| F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. Names the grants that covered a part of a gap. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`, `web/src/answer-request.ts`, `web/src/grant-text.ts`. To approve one in the console, a moderator pastes a grant signed with `vigilctl`. The daemon has no command to send one |
 | F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
-| F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |
+| F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
 | F-072 | Tamper-evident audit log | Partial | `src/db/log_chain.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. Audit and event rows only. Shows changes only against a checkpoint that someone saved, and none is sent automatically (#27) |

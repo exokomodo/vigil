@@ -41,6 +41,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
+| `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
@@ -333,7 +334,7 @@ a `viewer`, or have no assignment:
 | Two-person request, or an approval of one | The request stays open, but [their approval does not count](./trust-and-keys.md#two-moderators) |
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
 | Generated offline release code | Not accepted as the reason for a release. [The device still accepts the code](./trust-and-keys.md#grants-from-a-former-moderator) |
-| Unexpired grant | Not relayed, not accepted as the reason for a release, and not counted as a travel window. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
+| Unexpired grant | Not relayed, not accepted as the reason for a release, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
 | Published policy, enrolled device, user session, completed release | Unchanged |
 
@@ -382,7 +383,7 @@ The signer chooses the validity window of a grant. The server refuses one with 4
 | Grant scope | Maximum | Why |
 | --- | --- | --- |
 | `pause_filtering`, `captive_portal_bypass` | 24 hours | The longest pause an offline code gives |
-| `travel_window` | 7 days | It holds off the dead-man's switch, so a longer trip needs another decision |
+| `travel_window` | 7 days | It delays the dead-man's switch, so a longer trip needs another decision |
 | `unenroll` | 14 days | A two-person request can take 7 days, and a switched-off device then has a week to fetch it |
 | `allow_domain`, `allow_app` | 30 days | An exception needed for longer belongs in the policy |
 
@@ -392,7 +393,7 @@ attached to a two-person request. `vigilctl sign-grant` refuses to sign outside 
 `--server-will-not-relay`.
 
 A grant stored by an earlier version stays valid until it expires, except that a longer travel window stops
-holding off the dead-man's switch 7 days after its `not_before`. An earlier grant attached to a two-person
+delaying the dead-man's switch 7 days after its `not_before`. An earlier grant attached to a two-person
 request that is still open is passed over if it breaks these rules, and the final approver has to attach
 another. The rules apply to the server only:
 [a device does not check them](./trust-and-keys.md#grants-that-last-too-long).
@@ -499,11 +500,11 @@ any yet** (#31, #32, #33), the console does not show it, and the digest does not
 `unenrolled` or [already `missing`](#a-device-that-stays-missing):
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
-2. If a `travel_window` grant is active, it changes `healthy` to `travel`, keeps any other state, and stops
-   there. A grant counts only while the moderator who issued it has an acting role, for 7 days at most, and
+2. If a `travel_window` grant is active, the grace window is at least 24 hours (`TRAVEL_GRACE_SECS`), and while
+   the silence is within it, `healthy` becomes `travel` and any other state is kept. A grant counts only while the moderator who issued it has an acting role, for 7 days at most, and
    only when its stored scope parses as `travel_window`.
    A scope that does not parse does not count, and is logged as a warning.
-3. If the silence is longer than the device's grace window, it sets `missing`, stores a
+3. If the silence is longer than the grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
 
 The grace window comes from the user's policy and is refreshed on each heartbeat:
@@ -514,14 +515,19 @@ The grace window comes from the user's policy and is refreshed on each heartbeat
 | `focus` profile | 10 minutes | 2 hours |
 | `strict` profile | 5 minutes | 30 minutes |
 
+A travel window does not suspend the switch. 24 hours cover the longest flights with their transfers, and match the
+interval of the reminders below. The time counts from the last heartbeat, so a second window, or one that is
+granted during the silence, never adds to it. When a window ends, the normal grace applies at once. A policy with a
+longer grace keeps it. A pause of filtering, by grant or offline code, changes nothing here.
+
 The daemon follows the interval in its policy, or `--heartbeat-secs` if that is shorter. The default for it
 is 900. Daemons from before the gap ledger ignored the policy and always used `--heartbeat-secs`.
 
 ### A device that stays missing
 
 `missing` is not the end. While the silence lasts, the sweep stores another `CRITICAL_DEADMAN` event and alerts
-again every 24 hours. An active travel window holds this off, as it does the first alert. An accepted heartbeat
-ends it.
+again every 24 hours. A travel window does not hold this off. Only an accepted heartbeat, or the release of the
+device, ends it.
 
 The event's metadata has `server_down_sec`, the part of the silence in which the server itself was not running.
 The alert does not, so after a long server outage the first sweep can alert for every device. The console shows how
@@ -564,7 +570,8 @@ own process, so a lower value means that the daemon or the whole machine was res
 | `disconnected` | The uptime grew by the time that passed |
 
 A gap that is still open is `unknown`. `covered_by` names a grant that covered the whole gap whatever the cause is, so
-a restart during a travel window shows as both. A journal that proves what a device did while offline is planned in #25.
+a restart during a travel window shows as both. A `captive_portal_bypass` grant counts as a pause, because it allows
+all domains too. [Partial cover](#pauses-and-travel-windows) is shown but is never the cause. A journal that proves what a device did while offline is planned in #25.
 
 ### Server downtime
 
@@ -583,11 +590,37 @@ replace one through an insert. The same holds for `server_outages`. No route or 
 against mistakes and faulty code. Someone who can write to the database file can drop the triggers, which hash chaining
 in #27 is meant to reveal.
 
+### Pauses and travel windows
+
+A pause relaxes filtering and a travel window delays an alert. Neither stops heartbeats, events or this ledger.
+`pauses.rs` works out when each one applied, from the stored grants and events, each time it is asked:
+
+| Source | From | Until |
+| --- | --- | --- |
+| `pause_filtering` or `captive_portal_bypass` grant | `not_before`, or when the server stored it if that is later | `expires_at`, or `revoked_at` or the release of the device if that is sooner |
+| `travel_window` grant | The same | The same, and 7 days after `not_before` at most |
+| [Offline code](./protocol.md#offline-codes) | When the device says it was used | The length of the action later, or the release of the device |
+
+- **`grants` in a gap** lists each one that applied during a part of it, with the grant's ID and `covered_sec`. For an
+  offline code the ID is null.
+- **`pauses` in the digest and the user's summary** has the totals for the window: `paused_sec`, `travel_sec`, and
+  `unreadable_count` for grants and codes whose effect this server cannot read. Overlapping ones on one device count
+  once. The devices are added up, as in `silence`.
+- **It is the time that was approved, not the time that was used.** The server does not know when a device got a grant,
+  or whether an offline pause was cut short, for example by a restart of the daemon.
+- **The server knows of an offline code only from the device.** It counts from the report on, and is never the cause of a
+  gap. A time outside the period between the report and the heartbeat before it is moved to the nearer end, so a wrong
+  clock cannot move a pause out of the total.
+- **A grant whose issuer may no longer act is still listed and counted**, because a device that has it goes on applying
+  it. It does not become the cause of a gap.
+- **`single_use` makes no difference**, because one use of a pause or a travel window lasts until it expires.
+
 ### Reading it
 
 `GET /api/v1/mod/users/{user_id}/gaps` and `GET /api/v1/user/{user_id}/gaps` return the open gaps and the latest 100
 closed ones. `older` says how many more there are, and `?before=<next_before>` lists the next page. The digest and the
-user's summary have the open ones and the latest 10 in `gaps`, and the totals for their window in `silence`. The
+user's summary have the open ones and the latest 10 in `gaps`, and the totals for their window in `silence` and
+[`pauses`](#pauses-and-travel-windows). The
 totals keep silence and server downtime apart.
 
 ## Alerts

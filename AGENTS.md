@@ -251,8 +251,8 @@ and ask.
    one otherwise. Silent periods go into the permanent gap ledger, and some health flags are still constants
    (#22).
 6. **A pause may relax blocking, never reporting.** Heartbeats, events and gap detection continue throughout.
-   Otherwise asking for a pause becomes a way to go dark. Travel windows still suspend the dead-man's switch today
-   (#26). Do not add another case like it.
+   Otherwise asking for a pause becomes a way to go dark. A travel window only raises the grace of the dead-man's
+   switch, to a fixed limit. Never let anything suspend it.
 7. **The server operator must not gain read access to user data.** Whoever keeps a church or group server running
    is not thereby someone's moderator. Much of this data is still stored in the clear (#38), and there is no
    separate operator role (#39). Do not add to it: no user content in server logs, no new way to read across users.

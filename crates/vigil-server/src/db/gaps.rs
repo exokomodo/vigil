@@ -3,12 +3,14 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use vigil_core::GrantScope;
 
+use super::pauses::Relaxations;
 use super::{Database, DbError, NewHeartbeat, WriteTransaction, active_grants, from_i64, to_i64};
 use crate::gaps::{
     Evidence, Gap, GapCause, GapCover, GapKind, GapPage, Period, SilenceSummary, allowed_silence,
     classify, covered_secs, policy_interval,
 };
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
+use crate::pauses::{cover_of, grants_during};
 
 /// `REPLACE` deletes rows without running delete triggers, so inserts are guarded as well.
 pub(super) const SCHEMA: &str = "
@@ -291,6 +293,7 @@ impl Database {
         let mut gaps = if before.is_none() {
             select_gaps(
                 &conn,
+                user_id,
                 "g.ended_at IS NULL ORDER BY g.id DESC",
                 params![user_id],
                 now,
@@ -300,6 +303,7 @@ impl Database {
         };
         let closed = select_gaps(
             &conn,
+            user_id,
             "g.ended_at IS NOT NULL AND g.id < ?2 ORDER BY g.id DESC LIMIT ?3",
             params![
                 user_id,
@@ -341,6 +345,7 @@ impl Database {
         let conn = self.conn.lock().expect("db lock");
         let gaps = select_gaps(
             &conn,
+            user_id,
             "(g.ended_at IS NULL OR g.ended_at >= ?2)",
             params![user_id, to_i64(window_start)],
             now,
@@ -530,22 +535,24 @@ fn covering_grant(
         if grant.created_at > period.0 || grant.not_before > period.0 {
             continue;
         }
-        match serde_json::from_str::<GrantScope>(&grant.scope_json) {
-            Ok(GrantScope::TravelWindow)
+        let scope = serde_json::from_str::<GrantScope>(&grant.scope_json).ok();
+        match scope.as_ref().and_then(cover_of) {
+            Some(GapCover::TravelWindow)
                 if period.1 <= grant.not_before.saturating_add(MAX_TRAVEL_WINDOW_SECS) =>
             {
                 return Ok(Some(GapCover::TravelWindow));
             }
-            Ok(GrantScope::PauseFiltering) => cover = Some(GapCover::Pause),
+            Some(GapCover::Pause) => cover = Some(GapCover::Pause),
             _ => {}
         }
     }
     Ok(cover)
 }
 
-/// Read the gaps of the user in the first parameter that match `condition`, a fixed piece of SQL.
+/// Read the gaps of a user, who is also the first parameter, that match `condition`, a fixed piece of SQL.
 fn select_gaps(
     conn: &Connection,
+    user_id: &str,
     condition: &str,
     values: &[&dyn rusqlite::ToSql],
     now: u64,
@@ -560,6 +567,12 @@ fn select_gaps(
     for gap in gaps.iter_mut().filter(|gap| gap.ended_at.is_none()) {
         let period = (gap.started_at, now);
         gap.server_down_sec = covered_secs(&outages_within(conn, period)?, period);
+    }
+    if let Some(since) = gaps.iter().map(|gap| gap.started_at).min() {
+        let relaxations = Relaxations::read(conn, user_id, (since, now))?;
+        for gap in &mut gaps {
+            gap.grants = grants_during(&relaxations.known, gap);
+        }
     }
     Ok(gaps)
 }
@@ -584,6 +597,7 @@ fn map_gap(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Gap> {
             .get::<_, Option<String>>(7)?
             .as_deref()
             .and_then(GapCover::parse),
+        grants: Vec::new(),
         skipped_heartbeats: next_seq.map(|next| next.saturating_sub(after_seq.saturating_add(1))),
         uptime_before_sec: optional(10)?,
         uptime_after_sec: optional(11)?,

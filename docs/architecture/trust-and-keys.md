@@ -172,7 +172,7 @@ issuer loses their acting role, the server only stops using the grant itself:
 - It no longer relays the grant, so a device that has not fetched it does not get it from the server.
 - It no longer accepts the grant as the reason for a release. A device that fetched a release grant just
   before the change and reports afterwards is recorded as an `UNINSTALL_ATTEMPT`.
-- It no longer lets the grant hold off the dead-man's switch. This part needs nothing from the device.
+- It no longer lets the grant delay the dead-man's switch. This part needs nothing from the device.
 
 A device that already holds the grant can keep applying it until it expires. Nor does the change reach the
 moderator's key: a device that pinned it still accepts whatever it signs. To stop trusting the key, the

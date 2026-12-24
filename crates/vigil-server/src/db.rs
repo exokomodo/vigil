@@ -17,6 +17,7 @@ use vigil_core::{GrantScope, LogChainError, OfflineSecret, SignedEnvelope, Signe
 use crate::gaps::{GapPage, SilenceSummary};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
+use crate::pauses::PauseSummary;
 
 mod held_passcodes;
 
@@ -25,6 +26,7 @@ mod log_chain;
 
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+mod pauses;
 mod usage;
 
 pub use usage::{UsageQuery, UsageSummary};
@@ -414,6 +416,8 @@ pub struct AccountabilityDigest {
     pub window: WindowSummary,
     /// Silent periods within the window.
     pub silence: SilenceSummary,
+    /// Time under a pause or a travel window, within the window.
+    pub pauses: PauseSummary,
     /// The latest entries of the gap ledger, from before the window as well.
     pub gaps: GapPage,
     /// Prioritized plain-English diagnostics for any degraded or unhardened device.
@@ -3806,6 +3810,7 @@ impl Database {
                 request_count,
             },
             silence: self.summarize_gaps(user_id, window_start, now_ts)?,
+            pauses: self.summarize_pauses(user_id, window_start, now_ts)?,
             gaps: self.list_gaps_for_user(user_id, None, DIGEST_GAPS, now_ts)?,
             triage,
             recent_check_ins,

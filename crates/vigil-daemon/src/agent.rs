@@ -1225,16 +1225,7 @@ impl DaemonAgent {
             }),
         });
 
-        let ttl_secs = match action {
-            OfflineAction::Captive15m => Some((900u64, GrantScope::CaptivePortalBypass)),
-            OfflineAction::Pause1h | OfflineAction::AllowTempNetwork => {
-                Some((3_600u64, GrantScope::PauseFiltering))
-            }
-            OfflineAction::Pause24h => Some((86_400u64, GrantScope::PauseFiltering)),
-            OfflineAction::CleanUnenroll => None,
-        };
-
-        if let Some((ttl, scope)) = ttl_secs {
+        if let Some((ttl, scope)) = action.pause() {
             let local_grant = UnlockGrant {
                 grant_id: format!("grt_offline_{}", challenge.counter),
                 device_id: self.device_id.clone(),

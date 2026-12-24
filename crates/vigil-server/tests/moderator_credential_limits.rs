@@ -18,8 +18,8 @@ use vigil_core::{
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{
-    AccessRequestRecord, Database, NewDevice, QuorumApprovalRecord, QuorumRequestRecord,
-    UnlockGrantRecord,
+    AccessRequestRecord, Database, NewDevice, NewHeartbeat, QuorumApprovalRecord,
+    QuorumRequestRecord, UnlockGrantRecord,
 };
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::destination::{DestinationPolicy, HostResolver};
@@ -232,6 +232,26 @@ impl Harness {
         let db = &self.state.db;
         let changed = db.set_device_deadman_state(SAM_LAPTOP, "healthy", None);
         assert!(changed.expect("state"));
+    }
+
+    fn device_reported(&self) {
+        let now = self.clock.now_unix_ts();
+        let heartbeat = NewHeartbeat {
+            device_id: SAM_LAPTOP,
+            seq: 1,
+            device_unix_ts: now,
+            received_at: now,
+            monotonic_uptime_sec: 0,
+            active_policy_version: 0,
+            protection_tier: "TIER_2_HARDENED",
+            health_flags_json: "{}",
+            counters_json: "{}",
+            deadman_state: "healthy",
+            heartbeat_grace_sec: None,
+        };
+        let db = &self.state.db;
+        let recorded = db.in_transaction(|tx| tx.record_heartbeat(&heartbeat));
+        assert!(recorded.expect("heartbeat"));
     }
 
     async fn state_after_sweep(&self) -> String {
@@ -534,7 +554,9 @@ async fn an_earlier_overlong_travel_window_holds_off_the_switch_for_the_maximum_
     let h = harness();
     h.device_was_healthy();
     h.store_earlier_grant(GrantScope::TravelWindow, (T0, T0 + 365 * DAY));
-    h.clock.advance(MAX_TRAVEL_WINDOW_SECS);
+    h.clock.advance(MAX_TRAVEL_WINDOW_SECS - DAY);
+    h.device_reported();
+    h.clock.advance(DAY);
     assert_eq!(h.state_after_sweep().await, "travel");
     h.clock.advance(1);
     assert_eq!(h.state_after_sweep().await, "missing");

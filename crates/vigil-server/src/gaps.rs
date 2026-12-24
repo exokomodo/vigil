@@ -98,13 +98,13 @@ impl GapCause {
     }
 }
 
-/// A grant that was active for the whole of a gap.
+/// What a grant or an offline code relaxed.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GapCover {
     /// A `travel_window` grant.
     TravelWindow,
-    /// A `pause_filtering` grant.
+    /// A `pause_filtering` or `captive_portal_bypass` grant, or an offline code that pauses filtering.
     Pause,
 }
 
@@ -121,6 +121,17 @@ impl GapCover {
             .into_iter()
             .find(|cover| cover.as_str() == text)
     }
+}
+
+/// A grant or an offline code that applied during a gap.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct GapGrant {
+    /// What it relaxed.
+    pub kind: GapCover,
+    /// The grant. `None` for an offline code, which only the report of the device shows.
+    pub grant_id: Option<String>,
+    /// Seconds of the gap in which it applied.
+    pub covered_sec: u64,
 }
 
 /// One row of the ledger.
@@ -144,8 +155,10 @@ pub struct Gap {
     pub server_down_sec: u64,
     /// Whether the gap ended with the release of the device and not with a heartbeat.
     pub ended_by_release: bool,
-    /// The grant that was active for the whole gap.
+    /// The kind of grant that was active for the whole gap.
     pub covered_by: Option<GapCover>,
+    /// Every grant and offline code that applied during a part of the gap.
+    pub grants: Vec<GapGrant>,
     /// Sequence numbers missing between the heartbeats before and after.
     pub skipped_heartbeats: Option<u64>,
     /// Uptime that the device reported before the gap.

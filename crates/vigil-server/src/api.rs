@@ -42,6 +42,7 @@ use crate::held_passcodes;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
+use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
@@ -169,6 +170,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/tab-url.js", get(web::tab_url_js))
         .route("/assets/favicon.svg", get(web::favicon))
         .route("/favicon.ico", get(web::favicon))
+        .route("/assets/pauses.js", get(web::pauses_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))
@@ -1886,6 +1888,7 @@ struct UserSummaryResp {
     protection_score: Option<u8>,
     window: WindowSummary,
     silence: SilenceSummary,
+    pauses: PauseSummary,
     gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
@@ -2152,6 +2155,7 @@ async fn user_summary(
         protection_score: digest.protection_score,
         window: digest.window,
         silence: digest.silence,
+        pauses: digest.pauses,
         gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
