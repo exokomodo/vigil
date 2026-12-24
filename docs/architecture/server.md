@@ -227,8 +227,10 @@ Password managers can save and fill the moderator sign-in and nothing else. The 
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup` does), a bootstrap token or an alert channel's settings. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
-The sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers to
-save the password when the form is removed. It returns when the dashboard answers 401.
+The moderator sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers
+to save the password when the form is removed; the detached password field is cleared immediately afterwards, and an
+empty form returns when the dashboard answers 401. On the user view, the one-time sign-in code form and manual user-ID
+lookup are hidden and cleared while a user session is active, and return when the session ends.
 
 #### What the console shows
 

@@ -8,6 +8,7 @@ import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { codeHtml, escapeHtml, eventFieldsHtml, formatDuration, localTime, namedHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
+import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
@@ -30,6 +31,11 @@ function byId(id) {
     return el;
 }
 const loginForm = byId("login-form");
+const loginEmail = byId("login-email");
+const loginPassword = byId("login-password");
+const userLoginForm = byId("user-login-form");
+const userLoginCode = byId("user-login-code");
+const userIdBox = byId("user-id-box");
 function showOrUnknown(value, show) {
     return typeof value === "number" ? show(value) : UNKNOWN;
 }
@@ -110,6 +116,7 @@ async function userFetch(path, init = {}) {
 }
 function forgetUserSession(token) {
     userToken = null;
+    signedInUserId = null;
     if (localStorage.getItem("vigil_user_token") === token) {
         localStorage.removeItem("vigil_user_token");
     }
@@ -570,15 +577,13 @@ function renderUserUnavailable() {
 }
 function showSessionControls() {
     const modSession = byId("mod-session");
-    modSession.hidden = sessionToken === null;
-    if (sessionToken !== null) {
-        loginForm.remove();
-    }
-    else if (!loginForm.isConnected) {
-        loginForm.reset();
-        modSession.before(loginForm);
-    }
-    byId("user-session").hidden = userToken === null;
+    syncModeratorSession({ form: loginForm, password: loginPassword, session: modSession }, loginForm, sessionToken !== null);
+    syncUserSession({
+        form: userLoginForm,
+        code: userLoginCode,
+        idBox: userIdBox,
+        session: byId("user-session"),
+    }, userToken !== null);
 }
 // End the session on the server first. If that fails, the token still works, so the page keeps it and
 // says so. Loading the page again removes everything that the session showed.
@@ -605,11 +610,10 @@ async function handleLogout(view, everywhere) {
     window.location.replace(`/?tab=${view}`);
 }
 async function handleLogin() {
-    const email = byId("login-email").value.trim();
-    const passwordInput = byId("login-password");
-    const password = passwordInput.value;
+    const email = loginEmail.value.trim();
+    const password = loginPassword.value;
     if (looksLikeVigilKey(password)) {
-        passwordInput.value = "";
+        loginPassword.value = "";
         setStatus("That is a signing key, not your password. It was not sent.", true);
         return;
     }
@@ -862,6 +866,7 @@ window.addEventListener("DOMContentLoaded", () => {
         void loadModeratorCheckIns(target.value);
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
+    byId("user-refresh-btn").addEventListener("click", () => void restoreUserView(null));
     for (const view of VIEWS) {
         byId(`${view}-logout-btn`).addEventListener("click", () => void handleLogout(view, false));
         byId(`${view}-logout-all-btn`).addEventListener("click", () => void handleLogout(view, true));

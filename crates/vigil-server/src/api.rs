@@ -171,6 +171,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/favicon.svg", get(web::favicon))
         .route("/favicon.ico", get(web::favicon))
         .route("/assets/pauses.js", get(web::pauses_js))
+        .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))

@@ -17,6 +17,7 @@ import {
   timeHtml,
 } from "./readable.js";
 import { showStatus } from "./status.js";
+import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
@@ -210,6 +211,11 @@ function byId<T extends HTMLElement>(id: string): T {
 }
 
 const loginForm = byId<HTMLFormElement>("login-form");
+const loginEmail = byId<HTMLInputElement>("login-email");
+const loginPassword = byId<HTMLInputElement>("login-password");
+const userLoginForm = byId<HTMLFormElement>("user-login-form");
+const userLoginCode = byId<HTMLInputElement>("user-login-code");
+const userIdBox = byId<HTMLDetailsElement>("user-id-box");
 
 function showOrUnknown(
   value: number | null | undefined,
@@ -300,6 +306,7 @@ async function userFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
 
 function forgetUserSession(token: string): void {
   userToken = null;
+  signedInUserId = null;
   if (localStorage.getItem("vigil_user_token") === token) {
     localStorage.removeItem("vigil_user_token");
   }
@@ -851,14 +858,20 @@ function renderUserUnavailable(): void {
 
 function showSessionControls(): void {
   const modSession = byId<HTMLDivElement>("mod-session");
-  modSession.hidden = sessionToken === null;
-  if (sessionToken !== null) {
-    loginForm.remove();
-  } else if (!loginForm.isConnected) {
-    loginForm.reset();
-    modSession.before(loginForm);
-  }
-  byId<HTMLDivElement>("user-session").hidden = userToken === null;
+  syncModeratorSession(
+    { form: loginForm, password: loginPassword, session: modSession },
+    loginForm,
+    sessionToken !== null
+  );
+  syncUserSession(
+    {
+      form: userLoginForm,
+      code: userLoginCode,
+      idBox: userIdBox,
+      session: byId<HTMLDivElement>("user-session"),
+    },
+    userToken !== null
+  );
 }
 
 // End the session on the server first. If that fails, the token still works, so the page keeps it and
@@ -886,11 +899,10 @@ async function handleLogout(view: View, everywhere: boolean): Promise<void> {
 }
 
 async function handleLogin(): Promise<void> {
-  const email = byId<HTMLInputElement>("login-email").value.trim();
-  const passwordInput = byId<HTMLInputElement>("login-password");
-  const password = passwordInput.value;
+  const email = loginEmail.value.trim();
+  const password = loginPassword.value;
   if (looksLikeVigilKey(password)) {
-    passwordInput.value = "";
+    loginPassword.value = "";
     setStatus("That is a signing key, not your password. It was not sent.", true);
     return;
   }
@@ -1158,6 +1170,10 @@ window.addEventListener("DOMContentLoaded", () => {
     void loadModeratorCheckIns(target.value);
   });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());
+  byId<HTMLButtonElement>("user-refresh-btn").addEventListener(
+    "click",
+    () => void restoreUserView(null)
+  );
   for (const view of VIEWS) {
     byId<HTMLButtonElement>(`${view}-logout-btn`).addEventListener(
       "click",

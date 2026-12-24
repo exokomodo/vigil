@@ -131,3 +131,18 @@ fn each_view_has_its_own_status_with_a_region_for_news_and_one_for_errors() {
     assert!(moderator.contains("id=\"mod-status\""));
     assert!(user.contains("id=\"user-status\""));
 }
+
+#[test]
+fn both_views_pair_their_sign_in_controls_with_hidden_session_controls() {
+    let (_, panels) = CONSOLE_PAGE.split_once("<section ").expect("panels");
+    let (moderator, user) = panels.split_once("<section ").expect("two panels");
+
+    assert!(moderator.contains("id=\"login-form\""));
+    assert!(moderator.contains("<div id=\"mod-session\" hidden>"));
+    assert!(moderator.contains("id=\"refresh-btn\""));
+
+    assert!(user.contains("id=\"user-login-form\""));
+    assert!(user.contains("<div id=\"user-session\" hidden>"));
+    assert!(user.contains("id=\"user-refresh-btn\""));
+    assert!(user.contains("id=\"user-id-box\""));
+}
