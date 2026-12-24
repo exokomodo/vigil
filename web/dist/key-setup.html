@@ -18,7 +18,10 @@
   </header>
 
   <main class="container container-narrow">
-    <div id="key-status" class="banner banner-info" role="status">Loading…</div>
+    <div id="key-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
     <noscript><p class="banner banner-error">This page needs JavaScript. You can create a key with <code>vigilctl keygen --format text</code> instead.</p></noscript>
 
     <div id="key-steps">
@@ -67,10 +70,10 @@
       <section id="step-done" class="card" hidden>
         <h2 tabindex="-1">4. Your key is ready</h2>
         <p>You have a working copy of your key. Send the <strong>public key</strong> below to the person who creates your moderator account. It is safe to share, and it cannot sign anything.</p>
-        <p class="field-label">Public key</p>
-        <code id="public-key" class="key-text"></code>
-        <p class="field-label">Key ID</p>
-        <code id="key-id" class="key-text"></code>
+        <p id="public-key-label" class="field-label">Public key</p>
+        <code id="public-key" class="key-text" aria-labelledby="public-key-label"></code>
+        <p id="key-id-label" class="field-label">Key ID</p>
+        <code id="key-id" class="key-text" aria-labelledby="key-id-label"></code>
         <div class="actions">
           <button id="copy-public-btn" type="button" class="btn btn-primary">Copy Public Key</button>
         </div>

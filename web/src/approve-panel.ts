@@ -44,11 +44,20 @@ function signingStep(asked: RequestedAccess, moderatorId: string, page: AnswerCo
 export function approvePanel(
   asked: RequestedAccess,
   moderatorId: string,
-  page: AnswerConsole
+  page: AnswerConsole,
+  onClose?: () => void
 ): HTMLElement {
   const scope = readScope(asked.requested_scope);
-  if (scope === null) return textEl("p", CANNOT_GRANT, "approve-panel");
-  if (scope.type === "unenroll") return textEl("p", ENDS_PROTECTION, "approve-panel");
+  if (scope === null) {
+    const note = textEl("p", CANNOT_GRANT, "approve-panel");
+    note.tabIndex = -1;
+    return note;
+  }
+  if (scope.type === "unenroll") {
+    const note = textEl("p", ENDS_PROTECTION, "approve-panel");
+    note.tabIndex = -1;
+    return note;
+  }
 
   const grant = document.createElement("textarea");
   grant.rows = 6;
@@ -63,14 +72,8 @@ export function approvePanel(
     textEl("li", "Paste everything it prints below. It is a signed grant, not your key.")
   );
 
-  const panel = textEl("div", "", "approve-panel form-stack");
-  panel.append(
-    textEl(
-      "p",
-      "Only a grant signed with your key can approve this. The key stays with you: never paste it here."
-    ),
-    steps,
-    label,
+  const actions = textEl("div", "", "actions");
+  actions.append(
     button(
       "Approve With This Grant",
       async () => {
@@ -79,6 +82,30 @@ export function approvePanel(
       },
       true
     )
+  );
+  if (onClose) {
+    actions.append(button("Cancel", onClose));
+  }
+
+  const panel = textEl("div", "", "approve-panel form-stack");
+  panel.setAttribute("role", "region");
+  panel.setAttribute("aria-label", `Approve ${asked.requested_scope}`);
+  if (onClose) {
+    panel.addEventListener("keydown", (ev) => {
+      if (ev.key === "Escape") {
+        ev.preventDefault();
+        onClose();
+      }
+    });
+  }
+  panel.append(
+    textEl(
+      "p",
+      "Only a grant signed with your key can approve this. The key stays with you: never paste it here."
+    ),
+    steps,
+    label,
+    actions
   );
   return panel;
 }

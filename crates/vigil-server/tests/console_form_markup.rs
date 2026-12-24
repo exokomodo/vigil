@@ -2,13 +2,17 @@
 //! its values in a URL.
 
 const CONSOLE_PAGE: &str = include_str!("../../../web/dist/index.html");
+const KEY_SETUP_PAGE: &str = include_str!("../../../web/dist/key-setup.html");
 
-fn opening_tags(element: &str) -> Vec<&'static str> {
-    CONSOLE_PAGE
-        .split(&format!("<{element} "))
+fn opening_tags_in<'a>(page: &'a str, element: &str) -> Vec<&'a str> {
+    page.split(&format!("<{element} "))
         .skip(1)
         .map(|rest| rest.split_once('>').expect("end of the tag").0)
         .collect()
+}
+
+fn opening_tags(element: &str) -> Vec<&'static str> {
+    opening_tags_in(CONSOLE_PAGE, element)
 }
 
 fn attribute<'a>(tag: &'a str, name: &str) -> &'a str {
@@ -145,4 +149,57 @@ fn both_views_pair_their_sign_in_controls_with_hidden_session_controls() {
     assert!(user.contains("<div id=\"user-session\" hidden>"));
     assert!(user.contains("id=\"user-refresh-btn\""));
     assert!(user.contains("id=\"user-id-box\""));
+}
+
+#[test]
+fn kpi_groups_and_table_headers_expose_accessible_roles_and_scopes() {
+    let groups: Vec<[&str; 2]> = opening_tags("div")
+        .into_iter()
+        .filter(|tag| attribute(tag, "role") == "group")
+        .map(|tag| ["id", "aria-label"].map(|name| attribute(tag, name)))
+        .collect();
+    assert_eq!(
+        groups,
+        [
+            ["mod-kpi-strip", "Moderator accountability overview"],
+            ["user-kpi-strip", "Your accountability overview"],
+        ]
+    );
+
+    let headers = opening_tags("th");
+    assert_eq!(headers.len(), 11);
+    for header in headers {
+        assert_eq!(attribute(header, "scope"), "col", "<th {header}>");
+    }
+}
+
+#[test]
+fn key_setup_page_labels_controls_code_blocks_and_live_regions() {
+    for form in opening_tags_in(KEY_SETUP_PAGE, "form") {
+        assert_eq!(attribute(form, "method"), "post", "<form {form}>");
+    }
+    for (at, _) in KEY_SETUP_PAGE.match_indices("<input ") {
+        let (before, control) = KEY_SETUP_PAGE.split_at(at);
+        let label = before
+            .rsplit_once("<label")
+            .map(|(_, rest)| rest.split_once('>').map_or("", |(_, text)| text))
+            .filter(|label| !label.contains("</label>"))
+            .unwrap_or_default();
+        let tag = control.lines().next().unwrap_or_default();
+        if !tag.contains("type=\"checkbox\"") {
+            assert_ne!(label.trim(), "", "{tag}");
+        }
+    }
+    for code in opening_tags_in(KEY_SETUP_PAGE, "code") {
+        if attribute(code, "class") == "key-text" {
+            let label_id = attribute(code, "aria-labelledby");
+            assert_ne!(label_id, "", "<code {code}>");
+            assert!(
+                KEY_SETUP_PAGE.contains(&format!("id=\"{label_id}\"")),
+                "missing #{label_id}"
+            );
+        }
+    }
+    assert!(KEY_SETUP_PAGE.contains("<div role=\"status\">"));
+    assert!(KEY_SETUP_PAGE.contains("<div role=\"alert\">"));
 }

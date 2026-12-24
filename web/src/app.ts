@@ -616,15 +616,17 @@ function renderRequests(
     return;
   }
   list.innerHTML = requests
-    .map((r) => {
+    .map((r, index) => {
       const userId = deviceUsers.get(r.device_id);
       const role = userId === undefined ? undefined : roles.get(userId);
       const readOnly = role !== undefined && !canModeratorAct(role);
+      const targetName = names.get(r.device_id) ?? r.device_id;
+      const panelId = `approve-panel-${index}`;
       const actions = readOnly
         ? `<span class="muted">Read-only viewer — an acting ally can answer this request.</span>`
         : `<div class="actions">
-          <button type="button" data-approve-id="${escapeHtml(r.id)}" class="btn" aria-expanded="false">Approve</button>
-          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger">Deny</button>
+          <button type="button" data-approve-id="${escapeHtml(r.id)}" data-panel-id="${panelId}" class="btn" aria-expanded="false" aria-controls="${panelId}" aria-label="Approve ${escapeHtml(r.requested_scope)} on ${escapeHtml(targetName)}">Approve</button>
+          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger" aria-label="Deny ${escapeHtml(r.requested_scope)} on ${escapeHtml(targetName)}">Deny</button>
         </div>`;
       return `
       <div class="card-row">
@@ -642,12 +644,23 @@ function renderRequests(
   list.querySelectorAll<HTMLButtonElement>("button[data-approve-id]").forEach((btn) => {
     const asked = requests.find((r) => r.id === btn.dataset.approveId);
     if (!asked) return;
-    const panel = approvePanel(asked, moderatorId, answerConsole);
+    const closePanel = (): void => {
+      panel.hidden = true;
+      btn.setAttribute("aria-expanded", "false");
+      btn.focus();
+    };
+    const panel = approvePanel(asked, moderatorId, answerConsole, closePanel);
+    if (btn.dataset.panelId) {
+      panel.id = btn.dataset.panelId;
+    }
     panel.hidden = true;
     btn.closest(".card-row")?.append(panel);
     btn.addEventListener("click", () => {
       panel.hidden = !panel.hidden;
       btn.setAttribute("aria-expanded", String(!panel.hidden));
+      if (!panel.hidden) {
+        (panel.querySelector<HTMLElement>("textarea") ?? panel).focus();
+      }
     });
   });
 
@@ -803,7 +816,7 @@ function renderGaps(
       const role = view === "mod" ? roles.get(user.user_id) : undefined;
       const badge = role === undefined ? "" : ` ${roleBadgeHtml(role)}`;
       return `
-      <h3>${escapeHtml(user.display_name)}${badge}</h3>
+      <h3 data-gap-heading="${index}" tabindex="-1">${escapeHtml(user.display_name)}${badge}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
       <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
       ${
@@ -813,13 +826,14 @@ function renderGaps(
       }
       ${
         user.gaps.older > 0
-          ? `<button type="button" class="btn" data-older-gaps="${index}">Show Older (${user.gaps.older})</button>`
+          ? `<button type="button" class="btn" data-older-gaps="${index}" aria-label="Show older silent periods for ${escapeHtml(user.display_name)} (${user.gaps.older})">Show Older (${user.gaps.older})</button>`
           : ""
       }`;
     })
     .join("");
   container.querySelectorAll<HTMLButtonElement>("button[data-older-gaps]").forEach((btn) => {
-    const user = users[Number(btn.dataset.olderGaps)];
+    const index = Number(btn.dataset.olderGaps);
+    const user = users[index];
     if (!user) return;
     btn.addEventListener("click", async () => {
       btn.disabled = true;
@@ -828,6 +842,10 @@ function renderGaps(
         if (!btn.isConnected) return;
         user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
         renderGaps(view, users, devices, roles);
+        const nextFocus =
+          container.querySelector<HTMLElement>(`button[data-older-gaps="${index}"]`) ??
+          container.querySelector<HTMLElement>(`h3[data-gap-heading="${index}"]`);
+        nextFocus?.focus();
       } catch (err) {
         btn.disabled = false;
         setViewStatus(view, reportFailure(`${view}_older_gaps`, err), true);
