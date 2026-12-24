@@ -120,14 +120,14 @@ fn tabs_and_panels_name_each_other_and_one_is_selected() {
 }
 
 #[test]
-fn status_messages_have_a_region_for_news_and_one_for_errors() {
-    let banner = CONSOLE_PAGE
-        .split_once("id=\"status-banner\"")
-        .and_then(|(_, rest)| rest.split_once("<section "))
-        .expect("status banner")
-        .0;
+fn each_view_has_its_own_status_with_a_region_for_news_and_one_for_errors() {
+    let (outside, panels) = CONSOLE_PAGE.split_once("<section ").expect("panels");
+    let (moderator, user) = panels.split_once("<section ").expect("two panels");
     for role in ["status", "alert"] {
         let region = format!("<div role=\"{role}\">");
-        assert_eq!(banner.matches(&region).count(), 1, "{role}");
+        let counts = [outside, moderator, user].map(|part| part.matches(&region).count());
+        assert_eq!(counts, [0, 1, 1], "{role}");
     }
+    assert!(moderator.contains("id=\"mod-status\""));
+    assert!(user.contains("id=\"user-status\""));
 }

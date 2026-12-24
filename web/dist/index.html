@@ -21,13 +21,13 @@
   </header>
 
   <main class="container">
-    <div id="status-banner" class="banner banner-info">
-      <div role="status">Ready. Sign in as a Moderator or open the Transparent User View.</div>
-      <div role="alert"></div>
-    </div>
-
     <!-- Moderator Console -->
     <section id="panel-mod" role="tabpanel" aria-labelledby="tab-mod" tabindex="0" data-panel="mod">
+      <div id="mod-status" class="banner banner-info">
+        <div role="status">Ready. Sign in as a Moderator or open the Transparent User View.</div>
+        <div role="alert"></div>
+      </div>
+
       <div id="mod-kpi-strip" class="kpi-grid" aria-label="Moderator accountability overview">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak (Best)</span>
@@ -205,6 +205,11 @@
 
     <!-- Transparent User View -->
     <section id="panel-user" role="tabpanel" aria-labelledby="tab-user" tabindex="0" data-panel="user" hidden>
+      <div id="user-status" class="banner banner-info">
+        <div role="status">Ready. Sign in with a code from your ally to see your summary.</div>
+        <div role="alert"></div>
+      </div>
+
       <div class="card">
         <h2>Transparent User Accountability View</h2>
         <p class="muted">No secret surveillance: you and your ally see the exact same rules, device health, streak, and check-ins.</p>

@@ -170,8 +170,14 @@ interface StarterProfileMeta {
 let sessionToken: string | null = localStorage.getItem("vigil_mod_token");
 let userToken: string | null = localStorage.getItem("vigil_user_token");
 
-// What to say once the page has been loaded again after signing out.
-const SIGNED_OUT_NOTICE = "vigil_signed_out_notice";
+type View = "mod" | "user";
+const VIEWS: readonly View[] = ["mod", "user"];
+
+// What to say in a view once the page has been loaded again after signing out of it.
+const SIGNED_OUT_NOTICES: Record<View, string> = {
+  mod: "vigil_mod_signed_out_notice",
+  user: "vigil_user_signed_out_notice",
+};
 
 const UNKNOWN = "Unknown";
 
@@ -276,8 +282,16 @@ async function apiFetch<T>(
   return (await resp.json()) as T;
 }
 
+function setViewStatus(view: View, msg: string, isError = false): void {
+  showStatus(byId<HTMLDivElement>(`${view}-status`), msg, isError);
+}
+
 function setStatus(msg: string, isError = false): void {
-  showStatus(byId<HTMLDivElement>("status-banner"), msg, isError);
+  setViewStatus("mod", msg, isError);
+}
+
+function setUserStatus(msg: string, isError = false): void {
+  setViewStatus("user", msg, isError);
 }
 
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
@@ -307,7 +321,7 @@ async function loadProfiles(): Promise<void> {
   }
 }
 
-async function loadDashboard(notice?: string): Promise<void> {
+async function loadDashboard(): Promise<void> {
   const token = sessionToken;
   try {
     const data = await apiFetch<DashboardResponse>("/api/v1/mod/dashboard");
@@ -320,7 +334,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
     renderGaps("mod", data.digests ?? [], data.devices);
-    setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
+    setStatus(`Connected as moderator ${data.moderator_id}`);
   } catch (err) {
     renderModeratorUnavailable();
     heldPasscodes.showUnavailable();
@@ -572,7 +586,6 @@ function renderEvents(data: DashboardResponse): void {
   }
 }
 
-type GapView = "mod" | "user";
 type UserGaps = Pick<
   AccountabilityDigest,
   "user_id" | "display_name" | "gaps" | "silence" | "window"
@@ -687,12 +700,12 @@ function silenceText({ silence, window }: UserGaps): string {
   return `${parts.join(", ")}.`;
 }
 
-function renderGapsUnknown(view: GapView): void {
+function renderGapsUnknown(view: View): void {
   byId<HTMLDivElement>(`${view}-gaps-list`).innerHTML =
     `<p class="muted">Not loaded, so whether devices were silent is unknown.</p>`;
 }
 
-function renderGaps(view: GapView, users: UserGaps[], devices: DeviceSummary[]): void {
+function renderGaps(view: View, users: UserGaps[], devices: DeviceSummary[]): void {
   const container = byId<HTMLDivElement>(`${view}-gaps-list`);
   if (users.length === 0) {
     container.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
@@ -727,13 +740,13 @@ function renderGaps(view: GapView, users: UserGaps[], devices: DeviceSummary[]):
         renderGaps(view, users, devices);
       } catch (err) {
         btn.disabled = false;
-        setStatus(`Could not load older silent periods: ${String(err)}`, true);
+        setViewStatus(view, `Could not load older silent periods: ${String(err)}`, true);
       }
     });
   });
 }
 
-function fetchOlderGaps(view: GapView, user: UserGaps): Promise<GapPage> {
+function fetchOlderGaps(view: View, user: UserGaps): Promise<GapPage> {
   const base = view === "mod" ? "/api/v1/mod/users" : "/api/v1/user";
   return apiFetch<GapPage>(
     `${base}/${encodeURIComponent(user.user_id)}/gaps?before=${user.gaps.next_before}`,
@@ -817,7 +830,7 @@ function showSessionControls(): void {
 
 // End the session on the server first. If that fails, the token still works, so the page keeps it and
 // says so. Loading the page again removes everything that the session showed.
-async function handleLogout(view: "mod" | "user", everywhere: boolean): Promise<void> {
+async function handleLogout(view: View, everywhere: boolean): Promise<void> {
   const path = `/api/v1/${view}/${everywhere ? "logout-all" : "logout"}`;
   const token = view === "mod" ? sessionToken : userToken;
   let notice = everywhere
@@ -827,7 +840,7 @@ async function handleLogout(view: "mod" | "user", everywhere: boolean): Promise<
     await apiFetch<{ sessions_ended: number }>(path, { method: "POST" }, token);
   } catch (err) {
     if (!(err instanceof HttpError && err.status === 401)) {
-      setStatus(`You are still signed in. Could not sign out: ${String(err)}`, true);
+      setViewStatus(view, `You are still signed in. Could not sign out: ${String(err)}`, true);
       return;
     }
     notice = everywhere
@@ -835,7 +848,7 @@ async function handleLogout(view: "mod" | "user", everywhere: boolean): Promise<
       : "This session had already ended";
   }
   localStorage.removeItem(view === "mod" ? "vigil_mod_token" : "vigil_user_token");
-  sessionStorage.setItem(SIGNED_OUT_NOTICE, notice);
+  sessionStorage.setItem(SIGNED_OUT_NOTICES[view], notice);
   window.location.replace(`/?tab=${view}`);
 }
 
@@ -891,7 +904,7 @@ async function fetchUserSummary(userId: string): Promise<void> {
       userToken
     );
     renderUserSummary(summary);
-    setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    setUserStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
   } catch (err) {
     renderUserUnavailable();
     throw err;
@@ -916,7 +929,7 @@ async function handleUserLogin(): Promise<void> {
     byId<HTMLInputElement>("user-portal-id").value = res.user_id;
     await fetchUserSummary(res.user_id);
   } catch (err) {
-    setStatus(`Sign-in failed: ${String(err)}`, true);
+    setUserStatus(`Sign-in failed: ${String(err)}`, true);
   }
 }
 
@@ -943,7 +956,7 @@ async function handleUserSummary(): Promise<void> {
   try {
     await fetchUserSummary(userId);
   } catch (err) {
-    setStatus(`Could not load user summary: ${String(err)}`, true);
+    setUserStatus(`Could not load user summary: ${String(err)}`, true);
   }
 }
 
@@ -976,7 +989,7 @@ async function handleUserCheckIn(): Promise<void> {
   const noteEl = byId<HTMLTextAreaElement>("user-checkin-note");
   const note = noteEl.value.trim();
   if (!userId) {
-    setStatus("Enter and load your User ID above before posting a daily check-in", true);
+    setUserStatus("Enter and load your User ID above before posting a daily check-in", true);
     return;
   }
   try {
@@ -989,10 +1002,10 @@ async function handleUserCheckIn(): Promise<void> {
       userToken
     );
     noteEl.value = "";
-    setStatus("Saved your daily accountability check-in");
+    setUserStatus("Saved your daily accountability check-in");
     await fetchUserSummary(userId);
   } catch (err) {
-    setStatus(`Failed to save check-in: ${String(err)}`, true);
+    setUserStatus(`Failed to save check-in: ${String(err)}`, true);
   }
 }
 
@@ -1057,7 +1070,7 @@ window.addEventListener("DOMContentLoaded", () => {
     void loadModeratorCheckIns(target.value);
   });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());
-  for (const view of ["mod", "user"] as const) {
+  for (const view of VIEWS) {
     byId<HTMLButtonElement>(`${view}-logout-btn`).addEventListener(
       "click",
       () => void handleLogout(view, false)
@@ -1069,15 +1082,17 @@ window.addEventListener("DOMContentLoaded", () => {
   }
   showSessionControls();
 
-  const notice = sessionStorage.getItem(SIGNED_OUT_NOTICE) ?? undefined;
-  sessionStorage.removeItem(SIGNED_OUT_NOTICE);
-  if (notice) {
-    setStatus(notice);
+  for (const view of VIEWS) {
+    const notice = sessionStorage.getItem(SIGNED_OUT_NOTICES[view]);
+    sessionStorage.removeItem(SIGNED_OUT_NOTICES[view]);
+    if (notice) {
+      setViewStatus(view, notice);
+    }
   }
 
   void loadProfiles();
   if (sessionToken) {
-    void loadDashboard(notice);
+    void loadDashboard();
   }
 
   const params = new URLSearchParams(window.location.search);
@@ -1089,7 +1104,7 @@ window.addEventListener("DOMContentLoaded", () => {
   if (requestedUser) {
     byId<HTMLInputElement>("user-portal-id").value = requestedUser;
     void fetchUserSummary(requestedUser).catch((err) => {
-      setStatus(`Could not load user summary: ${String(err)}`, true);
+      setUserStatus(`Could not load user summary: ${String(err)}`, true);
     });
   }
 });
