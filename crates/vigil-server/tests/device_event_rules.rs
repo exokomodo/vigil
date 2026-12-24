@@ -151,7 +151,7 @@ impl Harness {
             os_version: "6.12".to_owned(),
             client_version: "0.2.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: events.to_vec(),
         };
@@ -453,6 +453,20 @@ async fn a_completed_release_survives_a_retry_after_its_grant_ends() {
 
 /// Put `events` in a heartbeat and sign the JSON, as a device does that knows more kinds.
 fn newer_heartbeat(h: &Harness, seq: u64, events: &Value) -> Value {
+    signed_heartbeat(h, seq, &all_flags(), events)
+}
+
+fn all_flags() -> Value {
+    json!({
+        "dns_proxy_active": true,
+        "network_filter_active": true,
+        "device_owner_or_mdm_active": true,
+        "clock_verified": true,
+        "local_ai_state": "disabled",
+    })
+}
+
+fn signed_heartbeat(h: &Harness, seq: u64, health_flags: &Value, events: &Value) -> Value {
     let mut payload = json!({
         "device_id": LAPTOP,
         "seq": seq,
@@ -464,7 +478,7 @@ fn newer_heartbeat(h: &Harness, seq: u64, events: &Value) -> Value {
         "os_version": "6.12",
         "client_version": "9.0.0",
         "protection_tier": "TIER_2_HARDENED",
-        "health_flags": HealthFlags::default(),
+        "health_flags": health_flags,
         "counters_since_last": TelemetryCounters::default(),
         "events": events,
     });
@@ -520,7 +534,8 @@ async fn an_unknown_kind_is_stored_as_received_and_the_batch_is_kept() {
             h.alerted()[1],
             ("UNKNOWN_EVENT_KIND", TelemetrySeverity::HighTamper)
         );
-        assert_eq!(h.device_state(), "healthy");
+        let state = if by_heartbeat { "healthy" } else { "unknown" };
+        assert_eq!(h.device_state(), state);
     }
 }
 
@@ -572,5 +587,57 @@ async fn an_unknown_kind_does_not_get_around_any_check() {
         let status = h.post(LAPTOP, "/api/v1/heartbeat", body.into_bytes()).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
     }
+    assert_eq!(h.stored().len(), 0);
+}
+
+fn without(mut flags: Value, omitted: &str) -> Value {
+    flags
+        .as_object_mut()
+        .expect("flags")
+        .remove(omitted)
+        .expect("flag");
+    flags
+}
+
+#[tokio::test]
+async fn an_omitted_health_flag_is_accepted_and_does_not_read_as_healthy() {
+    let newer = json!([future_event("evt_1", "KIND_FROM_THE_FUTURE", "INFO")]);
+    for events in [json!([]), newer] {
+        for (omitted, state) in [
+            ("dns_proxy_active", "unknown"),
+            ("network_filter_active", "unknown"),
+            ("clock_verified", "unknown"),
+            ("device_owner_or_mdm_active", "healthy"),
+            ("local_ai_state", "healthy"),
+        ] {
+            let h = harness();
+            let flags = without(all_flags(), omitted);
+            let body = signed_heartbeat(&h, 1, &flags, &events).to_string();
+            let status = h.post(LAPTOP, "/api/v1/heartbeat", body.into_bytes()).await;
+            assert_eq!(status, StatusCode::OK, "{omitted} {events}");
+            assert_eq!(h.device_state(), state, "{omitted} {events}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_flag_reported_as_false_outweighs_an_omitted_one() {
+    let h = harness();
+    let mut flags = without(all_flags(), "clock_verified");
+    flags["dns_proxy_active"] = false.into();
+    let body = signed_heartbeat(&h, 1, &flags, &json!([])).to_string();
+    let status = h.post(LAPTOP, "/api/v1/heartbeat", body.into_bytes()).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.device_state(), "degraded");
+}
+
+#[tokio::test]
+async fn a_flag_removed_after_signing_is_refused() {
+    let h = harness();
+    let mut heartbeat = signed_heartbeat(&h, 1, &all_flags(), &json!([]));
+    heartbeat["health_flags"] = without(all_flags(), "clock_verified");
+    let body = heartbeat.to_string().into_bytes();
+    let status = h.post(LAPTOP, "/api/v1/heartbeat", body).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(h.stored().len(), 0);
 }

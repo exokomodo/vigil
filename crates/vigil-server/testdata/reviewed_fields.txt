@@ -28,6 +28,9 @@ column check_ins.id TEXT
 column check_ins.mood TEXT
 column check_ins.note TEXT
 column check_ins.user_id TEXT
+column device_moderator_pins.device_id TEXT
+column device_moderator_pins.moderator_id TEXT
+column device_moderator_pins.moderator_key_id TEXT
 column devices.deadman_state TEXT
 column devices.device_pk_b64 TEXT
 column devices.id TEXT
@@ -97,6 +100,8 @@ column quorum_requests.reason TEXT
 column quorum_requests.requested_by TEXT
 column quorum_requests.status TEXT
 column quorum_requests.user_id TEXT
+column server_key_identity.master_key_check TEXT
+column server_key_identity.signing_pk_b64 TEXT
 column tamper_events.device_id TEXT
 column tamper_events.id TEXT
 column tamper_events.kind TEXT
@@ -270,7 +275,7 @@ field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String
 field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
-field HealthFlags.local_ai_state: String
+field HealthFlags.local_ai_state: Option<String>
 field HeartbeatPayload.active_policy_sha256: String
 field HeartbeatPayload.client_version: String
 field HeartbeatPayload.device_id: String
@@ -447,6 +452,8 @@ field StarterProfileMetadata.name: String
 field StarterProfileMetadata.safesearch_summary: String
 field StarterProfileMetadata.summary: String
 field StarterProfileMetadata.tagline: String
+field StoredKeys.master_key: String
+field StoredKeys.signing_key: String
 field TamperEventRecord.device_id: String
 field TamperEventRecord.id: String
 field TamperEventRecord.kind: String

@@ -95,7 +95,8 @@ make build/shims/android   # needs JDK 17 and ANDROID_HOME; the wrapper download
   request to `main` that touches `shims/android/` or `crates/vigil-ffi/`. If you cannot build it yourself, say in the
   pull request that only CI has compiled the change.
 - **To change the Gradle version**, run the wrapper task with `--gradle-version` and `--gradle-distribution-sha256-sum`,
-  and commit everything it rewrites. Never edit the wrapper files by hand.
+  and commit everything it rewrites. Never edit the wrapper files by hand. CI rejects a wrapper jar that Gradle did
+  not publish.
 - An app that runs also needs `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. The [Android
   guide](../docs/android-hardening.md) has the command.
 - Never commit those libraries or Gradle's output. `.gitignore` lists both.

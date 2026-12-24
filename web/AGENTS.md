@@ -57,8 +57,8 @@ before you add anything, and reuse what is there.
   token. An unescaped value would let one act as the other.
 - **Look elements up with `byId`**, which throws when an ID is missing. The IDs in `index.html` and `app.ts` have
   to match.
-- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Nothing checks them,
-  so change them with the Rust types.
+- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Change them with the
+  Rust types. Only `StarterProfileMeta` is checked, by `crates/vigil-server/tests/console_types.rs`.
 - **Unknown is not healthy and not zero.** When a value is missing or a request fails, say so on the page.
 - **A state the server adds needs a badge.** Unrecognized device states and tiers fall through to the "bad" badge.
   Keep that default.
@@ -68,3 +68,5 @@ before you add anything, and reuse what is there.
 
 The homepage and the console must not promise what the software does not do. Check
 [`features.md`](../docs/architecture/features.md) before writing a claim, and mark planned features as planned.
+When a status there changes, update the lists under "Where it stands" and the platform cards in `site/index.html` in
+the same change.

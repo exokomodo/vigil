@@ -444,7 +444,7 @@ async fn a_heartbeat_is_accepted_without_the_image_in_its_health_flags() {
     let picture = picture();
     let h = harness();
     let mut payload = payload(1, Vec::new());
-    payload.health_flags.local_ai_state = STANDARD.encode(&picture);
+    payload.health_flags.local_ai_state = Some(STANDARD.encode(&picture));
     h.heartbeat(payload).await;
 
     let device = h.state.db.get_device(LAPTOP).expect("db").expect("device");
