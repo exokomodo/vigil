@@ -12,7 +12,7 @@ User=_vigil
 Group=_vigil
 # VIGIL_SERVER_URL, VIGIL_MODERATOR_PK and, for the first start only, VIGIL_ENROLLMENT_TOKEN
 EnvironmentFile=/etc/vigil/daemon.env
-ExecStart=/usr/local/bin/vigil-daemon run --server-url ${VIGIL_SERVER_URL} --moderator-pk ${VIGIL_MODERATOR_PK} --enrollment-token ${VIGIL_ENROLLMENT_TOKEN} --state-dir /var/lib/vigil --dns-bind 127.0.0.1:53
+ExecStart=/usr/local/bin/vigil-daemon run --server-url ${VIGIL_SERVER_URL} --moderator-pk ${VIGIL_MODERATOR_PK} --state-dir /var/lib/vigil --dns-bind 127.0.0.1:53
 # Status 0 means that a moderator released the device. Being told to stop ends with status 143, so that
 # a daemon that something else stopped is started again
 Restart=always

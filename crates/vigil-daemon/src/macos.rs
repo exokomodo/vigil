@@ -40,6 +40,10 @@ pub enum MacosError {
     /// Failed to write managed plist or communicate over XPC.
     #[error("macOS enforcement I/O error: {0}")]
     Io(String),
+
+    /// Template path or parameter failed validation.
+    #[error("invalid macOS template configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// Snapshot of macOS Tier 2 hardening posture observed by the `LaunchDaemon` watchdog.
@@ -576,10 +580,44 @@ fn make_event(
     }
 }
 
-/// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell does
-/// and then becomes the daemon. `$0` is the daemon binary and `$1` the settings file, which has the format
-/// of a systemd `EnvironmentFile`.
-const LAUNCH_SCRIPT: &str = r#". "$1" && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --enrollment-token "$VIGIL_ENROLLMENT_TOKEN" --state-dir /var/db/vigil"#;
+/// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell
+/// exports the settings from `$1` (a systemd-style `EnvironmentFile`) into the process environment and
+/// replaces itself with the daemon binary `$0`, keeping `VIGIL_ENROLLMENT_TOKEN` out of `argv`.
+const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --state-dir /var/db/vigil"#;
+
+fn validate_plist_path(name: &str, value: &str) -> Result<(), MacosError> {
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return Err(MacosError::InvalidConfig(format!(
+            "{name} must be non-empty and contain no control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_shell_double_quoted_path(name: &str, value: &str) -> Result<(), MacosError> {
+    validate_plist_path(name, value)?;
+    if value.chars().any(|c| matches!(c, '"' | '`' | '$' | '\\')) {
+        return Err(MacosError::InvalidConfig(format!(
+            "{name} contains characters unsafe in double-quoted shell paths"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate paths and render the macOS `LaunchDaemon` plist.
+///
+/// # Errors
+///
+/// Returns [`MacosError::InvalidConfig`] if `binary_path` or `config_path` is empty or contains
+/// control characters.
+pub fn try_render_launchdaemon_plist(
+    binary_path: &str,
+    config_path: &str,
+) -> Result<String, MacosError> {
+    validate_plist_path("binary_path", binary_path)?;
+    validate_plist_path("config_path", config_path)?;
+    Ok(render_launchdaemon_plist(binary_path, config_path))
+}
 
 /// Render hardened root-owned macOS `LaunchDaemon` plist (`/Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist`)
 /// with `KeepAlive = true`, `RunAtLoad = true`, `UserName = root`, and XPC `MachServices`.
@@ -851,6 +889,27 @@ pub fn build_macos_status_report(
     }
 }
 
+/// Validate paths and render an idempotent macOS setup helper script accompanying `macos-bundle`.
+///
+/// # Errors
+///
+/// Returns [`MacosError::InvalidConfig`] if any path is empty or contains control characters or
+/// double-quoted shell metacharacters.
+pub fn try_render_macos_install_script(
+    binary_path: &str,
+    config_path: &str,
+    profile_path: &str,
+) -> Result<String, MacosError> {
+    validate_shell_double_quoted_path("binary_path", binary_path)?;
+    validate_shell_double_quoted_path("config_path", config_path)?;
+    validate_shell_double_quoted_path("profile_path", profile_path)?;
+    Ok(render_macos_install_script(
+        binary_path,
+        config_path,
+        profile_path,
+    ))
+}
+
 /// Render an idempotent macOS setup helper script accompanying `vigil-daemon macos-bundle`.
 #[must_use]
 pub fn render_macos_install_script(
@@ -1025,5 +1084,21 @@ mod tests {
         assert!(script.contains("/Library/LaunchDaemons/"));
         assert!(script.contains("com.google.Chrome.plist"));
         assert!(script.contains("vigil-macos.mobileconfig"));
+
+        for bad in [
+            "",
+            "/opt/vigil/\"bad",
+            "/opt/vigil/$HOME",
+            "/opt/vigil\nnext",
+        ] {
+            assert!(matches!(
+                try_render_macos_install_script(bad, "/etc/vigil/daemon.env", "./profile"),
+                Err(MacosError::InvalidConfig(_))
+            ));
+        }
+        assert!(matches!(
+            try_render_launchdaemon_plist("", "/etc/vigil/daemon.env"),
+            Err(MacosError::InvalidConfig(_))
+        ));
     }
 }
