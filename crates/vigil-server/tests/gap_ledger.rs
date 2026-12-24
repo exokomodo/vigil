@@ -14,16 +14,18 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier,
-    ServerKeypair, StarterProfileKind, TelemetryCounters, TelemetrySeverity, build_starter_policy,
-    sign_device_request, sign_heartbeat,
+    ServerKeypair, StarterProfileKind, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, build_starter_policy, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{Database, NewDevice, PolicyRecord, UnlockGrantRecord};
 use vigil_server::deadman::{
-    REMINDER_INTERVAL_SECS, spawn_deadman_scheduler, sweep_deadman_switch, update_gap_ledger,
+    REMINDER_INTERVAL_SECS, TRAVEL_GRACE_SECS, spawn_deadman_scheduler, sweep_deadman_switch,
+    update_gap_ledger,
 };
-use vigil_server::gaps::{Gap, GapCause, GapCover, GapKind, GapPage};
+use vigil_server::gaps::{Gap, GapCause, GapCover, GapGrant, GapKind, GapPage};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
+use vigil_server::pauses::PauseSummary;
 use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
@@ -143,6 +145,10 @@ impl Harness {
     }
 
     async fn heartbeat(&self, seq: u64, uptime: u64) {
+        self.heartbeat_with(seq, uptime, Vec::new()).await;
+    }
+
+    async fn heartbeat_with(&self, seq: u64, uptime: u64, events: Vec<TelemetryEvent>) {
         let now = self.clock.now_unix_ts();
         let payload = HeartbeatPayload {
             device_id: LAPTOP.to_owned(),
@@ -157,7 +163,7 @@ impl Harness {
             protection_tier: ProtectionTier::Tier2Hardened,
             health_flags: HealthFlags::default(),
             counters_since_last: TelemetryCounters::default(),
-            events: Vec::new(),
+            events,
             usage: None,
         };
         let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
@@ -214,7 +220,18 @@ impl Harness {
         gaps.remove(0)
     }
 
-    fn grant(&self, scope: &GrantScope, not_before: u64, expires_at: u64) {
+    fn state(&self) -> String {
+        let device = self.state.db.get_device(LAPTOP).expect("db");
+        device.expect("device").deadman_state
+    }
+
+    fn pauses(&self) -> PauseSummary {
+        let now = self.clock.now_unix_ts();
+        let summary = self.state.db.summarize_pauses(SAM, T0, now);
+        summary.expect("pauses")
+    }
+
+    fn grant(&self, scope: &GrantScope, not_before: u64, expires_at: u64) -> String {
         let grant = UnlockGrantRecord {
             id: random(),
             device_id: LAPTOP.to_owned(),
@@ -230,6 +247,7 @@ impl Harness {
             created_at: self.clock.now_unix_ts(),
         };
         self.state.db.insert_unlock_grant(&grant).expect("grant");
+        grant.id
     }
 
     fn sqlite(&self) -> Connection {
@@ -268,6 +286,7 @@ async fn a_daemon_killed_for_twenty_minutes_leaves_one_closed_gap_with_a_cause()
         server_down_sec: 0,
         ended_by_release: false,
         covered_by: None,
+        grants: Vec::new(),
         skipped_heartbeats: Some(0),
         uptime_before_sec: Some(INTERVAL),
         uptime_after_sec: Some(1),
@@ -286,6 +305,7 @@ async fn a_daemon_killed_for_twenty_minutes_leaves_one_closed_gap_with_a_cause()
         "silent_sec": 1_200,
         "server_down_sec": 0,
     });
+    let pauses = json!({ "paused_sec": 0, "travel_sec": 0, "unreadable_count": 0 });
     let sam = format!("session_{SAM}");
     for (path, token) in [
         (format!("/api/v1/mod/users/{SAM}/gaps"), ALLY),
@@ -302,6 +322,7 @@ async fn a_daemon_killed_for_twenty_minutes_leaves_one_closed_gap_with_a_cause()
     for shown in [&dashboard["digests"][0], &digest, &view] {
         assert_eq!(shown["gaps"], page);
         assert_eq!(shown["silence"], summary);
+        assert_eq!(shown["pauses"], pauses);
     }
 }
 
@@ -451,6 +472,11 @@ async fn a_grant_is_the_cause_only_if_it_covered_the_gap_and_the_client_kept_run
             GapCause::TravelWindow,
         ),
         (GrantScope::PauseFiltering, GapCover::Pause, GapCause::Pause),
+        (
+            GrantScope::CaptivePortalBypass,
+            GapCover::Pause,
+            GapCause::Pause,
+        ),
     ] {
         let h = harness();
         h.grant(&scope, T0, T0 + 5_000);
@@ -479,11 +505,12 @@ async fn a_grant_issued_during_the_silence_does_not_explain_it() {
     let h = harness();
     h.heartbeat(1, 0).await;
     h.run_for(1_200).await;
-    h.grant(&GrantScope::TravelWindow, T0, T0 + 90_000);
+    let id = h.grant(&GrantScope::TravelWindow, T0, T0 + 90_000);
     h.run_for(600).await;
     h.heartbeat(2, 1_800).await;
     let gap = h.only_gap();
     assert_eq!((gap.cause, gap.covered_by), (GapCause::Disconnected, None));
+    assert_eq!(gap.grants, [label(GapCover::TravelWindow, Some(&id), 600)]);
 }
 
 #[tokio::test]
@@ -564,10 +591,11 @@ async fn a_missing_device_is_reported_again_every_day_until_it_returns() {
     h.grant(
         &GrantScope::TravelWindow,
         now,
-        now + REMINDER_INTERVAL_SECS + 600,
+        now + 3 * REMINDER_INTERVAL_SECS,
     );
-    h.run_for(REMINDER_INTERVAL_SECS + 600).await;
+    h.run_for(REMINDER_INTERVAL_SECS - 60).await;
     assert_eq!(reports(&h), 2);
+    assert_eq!(h.state(), "missing");
     h.run_for(60).await;
     assert_eq!(reports(&h), 3);
     assert_eq!(h.gaps().len(), 1);
@@ -693,4 +721,229 @@ async fn a_database_from_before_the_ledger_gains_it_and_old_silence_stays_unexpl
     assert_eq!(h.gaps()[0].cause, GapCause::Restarted);
     h.restart_after(10);
     assert_eq!(h.gaps().len(), 2);
+}
+
+fn label(kind: GapCover, grant_id: Option<&str>, covered_sec: u64) -> GapGrant {
+    GapGrant {
+        kind,
+        grant_id: grant_id.map(str::to_owned),
+        covered_sec,
+    }
+}
+
+fn offline_code_used(at: u64, metadata: Value) -> TelemetryEvent {
+    TelemetryEvent {
+        event_id: random(),
+        ts: at,
+        severity: TelemetrySeverity::Warn,
+        kind: TamperEventKind::OfflineUnlockUsed,
+        metadata,
+    }
+}
+
+#[tokio::test]
+async fn silence_in_a_travel_window_is_recorded_at_once_and_reported_after_a_day() {
+    for state in ["unknown", "healthy", "degraded", "tamper_suspected"] {
+        let h = harness();
+        h.heartbeat(1, 0).await;
+        let changed = h.state.db.set_device_deadman_state(LAPTOP, state, None);
+        assert!(changed.expect("state"));
+        let id = h.grant(&GrantScope::TravelWindow, T0, T0 + 3 * TRAVEL_GRACE_SECS);
+        h.run_for(2 * INTERVAL).await;
+        let gap = h.only_gap();
+        assert_eq!((gap.started_at, gap.ended_at), (T0, None));
+        assert_eq!(
+            gap.grants,
+            [label(GapCover::TravelWindow, Some(&id), 2 * INTERVAL)]
+        );
+
+        h.grant(&GrantScope::TravelWindow, T0, T0 + 7 * TRAVEL_GRACE_SECS);
+        h.run_for(TRAVEL_GRACE_SECS - 2 * INTERVAL).await;
+        assert_eq!(h.notifier.snapshot().len(), 0);
+        let shown = if state == "healthy" { "travel" } else { state };
+        assert_eq!(h.state(), shown);
+
+        h.run_for(60).await;
+        assert_eq!(h.state(), "missing");
+        let alerts = h.notifier.snapshot();
+        assert_eq!(alerts.len(), 1);
+        assert_eq!(alerts[0].metadata["heartbeat_grace_sec"], TRAVEL_GRACE_SECS);
+        h.run_for(REMINDER_INTERVAL_SECS).await;
+        assert_eq!(h.state(), "missing");
+        assert_eq!(h.notifier.snapshot().len(), 2);
+        assert_eq!(h.only_gap().started_at, T0);
+    }
+}
+
+#[tokio::test]
+async fn a_pause_of_filtering_does_not_delay_the_report_of_silence() {
+    let h = harness();
+    h.heartbeat(1, 0).await;
+    h.grant(&GrantScope::PauseFiltering, T0, T0 + 86_400);
+    h.heartbeat_with(
+        2,
+        0,
+        vec![offline_code_used(T0, json!({ "action": "pause_24h" }))],
+    )
+    .await;
+    let before = h.notifier.snapshot().len();
+    h.run_for(GRACE).await;
+    assert_eq!(h.notifier.snapshot().len(), before);
+    h.run_for(60).await;
+    assert_eq!(h.state(), "missing");
+    assert_eq!(h.notifier.snapshot().len(), before + 1);
+}
+
+#[tokio::test]
+async fn a_gap_names_every_grant_that_covered_a_part_of_it() {
+    let h = harness();
+    let early = h.grant(&GrantScope::PauseFiltering, T0 - 600, T0 + 1_000);
+    let late = h.grant(&GrantScope::TravelWindow, T0 + 1_000, T0 + 90_000);
+    h.grant(&GrantScope::PauseFiltering, T0 + 2_000, T0 + 3_000);
+    h.grant(&GrantScope::PauseFiltering, T0 - 600, T0);
+    h.grant(
+        &GrantScope::AllowDomain("docs.example.test".to_owned()),
+        T0,
+        T0 + 90_000,
+    );
+    h.heartbeat(1, 0).await;
+    h.run_for(2_000).await;
+    h.heartbeat(2, 2_000).await;
+    let gap = h.only_gap();
+    assert_eq!((gap.cause, gap.covered_by), (GapCause::Disconnected, None));
+    assert_eq!(
+        gap.grants,
+        [
+            label(GapCover::Pause, Some(&early), 1_000),
+            label(GapCover::TravelWindow, Some(&late), 1_000),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn the_total_counts_overlaps_once_and_only_the_time_a_grant_was_in_force() {
+    let h = harness();
+    h.grant(&GrantScope::PauseFiltering, T0 - 500, T0 + 1_000);
+    h.grant(&GrantScope::PauseFiltering, T0 + 500, T0 + 2_000);
+    h.grant(&GrantScope::CaptivePortalBypass, T0 + 1_500, T0 + 2_500);
+    let ended_early = h.grant(&GrantScope::PauseFiltering, T0 + 3_000, T0 + 9_000);
+    h.sqlite()
+        .execute(
+            "UPDATE unlock_grants SET revoked_at = ?1 WHERE id = ?2",
+            (i64::try_from(T0 + 3_100).expect("time"), ended_early),
+        )
+        .expect("revoke");
+    h.grant(&GrantScope::PauseFiltering, T0 + 50_000, T0 + 60_000);
+    h.grant(&GrantScope::TravelWindow, T0, T0 + 4_000);
+    h.clock.advance(5_000);
+    let issued_late = GrantScope::PauseFiltering;
+    h.grant(&issued_late, T0, T0 + 5_200);
+    h.clock.advance(1_000);
+
+    let expected = PauseSummary {
+        paused_sec: 2_500 + 100 + 200,
+        travel_sec: 4_000,
+        unreadable_count: 0,
+    };
+    assert_eq!(h.pauses(), expected);
+    let sam = format!("session_{SAM}");
+    let dashboard = h.get("/api/v1/mod/dashboard", ALLY).await;
+    let digest = h
+        .get(&format!("/api/v1/mod/users/{SAM}/digest"), ALLY)
+        .await;
+    let view = h.get(&format!("/api/v1/user/{SAM}/summary"), &sam).await;
+    for shown in [&dashboard["digests"][0], &digest, &view] {
+        assert_eq!(shown["pauses"]["paused_sec"], expected.paused_sec);
+        assert_eq!(shown["pauses"]["travel_sec"], expected.travel_sec);
+    }
+    let other = h
+        .get(&format!("/api/v1/mod/users/{ALEX}/digest"), STRANGER)
+        .await;
+    assert_eq!(other["pauses"], json!(PauseSummary::default()));
+}
+
+#[tokio::test]
+async fn the_total_ends_with_the_release_of_the_device_and_the_limit_of_a_travel_window() {
+    let h = harness();
+    let week = 7 * 86_400;
+    h.grant(&GrantScope::TravelWindow, T0, T0 + 52 * week);
+    h.grant(&GrantScope::PauseFiltering, T0, T0 + 86_400);
+    h.clock.advance(600);
+    h.state
+        .db
+        .set_device_deadman_state(LAPTOP, "unenrolled", Some(T0 + 600))
+        .expect("release");
+    h.clock.advance(2 * week);
+    let pauses = h.pauses();
+    assert_eq!((pauses.paused_sec, pauses.travel_sec), (600, 600));
+
+    let h = harness();
+    h.grant(&GrantScope::TravelWindow, T0, T0 + 52 * week);
+    h.clock.advance(2 * week);
+    assert_eq!(h.pauses().travel_sec, week);
+}
+
+#[tokio::test]
+async fn an_offline_pause_counts_once_the_device_reports_it_but_explains_no_gap() {
+    let h = harness();
+    h.heartbeat(1, 0).await;
+    h.run_for(5_000).await;
+    assert_eq!(h.pauses(), PauseSummary::default());
+    assert_eq!(h.only_gap().grants, []);
+    let used = vec![
+        offline_code_used(T0 + 600, json!({ "action": "pause_1h" })),
+        offline_code_used(T0 + 1_200, json!({ "action": "captive_15m" })),
+    ];
+    h.heartbeat_with(2, 5_000, used).await;
+
+    let gap = h.only_gap();
+    assert_eq!((gap.cause, gap.covered_by), (GapCause::Disconnected, None));
+    assert_eq!(
+        gap.grants,
+        [
+            label(GapCover::Pause, None, 3_600),
+            label(GapCover::Pause, None, 900)
+        ]
+    );
+    assert_eq!(h.pauses().paused_sec, 3_600);
+}
+
+#[tokio::test]
+async fn a_wrong_device_clock_or_unreadable_code_does_not_hide_an_offline_pause() {
+    let h = harness();
+    h.heartbeat(1, 0).await;
+    h.clock.advance(10_000);
+    h.heartbeat_with(
+        2,
+        10_000,
+        vec![
+            offline_code_used(1, json!({ "action": "pause_1h" })),
+            offline_code_used(u64::from(u32::MAX), json!({ "action": "pause_1h" })),
+            offline_code_used(T0, json!({ "action": "pause_forever" })),
+            offline_code_used(T0, json!({ "action": "clean_unenroll" })),
+        ],
+    )
+    .await;
+    h.clock.advance(10_000);
+    let expected = PauseSummary {
+        paused_sec: 7_200,
+        travel_sec: 0,
+        unreadable_count: 1,
+    };
+    assert_eq!(h.pauses(), expected);
+}
+
+#[tokio::test]
+async fn a_grant_of_a_former_moderator_explains_nothing_but_stays_in_the_record() {
+    let h = harness();
+    h.heartbeat(1, 0).await;
+    let id = h.grant(&GrantScope::PauseFiltering, T0, T0 + 5_000);
+    let changed = h.state.db.assign_moderator(ALLY, SAM, "viewer", T0);
+    changed.expect("role");
+    h.run_for(2_000).await;
+    h.heartbeat(2, 2_000).await;
+    let gap = h.only_gap();
+    assert_eq!((gap.cause, gap.covered_by), (GapCause::Disconnected, None));
+    assert_eq!(gap.grants, [label(GapCover::Pause, Some(&id), 2_000)]);
+    assert_eq!(h.pauses().paused_sec, 2_000);
 }

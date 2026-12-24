@@ -6,6 +6,7 @@ import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
+import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import {
   codeHtml,
   escapeHtml,
@@ -103,6 +104,7 @@ interface AccountabilityDigest {
   protection_score: number | null;
   window: WindowSummary;
   silence: SilenceSummary;
+  pauses: PauseSummary;
   gaps: GapPage;
   triage: TriageItem[];
   recent_check_ins: CheckInItem[];
@@ -120,6 +122,7 @@ interface Gap {
   server_down_sec: number;
   ended_by_release: boolean;
   covered_by: string | null;
+  grants: GapGrant[];
   skipped_heartbeats: number | null;
   uptime_before_sec: number | null;
   uptime_after_sec: number | null;
@@ -163,6 +166,7 @@ interface UserPortalSummary {
   protection_score?: number | null;
   window?: WindowSummary;
   silence?: SilenceSummary;
+  pauses?: PauseSummary;
   gaps?: GapPage;
   triage?: TriageItem[];
   recent_check_ins?: CheckInItem[];
@@ -635,7 +639,7 @@ function renderEvents(data: DashboardResponse): void {
 
 type UserGaps = Pick<
   AccountabilityDigest,
-  "user_id" | "display_name" | "gaps" | "silence" | "window"
+  "user_id" | "display_name" | "gaps" | "silence" | "pauses" | "window"
 >;
 
 const GAP_CAUSES: Record<string, string> = {
@@ -647,11 +651,6 @@ const GAP_CAUSES: Record<string, string> = {
   disconnected: "The device reports that Vigil kept running, but its heartbeats did not get here",
   travel_window: "Approved travel window. The device reports that Vigil kept running",
   pause: "During an approved pause of filtering. The device reports that Vigil kept running",
-};
-
-const GAP_COVERS: Record<string, string> = {
-  travel_window: "An approved travel window covered all of it.",
-  pause: "An approved pause of filtering covered all of it. A pause does not excuse silence.",
 };
 
 function plural(count: number, one: string, many: string): string {
@@ -678,8 +677,9 @@ function gapNotes(gap: Gap): string[] {
   if (gap.server_down_sec > 0) {
     notes.push(`The Vigil server was not running for ${formatDuration(gap.server_down_sec)} of it.`);
   }
-  if (gap.covered_by !== null) {
-    notes.push(GAP_COVERS[gap.covered_by] ?? "A grant covered all of it.");
+  notes.push(...gap.grants.map((grant) => gapGrantNote(grant, gap.duration_sec, formatDuration)));
+  if (gap.grants.some((grant) => grant.kind === "pause")) {
+    notes.push("A pause does not excuse silence.");
   }
   if (gap.skipped_heartbeats) {
     notes.push(
@@ -748,6 +748,7 @@ function renderGaps(view: View, users: UserGaps[], devices: DeviceSummary[]): vo
       (user, index) => `
       <h3>${escapeHtml(user.display_name)}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
+      <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
       ${
         user.gaps.gaps.length === 0
           ? `<p class="muted">No silent periods have been recorded.</p>`
@@ -828,9 +829,9 @@ function renderUserSummary(summary: UserPortalSummary): void {
       .join("");
   }
 
-  if (summary.gaps && summary.silence && summary.window) {
-    const { user_id, display_name, gaps, silence, window } = summary;
-    renderGaps("user", [{ user_id, display_name, gaps, silence, window }], summary.devices);
+  if (summary.gaps && summary.silence && summary.pauses && summary.window) {
+    const { user_id, display_name, gaps, silence, pauses, window } = summary;
+    renderGaps("user", [{ user_id, display_name, gaps, silence, pauses, window }], summary.devices);
   }
 
   byId<HTMLPreElement>("user-portal-output").textContent = JSON.stringify(summary, null, 2);

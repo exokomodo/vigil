@@ -300,6 +300,7 @@ field EvaluateUrlResponse.reason: String
 field FfiErrEnvelope.error: String
 field FfiOkEnvelope.data: T
 field Gap.device_id: String
+field GapGrant.grant_id: Option<String>
 field GatewayWitnessFinding.device_id: String
 field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String

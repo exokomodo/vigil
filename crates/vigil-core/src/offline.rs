@@ -18,6 +18,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::policy::GrantScope;
+
 /// Domain separation label for offline key derivation and HMAC tags.
 pub const OFFLINE_DOMAIN: &[u8] = b"exokomodo-vigil-v1-offline";
 
@@ -79,6 +81,17 @@ impl OfflineAction {
             Self::Pause24h => "pause_24h",
             Self::AllowTempNetwork => "allow_temp_network",
             Self::CleanUnenroll => "clean_unenroll",
+        }
+    }
+
+    /// For how many seconds this action pauses filtering, and as which scope. `None` if it does not.
+    #[must_use]
+    pub const fn pause(self) -> Option<(u64, GrantScope)> {
+        match self {
+            Self::Captive15m => Some((900, GrantScope::CaptivePortalBypass)),
+            Self::Pause1h | Self::AllowTempNetwork => Some((3_600, GrantScope::PauseFiltering)),
+            Self::Pause24h => Some((86_400, GrantScope::PauseFiltering)),
+            Self::CleanUnenroll => None,
         }
     }
 }

@@ -102,11 +102,12 @@ issuing moderator, a scope, a reason, `not_before`, `expires_at` and `single_use
 | `allow_app` | Allows one app in `evaluate_app`, which no client calls today |
 | `captive_portal_bypass` | Allows all domains while active |
 | `pause_filtering` | Allows all domains while active |
-| `travel_window` | Suspends the dead-man's switch on the server (#26 plans to change this) |
+| `travel_window` | Raises the grace of the [dead-man's switch](./server.md#dead-mans-switch) on the server to 24 hours |
 | `unenroll` | Releases the device |
 
 In the daemon, known DNS-over-HTTPS and iCloud Private Relay names are checked before grants, so they
-stay blocked during a pause. The firewall rules also stay in place.
+stay blocked during a pause. The firewall rules also stay in place, and the device goes on sending heartbeats and
+events. The server [records how long](./server.md#pauses-and-travel-windows) pauses and travel windows lasted.
 
 A device fetches active grants from `GET /api/v1/grants/active` when a heartbeat response lists
 pending grant IDs. It verifies each one against the pinned moderator key and skips those for another
