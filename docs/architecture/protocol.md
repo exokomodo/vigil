@@ -170,8 +170,9 @@ applies `TamperEventKind::report_rule` to what it receives:
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
-for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
-server records for anything else is in [server.md](./server.md#reported-events).
+for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
+not contain [image data](../no-image-data.md), which the server removes. What the server records for anything
+else is in [server.md](./server.md#reported-events).
 
 **Upgrade the server before the clients.** A newer client can report kinds that an older server does not know. The
 server then keeps the heartbeat and the other events, stores the unknown one under the kind it received at

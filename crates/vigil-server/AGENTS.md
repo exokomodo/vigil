@@ -90,7 +90,9 @@ requests.
   narrowing them.
 - An alert leaves the server for a third-party service. Send the kind and severity, and as little detail as will
   do.
-- No column, field or route may hold image data. See the invariants in the root guide.
+- No column, field or route may hold image data. See the invariants in the root guide. A route that stores text from a
+  device or a user passes it through `refuse_binary_data`, or `remove_media` where refusing would lose a report, and
+  gets a case in `tests/image_data_removal.rs`.
 
 ## Running it
 

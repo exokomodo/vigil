@@ -231,7 +231,9 @@ and ask.
 1. **No screenshot or image data is ever stored or transmitted**, not even blurred or reduced. Images of this kind
    would harm the user if they leaked, and holding them is a legal risk for whoever runs the server. A frame lives
    only in `VolatileFrame` (`crates/vigil-ai/src/frame.rs`), which cannot be serialized or cloned and is zeroed on
-   drop. Do not add those abilities. Tests that prove this end to end are planned (#40).
+   drop. Do not add those abilities. [`no-image-data.md`](docs/no-image-data.md) lists the tests that hold
+   this and what they do not cover. A new column or serialized field that can hold text fails one of them
+   until it is added to the reviewed list. Add it only after checking that no image can end up in it.
 2. **Content analysis reports labels only.** A finding may say what kind of thing, when, in which app or domain,
    and how confident. `LocalAiAlert` in `crates/vigil-ai/src/pipeline.rs` is the shape. Never include the text, the
    image, or an excerpt or hash of either. `TelemetryEvent.metadata` is free-form JSON, so the compiler will not

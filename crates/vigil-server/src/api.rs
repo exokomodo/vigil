@@ -15,10 +15,11 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, StarterProfileMetadata,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
-    derive_offline_secret, device_short_id, render_mobileconfig, sign_server_time,
-    starter_profile_catalog, verify_device_request, verify_grant, verify_policy,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, SignedEnvelope,
+    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
+    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
+    verify_grant, verify_policy,
 };
 
 use crate::AppState;
@@ -851,7 +852,18 @@ fn validate_check_in_input(mood: &str, note: &str) -> Result<(String, String), A
             "check-in note exceeds 2000 character limit".to_owned(),
         ));
     }
+    refuse_binary_data("note", trimmed_note)?;
     Ok((normalized_mood, trimmed_note.to_owned()))
+}
+
+/// Refuse text that would store an image. The answer does not repeat the text.
+pub(crate) fn refuse_binary_data(field: &str, text: &str) -> Result<(), ApiError> {
+    if contains_binary_data(text) {
+        return Err(ApiError::BadRequest(format!(
+            "{field} must not contain images or other binary data"
+        )));
+    }
+    Ok(())
 }
 
 async fn mod_list_user_check_ins(
@@ -2191,6 +2203,8 @@ async fn device_enroll(
     let now = state.clock.now_unix_ts();
     let device_pk = DevicePublicKey::from_base64url(&req.device_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid device_pk_b64: {e}")))?;
+    refuse_binary_data("device_name", &req.device_name)?;
+    refuse_binary_data("platform", &req.platform)?;
 
     let token_rec = state
         .db
@@ -2304,7 +2318,7 @@ async fn device_heartbeat(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
         .map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let (payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
+    let (mut payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
         HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
         HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
     })?;
@@ -2329,6 +2343,17 @@ async fn device_heartbeat(
         payload.health_flags.state().as_str(),
         state.db.has_active_travel_window(&device.id, now)?,
     );
+
+    let mut removed_from_health = RemovedMedia::default();
+    if let Some(ai_state) = &mut payload.health_flags.local_ai_state
+        && contains_binary_data(ai_state)
+    {
+        removed_from_health.add(RemovedMedia {
+            values: 1,
+            bytes: ai_state.len(),
+        });
+        "removed_image_data".clone_into(ai_state);
+    }
 
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -2355,6 +2380,7 @@ async fn device_heartbeat(
         if !tx.record_heartbeat(&heartbeat)? {
             return Ok::<_, ApiError>(None);
         }
+        audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
@@ -2500,6 +2526,8 @@ async fn device_create_access_request(
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
     let req: CreateAccessRequestReq =
         serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    refuse_binary_data("requested_scope", &req.requested_scope)?;
+    refuse_binary_data("user_reason", &req.user_reason)?;
     let now = state.clock.now_unix_ts();
 
     let record = AccessRequestRecord {
@@ -2691,7 +2719,36 @@ fn device_event_record(
     }
 }
 
+/// Record that image data which a device sent was not stored, unless there was none. The entry holds
+/// nothing that the device chose.
+fn audit_removed_media(
+    tx: &WriteTransaction<'_>,
+    device_id: &str,
+    source: &str,
+    removed: RemovedMedia,
+    now: u64,
+) -> Result<(), DbError> {
+    if removed.is_empty() {
+        return Ok(());
+    }
+    tx.append_audit_log(
+        "device",
+        device_id,
+        "IMAGE_DATA_REMOVED",
+        Some(device_id),
+        &serde_json::json!({
+            "source": source,
+            "values": removed.values,
+            "bytes": removed.bytes,
+        }),
+        now,
+    )
+}
+
 /// Record the events that a device reported, and return the alerts to send once `tx` is committed.
+///
+/// Image data is taken out of an event before anything else reads it. The event itself is kept, because
+/// it may report tampering.
 fn ingest_device_events(
     tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
@@ -2700,12 +2757,16 @@ fn ingest_device_events(
     now: u64,
 ) -> Result<Vec<AlertMessage>, ApiError> {
     let mut alerts = Vec::new();
+    let mut removed = RemovedMedia::default();
     for reported in events {
-        alerts.extend(match reported {
+        let mut reported = reported.clone();
+        removed.add(reported.remove_media(new_event_id));
+        alerts.extend(match &reported {
             ReportedEvent::Known(event) => ingest_device_event(tx, device, seq, event, now)?,
             ReportedEvent::Unknown(event) => ingest_unknown_event(tx, device, seq, event, now)?,
         });
     }
+    audit_removed_media(tx, &device.id, "events", removed, now)?;
     Ok(alerts)
 }
 

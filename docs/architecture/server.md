@@ -79,7 +79,8 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 
-No table has a column for images, page content or usage time.
+No table has a column for images, page content or usage time. A test fails when a column that can hold text is added
+without review.
 
 ## Routes and authentication
 
@@ -356,6 +357,7 @@ One refused event does not affect the others or the heartbeat:
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
+| Metadata or an ID with [image data](../no-image-data.md#what-the-server-does-with-an-image) in it | The same as without it, with the size in place of each value removed from the metadata. An ID is replaced by one from the server, so a repeat of that event is stored again | One `IMAGE_DATA_REMOVED` for each request |
 
 The first four alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
 the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID

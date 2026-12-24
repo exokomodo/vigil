@@ -10,6 +10,7 @@ pub mod dns;
 pub mod grant_limits;
 pub mod input_check;
 pub mod jcs;
+pub mod media;
 pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
@@ -54,6 +55,7 @@ pub use input_check::{
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
 };
+pub use media::{RemovedMedia, contains_binary_data, contains_image, remove_media};
 pub use mobileconfig::{
     DEFAULT_APP_BUNDLE_ID, DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID,
     DEFAULT_MDM_ACCESS_RIGHTS, MdmCommand, MdmEnrollmentProfileOptions, MobileConfigOptions,

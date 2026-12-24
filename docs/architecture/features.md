@@ -116,5 +116,5 @@ the crate named in the section heading.
 | F-114 | Label-only reporting contract | Planned | #54 |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |
 | F-116 | On-device interrupts | Planned | #56 |
-| F-117 | Tests that prove no image data is stored or sent | Planned | #40 |
+| F-117 | Tests that no image data is stored or sent | Implemented | [What they cover](../no-image-data.md). `crates/vigil-server/tests/image_data_schema.rs`, `image_data_removal.rs`, `crates/vigil-ai/tests/no_disk_writes.rs` |
 | F-118 | Cross-checked signals and findings with evidence | Planned | #60, #61 |
