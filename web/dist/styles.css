@@ -214,6 +214,8 @@ input, select, textarea {
   text-transform: uppercase;
   white-space: nowrap;
 }
+.data-table .cell-wrap { min-width: 14rem; }
+.data-table .cell-wrap code { overflow-wrap: anywhere; }
 
 .badge {
   display: inline-block;
