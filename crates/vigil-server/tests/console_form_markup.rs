@@ -1,4 +1,5 @@
-//! Checks that password managers can tell the console's inputs apart and that no form puts them in a URL.
+//! Checks that password managers and screen readers can tell the console's controls apart, and that no form puts
+//! its values in a URL.
 
 const CONSOLE_PAGE: &str = include_str!("../../../web/dist/index.html");
 
@@ -52,5 +53,81 @@ fn no_form_can_put_its_values_in_the_url() {
     assert_eq!(forms.len(), 7);
     for form in forms {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
+    }
+}
+
+#[test]
+fn every_control_has_a_visible_label() {
+    let mut controls = 0;
+    for element in ["input", "select", "textarea"] {
+        for (at, _) in CONSOLE_PAGE.match_indices(&format!("<{element} ")) {
+            controls += 1;
+            let (before, control) = CONSOLE_PAGE.split_at(at);
+            let label = before
+                .rsplit_once("<label>")
+                .map(|(_, label)| label)
+                .filter(|label| !label.contains("</label>"))
+                .unwrap_or_default();
+            let tag = control.lines().next().unwrap_or_default();
+            assert_ne!(label.trim(), "", "{tag}");
+        }
+    }
+    assert!(controls > 0);
+}
+
+#[test]
+fn tabs_and_panels_name_each_other_and_one_is_selected() {
+    let lists: Vec<&str> = opening_tags("div")
+        .into_iter()
+        .filter(|tag| attribute(tag, "role") == "tablist")
+        .collect();
+    assert_eq!(lists.len(), 1);
+    assert_ne!(attribute(lists[0], "aria-label"), "");
+
+    let tabs: Vec<[&str; 5]> = opening_tags("button")
+        .into_iter()
+        .filter(|tag| attribute(tag, "role") == "tab")
+        .map(|tag| {
+            ["id", "aria-controls", "aria-selected", "tabindex", "type"]
+                .map(|name| attribute(tag, name))
+        })
+        .collect();
+    assert_eq!(
+        tabs,
+        [
+            ["tab-mod", "panel-mod", "true", "", "button"],
+            ["tab-user", "panel-user", "false", "-1", "button"],
+        ]
+    );
+
+    let panels: Vec<([&str; 4], bool)> = opening_tags("section")
+        .into_iter()
+        .map(|tag| {
+            let names = ["id", "aria-labelledby", "role", "tabindex"];
+            (
+                names.map(|name| attribute(tag, name)),
+                tag.ends_with(" hidden"),
+            )
+        })
+        .collect();
+    assert_eq!(
+        panels,
+        [
+            (["panel-mod", "tab-mod", "tabpanel", "0"], false),
+            (["panel-user", "tab-user", "tabpanel", "0"], true),
+        ]
+    );
+}
+
+#[test]
+fn status_messages_have_a_region_for_news_and_one_for_errors() {
+    let banner = CONSOLE_PAGE
+        .split_once("id=\"status-banner\"")
+        .and_then(|(_, rest)| rest.split_once("<section "))
+        .expect("status banner")
+        .0;
+    for role in ["status", "alert"] {
+        let region = format!("<div role=\"{role}\">");
+        assert_eq!(banner.matches(&region).count(), 1, "{role}");
     }
 }

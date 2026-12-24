@@ -66,6 +66,8 @@ before you add anything, and reuse what is there.
   Never put it in a request, a URL, storage, a log or an input. An input could be saved by a password manager and
   offered at sign-in. [`held-passcodes.md`](../docs/held-passcodes.md) lists the vendor pages behind its instructions,
   so change both together.
+- **Announce what happened.** Status messages go through `web/src/status.ts`, which has one live region for news and one
+  for errors. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
 - **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer.
 
 ## Key setup page

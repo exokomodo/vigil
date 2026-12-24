@@ -9,6 +9,8 @@ const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
 const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
 const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
 const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
+const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
+const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
@@ -30,6 +32,16 @@ pub async fn passcode_js() -> Response {
 /// Serve the module that guides a moderator through holding a passcode.
 pub async fn held_passcodes_js() -> Response {
     script(HELD_PASSCODES_JS)
+}
+
+/// Serve the module that shows and announces status messages.
+pub async fn status_js() -> Response {
+    script(STATUS_JS)
+}
+
+/// Serve the module that maps keys to tabs.
+pub async fn tabs_js() -> Response {
+    script(TABS_JS)
 }
 
 fn script(source: &'static str) -> Response {
