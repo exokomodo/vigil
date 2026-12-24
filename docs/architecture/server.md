@@ -235,8 +235,14 @@ lookup are hidden and cleared while a user session is active, and return when th
 #### What the console shows
 
 Times are in the time zone of the browser, with the UTC timestamp in the title. Devices and users are named where
-the console has the name, with the ID after it. The dashboard's event list shows an event's metadata as labelled
-fields. No key is left out, and metadata that the fields cannot repeat exactly is also shown as it was stored.
+the console has the name, with the ID after it. Protection tiers, device states, event severities, check-in moods and
+moderator roles are shown as plain-English badges (with the protocol code in the title), and event kinds and access
+request scopes name the action before the raw identifier. The dashboard's event list shows an event's metadata as
+labelled fields. No key is left out, and metadata that the fields cannot repeat exactly is also shown as it was stored.
+
+Each entry in `users` on `/api/v1/mod/dashboard` carries the caller's assignment `role`. When that role is `viewer`,
+the console shows the read-only badge and disables ally check-in, sign-in code, request-resolution and offline-code
+controls that would be refused with 403.
 
 The open view is in the address as `?tab=mod` or `?tab=user`, so Back, Forward and bookmarks work. The page never
 adds a user ID, a code or a token to its address, and it drops a `user_id` that was there when the view changes.

@@ -4,6 +4,7 @@ use std::collections::BTreeMap;
 
 use serde_json::Value;
 use vigil_core::starter_profile_catalog;
+use vigil_server::db::AssignedUserRecord;
 
 const CONSOLE_SOURCE: &str = include_str!("../../../web/src/app.ts");
 
@@ -52,4 +53,32 @@ fn console_starter_profile_matches_the_server_response() {
             .collect();
         assert_eq!(console, server, "profile {}", profile.id);
     }
+}
+
+#[test]
+fn console_assigned_user_matches_the_dashboard_response() {
+    let console = interface_fields(CONSOLE_SOURCE, "UserSummaryItem");
+    let sample = AssignedUserRecord {
+        id: "usr_1".to_owned(),
+        display_name: "Sam".to_owned(),
+        email: Some("sam@example.org".to_owned()),
+        status: "active".to_owned(),
+        created_at: 1_797_600_000,
+        role: "viewer".to_owned(),
+    };
+    let Value::Object(fields) = serde_json::to_value(&sample).expect("serialize user") else {
+        panic!("assigned user is not a JSON object");
+    };
+    let server: BTreeMap<String, String> = fields
+        .iter()
+        .map(|(field, value)| {
+            let kind = if field == "email" {
+                "string | null"
+            } else {
+                typescript_type(value)
+            };
+            (field.clone(), kind.to_owned())
+        })
+        .collect();
+    assert_eq!(console, server);
 }

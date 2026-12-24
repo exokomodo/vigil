@@ -68,6 +68,7 @@
 
         <div class="card">
           <h2>Offline Break-Glass Code</h2>
+          <p id="offline-role-note" class="muted" hidden>Your account has read-only viewer access, so offline break-glass codes cannot be generated here.</p>
           <form id="offline-form" method="post" class="form-stack">
             <label>Device ID <input id="offline-device-id" name="device_id" type="text" autocomplete="off" required placeholder="dev_..." /></label>
             <label>Challenge <input id="offline-challenge" name="challenge" type="text" autocomplete="off" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
@@ -80,7 +81,7 @@
                 <option value="clean_unenroll">Unenroll and remove protection</option>
               </select>
             </label>
-            <button type="submit" class="btn btn-primary">Compute Response Code</button>
+            <button id="offline-submit-btn" type="submit" class="btn btn-primary">Compute Response Code</button>
           </form>
           <p class="code-result">Response: <code id="offline-result">—</code></p>
         </div>
@@ -100,6 +101,7 @@
                 <option value="">Sign in to load users…</option>
               </select>
             </label>
+            <p id="mod-user-role" class="muted" hidden></p>
             <label>Tag
               <select id="mod-checkin-mood">
                 <option value="note">Encouragement / Note</option>
@@ -109,7 +111,7 @@
             <label>Note
               <textarea id="mod-checkin-note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
             </label>
-            <button type="submit" class="btn btn-primary">Send Ally Note</button>
+            <button id="mod-checkin-submit-btn" type="submit" class="btn btn-primary">Send Ally Note</button>
           </form>
           <p class="muted">Portal access: create a single-use sign-in code for the selected user. It expires after 15 minutes.</p>
           <button id="mod-login-code-btn" type="button" class="btn">Create Sign-In Code</button>

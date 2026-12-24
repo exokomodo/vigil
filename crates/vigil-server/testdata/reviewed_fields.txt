@@ -190,6 +190,11 @@ field AppsConfig.deny: Vec<String>
 field AssignModeratorReq.moderator_id: String
 field AssignModeratorReq.role: String
 field AssignModeratorReq.user_id: String
+field AssignedUserRecord.display_name: String
+field AssignedUserRecord.email: Option<String>
+field AssignedUserRecord.id: String
+field AssignedUserRecord.role: String
+field AssignedUserRecord.status: String
 field AuditLogRecord.action: String
 field AuditLogRecord.actor_id: String
 field AuditLogRecord.actor_type: String

@@ -139,6 +139,23 @@ pub struct UserRecord {
     pub created_at: u64,
 }
 
+/// Protected user record paired with a moderator's assignment role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssignedUserRecord {
+    /// Unique user ID (`usr_...`).
+    pub id: String,
+    /// Display name.
+    pub display_name: String,
+    /// Optional email.
+    pub email: Option<String>,
+    /// Account status (`active | paused | archived`).
+    pub status: String,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+    /// Moderator's assignment role for this user (`primary | backup | quorum_cosigner | viewer`).
+    pub role: String,
+}
+
 /// Stored moderator-to-user assignment row (`moderator_assignments`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ModeratorAssignment {
@@ -3611,29 +3628,33 @@ impl Database {
         Ok(out)
     }
 
-    /// List protected users assigned to a moderator, ordered by creation time.
+    /// List protected users assigned to a moderator with that moderator's role, ordered by creation time.
     ///
     /// # Errors
     /// Returns [`DbError::Sqlite`] if the query fails.
     ///
     /// # Panics
     /// Panics if the internal `SQLite` mutex is poisoned.
-    pub fn list_users_for_moderator(&self, moderator_id: &str) -> Result<Vec<UserRecord>, DbError> {
+    pub fn list_users_for_moderator(
+        &self,
+        moderator_id: &str,
+    ) -> Result<Vec<AssignedUserRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT u.id, u.display_name, u.email, u.status, u.created_at
+            "SELECT u.id, u.display_name, u.email, u.status, u.created_at, ma.role
              FROM users u
              JOIN moderator_assignments ma ON ma.user_id = u.id
              WHERE ma.moderator_id = ?1
              ORDER BY u.created_at ASC",
         )?;
         let rows = stmt.query_map(params![moderator_id], |r| {
-            Ok(UserRecord {
+            Ok(AssignedUserRecord {
                 id: r.get(0)?,
                 display_name: r.get(1)?,
                 email: r.get(2)?,
                 status: r.get(3)?,
                 created_at: from_i64(r.get(4)?),
+                role: r.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
