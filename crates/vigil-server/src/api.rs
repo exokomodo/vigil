@@ -253,6 +253,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         // Transparent User Portal
         .route("/api/v1/user/login", post(user_login))
+        .route("/api/v1/user/session", get(user_session))
         .route("/api/v1/user/logout", post(user_logout))
         .route("/api/v1/user/logout-all", post(user_logout_all))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
@@ -1957,6 +1958,21 @@ async fn user_login(
         user_id,
         expires_at,
     }))
+}
+
+#[derive(Debug, Serialize)]
+struct UserSessionResp {
+    user_id: String,
+}
+
+/// Say whose session the request was made with.
+async fn user_session(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<UserSessionResp>, ApiError> {
+    let (_, user_id) = authenticate_user(&state, &headers)?;
+    enforce_user_rate_limit(&state, "session", &user_id, USER_SUMMARY_LIMIT)?;
+    Ok(Json(UserSessionResp { user_id }))
 }
 
 /// End the session that the request was made with.

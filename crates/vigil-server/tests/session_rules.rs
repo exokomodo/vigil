@@ -283,6 +283,44 @@ async fn ending_a_session_needs_a_valid_one_of_the_right_kind() {
     assert_eq!(expired.0, StatusCode::UNAUTHORIZED);
 }
 
+#[tokio::test]
+async fn a_user_session_names_its_own_user_until_it_ends() {
+    let h = harness();
+    let ask = async |session: Session<'_>| {
+        let (status, _, body) = h
+            .call(Method::GET, "user/session", session, &json!({}))
+            .await;
+        let body: Value = serde_json::from_slice(&body).expect("json");
+        (status, body)
+    };
+    let sam = h.user_session(SAM);
+    let alex = h.user_session(ALEX);
+    for (session, id) in [(&sam, SAM), (&alex, ALEX)] {
+        let answer = ask(Session::Bearer(session)).await;
+        assert_eq!(answer, (StatusCode::OK, json!({ "user_id": id })));
+    }
+
+    let moderator = h.moderator_session(ALLY);
+    let unknown = random();
+    for refused in [
+        Session::None,
+        Session::Bearer(&unknown),
+        Session::Bearer(&moderator),
+        Session::ModeratorHeader(&moderator),
+        Session::Cookie(&moderator),
+        Session::Cookie(&sam),
+    ] {
+        assert_eq!(ask(refused).await.0, StatusCode::UNAUTHORIZED);
+    }
+
+    h.sign_out("user/logout", Session::Bearer(&sam)).await;
+    let signed_out = ask(Session::Bearer(&sam)).await;
+    assert_eq!(signed_out.0, StatusCode::UNAUTHORIZED);
+    h.clock.advance(24 * HOUR + 1);
+    let expired = ask(Session::Bearer(&alex)).await;
+    assert_eq!(expired.0, StatusCode::UNAUTHORIZED);
+}
+
 /// Every moderator route that changes something or creates a credential, with a body it can parse.
 fn acting_routes() -> Vec<(Method, String, Value)> {
     let envelope = json!({

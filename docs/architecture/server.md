@@ -116,6 +116,7 @@ All routes are registered in `build_router` in `api.rs`.
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
 | User sign-in | `/api/v1/user/login` | Single-use login code |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
+| Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
@@ -181,6 +182,10 @@ to the audit log. A plain link in a browser therefore cannot download a profile.
 The server deletes the sessions, so the next request with one gets a 401. The answer has the number in
 `sessions_ended`, and the audit log gets a `MODERATOR_LOGOUT` or `USER_LOGOUT` entry. The moderator routes also
 tell the browser to drop the cookie. The console has both controls in both views.
+
+The console keeps a user's session token but not their ID. When the page loads, it asks `GET /api/v1/user/session`
+whose session it is and loads that summary, also when a link names another user. After a 401 it drops the token and
+clears the summary.
 
 A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
 becomes a `viewer`, or has no assignment, stays signed in and at once has only
