@@ -8,6 +8,7 @@ import { looksLikeVigilKey } from "./key-text.js";
 import { codeHtml, escapeHtml, eventFieldsHtml, formatDuration, localTime, namedHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
 import { setupTableScroll } from "./table-scroll.js";
+import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
@@ -112,6 +113,7 @@ function forgetUserSession(token) {
         localStorage.removeItem("vigil_user_token");
     }
     byId("user-portal-id").value = "";
+    byId("user-checkin-saved").hidden = true;
     renderUserUnavailable();
     showSessionControls();
 }
@@ -706,6 +708,7 @@ async function handleUserLogin() {
         showSessionControls();
         if (signedInUserId !== null && signedInUserId !== res.user_id) {
             byId("user-checkin-note").value = "";
+            byId("user-checkin-saved").hidden = true;
         }
         signedInUserId = res.user_id;
         codeEl.value = "";
@@ -757,9 +760,8 @@ async function handleModCheckIn() {
             body: JSON.stringify({ mood, note }),
         });
         noteEl.value = "";
-        setStatus("Sent ally note to shared accountability feed");
         await loadModeratorCheckIns(userId);
-        await loadDashboard();
+        await loadDashboard("Sent ally note to shared accountability feed");
     }
     catch (err) {
         setStatus(reportFailure("send_ally_note", err), true);
@@ -771,23 +773,34 @@ async function handleUserCheckIn() {
     const noteEl = byId("user-checkin-note");
     const note = noteEl.value.trim();
     if (!userId) {
-        setUserStatus("Enter and load your User ID above before posting a daily check-in", true);
+        setUserStatus("Sign in and load your summary above before posting a daily check-in", true);
         return;
     }
+    const saved = byId("user-checkin-saved");
+    saved.hidden = true;
+    let checkIn;
     try {
-        await userFetch(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
+        checkIn = await userFetch(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
             method: "POST",
             body: JSON.stringify({ mood, note }),
         });
-        noteEl.value = "";
-        setUserStatus("Saved your daily accountability check-in");
-        await handleUserSummary();
     }
     catch (err) {
         setUserStatus(reportFailure("save_check_in", err), true);
+        return;
+    }
+    noteEl.value = "";
+    saved.innerHTML = `Your check-in was saved, ${timeHtml(checkIn.created_at)}.`;
+    saved.hidden = false;
+    try {
+        await fetchUserSummary(userId, "Saved your daily accountability check-in");
+    }
+    catch (err) {
+        setUserStatus(`Your check-in was saved. ${reportFailure("user_summary", err)}`, true);
     }
 }
 function activateTab(target) {
+    recordTab(target);
     const buttons = document.querySelectorAll("[data-tab]");
     buttons.forEach((b) => {
         const isSelected = b.dataset.tab === target;
@@ -819,6 +832,9 @@ function setupTabs() {
         });
     });
 }
+function setupTabHistory() {
+    window.addEventListener("popstate", () => activateTab(tabFromSearch(window.location.search)));
+}
 function onSubmit(form, handler) {
     let pending = false;
     form.addEventListener("submit", (ev) => {
@@ -833,6 +849,7 @@ function onSubmit(form, handler) {
 }
 window.addEventListener("DOMContentLoaded", () => {
     setupTabs();
+    setupTabHistory();
     setupTableScroll();
     onSubmit(loginForm, handleLogin);
     onSubmit(byId("offline-form"), handleOfflineCalc);

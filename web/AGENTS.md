@@ -9,7 +9,7 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/key-setup.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/key-setup.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
 | Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
@@ -18,7 +18,7 @@ not part of the homepage.
 
 - `web/dist/*.js` is compiled from `web/src/*.ts`. Never edit it. Run `make build/web` and commit the result
   with the source.
-- `web/dist/*.html` and `web/dist/styles.css` are written by hand, in place.
+- `web/dist/*.html`, `web/dist/styles.css` and `web/dist/favicon.svg` are written by hand, in place.
 - A new asset file needs an `include_str!` in `crates/vigil-server/src/web.rs` and a route in `build_router`. A
   file that is only added to `web/dist/` is never served.
 
@@ -41,6 +41,9 @@ before you add anything, and reuse what is there.
   existing one fits.
 - **A name shared by both files has the same value in both**, except `--font-sans`, because only the homepage ships
   a font. Change a value in both.
+- **The console has a dark mode.** One media query in `styles.css` gives the roles other palette values, so a
+  component that uses roles needs nothing more. It applies to screens only, because the recovery sheet is printed.
+  Check new colours in both modes. The homepage has no dark mode.
 - **Colour has a meaning in the console.** The four `--color-status-*` pairs are ok, info, warn and bad. Use them
   through the `badge-*` and `banner-*` classes, and always with a word, because colour alone does not reach
   everyone.
