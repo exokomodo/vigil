@@ -93,6 +93,16 @@ const WORDINGS = {
             409: "This request was already answered. Press Refresh Dashboard to see the current list.",
         },
     },
+    approve_request: {
+        failed: "The request was not approved.",
+        view: "mod",
+        unsure: "the request was approved",
+        byStatus: {
+            400: "The request was not approved. The grant has to be signed with your own key, still be valid, and not last longer than Vigil allows. Sign a new one.",
+            404: "This request no longer exists. Press Refresh Dashboard to see the current list.",
+            409: "The request was not approved. It was already answered, this grant was used before, or the device only takes grants from another moderator. Press Refresh Dashboard to see if it is still open.",
+        },
+    },
     load_held_passcodes: { failed: "Could not load who holds passcodes.", view: "mod" },
     change_held_passcode: {
         failed: "The record was not changed.",

@@ -199,6 +199,20 @@ where a password is the only factor. It must not be the account's email address.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
 working. No route changes a password. Registration is only in the API: the console has no form for it.
 
+#### Answering an access request
+
+`/api/v1/mod/requests/{id}/resolve` denies a request, or approves it together with a grant that the moderator signed.
+It refuses an approval without a grant, and a grant that is for another device, is signed with another key, breaks
+[the grant limits](#lifetimes-a-moderator-can-choose) or has expired. The grant is stored and the request marked as
+approved in one step, so a request that was already answered stores no grant, and one grant approves one request.
+**The server does not compare the scope of the grant with the request**, because the request is free text. The console
+does.
+
+The console shows the `vigilctl sign-grant` command for a request, and a box for the grant that it prints. It leaves
+characters out of the reason that a shell or a terminal could act on, and shows no command if the scope has any. Before
+it sends a pasted grant it checks that it fits the device and scope of the request and has not expired. It refuses
+text that looks like a private key without sending or repeating it. It does not approve a request to unenroll.
+
 #### Console errors
 
 `web/src/failure-messages.ts` picks what the console says about a failed request, from what the person was doing and

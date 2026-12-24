@@ -2,6 +2,7 @@
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
 import { denyRequest } from "./answer-request.js";
+import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
@@ -358,7 +359,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
     populateModeratorUsers(data.users, data.digests ?? []);
     renderDevices(data.devices);
-    renderRequests(data.pending_requests);
+    renderRequests(data.pending_requests, data.moderator_id);
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
@@ -552,7 +553,7 @@ function renderDevices(devices: DeviceSummary[]): void {
     .join("");
 }
 
-function renderRequests(requests: AccessRequestSummary[]): void {
+function renderRequests(requests: AccessRequestSummary[], moderatorId: string): void {
   const list = byId<HTMLDivElement>("requests-list");
   if (requests.length === 0) {
     list.innerHTML = `<p class="muted">No pending access requests.</p>`;
@@ -568,11 +569,24 @@ function renderRequests(requests: AccessRequestSummary[]): void {
           <p>${escapeHtml(r.user_reason)}</p>
         </div>
         <div class="actions">
+          <button type="button" data-approve-id="${escapeHtml(r.id)}" class="btn" aria-expanded="false">Approve</button>
           <button data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger">Deny</button>
         </div>
       </div>`
     )
     .join("");
+
+  list.querySelectorAll<HTMLButtonElement>("button[data-approve-id]").forEach((btn) => {
+    const asked = requests.find((r) => r.id === btn.dataset.approveId);
+    if (!asked) return;
+    const panel = approvePanel(asked, moderatorId, answerConsole);
+    panel.hidden = true;
+    btn.closest(".card-row")?.append(panel);
+    btn.addEventListener("click", () => {
+      panel.hidden = !panel.hidden;
+      btn.setAttribute("aria-expanded", String(!panel.hidden));
+    });
+  });
 
   list.querySelectorAll<HTMLButtonElement>("button[data-deny-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {

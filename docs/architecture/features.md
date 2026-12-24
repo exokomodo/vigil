@@ -72,7 +72,7 @@ the crate named in the section heading.
 | F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing |
 | F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
-| F-067 | Access requests and approvals | Partial | `src/api.rs`, `web/src/answer-request.ts`. The console asks before it denies one. The daemon has no command to send one |
+| F-067 | Access requests and approvals | Partial | `src/api.rs`, `web/src/answer-request.ts`, `web/src/grant-text.ts`. To approve one in the console, a moderator pastes a grant signed with `vigilctl`. The daemon has no command to send one |
 | F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
 | F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |

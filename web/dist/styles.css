@@ -271,6 +271,10 @@ input, select, textarea {
 .held-row > :first-child { flex: 1 1 20rem; min-width: 0; }
 .held-row p { margin: 0.35rem 0 0; }
 .held-row .actions { align-items: center; }
+.approve-panel { flex: 1 1 100%; min-width: 0; }
+.approve-panel[hidden] { display: none; }
+.approve-panel .held-secret code { font-size: 0.9375rem; }
+.approve-panel ol { margin: 0; padding-inline-start: 1.5rem; }
 .held-start { margin-block-start: 1rem; }
 .held-start[hidden] { display: none; }
 .held-flow { margin-block-start: 1.25rem; max-width: 44rem; }
