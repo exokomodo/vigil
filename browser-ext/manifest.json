@@ -5,8 +5,6 @@
   "description": "Public-domain (MIT-0) optional WebExtension enforcing Vigil URL-path, search-query keyword, and DOM safe-mode rules without TLS MITM.",
   "permissions": [
     "storage",
-    "declarativeNetRequest",
-    "tabs",
     "webNavigation"
   ],
   "host_permissions": [
@@ -24,7 +22,8 @@
     {
       "matches": ["http://*/*", "https://*/*"],
       "js": ["dist/content.js"],
-      "run_at": "document_idle"
+      "run_at": "document_start",
+      "all_frames": true
     }
   ],
   "web_accessible_resources": [

@@ -1,17 +1,54 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Lightweight DOM safe-mode content script.
+// Content script for DOM safe mode and for holding a document back until its address is allowed.
 // Privacy invariant: inspects configured safe-mode CSS selectors strictly in local browser
 // RAM to hide blocked containers/iframes — NEVER captures, serializes, or uploads page content.
 
 declare const chrome: {
   runtime: {
+    lastError?: { message?: string };
     sendMessage(
-      msg: { type: string; host: string },
-      cb: (resp?: { selectors?: string[] }) => void,
+      msg: { type: string; host?: string },
+      cb: (resp?: { selectors?: string[]; blockedUrl?: string | null }) => void,
     ): void;
+    onMessage: {
+      addListener(cb: (msg: { type?: string; blockedUrl?: string }) => void): void;
+    };
   };
 };
+
+/**
+ * Keep the document hidden until the background script has allowed its address, and show the block page
+ * in its place otherwise. A document that gets no answer stays hidden.
+ *
+ * The background script also redirects tabs, but its first read of the managed settings after the browser
+ * starts can take seconds.
+ */
+function guardDocument(): void {
+  // Only an HTML document has a style to hide it by. The block page replaces any kind.
+  const root = document.documentElement instanceof HTMLElement ? document.documentElement : null;
+  const hide = (): void => root?.style.setProperty("visibility", "hidden", "important");
+  const block = (blockedUrl: string): void => {
+    hide();
+    window.stop();
+    window.location.replace(blockedUrl);
+  };
+
+  hide();
+  chrome.runtime.sendMessage({ type: "vigil:check_document" }, (resp) => {
+    if (chrome.runtime.lastError || resp?.blockedUrl === undefined) return;
+    if (resp.blockedUrl === null) {
+      root?.style.removeProperty("visibility");
+    } else {
+      block(resp.blockedUrl);
+    }
+  });
+  chrome.runtime.onMessage.addListener((msg) => {
+    if (msg.type === "vigil:block_frame" && msg.blockedUrl) {
+      block(msg.blockedUrl);
+    }
+  });
+}
 
 function hideMatchingElements(selectors: readonly string[]): void {
   for (const selector of selectors) {
@@ -46,4 +83,11 @@ function initSafeMode(): void {
   });
 }
 
-initSafeMode();
+guardDocument();
+if (window === window.top) {
+  if (document.readyState === "loading") {
+    document.addEventListener("DOMContentLoaded", initSafeMode);
+  } else {
+    initSafeMode();
+  }
+}

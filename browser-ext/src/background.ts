@@ -4,115 +4,157 @@
 // evaluating Layer 3 URL-path & search-query keyword rules, and redirecting blocked
 // navigations to `blocked.html`. Zero page content or screenshots are ever captured.
 
-import {
-  collectSafeModeSelectors,
-  evaluateUrl,
-  type ExtensionPolicy,
-  type UnlockGrant,
-} from "./filter.js";
+import { collectSafeModeSelectors, evaluateUrl, type ExtensionPolicy } from "./filter.js";
+import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+
+interface NavigationDetails {
+  tabId: number;
+  frameId: number;
+  url: string;
+}
+
+interface NavigationEvent {
+  addListener(cb: (details: NavigationDetails) => void): void;
+}
 
 declare const chrome: {
   runtime: {
+    lastError?: { message?: string };
     getURL(path: string): string;
-    onInstalled: { addListener(cb: () => void): void };
     onMessage: {
       addListener(
         cb: (
           message: { type?: string; host?: string },
-          sender: unknown,
+          sender: { url?: string },
           sendResponse: (resp: unknown) => void,
         ) => boolean | void,
       ): void;
     };
   };
   storage: {
-    managed?: { get(keys: null, cb: (items: Record<string, unknown>) => void): void };
-    local: { get(keys: string[], cb: (items: Record<string, unknown>) => void): void };
+    managed?: { get(keys: null, cb: (items?: Record<string, unknown>) => void): void };
     onChanged: { addListener(cb: () => void): void };
   };
   tabs: {
     update(tabId: number, props: { url: string }): void;
+    sendMessage(
+      tabId: number,
+      message: { type: string; blockedUrl: string },
+      options: { frameId: number },
+      cb: () => void,
+    ): void;
   };
   webNavigation: {
-    onBeforeNavigate: {
-      addListener(
-        cb: (details: { tabId: number; frameId: number; url: string }) => void,
-      ): void;
-    };
+    onBeforeNavigate: NavigationEvent;
+    onHistoryStateUpdated: NavigationEvent;
   };
 };
 
-let activePolicy: ExtensionPolicy = {
-  fail_closed_on_clock_tamper: true,
-  url_path_deny: ["/r/nsfw", "/adult/"],
-  search_query_deny_lists: ["cc0-explicit-terms-v1"],
-};
-let activeGrants: UnlockGrant[] = [];
-let clockTampered = false;
-
-function loadPolicyFromStorage(): void {
-  if (chrome.storage.managed) {
-    chrome.storage.managed.get(null, (managed) => {
-      if (managed && Object.keys(managed).length > 0) {
-        activePolicy = {
-          ...activePolicy,
-          ...(managed as ExtensionPolicy),
-        };
-      }
-    });
+/** The policy in force, or null when it cannot be read. Null blocks every page. */
+function loadPolicy(): Promise<ExtensionPolicy | null> {
+  const managed = chrome.storage.managed;
+  if (!managed) {
+    return Promise.resolve({ ...DEFAULT_POLICY });
   }
-  chrome.storage.local.get(["vigil_grants", "vigil_clock_tampered"], (local) => {
-    if (Array.isArray(local.vigil_grants)) {
-      activeGrants = local.vigil_grants as UnlockGrant[];
-    }
-    clockTampered = Boolean(local.vigil_clock_tampered);
+  return new Promise((resolve) => {
+    managed.get(null, (items) => {
+      const error = chrome.runtime.lastError;
+      if (error) {
+        // Firefox answers like this when nobody manages the extension. Chrome returns no settings.
+        const isUnmanaged = /managed storage manifest not found/i.test(error.message ?? "");
+        resolve(isUnmanaged ? { ...DEFAULT_POLICY } : null);
+        return;
+      }
+      resolve(readPolicy(items ?? {}));
+    });
   });
 }
 
-function handleNavigation(tabId: number, url: string): void {
-  if (!url.startsWith("http://") && !url.startsWith("https://")) {
+// The browser stops an idle worker and starts it again for the next event. Everything that decides
+// waits for this, so the first navigation after a start is judged by the managed policy too.
+let policy = loadPolicy();
+
+/** The address of the page to show in place of `url`, or null when `url` is allowed. */
+async function blockedUrlFor(url: string): Promise<string | null> {
+  if (!/^https?:\/\//i.test(url)) {
+    return null;
+  }
+  const current = await policy;
+  // The extension has no way to verify a grant, so it accepts none.
+  const decision = current
+    ? evaluateUrl(url, current)
+    : {
+        allowed: false,
+        host: new URL(url).hostname,
+        reason: "policy_unreadable",
+        detail: "managed settings",
+      };
+  if (decision.allowed) {
+    return null;
+  }
+  const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
+  blockedUrl.searchParams.set("host", decision.host);
+  blockedUrl.searchParams.set("reason", decision.reason);
+  blockedUrl.searchParams.set("detail", decision.detail);
+  return blockedUrl.toString();
+}
+
+/** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
+const judging = new Map<number, string>();
+
+async function blockTab({ tabId, frameId, url }: NavigationDetails): Promise<void> {
+  // Each document also asks for itself, through content.ts, before it shows anything. For an embedded
+  // frame that is enough.
+  if (frameId !== 0) {
     return;
   }
-  const decision = evaluateUrl(url, activePolicy, activeGrants, {
-    trustedNow: Math.floor(Date.now() / 1000),
-    clockTampered,
-  });
-  if (!decision.allowed) {
-    const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
-    blockedUrl.searchParams.set("host", decision.host);
-    blockedUrl.searchParams.set("reason", decision.reason);
-    blockedUrl.searchParams.set("detail", decision.detail);
-    chrome.tabs.update(tabId, { url: blockedUrl.toString() });
+  judging.set(tabId, url);
+  const blockedUrl = await blockedUrlFor(url);
+  if (judging.get(tabId) !== url) {
+    return;
+  }
+  judging.delete(tabId);
+  if (blockedUrl) {
+    chrome.tabs.update(tabId, { url: blockedUrl });
   }
 }
 
-chrome.runtime.onInstalled.addListener(() => {
-  loadPolicyFromStorage();
-});
+/** A page changed its own address without loading a new document. */
+async function blockRouteChange(details: NavigationDetails): Promise<void> {
+  if (details.frameId === 0) {
+    return blockTab(details);
+  }
+  const blockedUrl = await blockedUrlFor(details.url);
+  if (blockedUrl) {
+    chrome.tabs.sendMessage(
+      details.tabId,
+      { type: "vigil:block_frame", blockedUrl },
+      { frameId: details.frameId },
+      // Reading the error marks it as handled. The frame is gone when there is one.
+      () => void chrome.runtime.lastError,
+    );
+  }
+}
 
 chrome.storage.onChanged.addListener(() => {
-  loadPolicyFromStorage();
+  policy = loadPolicy();
 });
 
-chrome.webNavigation.onBeforeNavigate.addListener((details) => {
-  if (details.frameId !== 0) {
-    return;
+chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details));
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => void blockRouteChange(details));
+
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+  switch (message?.type) {
+    case "vigil:check_document":
+      void blockedUrlFor(sender.url ?? "").then((blockedUrl) => sendResponse({ blockedUrl }));
+      return true;
+    case "vigil:get_safe_mode_selectors":
+      void policy.then((current) => {
+        const selectors = collectSafeModeSelectors(current ?? DEFAULT_POLICY, [], message.host ?? "");
+        sendResponse({ selectors });
+      });
+      return true;
+    default:
+      return false;
   }
-  handleNavigation(details.tabId, details.url);
 });
-
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-  if (message?.type === "vigil:get_safe_mode_selectors") {
-    const selectors = collectSafeModeSelectors(
-      activePolicy,
-      activeGrants,
-      message.host ?? "",
-      { trustedNow: Math.floor(Date.now() / 1000), clockTampered },
-    );
-    sendResponse({ selectors });
-    return true;
-  }
-  return false;
-});
-
-loadPolicyFromStorage();
