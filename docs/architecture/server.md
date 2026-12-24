@@ -156,7 +156,16 @@ end another person's sessions.
 A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. No route changes a password.
+working. No route changes a password. Registration is only in the API: the console has no form for it.
+
+#### Console forms
+
+Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
+as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console never takes a
+signing key, a bootstrap token or an alert channel's settings. Every form is `method="post"`, so if the script
+does not run, what was typed goes into the request body and not into the address, and the server answers 405.
+The sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers to
+save the password when the form is removed. It returns when the dashboard answers 401.
 
 #### Sign-in attempts
 
