@@ -228,6 +228,12 @@ impl Harness {
         self.state.db.insert_unlock_grant(&record).expect("grant");
     }
 
+    fn device_was_healthy(&self) {
+        let db = &self.state.db;
+        let changed = db.set_device_deadman_state(SAM_LAPTOP, "healthy", None);
+        assert!(changed.expect("state"));
+    }
+
     async fn state_after_sweep(&self) -> String {
         sweep_deadman_switch(&self.state).await.expect("sweep");
         let device = self.state.db.get_device(SAM_LAPTOP).expect("db");
@@ -360,6 +366,7 @@ async fn grants_are_relayed_only_while_their_issuer_may_act() {
 #[tokio::test]
 async fn a_travel_window_holds_off_the_switch_only_while_its_issuer_may_act() {
     let h = harness();
+    h.device_was_healthy();
     h.issue_grant(GrantScope::TravelWindow).await;
     h.clock.advance(DAY);
     sweep_deadman_switch(&h.state).await.expect("sweep");
@@ -525,6 +532,7 @@ async fn an_earlier_overlong_release_in_an_open_request_needs_a_new_grant() {
 #[tokio::test]
 async fn an_earlier_overlong_travel_window_holds_off_the_switch_for_the_maximum_only() {
     let h = harness();
+    h.device_was_healthy();
     h.store_earlier_grant(GrantScope::TravelWindow, (T0, T0 + 365 * DAY));
     h.clock.advance(MAX_TRAVEL_WINDOW_SECS);
     assert_eq!(h.state_after_sweep().await, "travel");

@@ -153,7 +153,7 @@ impl Harness {
 
     async fn healthy_heartbeat(&self, seq: u64) {
         let status = self
-            .heartbeat(seq, HealthFlags::default(), Vec::new())
+            .heartbeat(seq, HealthFlags::healthy(), Vec::new())
             .await;
         assert_eq!(status, StatusCode::OK);
     }
@@ -183,8 +183,8 @@ impl Harness {
 
 fn unhealthy() -> HealthFlags {
     HealthFlags {
-        network_filter_active: false,
-        ..HealthFlags::default()
+        network_filter_active: Some(false),
+        ..HealthFlags::healthy()
     }
 }
 
@@ -231,7 +231,7 @@ async fn rejected_release_claim_stays_visible_across_sweeps() {
         kind: TamperEventKind::CleanUnenroll,
         metadata: serde_json::json!({}),
     };
-    let status = h.heartbeat(1, HealthFlags::default(), vec![claim]).await;
+    let status = h.heartbeat(1, HealthFlags::healthy(), vec![claim]).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(h.device_state(), "tamper_suspected");
     assert_eq!(h.sweep().await, []);
@@ -242,7 +242,7 @@ async fn rejected_release_claim_stays_visible_across_sweeps() {
 async fn replayed_sequence_stays_visible_across_sweeps() {
     let h = Harness::start().await;
     h.healthy_heartbeat(1).await;
-    let status = h.heartbeat(1, HealthFlags::default(), Vec::new()).await;
+    let status = h.heartbeat(1, HealthFlags::healthy(), Vec::new()).await;
     assert_eq!(status, StatusCode::CONFLICT);
     assert_eq!(h.sweep().await, []);
     assert_eq!(h.device_state(), "tamper_suspected");
@@ -267,7 +267,7 @@ async fn released_device_cannot_report_its_way_back_to_travel() {
     let db = &h.state.db;
     db.set_device_deadman_state(DEVICE, "unenrolled", Some(T0))
         .expect("release");
-    let status = h.heartbeat(1, HealthFlags::default(), Vec::new()).await;
+    let status = h.heartbeat(1, HealthFlags::healthy(), Vec::new()).await;
     assert_eq!(status, StatusCode::FORBIDDEN);
     let replaced = db.replace_device_deadman_state(DEVICE, "unenrolled", "travel");
     assert!(!replaced.expect("replace"));
@@ -287,7 +287,7 @@ async fn state_is_not_replaced_after_it_changed() {
 #[tokio::test]
 async fn silent_device_alerts_on_the_first_sweep_after_the_window() {
     for (flags, during) in [
-        (HealthFlags::default(), "travel"),
+        (HealthFlags::healthy(), "travel"),
         (unhealthy(), "degraded"),
     ] {
         let h = Harness::start().await;

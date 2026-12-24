@@ -5,6 +5,7 @@ let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 // What to say once the page has been loaded again after signing out.
 const SIGNED_OUT_NOTICE = "vigil_signed_out_notice";
+const UNKNOWN = "Unknown";
 class HttpError extends Error {
     status;
     constructor(status, body) {
@@ -31,6 +32,23 @@ function formatTs(ts) {
         return "never";
     return new Date(ts * 1000).toISOString();
 }
+function showOrUnknown(value, show) {
+    return typeof value === "number" ? show(value) : UNKNOWN;
+}
+function mutedText(text) {
+    return `<p class="muted">${escapeHtml(text)}</p>`;
+}
+function mutedRow(columns, text) {
+    return `<tr><td colspan="${columns}" class="muted">${escapeHtml(text)}</td></tr>`;
+}
+function summarizeKnownHtml(values, summarize) {
+    const known = values.filter((value) => typeof value === "number");
+    if (known.length === 0)
+        return UNKNOWN;
+    const unknown = values.length - known.length;
+    const note = unknown > 0 ? `<br/><span class="kpi-label">${unknown} unknown</span>` : "";
+    return `${escapeHtml(summarize(known))}${note}`;
+}
 function tierBadgeClass(tier) {
     if (tier === "TIER_2_HARDENED")
         return "badge badge-ok";
@@ -41,7 +59,7 @@ function tierBadgeClass(tier) {
 function stateBadgeClass(state) {
     if (state === "healthy")
         return "badge badge-ok";
-    if (state === "travel" || state === "degraded")
+    if (state === "travel" || state === "degraded" || state === "unknown")
         return "badge badge-warn";
     return "badge badge-bad";
 }
@@ -106,35 +124,45 @@ async function loadDashboard(notice) {
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
         renderModeratorKpis(data);
-        renderTriage(byId("triage-list"), data.triage ?? []);
-        populateModeratorUsers(data.users ?? [], data.digests ?? []);
+        renderTriage(byId("triage-list"), data.triage, data.devices);
+        populateModeratorUsers(data.users, data.digests ?? []);
         renderDevices(data.devices);
         renderRequests(data.pending_requests);
         renderEvents(data);
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
+        renderModeratorUnavailable();
         setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
     }
 }
 function renderModeratorKpis(data) {
     const digests = data.digests ?? [];
-    const bestStreak = digests.reduce((max, d) => Math.max(max, d.clean_streak_days), 0);
-    const avgScore = digests.length > 0
-        ? Math.round(digests.reduce((acc, d) => acc + d.protection_score, 0) / digests.length)
-        : null;
     const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
-    byId("mod-kpi-streak").textContent =
-        digests.length > 0 ? `${bestStreak}d` : "—";
-    byId("mod-kpi-score").textContent =
-        avgScore !== null ? `${avgScore} / 100` : "—";
+    byId("mod-kpi-streak").innerHTML = summarizeKnownHtml(digests.map((d) => d.clean_streak_days), (streaks) => `${Math.max(...streaks)}d`);
+    byId("mod-kpi-score").innerHTML = summarizeKnownHtml(digests.map((d) => d.protection_score), (scores) => `${Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)} / 100`);
     byId("mod-kpi-devices").textContent =
         `${healthyDevices} / ${data.devices.length}`;
     byId("mod-kpi-requests").textContent = String(data.pending_requests.length);
 }
+function renderModeratorUnavailable() {
+    for (const id of ["streak", "score", "devices", "requests"]) {
+        byId(`mod-kpi-${id}`).textContent = UNKNOWN;
+    }
+    renderTriage(byId("triage-list"), undefined, []);
+    renderCheckIns(byId("mod-checkins-list"), undefined);
+    byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices.");
+    byId("requests-list").innerHTML = mutedText("Could not load access requests.");
+    byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
+}
 function populateModeratorUsers(users, digests) {
     const select = byId("mod-checkin-user");
     const previous = select.value;
+    if (!users) {
+        select.innerHTML = `<option value="">Could not load protected users</option>`;
+        renderCheckIns(byId("mod-checkins-list"), undefined);
+        return;
+    }
     if (users.length === 0) {
         select.innerHTML = `<option value="">No assigned protected users yet</option>`;
         renderCheckIns(byId("mod-checkins-list"), []);
@@ -148,7 +176,7 @@ function populateModeratorUsers(users, digests) {
     }
     const selectedId = select.value;
     const selectedDigest = digests.find((d) => d.user_id === selectedId);
-    renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins ?? []);
+    renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins);
 }
 async function loadModeratorCheckIns(userId) {
     if (!userId)
@@ -158,12 +186,24 @@ async function loadModeratorCheckIns(userId) {
         renderCheckIns(byId("mod-checkins-list"), checkIns);
     }
     catch (err) {
+        renderCheckIns(byId("mod-checkins-list"), undefined);
         setStatus(`Failed to load check-ins: ${String(err)}`, true);
     }
 }
-function renderTriage(container, items) {
+function emptyTriageText(devices) {
+    if (devices.length === 0)
+        return "No enrolled devices yet, so there is nothing to check.";
+    return devices.every((d) => d.deadman_state === "healthy")
+        ? "All enrolled devices look healthy with zero open action items."
+        : "No open action items.";
+}
+function renderTriage(container, items, devices) {
+    if (!items) {
+        container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
+        return;
+    }
     if (items.length === 0) {
-        container.innerHTML = `<p class="muted">All enrolled devices look healthy with zero open action items.</p>`;
+        container.innerHTML = mutedText(emptyTriageText(devices));
         return;
     }
     container.innerHTML = items
@@ -179,6 +219,10 @@ function renderTriage(container, items) {
         .join("");
 }
 function renderCheckIns(container, items) {
+    if (!items) {
+        container.innerHTML = mutedText("Could not load check-ins.");
+        return;
+    }
     if (items.length === 0) {
         container.innerHTML = `<p class="muted">No check-ins recorded yet. Start the conversation cleanly.</p>`;
         return;
@@ -210,8 +254,8 @@ function renderDevices(devices) {
         <td>${escapeHtml(d.platform)}</td>
         <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
         <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
-        <td>v${d.active_policy_version}</td>
-        <td>${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})</td>
+        <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
+        <td>${d.last_heartbeat_at === null ? "never" : `${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`)
         .join("");
 }
@@ -275,17 +319,17 @@ function renderEvents(data) {
     }
 }
 function renderUserSummary(summary) {
-    const streak = summary.clean_streak_days ?? 0;
-    const score = summary.protection_score ?? 0;
     const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
-    byId("user-streak-days").textContent = `${streak}d`;
-    byId("user-protection-score").textContent = `${score} / 100`;
+    byId("user-streak-days").textContent = showOrUnknown(summary.clean_streak_days, (days) => `${days}d`);
+    byId("user-protection-score").textContent = showOrUnknown(summary.protection_score, (score) => `${score} / 100`);
     byId("user-active-devices").textContent =
         `${healthyCount} / ${summary.devices.length}`;
     byId("user-policy-version").textContent =
-        summary.active_policy_version !== null ? `v${summary.active_policy_version}` : "None";
-    renderTriage(byId("user-triage-list"), summary.triage ?? []);
-    renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins ?? []);
+        summary.active_policy_version === null
+            ? "None"
+            : showOrUnknown(summary.active_policy_version, (version) => `v${version}`);
+    renderTriage(byId("user-triage-list"), summary.triage, summary.devices);
+    renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
     const devicesBox = byId("user-devices-list");
     if (summary.devices.length === 0) {
         devicesBox.innerHTML = `<p class="muted">No devices enrolled yet.</p>`;
@@ -306,6 +350,15 @@ function renderUserSummary(summary) {
             .join("");
     }
     byId("user-portal-output").textContent = JSON.stringify(summary, null, 2);
+}
+function renderUserUnavailable() {
+    for (const id of ["streak-days", "protection-score", "active-devices", "policy-version"]) {
+        byId(`user-${id}`).textContent = UNKNOWN;
+    }
+    renderTriage(byId("user-triage-list"), undefined, []);
+    renderCheckIns(byId("user-checkins-list"), undefined);
+    byId("user-devices-list").innerHTML = mutedText("Could not load devices.");
+    byId("user-portal-output").textContent = "Could not load the summary.";
 }
 function showSessionControls() {
     byId("mod-session").hidden = sessionToken === null;
@@ -372,9 +425,15 @@ async function handleOfflineCalc(ev) {
     }
 }
 async function fetchUserSummary(userId) {
-    const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
-    renderUserSummary(summary);
-    setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    try {
+        const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
+        renderUserSummary(summary);
+        setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    }
+    catch (err) {
+        renderUserUnavailable();
+        throw err;
+    }
 }
 async function handleUserLogin(ev) {
     ev.preventDefault();

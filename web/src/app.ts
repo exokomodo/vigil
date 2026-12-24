@@ -74,8 +74,8 @@ interface AccountabilityDigest {
   user_id: string;
   display_name: string;
   generated_at: number;
-  clean_streak_days: number;
-  protection_score: number;
+  clean_streak_days: number | null;
+  protection_score: number | null;
   window: WindowSummary;
   triage: TriageItem[];
   recent_check_ins: CheckInItem[];
@@ -101,8 +101,8 @@ interface UserPortalSummary {
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AccessRequestSummary[];
-  clean_streak_days?: number;
-  protection_score?: number;
+  clean_streak_days?: number | null;
+  protection_score?: number | null;
   window?: WindowSummary;
   triage?: TriageItem[];
   recent_check_ins?: CheckInItem[];
@@ -125,6 +125,8 @@ let userToken: string | null = localStorage.getItem("vigil_user_token");
 
 // What to say once the page has been loaded again after signing out.
 const SIGNED_OUT_NOTICE = "vigil_signed_out_notice";
+
+const UNKNOWN = "Unknown";
 
 class HttpError extends Error {
   constructor(
@@ -156,6 +158,32 @@ function formatTs(ts: number | null): string {
   return new Date(ts * 1000).toISOString();
 }
 
+function showOrUnknown(
+  value: number | null | undefined,
+  show: (value: number) => string
+): string {
+  return typeof value === "number" ? show(value) : UNKNOWN;
+}
+
+function mutedText(text: string): string {
+  return `<p class="muted">${escapeHtml(text)}</p>`;
+}
+
+function mutedRow(columns: number, text: string): string {
+  return `<tr><td colspan="${columns}" class="muted">${escapeHtml(text)}</td></tr>`;
+}
+
+function summarizeKnownHtml(
+  values: (number | null)[],
+  summarize: (known: number[]) => string
+): string {
+  const known = values.filter((value) => typeof value === "number");
+  if (known.length === 0) return UNKNOWN;
+  const unknown = values.length - known.length;
+  const note = unknown > 0 ? `<br/><span class="kpi-label">${unknown} unknown</span>` : "";
+  return `${escapeHtml(summarize(known))}${note}`;
+}
+
 function tierBadgeClass(tier: string): string {
   if (tier === "TIER_2_HARDENED") return "badge badge-ok";
   if (tier === "TIER_1_STANDARD") return "badge badge-warn";
@@ -164,7 +192,7 @@ function tierBadgeClass(tier: string): string {
 
 function stateBadgeClass(state: string): string {
   if (state === "healthy") return "badge badge-ok";
-  if (state === "travel" || state === "degraded") return "badge badge-warn";
+  if (state === "travel" || state === "degraded" || state === "unknown") return "badge badge-warn";
   return "badge badge-bad";
 }
 
@@ -234,41 +262,63 @@ async function loadDashboard(notice?: string): Promise<void> {
   try {
     const data = await apiFetch<DashboardResponse>("/api/v1/mod/dashboard");
     renderModeratorKpis(data);
-    renderTriage(byId<HTMLDivElement>("triage-list"), data.triage ?? []);
-    populateModeratorUsers(data.users ?? [], data.digests ?? []);
+    renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
+    populateModeratorUsers(data.users, data.digests ?? []);
     renderDevices(data.devices);
     renderRequests(data.pending_requests);
     renderEvents(data);
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
   } catch (err) {
+    renderModeratorUnavailable();
     setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
   }
 }
 
 function renderModeratorKpis(data: DashboardResponse): void {
   const digests = data.digests ?? [];
-  const bestStreak = digests.reduce((max, d) => Math.max(max, d.clean_streak_days), 0);
-  const avgScore =
-    digests.length > 0
-      ? Math.round(digests.reduce((acc, d) => acc + d.protection_score, 0) / digests.length)
-      : null;
   const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
 
-  byId<HTMLElement>("mod-kpi-streak").textContent =
-    digests.length > 0 ? `${bestStreak}d` : "—";
-  byId<HTMLElement>("mod-kpi-score").textContent =
-    avgScore !== null ? `${avgScore} / 100` : "—";
+  byId<HTMLElement>("mod-kpi-streak").innerHTML = summarizeKnownHtml(
+    digests.map((d) => d.clean_streak_days),
+    (streaks) => `${Math.max(...streaks)}d`
+  );
+  byId<HTMLElement>("mod-kpi-score").innerHTML = summarizeKnownHtml(
+    digests.map((d) => d.protection_score),
+    (scores) => `${Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)} / 100`
+  );
   byId<HTMLElement>("mod-kpi-devices").textContent =
     `${healthyDevices} / ${data.devices.length}`;
   byId<HTMLElement>("mod-kpi-requests").textContent = String(data.pending_requests.length);
 }
 
+function renderModeratorUnavailable(): void {
+  for (const id of ["streak", "score", "devices", "requests"]) {
+    byId<HTMLElement>(`mod-kpi-${id}`).textContent = UNKNOWN;
+  }
+  renderTriage(byId<HTMLDivElement>("triage-list"), undefined, []);
+  renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
+  byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
+    6,
+    "Could not load devices."
+  );
+  byId<HTMLDivElement>("requests-list").innerHTML = mutedText("Could not load access requests.");
+  byId<HTMLTableSectionElement>("events-tbody").innerHTML = mutedRow(
+    5,
+    "Could not load tamper events."
+  );
+}
+
 function populateModeratorUsers(
-  users: UserSummaryItem[],
+  users: UserSummaryItem[] | undefined,
   digests: AccountabilityDigest[]
 ): void {
   const select = byId<HTMLSelectElement>("mod-checkin-user");
   const previous = select.value;
+  if (!users) {
+    select.innerHTML = `<option value="">Could not load protected users</option>`;
+    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
+    return;
+  }
   if (users.length === 0) {
     select.innerHTML = `<option value="">No assigned protected users yet</option>`;
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), []);
@@ -287,7 +337,7 @@ function populateModeratorUsers(
   const selectedDigest = digests.find((d) => d.user_id === selectedId);
   renderCheckIns(
     byId<HTMLDivElement>("mod-checkins-list"),
-    selectedDigest?.recent_check_ins ?? []
+    selectedDigest?.recent_check_ins
   );
 }
 
@@ -299,13 +349,29 @@ async function loadModeratorCheckIns(userId: string): Promise<void> {
     );
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), checkIns);
   } catch (err) {
+    renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
     setStatus(`Failed to load check-ins: ${String(err)}`, true);
   }
 }
 
-function renderTriage(container: HTMLDivElement, items: TriageItem[]): void {
+function emptyTriageText(devices: DeviceSummary[]): string {
+  if (devices.length === 0) return "No enrolled devices yet, so there is nothing to check.";
+  return devices.every((d) => d.deadman_state === "healthy")
+    ? "All enrolled devices look healthy with zero open action items."
+    : "No open action items.";
+}
+
+function renderTriage(
+  container: HTMLDivElement,
+  items: TriageItem[] | undefined,
+  devices: DeviceSummary[]
+): void {
+  if (!items) {
+    container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
+    return;
+  }
   if (items.length === 0) {
-    container.innerHTML = `<p class="muted">All enrolled devices look healthy with zero open action items.</p>`;
+    container.innerHTML = mutedText(emptyTriageText(devices));
     return;
   }
   container.innerHTML = items
@@ -323,7 +389,11 @@ function renderTriage(container: HTMLDivElement, items: TriageItem[]): void {
     .join("");
 }
 
-function renderCheckIns(container: HTMLDivElement, items: CheckInItem[]): void {
+function renderCheckIns(container: HTMLDivElement, items: CheckInItem[] | undefined): void {
+  if (!items) {
+    container.innerHTML = mutedText("Could not load check-ins.");
+    return;
+  }
   if (items.length === 0) {
     container.innerHTML = `<p class="muted">No check-ins recorded yet. Start the conversation cleanly.</p>`;
     return;
@@ -359,8 +429,8 @@ function renderDevices(devices: DeviceSummary[]): void {
         <td>${escapeHtml(d.platform)}</td>
         <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
         <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
-        <td>v${d.active_policy_version}</td>
-        <td>${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})</td>
+        <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
+        <td>${d.last_heartbeat_at === null ? "never" : `${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`
     )
     .join("");
@@ -431,19 +501,25 @@ function renderEvents(data: DashboardResponse): void {
 }
 
 function renderUserSummary(summary: UserPortalSummary): void {
-  const streak = summary.clean_streak_days ?? 0;
-  const score = summary.protection_score ?? 0;
   const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
 
-  byId<HTMLElement>("user-streak-days").textContent = `${streak}d`;
-  byId<HTMLElement>("user-protection-score").textContent = `${score} / 100`;
+  byId<HTMLElement>("user-streak-days").textContent = showOrUnknown(
+    summary.clean_streak_days,
+    (days) => `${days}d`
+  );
+  byId<HTMLElement>("user-protection-score").textContent = showOrUnknown(
+    summary.protection_score,
+    (score) => `${score} / 100`
+  );
   byId<HTMLElement>("user-active-devices").textContent =
     `${healthyCount} / ${summary.devices.length}`;
   byId<HTMLElement>("user-policy-version").textContent =
-    summary.active_policy_version !== null ? `v${summary.active_policy_version}` : "None";
+    summary.active_policy_version === null
+      ? "None"
+      : showOrUnknown(summary.active_policy_version, (version) => `v${version}`);
 
-  renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage ?? []);
-  renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins ?? []);
+  renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage, summary.devices);
+  renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
 
   const devicesBox = byId<HTMLDivElement>("user-devices-list");
   if (summary.devices.length === 0) {
@@ -467,6 +543,16 @@ function renderUserSummary(summary: UserPortalSummary): void {
   }
 
   byId<HTMLPreElement>("user-portal-output").textContent = JSON.stringify(summary, null, 2);
+}
+
+function renderUserUnavailable(): void {
+  for (const id of ["streak-days", "protection-score", "active-devices", "policy-version"]) {
+    byId<HTMLElement>(`user-${id}`).textContent = UNKNOWN;
+  }
+  renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
+  renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
+  byId<HTMLDivElement>("user-devices-list").innerHTML = mutedText("Could not load devices.");
+  byId<HTMLPreElement>("user-portal-output").textContent = "Could not load the summary.";
 }
 
 function showSessionControls(): void {
@@ -538,13 +624,18 @@ async function handleOfflineCalc(ev: Event): Promise<void> {
 }
 
 async function fetchUserSummary(userId: string): Promise<void> {
-  const summary = await apiFetch<UserPortalSummary>(
-    `/api/v1/user/${encodeURIComponent(userId)}/summary`,
-    {},
-    userToken
-  );
-  renderUserSummary(summary);
-  setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+  try {
+    const summary = await apiFetch<UserPortalSummary>(
+      `/api/v1/user/${encodeURIComponent(userId)}/summary`,
+      {},
+      userToken
+    );
+    renderUserSummary(summary);
+    setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+  } catch (err) {
+    renderUserUnavailable();
+    throw err;
+  }
 }
 
 async function handleUserLogin(ev: Event): Promise<void> {

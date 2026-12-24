@@ -160,7 +160,7 @@ pub struct DeviceRecord {
     pub last_heartbeat_seq: u64,
     /// Dead-man's-switch grace window in seconds.
     pub heartbeat_grace_sec: u64,
-    /// Dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    /// Dead-man's-switch state (`healthy | degraded | unknown | travel | missing | tamper_suspected | unenrolled`).
     pub deadman_state: String,
     /// Highest policy version reported by the device.
     pub active_policy_version: u64,
@@ -373,10 +373,12 @@ pub struct AccountabilityDigest {
     pub display_name: String,
     /// Generation timestamp (Unix seconds).
     pub generated_at: u64,
-    /// Whole days elapsed since the latest severe event (or earliest active enrollment).
-    pub clean_streak_days: u64,
-    /// Overall protection posture score from `0` to `100`.
-    pub protection_score: u8,
+    /// Whole days elapsed since the latest severe event (or earliest active enrollment), or `None` if no
+    /// active device has ever sent a heartbeat.
+    pub clean_streak_days: Option<u64>,
+    /// Overall protection posture score from `0` to `100`, or `None` if no active device has ever sent a
+    /// heartbeat.
+    pub protection_score: Option<u8>,
     /// Trailing lookback window metrics.
     pub window: WindowSummary,
     /// Prioritized plain-English diagnostics for any degraded or unhardened device.
@@ -608,7 +610,7 @@ pub struct NewHeartbeat<'a> {
     pub health_flags_json: &'a str,
     /// Serialized telemetry counters JSON.
     pub counters_json: &'a str,
-    /// Resulting dead-man's-switch state (`healthy | degraded | travel`).
+    /// Resulting dead-man's-switch state (`healthy | degraded | unknown | travel`).
     pub deadman_state: &'a str,
     /// Updated heartbeat grace window from active policy, if any.
     pub heartbeat_grace_sec: Option<u64>,
@@ -1062,7 +1064,7 @@ impl Database {
                 last_heartbeat_at       INTEGER,
                 last_heartbeat_seq      INTEGER NOT NULL DEFAULT 0,
                 heartbeat_grace_sec     INTEGER NOT NULL DEFAULT 14400,
-                deadman_state           TEXT NOT NULL DEFAULT 'healthy',
+                deadman_state           TEXT NOT NULL DEFAULT 'unknown',
                 active_policy_version   INTEGER NOT NULL DEFAULT 0,
                 enrolled_at             INTEGER NOT NULL,
                 unenrolled_at           INTEGER
@@ -1273,6 +1275,10 @@ impl Database {
             -- Earlier versions let a heartbeat change the state of a released device.
             UPDATE devices SET deadman_state = 'unenrolled'
              WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
+
+            -- Earlier versions called a device healthy before its first heartbeat.
+            UPDATE devices SET deadman_state = 'unknown'
+             WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
         backfill_device_pins(&conn)?;
@@ -2072,7 +2078,7 @@ impl Database {
                 protection_tier, last_heartbeat_at, last_heartbeat_seq,
                 heartbeat_grace_sec, deadman_state, active_policy_version,
                 enrolled_at, unenrolled_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'healthy', 0, ?9, NULL)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'unknown', 0, ?9, NULL)",
             params![
                 dev.id,
                 dev.user_id,
@@ -2097,7 +2103,7 @@ impl Database {
             last_heartbeat_at: None,
             last_heartbeat_seq: 0,
             heartbeat_grace_sec: dev.heartbeat_grace_sec,
-            deadman_state: "healthy".to_owned(),
+            deadman_state: "unknown".to_owned(),
             active_policy_version: 0,
             enrolled_at: dev.enrolled_at,
             unenrolled_at: None,
@@ -2243,7 +2249,7 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Update a device's dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    /// Update a device's dead-man's-switch state (`healthy | degraded | unknown | travel | missing | tamper_suspected | unenrolled`).
     /// Nothing changes the state of a device that was released. Returns whether the state was set.
     ///
     /// # Errors
@@ -3704,21 +3710,19 @@ impl Database {
             .filter(|req| req.created_at >= window_start)
             .count();
 
-        let clean_streak_days = if active_devices.is_empty() {
-            0
-        } else {
-            let start_anchor = active_devices
-                .iter()
-                .map(|d| d.enrolled_at)
-                .min()
-                .unwrap_or(user.created_at);
+        let first_enrolled_at = active_devices
+            .iter()
+            .filter(|d| d.last_heartbeat_at.is_some())
+            .map(|d| d.enrolled_at)
+            .min();
+        let clean_streak_days = first_enrolled_at.map(|start_anchor| {
             let streak_since = events
                 .latest_severe_at
                 .map_or(start_anchor, |ts| start_anchor.max(ts));
             now_ts.saturating_sub(streak_since) / 86_400
-        };
-
-        let protection_score = compute_protection_score(&active_devices, high_tamper_count);
+        });
+        let protection_score =
+            first_enrolled_at.map(|_| compute_protection_score(&active_devices, high_tamper_count));
         let triage = build_triage_items(&devices);
         let recent_check_ins = check_ins.into_iter().take(25).collect();
 
@@ -3744,9 +3748,6 @@ impl Database {
 }
 
 fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count: usize) -> u8 {
-    if active_devices.is_empty() {
-        return 0;
-    }
     let mut score: i32 = 100;
     let mut tier_penalty: i32 = 0;
     for dev in active_devices {
@@ -3755,7 +3756,7 @@ fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count:
         }
         match dev.deadman_state.as_str() {
             "missing" | "tamper_suspected" => score -= 35,
-            "degraded" => score -= 15,
+            "degraded" | "unknown" => score -= 15,
             _ => {}
         }
     }
@@ -3816,6 +3817,28 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
                 next_step: "Run `vigil-daemon status` (or open Vigil menu bar) to inspect disabled components."
                     .to_owned(),
             }),
+            "unknown" => {
+                let (headline, next_step) = if dev.last_heartbeat_at.is_none() {
+                    (
+                        format!("{} has not reported since it was enrolled", dev.name),
+                        "Check that Vigil is running on the device and can reach the server.",
+                    )
+                } else {
+                    (
+                        format!("{} did not report whether all of its protection works", dev.name),
+                        "Update Vigil on the device. Until it reports every part, do not count on its protection.",
+                    )
+                };
+                items.push(TriageItem {
+                    device_id: dev.id.clone(),
+                    device_name: dev.name.clone(),
+                    platform: dev.platform.clone(),
+                    category: "deadman".to_owned(),
+                    severity: "warn".to_owned(),
+                    headline,
+                    next_step: next_step.to_owned(),
+                });
+            }
             _ => {}
         }
         if dev.protection_tier != "TIER_2_HARDENED" {

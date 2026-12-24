@@ -119,6 +119,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
         ("Family desktop", "degraded"),
         ("Old MacBook", "tamper_suspected"),
         ("Traded-in phone", "unenrolled"),
+        ("Spare laptop", "unknown"),
         ("Travel tablet", "travel"),
         ("Pocket phone", "missing"),
     ]);
@@ -200,7 +201,7 @@ async fn simulated_device_goes_dark_and_recovers(server: &Server, api: &Api, tok
         seed::beat(&mut device, tamper).await.expect("heartbeat");
         let devices = server.get("/api/v1/mod/devices", token).await;
         assert_eq!(device_states(&devices)["Simulated laptop"], state);
-        assert_eq!(devices.as_array().map(Vec::len), Some(7));
+        assert_eq!(devices.as_array().map(Vec::len), Some(8));
 
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {

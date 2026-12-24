@@ -1843,8 +1843,8 @@ struct UserSummaryResp {
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
-    clean_streak_days: u64,
-    protection_score: u8,
+    clean_streak_days: Option<u64>,
+    protection_score: Option<u8>,
     window: WindowSummary,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
@@ -2325,13 +2325,8 @@ async fn device_heartbeat(
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
         .map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let reported_state = if payload.health_flags.is_healthy() {
-        "healthy"
-    } else {
-        "degraded"
-    };
     let new_state = state_for_travel_window(
-        reported_state,
+        payload.health_flags.state().as_str(),
         state.db.has_active_travel_window(&device.id, now)?,
     );
 
