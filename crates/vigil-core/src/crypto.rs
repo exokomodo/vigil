@@ -13,6 +13,7 @@ use getrandom::SysRng;
 use getrandom::rand_core::UnwrapErr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::jcs::{JcsError, canonicalize_json_str, to_canonical_string};
 use crate::policy::{PolicyBundle, UnlockGrant};
@@ -205,6 +206,10 @@ impl ModeratorKeypair {
             CryptoError::InvalidKey(format!("expected 32 secret key bytes, got {}", v.len()))
         })?;
         Ok(Self::from_secret_bytes(&seed))
+    }
+
+    pub(crate) fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.signing_key.to_bytes())
     }
 
     /// Encode the 32-byte secret seed as unpadded base64url.
@@ -480,7 +485,7 @@ fn verify_envelope_signature(
     Ok(digest)
 }
 
-fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
+pub(crate) fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
     let digest = Sha256::digest(payload_jcs.as_bytes());
     let mut message = Vec::with_capacity(domain_prefix.len() + digest.len());
     message.extend_from_slice(domain_prefix);
@@ -488,7 +493,7 @@ fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
     message
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         let _ = write!(out, "{b:02x}");

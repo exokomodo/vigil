@@ -9,16 +9,16 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/key-setup.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
 | Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
 
 ## `web/dist` is half generated
 
-- The scripts in `web/dist/` are compiled from `web/src/`. Never edit them. Run `make build/web` and commit the result
+- `web/dist/*.js` is compiled from `web/src/*.ts`. Never edit it. Run `make build/web` and commit the result
   with the source.
-- `web/dist/index.html` and `web/dist/styles.css` are written by hand, in place.
+- `web/dist/*.html` and `web/dist/styles.css` are written by hand, in place.
 - A new asset file needs an `include_str!` in `crates/vigil-server/src/web.rs` and a route in `build_router`. A
   file that is only added to `web/dist/` is never served.
 
@@ -57,8 +57,8 @@ before you add anything, and reuse what is there.
   token. An unescaped value would let one act as the other.
 - **Look elements up with `byId`**, which throws when an ID is missing. The IDs in `index.html` and `app.ts` have
   to match.
-- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Nothing checks them,
-  so change them with the Rust types.
+- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Change them with the
+  Rust types. Only `StarterProfileMeta` is checked, by `crates/vigil-server/tests/console_types.rs`.
 - **Unknown is not healthy and not zero.** When a value is missing or a request fails, say so on the page.
 - **A state the server adds needs a badge.** Unrecognized device states and tiers fall through to the "bad" badge.
   Keep that default.
@@ -68,7 +68,16 @@ before you add anything, and reuse what is there.
   so change both together.
 - **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer.
 
+## Key setup page
+
+`web/src/key-setup.ts` handles a private signing key. The script must not send, store or log anything, and the page
+keeps the content security policy that `key_setup` in `crates/vigil-server/src/web.rs` sets.
+`web/src/key-text.ts` and `crates/vigil-core/src/key_text.rs` implement one format, so change them together with their
+shared vectors, and run `make test/unit/web`.
+
 ## Homepage claims
 
 The homepage and the console must not promise what the software does not do. Check
 [`features.md`](../docs/architecture/features.md) before writing a claim, and mark planned features as planned.
+When a status there changes, update the lists under "Where it stands" and the platform cards in `site/index.html` in
+the same change.

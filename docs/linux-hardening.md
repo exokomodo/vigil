@@ -157,4 +157,4 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Daemon stop denied | `systemctl stop vigil-daemon` | Polkit access denied |
 | Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
 | Clean unenroll | Moderator issues `UnenrollGrant` | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
-| Offline unenroll | Moderator provides offline code `9` | `inet vigil` cleanly flushed; with no stored release grant to reference, the server records `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` and keeps the dead-man's switch armed |
+| Offline unenroll | Moderator provides offline code `9` | `inet vigil` cleanly flushed. The server records `CLEAN_UNENROLL` if [it recently generated the code](./architecture/trust-and-keys.md#what-the-server-records), and otherwise `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` |

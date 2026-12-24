@@ -79,6 +79,93 @@ mod tests {
         }
     }
 
+    /// Compiles only while `$type` implements none of the traits: with one of them, `check` is ambiguous.
+    macro_rules! assert_implements_none {
+        ($type:ty: $($forbidden:path),+) => {{
+            trait Check<Marker> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Check<()> for T {}
+            $({
+                struct Forbidden;
+                impl<T: ?Sized + $forbidden> Check<Forbidden> for T {}
+            })+
+            <$type as Check<_>>::check();
+        }};
+    }
+
+    #[test]
+    fn a_frame_cannot_be_copied_or_serialized() {
+        assert_implements_none!(VolatileFrame: Clone, serde::Serialize, serde::de::DeserializeOwned);
+        assert_implements_none!(ScopedVolatileBuffer<'static>: Clone, serde::Serialize);
+    }
+
+    #[test]
+    fn every_way_through_the_pipeline_zeroizes_the_frame_before_it_returns() {
+        struct PanickingClassifier;
+        impl VisionClassifier for PanickingClassifier {
+            fn model_name(&self) -> &'static str {
+                "panicking-test-classifier"
+            }
+
+            fn classify(&self, _frame: &VolatileFrame) -> ClassificationScore {
+                panic!("classifier failed");
+            }
+        }
+
+        let frame = || {
+            let probe = Arc::new(AtomicBool::new(false));
+            let frame = VolatileFrame::new(4, 4, 3, [250, 20, 10].repeat(16))
+                .expect("frame")
+                .with_drop_zeroize_probe(Arc::clone(&probe));
+            (frame, probe)
+        };
+        let browser = AppSurfaceContext {
+            app_id: "org.mozilla.firefox".to_owned(),
+            app_category: Some("browsers".to_owned()),
+            is_secure_surface: false,
+            domain_if_known: None,
+        };
+        let secure = AppSurfaceContext {
+            is_secure_surface: true,
+            ..browser.clone()
+        };
+        let awake = healthy_browser_resources();
+        let asleep = DeviceResourceState {
+            screen_awake: false,
+            ..awake.clone()
+        };
+
+        let vision = QuantizedInt8VisionClassifier::reference_default();
+        let mut pipeline = LocalAiPipeline::new(&enabled_config(), vision);
+        let mut outcomes = Vec::new();
+        for (context, resources) in [
+            (&secure, &awake),
+            (&browser, &asleep),
+            (&browser, &awake),
+            (&browser, &awake),
+        ] {
+            let (captured, probe) = frame();
+            let decision = pipeline.evaluate_frame(context, resources, 1_000, captured);
+            assert!(probe.load(Ordering::SeqCst), "{decision:?}");
+            outcomes.push(match decision {
+                PipelineDecision::SkippedSensitiveApp(_) => "skipped",
+                PipelineDecision::Paused(_) => "paused",
+                PipelineDecision::BelowThreshold(_) => "below",
+                PipelineDecision::Alert(_) => "alert",
+            });
+        }
+        assert_eq!(outcomes, ["skipped", "paused", "below", "alert"]);
+
+        let (captured, probe) = frame();
+        let mut pipeline = LocalAiPipeline::new(&enabled_config(), PanickingClassifier);
+        let run = std::panic::AssertUnwindSafe(|| {
+            pipeline.evaluate_frame(&browser, &awake, 1_000, captured);
+        });
+        assert!(std::panic::catch_unwind(run).is_err());
+        assert!(probe.load(Ordering::SeqCst), "after a panic");
+    }
+
     #[test]
     fn volatile_frame_zeroizes_ram_deterministically_on_drop_and_redacts_debug() {
         assert_zeroize_on_drop::<VolatileFrame>();
