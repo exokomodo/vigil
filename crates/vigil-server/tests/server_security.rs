@@ -230,7 +230,7 @@ async fn enforces_device_signatures_monotonic_seq_and_moderator_assignments() {
             os_version: "6.12".to_owned(),
             client_version: "0.1.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
         };

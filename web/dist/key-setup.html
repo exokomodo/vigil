@@ -1,0 +1,100 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Create a signing key · Vigil</title>
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Create a signing key</p>
+      </div>
+      <a href="/">Back to the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="key-status" class="banner banner-info" role="status">Loading…</div>
+    <noscript><p class="banner banner-error">This page needs JavaScript. You can create a key with <code>vigilctl keygen --format text</code> instead.</p></noscript>
+
+    <div id="key-steps">
+      <section id="step-name" class="card" hidden>
+        <h2 tabindex="-1">1. Name the key</h2>
+        <p>A moderator's signing key approves the rules, pauses and releases of the devices that trust it. Create it yourself, on your own device, so that nobody else ever sees it.</p>
+        <p>The key is created in this browser and is never sent to the server. If you do not trust the people who run this server, create your key with <code>vigilctl</code> on your own computer instead, because they control this page.</p>
+        <form id="name-form" method="post" class="form-stack">
+          <label>What is this key for? <input id="key-label" name="key_label" type="text" autocomplete="off" maxlength="60" required placeholder="Sam's devices" /></label>
+          <button type="submit" class="btn btn-primary">Create My Key</button>
+        </form>
+      </section>
+
+      <section id="step-save" class="card" hidden>
+        <h2 tabindex="-1">2. Save the key</h2>
+        <p><strong>This is the only time the key is shown.</strong> Nobody can recover it for you. Save it in a password manager, print it, or both.</p>
+        <form id="save-form" method="post" class="form-stack">
+          <label>Name <input id="save-username" name="username" type="text" autocomplete="username" readonly /></label>
+          <label>Key, hidden, for your password manager <input id="save-password" name="password" type="password" autocomplete="new-password" readonly /></label>
+          <div>
+            <p id="key-text-label" class="field-label">Key</p>
+            <code id="key-text" class="key-text" aria-labelledby="key-text-label"></code>
+          </div>
+          <div class="actions">
+            <button id="copy-key-btn" type="button" class="btn">Copy Key</button>
+            <button id="print-sheet-btn" type="button" class="btn">Print Recovery Sheet</button>
+          </div>
+          <p class="muted">Your password manager may offer to save the key when you continue. If it does not, copy the key into a new entry yourself first. A copied key is cleared from the clipboard when you continue.</p>
+          <button type="submit" class="btn btn-primary">Save and Continue</button>
+        </form>
+      </section>
+
+      <section id="step-confirm" class="card" hidden>
+        <h2 tabindex="-1">3. Check that you saved it</h2>
+        <p>Let your password manager fill in the key, paste it from there, or type it from the recovery sheet. Capital letters, spaces and line breaks do not matter.</p>
+        <form id="confirm-form" method="post" class="form-stack">
+          <label>Name <input id="confirm-username" name="username" type="text" autocomplete="username" readonly /></label>
+          <label>Key <input id="confirm-password" name="password" type="password" autocomplete="current-password" autocapitalize="none" spellcheck="false" required /></label>
+          <label class="check"><input id="confirm-show" type="checkbox" /> Show what I typed</label>
+          <button type="submit" class="btn btn-primary">Check My Key</button>
+        </form>
+        <p class="muted">Did you not save it? The key cannot be shown again, but nothing uses it yet.</p>
+        <button id="restart-btn" type="button" class="btn">Start Again With a New Key</button>
+      </section>
+
+      <section id="step-done" class="card" hidden>
+        <h2 tabindex="-1">4. Your key is ready</h2>
+        <p>You have a working copy of your key. Send the <strong>public key</strong> below to the person who creates your moderator account. It is safe to share, and it cannot sign anything.</p>
+        <p class="field-label">Public key</p>
+        <code id="public-key" class="key-text"></code>
+        <p class="field-label">Key ID</p>
+        <code id="key-id" class="key-text"></code>
+        <div class="actions">
+          <button id="copy-public-btn" type="button" class="btn btn-primary">Copy Public Key</button>
+        </div>
+        <p class="muted">To sign rules and grants, use <code>vigilctl</code> on your own computer. The console cannot sign for you. Never type the signing key into the console or send it to anyone.</p>
+      </section>
+    </div>
+  </main>
+
+  <article id="recovery-sheet" class="recovery-sheet" hidden>
+    <h1>Vigil recovery sheet</h1>
+    <dl>
+      <dt>Name</dt>
+      <dd id="sheet-name"></dd>
+      <dt>Key ID</dt>
+      <dd id="sheet-key-id"></dd>
+      <dt>Created</dt>
+      <dd id="sheet-date"></dd>
+      <dt>Signing key</dt>
+      <dd id="sheet-key" class="sheet-key"></dd>
+    </dl>
+    <p>Whoever holds this sheet can change the rules on the devices that trust this key, or release them. Keep it where you keep other important papers, and never in the care of the person whose devices it protects. Do not photograph it.</p>
+    <p>To use the key, type all of it into a text file, with <code>vigil_mod_v1_</code> at the start. Spaces, line breaks and capital letters do not matter. The key never contains the letters I, L, O or U, so what looks like I or L is a 1, and what looks like O is a 0. Vigil tells you if a character is wrong or missing.</p>
+  </article>
+
+  <script type="module" src="/assets/key-setup.js"></script>
+</body>
+</html>

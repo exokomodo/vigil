@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries | All Rust tests | Real `nftables` rules, the systemd unit |
 | macOS | Release binaries, Swift package | All Rust tests | The Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, without `libvigil_ffi.so` | Nothing | Any device or emulator, calls into Rust |
+| Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, `web-ext lint` | The extension running in a browser |
 
@@ -169,8 +169,9 @@ release, and with 143 when it is told to stop, so the unit restarts it in every 
 - That the DNS proxy answers does not show that the system sends its lookups there.
 - Active grants are not saved. After a restart they apply again from the first heartbeat on, except a
   single-use grant whose use is over.
-- The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
-  enforcing and sending, but forgets no event, and gets no new policy, grant or release.
+- The daemon cannot follow the server to another signing key. If the server's
+  [lost keys were replaced](./trust-and-keys.md#lost-keys), it rejects the answers: it keeps enforcing and
+  sending, but forgets no event, and gets no new policy, grant or release until it is enrolled again.
 
 **Build.**
 

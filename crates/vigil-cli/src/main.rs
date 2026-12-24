@@ -1,20 +1,31 @@
 //! `vigilctl` — Operator and Moderator CLI for Vigil.
 
+mod key_command;
+mod signing_key;
+mod verify_log;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, MobileConfigOptions, ModeratorKeypair,
-    ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyVersionGuard,
-    SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy, check_grant_limits,
-    compute_response_code, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
+    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MobileConfigOptions,
+    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
+    PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
+    check_grant_limits, compute_response_code, moderator_key_json, moderator_key_text,
+    parse_moderator_key, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
     validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url,
 };
+use zeroize::Zeroizing;
+
+use crate::signing_key::{KeySource, create_stored_key, load_key_file, write_key_file};
+
+#[cfg(test)]
+use {tempfile as _, vigil_server as _};
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -87,9 +98,8 @@ enum Commands {
         #[arg(long)]
         reason: String,
 
-        /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
-        #[arg(long)]
-        key: PathBuf,
+        #[command(flatten)]
+        key: KeySource,
 
         /// Issuing moderator identifier embedded in the grant payload.
         #[arg(long, default_value = "mod_cli")]
@@ -120,13 +130,39 @@ enum Commands {
 
     /// Generate a new Ed25519 Moderator signing keypair.
     Keygen {
-        /// Write the keypair JSON file to this path instead of stdout.
+        /// Write the key to this path instead of stdout. Only you can read the file. On Windows it gets
+        /// the permissions of its folder.
         #[arg(long)]
         out: Option<PathBuf>,
 
         /// Also write the base64url public key to this path.
         #[arg(long)]
         pub_out: Option<PathBuf>,
+
+        /// `text` is one line that a password manager can store.
+        #[arg(long, value_enum, default_value_t = KeyFormat::Json)]
+        format: KeyFormat,
+
+        /// Command that saves the new key, which it gets as one line on its standard input. The key is
+        /// not written to disk. The command must refuse to replace an entry.
+        #[arg(
+            long,
+            value_name = "COMMAND",
+            requires = "key_cmd",
+            conflicts_with_all = ["out", "format"]
+        )]
+        store: Option<String>,
+
+        /// Command that prints the key saved by `--store`, to check that it can be read back.
+        #[arg(long, value_name = "COMMAND", requires = "store")]
+        key_cmd: Option<String>,
+    },
+
+    /// Print an existing Moderator signing key as one line that a password manager can store.
+    KeyText {
+        /// File with the Moderator signing key: one line of text, or JSON from `vigilctl keygen`.
+        #[arg(long)]
+        key: PathBuf,
     },
 
     /// Canonicalize (RFC 8785 JCS) and sign a policy file (TOML or JSON) with a Moderator key.
@@ -135,9 +171,8 @@ enum Commands {
         #[arg(long)]
         policy: PathBuf,
 
-        /// Path to the Moderator keypair JSON file (from `vigilctl keygen`).
-        #[arg(long)]
-        key: PathBuf,
+        #[command(flatten)]
+        key: KeySource,
 
         /// Write the signed envelope JSON to this path instead of stdout.
         #[arg(long)]
@@ -243,6 +278,22 @@ enum Commands {
         lookup: Option<String>,
     },
 
+    /// Check the server's audit and event log against a signed checkpoint kept from an earlier digest.
+    VerifyLog {
+        /// Path to the server's `SQLite` database. It is only read, and the server may keep running.
+        #[arg(long)]
+        db: PathBuf,
+
+        /// Path to the checkpoint JSON file, kept where the server's operator cannot change it.
+        #[arg(long)]
+        checkpoint: PathBuf,
+
+        /// Server public key (base64url string, or path to a file holding it), noted when the
+        /// checkpoint was saved.
+        #[arg(long, allow_hyphen_values = true)]
+        server_key: String,
+    },
+
     /// Generate Android Device Owner factory-reset QR provisioning JSON.
     AndroidQr {
         /// HTTPS URL where the Vigil Android APK can be downloaded during setup.
@@ -287,11 +338,15 @@ enum Commands {
     },
 }
 
-#[derive(Debug, Serialize, Deserialize)]
-struct KeypairFile {
-    moderator_key_id: String,
+#[derive(Debug, Clone, Copy, ValueEnum)]
+enum KeyFormat {
+    Json,
+    Text,
+}
+
+#[derive(Deserialize)]
+struct PublicHalf {
     public_key_b64: String,
-    secret_key_b64: String,
 }
 
 #[derive(Debug, Serialize)]
@@ -381,7 +436,7 @@ fn run(cli: Cli) -> Result<(), String> {
             scope: &scope,
             ttl_secs,
             reason: &reason,
-            key_path: &key,
+            key: &key,
             issued_by: &issued_by,
             grant_id: grant_id.as_deref(),
             single_use,
@@ -389,7 +444,17 @@ fn run(cli: Cli) -> Result<(), String> {
             server_will_not_relay,
             out: out.as_deref(),
         }),
-        Commands::Keygen { out, pub_out } => cmd_keygen(out.as_deref(), pub_out.as_deref()),
+        Commands::Keygen {
+            out,
+            pub_out,
+            format,
+            store,
+            key_cmd,
+        } => match store.zip(key_cmd) {
+            Some((store, key_cmd)) => cmd_keygen_store(&store, &key_cmd, pub_out.as_deref()),
+            None => cmd_keygen(out.as_deref(), pub_out.as_deref(), format),
+        },
+        Commands::KeyText { key } => cmd_key_text(&key),
         Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
         Commands::VerifyPolicy {
             envelope,
@@ -435,6 +500,11 @@ fn run(cli: Cli) -> Result<(), String> {
             expected_sha256,
             lookup,
         } => cmd_verify_lists(&file, expected_sha256.as_deref(), lookup.as_deref()),
+        Commands::VerifyLog {
+            db,
+            checkpoint,
+            server_key,
+        } => verify_log::run(&db, &checkpoint, &server_key),
         Commands::AndroidQr {
             apk_url,
             apk_checksum,
@@ -520,7 +590,7 @@ struct SignGrantArgs<'a> {
     scope: &'a str,
     ttl_secs: u64,
     reason: &'a str,
-    key_path: &'a Path,
+    key: &'a KeySource,
     issued_by: &'a str,
     grant_id: Option<&'a str>,
     single_use: bool,
@@ -586,16 +656,7 @@ fn cmd_sign_grant(args: &SignGrantArgs<'_>) -> Result<(), String> {
         eprintln!("warning: the server will not relay this grant: {limit}");
     }
 
-    let key_raw = fs::read_to_string(args.key_path)
-        .map_err(|e| format!("failed to read key {}: {e}", args.key_path.display()))?;
-    let key_file: KeypairFile = serde_json::from_str(&key_raw).map_err(|e| {
-        format!(
-            "failed to parse keypair JSON {}: {e}",
-            args.key_path.display()
-        )
-    })?;
-    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
-        .map_err(|e| format!("invalid secret key in {}: {e}", args.key_path.display()))?;
+    let keypair = args.key.load()?;
 
     let envelope =
         sign_grant(&grant, &keypair).map_err(|e| format!("grant signing failed: {e}"))?;
@@ -625,35 +686,54 @@ fn unix_now_secs() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
-fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>) -> Result<(), String> {
+fn cmd_keygen(out: Option<&Path>, pub_out: Option<&Path>, format: KeyFormat) -> Result<(), String> {
     let keypair = ModeratorKeypair::generate();
-    let record = KeypairFile {
-        moderator_key_id: keypair.key_id().to_owned(),
-        public_key_b64: keypair.public_key().to_base64url(),
-        secret_key_b64: keypair.secret_base64url(),
+    let rendered = match format {
+        KeyFormat::Json => {
+            moderator_key_json(&keypair).map_err(|e| format!("failed to format keypair: {e}"))?
+        }
+        KeyFormat::Text => moderator_key_text(&keypair),
     };
-    let rendered = serde_json::to_string_pretty(&record)
-        .map_err(|e| format!("failed to format keypair: {e}"))?;
 
     if let Some(pub_path) = pub_out {
-        fs::write(pub_path, format!("{}\n", record.public_key_b64))
-            .map_err(|e| format!("failed to write public key to {}: {e}", pub_path.display()))?;
+        write_public_key(pub_path, &keypair)?;
     }
 
     if let Some(out_path) = out {
-        write_secret_file(out_path, &format!("{rendered}\n"))?;
+        write_key_file(out_path, &Zeroizing::new(format!("{}\n", *rendered)))?;
         println!(
             "wrote moderator keypair ({}) to {}",
-            record.moderator_key_id,
+            keypair.key_id(),
             out_path.display()
         );
     } else {
-        println!("{rendered}");
+        println!("{}", *rendered);
     }
     Ok(())
 }
 
-fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> Result<(), String> {
+fn write_public_key(path: &Path, keypair: &ModeratorKeypair) -> Result<(), String> {
+    fs::write(path, format!("{}\n", keypair.public_key().to_base64url()))
+        .map_err(|e| format!("failed to write public key to {}: {e}", path.display()))
+}
+
+fn cmd_keygen_store(store: &str, key_cmd: &str, pub_out: Option<&Path>) -> Result<(), String> {
+    let keypair = create_stored_key(store, key_cmd)?;
+    println!(
+        "stored moderator keypair ({}) and read it back\npublic key: {}",
+        keypair.key_id(),
+        keypair.public_key().to_base64url()
+    );
+    pub_out.map_or(Ok(()), |path| write_public_key(path, &keypair))
+}
+
+fn cmd_key_text(key_path: &Path) -> Result<(), String> {
+    let keypair = load_key_file(key_path)?;
+    println!("{}", *moderator_key_text(&keypair));
+    Ok(())
+}
+
+fn cmd_sign_policy(policy_path: &Path, key: &KeySource, out: Option<&Path>) -> Result<(), String> {
     let policy_raw = fs::read_to_string(policy_path)
         .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
     let policy = parse_policy_file(policy_path, &policy_raw)?;
@@ -665,12 +745,7 @@ fn cmd_sign_policy(policy_path: &Path, key_path: &Path, out: Option<&Path>) -> R
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
 
-    let key_raw = fs::read_to_string(key_path)
-        .map_err(|e| format!("failed to read key {}: {e}", key_path.display()))?;
-    let key_file: KeypairFile = serde_json::from_str(&key_raw)
-        .map_err(|e| format!("failed to parse keypair JSON {}: {e}", key_path.display()))?;
-    let keypair = ModeratorKeypair::from_secret_base64url(&key_file.secret_key_b64)
-        .map_err(|e| format!("invalid secret key in {}: {e}", key_path.display()))?;
+    let keypair = key.load()?;
 
     let envelope = sign_policy(&policy, &keypair).map_err(|e| format!("signing failed: {e}"))?;
     let rendered = serde_json::to_string_pretty(&envelope)
@@ -986,15 +1061,27 @@ fn parse_policy_file(path: &Path, content: &str) -> Result<PolicyBundle, String>
 fn load_public_key(arg: &str) -> Result<ModeratorPublicKey, String> {
     let candidate = Path::new(arg);
     if candidate.is_file() {
-        let content = fs::read_to_string(candidate).map_err(|e| {
-            format!(
-                "failed to read public key file {}: {e}",
-                candidate.display()
-            )
-        })?;
-        if let Ok(keypair_file) = serde_json::from_str::<KeypairFile>(&content) {
-            return ModeratorPublicKey::from_base64url(&keypair_file.public_key_b64)
+        let content = fs::read_to_string(candidate)
+            .map(Zeroizing::new)
+            .map_err(|e| {
+                format!(
+                    "failed to read public key file {}: {e}",
+                    candidate.display()
+                )
+            })?;
+        if let Ok(key_file) = serde_json::from_str::<PublicHalf>(&content) {
+            return ModeratorPublicKey::from_base64url(&key_file.public_key_b64)
                 .map_err(|e| format!("invalid public key in {}: {e}", candidate.display()));
+        }
+        match parse_moderator_key(&content) {
+            Ok(keypair) => return Ok(keypair.public_key().clone()),
+            Err(KeyTextError::NotAVigilKey) => {}
+            Err(e) => {
+                return Err(format!(
+                    "cannot use the key in {}: {e}",
+                    candidate.display()
+                ));
+            }
         }
         return ModeratorPublicKey::from_base64url(content.trim())
             .map_err(|e| format!("invalid public key in {}: {e}", candidate.display()));
@@ -1002,26 +1089,4 @@ fn load_public_key(arg: &str) -> Result<ModeratorPublicKey, String> {
 
     ModeratorPublicKey::from_base64url(arg)
         .map_err(|e| format!("invalid base64url public key: {e}"))
-}
-
-#[cfg(unix)]
-fn write_secret_file(path: &Path, contents: &str) -> Result<(), String> {
-    use std::io::Write as _;
-    use std::os::unix::fs::OpenOptionsExt as _;
-
-    let mut file = fs::OpenOptions::new()
-        .create(true)
-        .truncate(true)
-        .write(true)
-        .mode(0o600)
-        .open(path)
-        .map_err(|e| format!("failed to create key file {}: {e}", path.display()))?;
-    file.write_all(contents.as_bytes())
-        .map_err(|e| format!("failed to write key file {}: {e}", path.display()))
-}
-
-#[cfg(not(unix))]
-fn write_secret_file(path: &Path, contents: &str) -> Result<(), String> {
-    fs::write(path, contents)
-        .map_err(|e| format!("failed to write key file {}: {e}", path.display()))
 }

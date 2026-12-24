@@ -18,6 +18,7 @@ use vigil_core::{
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{AssignmentRefusal, Database, DbError, NewDevice};
+use vigil_server::keys::{KeySource, SERVER_KEYS_ENV, open_database};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -370,6 +371,7 @@ fn assign_primary(db: &Path, user: &str, moderator: &str) -> Output {
         .args(["assign-primary", "--user", user, "--moderator", moderator])
         .arg("--db")
         .arg(db)
+        .env_remove(SERVER_KEYS_ENV)
         .output()
         .expect("run vigil-server")
 }
@@ -378,7 +380,8 @@ fn assign_primary(db: &Path, user: &str, moderator: &str) -> Output {
 fn the_server_command_gives_a_primary_only_to_a_user_nobody_can_act_for() {
     let dir = tempfile::tempdir().expect("tempdir");
     let path = dir.path().join("vigil.db");
-    let db = Database::open(&path, generate_master_key()).expect("db");
+    let keys = KeySource::from_operator(None, None, &path).expect("key source");
+    let (db, _) = open_database(&path, &keys, T0).expect("db");
     for id in EVERYONE {
         create_moderator(&db, id);
     }

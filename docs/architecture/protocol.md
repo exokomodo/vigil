@@ -28,6 +28,10 @@ valid for another. Every prefix ends with a newline byte.
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
+| Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+
+The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
+`exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
 
 Offline codes use an HMAC rather than a signature, with the label `exokomodo-vigil-v1-offline`
 (`crates/vigil-core/src/offline.rs`). All source files are in `crates/vigil-core/src/`.
@@ -192,8 +196,9 @@ applies `TamperEventKind::report_rule` to what it receives:
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
-for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
-server records for anything else is in [server.md](./server.md#reported-events).
+for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
+not contain [image data](../no-image-data.md), which the server removes. What the server records for anything
+else is in [server.md](./server.md#reported-events).
 
 **Upgrade the server before the clients.** A newer client can report kinds that an older server does not know. The
 server then keeps the heartbeat and the other events, stores the unknown one under the kind it received at
@@ -238,8 +243,17 @@ each kind that lost events, the next heartbeat carries one more event of that ki
 
 ### Health flags
 
-The server treats a device as `healthy` when `dns_proxy_active`, `network_filter_active` and
-`clock_verified` are all true, and as `degraded` otherwise.
+The server decides from `dns_proxy_active`, `network_filter_active` and `clock_verified`
+(`HealthFlags::state`):
+
+| Reported | State |
+| --- | --- |
+| All three true | `healthy` |
+| At least one false | `degraded` |
+| None false, at least one left out | `unknown`, which counts as `degraded` in the score |
+
+A client may leave a flag out. The heartbeat is accepted, and the flag is stored as left out and never filled in.
+Servers up to 0.2.0 refuse such a heartbeat because of its signature, so upgrade the server first.
 
 The Linux daemon measures each flag just before it sends the heartbeat:
 
@@ -250,7 +264,7 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
-The flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
+**The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
 This has effects that are not faults:
 
@@ -303,6 +317,8 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
 | 9 | `clean_unenroll` | Removes enforcement and stops the agent |
 
+The console offers all five.
+
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
@@ -313,3 +329,24 @@ the code there, and otherwise
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes
 them today.
+
+## Log chain
+
+The server links the rows of `audit_log` and `tamper_events` into one chain, in the order it wrote them.
+`crates/vigil-core/src/log_chain.rs` holds the format, and the server and `vigilctl verify-log` both use it.
+What the chain proves is in [trust-and-keys.md](./trust-and-keys.md#what-the-log-chain-proves).
+
+| Value | SHA-256 of the prefix, then the canonical JSON of |
+| --- | --- |
+| Start | `chain_id` (random), `older_audit_rows` and `older_event_rows` |
+| Entry | `number` (from 1), `prev_hash`, and `row`: the table name and every column of the row as stored |
+
+`prev_hash` is the hash of the entry before it, or of the start for entry 1. Hashes are lowercase hex.
+
+A checkpoint is a `SignedLogCheckpoint`:
+
+| Field | Content |
+| --- | --- |
+| `payload_jcs` | Canonical JSON of `chain_id`, `entries` (how many the chain has), `head_hash` (of the last one) and `signed_at` |
+| `server_pk_b64` | The key that signed it. A verifier compares it with the key it was given and does not trust it |
+| `signature_ed25519` | The signature |

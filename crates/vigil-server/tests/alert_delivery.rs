@@ -181,7 +181,7 @@ impl Harness {
             os_version: "6.12".to_owned(),
             client_version: "0.2.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events,
         };

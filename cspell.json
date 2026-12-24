@@ -10,7 +10,8 @@
   ],
   "ignoreRegExpList": [
     "\\((?:A|D);;[A-Z]+;;;[A-Z]{2}\\)",
-    "\\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3,}\\b"
+    "\\b[A-Z0-9]{4}(?:-[A-Z0-9]{4}){3,}\\b",
+    "\\b0123456789ABCDEFGHJKMNPQRSTVWXYZ\\b"
   ],
   "words": [
     "ANSIUTF",
@@ -26,6 +27,7 @@
     "checkin",
     "checkins",
     "Clippy",
+    "cmdkey",
     "codesign",
     "Configurator",
     "credentialui",
@@ -33,6 +35,7 @@
     "DACL",
     "Dashlane",
     "dnsproxy",
+    "DPAPI",
     "dseditgroup",
     "duckduckgo",
     "dumpsys",
@@ -61,6 +64,7 @@
     "keyguard",
     "Komodo",
     "launchdaemon",
+    "libsecret",
     "libvigil",
     "loginwindow",
     "logonui",
@@ -108,6 +112,7 @@
     "systemextensionsctl",
     "systemsetup",
     "telehealth",
+    "testdata",
     "thiserror",
     "timedatectl",
     "UDID",
