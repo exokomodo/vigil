@@ -42,5 +42,10 @@ let package = Package(
             dependencies: [],
             path: "Sources/VigilMenuBar"
         ),
+        .testTarget(
+            name: "VigilAppleShimsTests",
+            dependencies: ["VigilAppleShims"],
+            path: "Tests/VigilAppleShimsTests"
+        ),
     ]
 )

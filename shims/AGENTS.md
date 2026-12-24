@@ -32,6 +32,8 @@ Swift.
   that is not on the list. Compare with `allow` and drop the rest.
 - **Report every error from Rust that drops traffic**, through `VigilFFIErrorReporter` in Swift or
   `VigilFfiErrorReporter` in Kotlin. Do not swallow an error with `try?` or `getOrNull`.
+- **Give every forwarded DNS query a deadline** with `VigilUpstreamExchange`, and report one without an answer through
+  `VigilUpstreamFailureReporter`.
 - **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`.
 - **Bound a report that traffic can repeat with `VigilReportLimiter`.** The first of a kind is sent at once. Later
   ones are counted and sent together, at most once a minute for each kind.
@@ -71,11 +73,12 @@ Swift.
 cargo build --release -p vigil-ffi   # the package links libvigil_ffi from target/
 make build/shims/apple               # macOS only
 make build/shims/apple/ios           # the library for iOS; needs Xcode
+make test/unit/shims/apple           # the tests; needs Xcode, and builds vigil-ffi itself
 ```
 
 `make check` compiles the package for macOS on a Mac and skips it elsewhere. It never builds for iOS. The "Swift
 Package Build" job builds for both on every pull request to `main` that touches `shims/apple/` or
-`crates/vigil-ffi/`. That proves that it compiles, not that a network
+`crates/vigil-ffi/`, and runs the tests in `Tests/`. They cover code that needs no network extension. That proves that it compiles, not that a network
 extension runs: the repository has no Xcode project, extension target or entitlements. `vigil-menubar` shows what
 `vigil-daemon status` prints and must not work out a status of its own.
 

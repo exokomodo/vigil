@@ -46,8 +46,14 @@ text:
 apple:
   - *ci
   - shims/apple/**
-  # Swift compiles against shims/apple/include/vigil_ffi.h, which mirrors this crate by hand.
+  # Swift compiles against shims/apple/include/vigil_ffi.h, which mirrors this crate by hand. Its tests
+  # also link the crate, and with it vigil-core and the files that embeds.
   - crates/vigil-ffi/**
+  - crates/vigil-core/**
+  - data/**
+  - Cargo.toml
+  - Cargo.lock
+  - rust-toolchain.toml
 android:
   - *ci
   - shims/android/**
