@@ -27,6 +27,10 @@ pub enum FirewallError {
     /// `nft` returned a non-zero exit status.
     #[error("nftables returned non-zero status: {0}")]
     NftError(String),
+
+    /// Configuration values for ruleset rendering failed validation.
+    #[error("invalid firewall configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// Configuration inputs for rendering the declarative `inet vigil` `nftables` ruleset.
@@ -61,6 +65,92 @@ const REFERENCE_HEADER: &str = "table inet vigil_expected {";
 
 /// Marks a table whose chains see no packets. `nft` prints it on a line of its own.
 const DORMANT_FLAG: &str = "flags dormant";
+
+/// Validate a POSIX daemon account name or numeric UID interpolated into `meta skuid`.
+///
+/// # Errors
+///
+/// Returns [`FirewallError::InvalidConfig`] if `user` is empty, exceeds length bounds, or contains
+/// characters outside standard POSIX account names (`[a-zA-Z_][a-zA-Z0-9_-]{0,31}`) and numeric UIDs.
+pub fn validate_daemon_user(user: &str) -> Result<(), FirewallError> {
+    if user.is_empty() {
+        return Err(FirewallError::InvalidConfig(
+            "daemon_user must not be empty".to_owned(),
+        ));
+    }
+    let is_uid = user.len() <= 10 && user.bytes().all(|b| b.is_ascii_digit());
+    let mut chars = user.chars();
+    let is_name = user.len() <= 32
+        && chars
+            .next()
+            .is_some_and(|c| c.is_ascii_alphabetic() || c == '_')
+        && chars.all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-');
+    if !is_uid && !is_name {
+        return Err(FirewallError::InvalidConfig(
+            "daemon_user must be a POSIX account name or numeric UID".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+pub(crate) fn is_valid_endpoint_for_firewall(spec: &str) -> bool {
+    let trimmed = spec.trim();
+    if trimmed != spec || trimmed.is_empty() {
+        return false;
+    }
+    if let Some((_, port)) = parse_ip_port(trimmed) {
+        return port > 0;
+    }
+    let Some((host, port_str)) = trimmed.split_once(':') else {
+        return false;
+    };
+    let Ok(port) = port_str.parse::<u16>() else {
+        return false;
+    };
+    port > 0
+        && host.len() <= 253
+        && host.split('.').all(|label| {
+            !label.is_empty()
+                && label.len() <= 63
+                && !label.starts_with('-')
+                && !label.ends_with('-')
+                && label.chars().all(|c| c.is_ascii_alphanumeric() || c == '-')
+        })
+}
+
+/// Validate [`NftablesConfig`] and policy endpoint values before rendering an `nftables` ruleset.
+///
+/// # Errors
+///
+/// Returns [`FirewallError::InvalidConfig`] if `cfg.daemon_user` or any entry in
+/// `policy.anti_bypass.allowed_vpn_endpoints` is malformed.
+pub fn validate_nftables_config(
+    policy: &PolicyBundle,
+    cfg: &NftablesConfig,
+) -> Result<(), FirewallError> {
+    validate_daemon_user(&cfg.daemon_user)?;
+    for endpoint in &policy.anti_bypass.allowed_vpn_endpoints {
+        if !is_valid_endpoint_for_firewall(endpoint) {
+            return Err(FirewallError::InvalidConfig(format!(
+                "allowed VPN endpoint '{endpoint}' must be <host-or-ip>:<port> or [<ipv6>]:<port> with non-zero port"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate inputs and render a deterministic, atomic `nftables` (`table inet vigil`) ruleset.
+///
+/// # Errors
+///
+/// Returns [`FirewallError::InvalidConfig`] if configuration values fail validation.
+pub fn try_render_nftables_ruleset(
+    policy: &PolicyBundle,
+    cfg: &NftablesConfig,
+) -> Result<String, FirewallError> {
+    validate_nftables_config(policy, cfg)?;
+    Ok(render_nftables_ruleset(policy, cfg))
+}
 
 /// Render a deterministic, atomic `nftables` (`table inet vigil`) ruleset from a verified [`PolicyBundle`].
 #[must_use]
@@ -532,7 +622,7 @@ impl FirewallWatchdog {
         policy: &PolicyBundle,
         cfg: &NftablesConfig,
     ) -> Result<(), FirewallError> {
-        let ruleset = render_nftables_ruleset(policy, cfg);
+        let ruleset = try_render_nftables_ruleset(policy, cfg)?;
         self.expected_fingerprint = None;
         let ruleset = self.expected_ruleset.insert(ruleset);
         self.backend.apply_ruleset(ruleset)
@@ -1076,5 +1166,62 @@ mod tests {
             ruleset_fingerprint("table inet vigil {\n}\n"),
             "c7c348a72feb9747806f06a2c1f2c6270d572525c7a2c578f7c81b38b32e9cdb"
         );
+    }
+
+    #[test]
+    fn ruleset_validation_accepts_posix_accounts_and_rejects_malformed_inputs() {
+        let policy = sample_policy();
+        for valid_user in ["_vigil", "root", "vigil-daemon", "999"] {
+            let cfg = NftablesConfig {
+                daemon_user: valid_user.to_owned(),
+                ..NftablesConfig::default()
+            };
+            assert!(try_render_nftables_ruleset(&policy, &cfg).is_ok());
+        }
+
+        let backend = Arc::new(InMemoryFirewallBackend::new());
+        let mut watchdog = FirewallWatchdog::new(backend.clone());
+        for bad_user in [
+            "",
+            "\" accept\n}",
+            "_vigil; drop",
+            "user name",
+            "-leading-dash",
+            &"a".repeat(33),
+        ] {
+            let cfg = NftablesConfig {
+                daemon_user: bad_user.to_owned(),
+                ..NftablesConfig::default()
+            };
+            assert!(matches!(
+                try_render_nftables_ruleset(&policy, &cfg),
+                Err(FirewallError::InvalidConfig(_))
+            ));
+            assert!(matches!(
+                watchdog.apply_policy(&policy, &cfg),
+                Err(FirewallError::InvalidConfig(_))
+            ));
+        }
+        assert_eq!(backend.apply_count(), 0);
+
+        let mut host_vpn_policy = sample_policy();
+        host_vpn_policy.anti_bypass.allowed_vpn_endpoints =
+            vec!["vpn.example.org:51820".to_owned()];
+        assert!(try_render_nftables_ruleset(&host_vpn_policy, &NftablesConfig::default()).is_ok());
+
+        for bad_endpoint in [
+            "",
+            "198.51.100.10:0",
+            "198.51.100.10",
+            "vpn; accept:443",
+            "bad host:51820",
+        ] {
+            let mut bad_vpn_policy = sample_policy();
+            bad_vpn_policy.anti_bypass.allowed_vpn_endpoints = vec![bad_endpoint.to_owned()];
+            assert!(matches!(
+                try_render_nftables_ruleset(&bad_vpn_policy, &NftablesConfig::default()),
+                Err(FirewallError::InvalidConfig(_))
+            ));
+        }
     }
 }
