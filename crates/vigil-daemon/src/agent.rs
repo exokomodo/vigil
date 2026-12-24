@@ -11,9 +11,9 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, ClockGuard, ClockHealth, CryptoError, DeviceKeypair, GrantScope, HealthFlags,
-    HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError,
-    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard, ProtectionTier,
+    Challenge, ClockGuard, ClockHealth, CryptoError, DeviceKeypair, GrantScope, GrantUses,
+    HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey, OfflineAction,
+    OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard, ProtectionTier,
     ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
     TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id, sign_device_request,
     sign_heartbeat, verify_grant, verify_server_time,
@@ -233,7 +233,7 @@ pub struct DaemonAgent {
     heartbeat_seq: u64,
     offline_counter: u32,
     pending_events: Outbox,
-    store: Option<StateStore>,
+    store: Option<Arc<StateStore>>,
     released: bool,
     unenrolled: bool,
     firewall_unreadable: bool,
@@ -340,7 +340,7 @@ impl DaemonAgent {
             firewall_backend,
             upstream_resolver,
         );
-        agent.store = Some(store);
+        agent.use_store(Some(store), state.grant_uses);
         agent.heartbeat_seq = last_seq;
         agent.offline_counter = offline_counter;
         agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
@@ -474,7 +474,7 @@ impl DaemonAgent {
             wall_now_unix_ts,
         );
         // The token is used up, so the device has to be saved before anything else can fail.
-        agent.store = store;
+        agent.use_store(store, GrantUses::default());
         agent.try_save(false)?;
 
         if let Some(env) = enrolled.initial_policy {
@@ -589,6 +589,13 @@ impl DaemonAgent {
         health
     }
 
+    fn use_store(&mut self, store: Option<StateStore>, uses: GrantUses) {
+        self.store = store.map(Arc::new);
+        self.dns_proxy
+            .grant_ledger()
+            .resume(uses, self.store.as_ref());
+    }
+
     /// Save the state, or return why that failed.
     fn try_save(&self, stopped_cleanly: bool) -> Result<(), StateError> {
         let Some(store) = &self.store else {
@@ -616,7 +623,7 @@ impl DaemonAgent {
         state.saved_at = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .map_or(0, |d| d.as_secs());
-        store.save(&state)
+        self.dns_proxy.grant_ledger().save(store, state)
     }
 
     /// Save the state. A failure is logged and does not stop the daemon: reporting goes on from memory.

@@ -420,8 +420,6 @@ pub struct AlertChannelRecord {
     pub config_json: Option<String>,
     /// Minimum severity threshold.
     pub min_severity: String,
-    /// Digest mode (`instant | daily | weekly`).
-    pub digest_mode: String,
     /// Whether this channel is enabled.
     pub enabled: bool,
 }
@@ -1171,7 +1169,6 @@ impl Database {
                 kind            TEXT NOT NULL,
                 config_enc      BLOB NOT NULL,
                 min_severity    TEXT NOT NULL DEFAULT 'WARN',
-                digest_mode     TEXT NOT NULL DEFAULT 'instant',
                 enabled         INTEGER NOT NULL DEFAULT 1
             );
 
@@ -2714,15 +2711,14 @@ impl Database {
         let config_enc = self.encrypt_channel_config(channel)?;
         let conn = self.conn.lock().expect("db lock");
         conn.execute(
-            "INSERT INTO alert_channels (id, moderator_id, kind, config_enc, min_severity, digest_mode, enabled)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            "INSERT INTO alert_channels (id, moderator_id, kind, config_enc, min_severity, enabled)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 channel.id,
                 channel.moderator_id,
                 channel.kind,
                 config_enc,
                 channel.min_severity,
-                channel.digest_mode,
                 i64::from(channel.enabled),
             ],
         )?;
@@ -2743,7 +2739,7 @@ impl Database {
         let conn = self.conn.lock().expect("db lock");
         let updated = conn.execute(
             "UPDATE alert_channels
-             SET kind = ?3, config_enc = ?4, min_severity = ?5, digest_mode = ?6, enabled = ?7
+             SET kind = ?3, config_enc = ?4, min_severity = ?5, enabled = ?6
              WHERE id = ?1 AND moderator_id = ?2",
             params![
                 channel.id,
@@ -2751,7 +2747,6 @@ impl Database {
                 channel.kind,
                 config_enc,
                 channel.min_severity,
-                channel.digest_mode,
                 i64::from(channel.enabled),
             ],
         )?;
@@ -2787,7 +2782,7 @@ impl Database {
     ) -> Result<Vec<AlertChannelRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT id, moderator_id, kind, config_enc, min_severity, digest_mode, enabled
+            "SELECT id, moderator_id, kind, config_enc, min_severity, enabled
              FROM alert_channels WHERE moderator_id = ?1",
         )?;
         let raw_rows = stmt.query_map(params![moderator_id], |r| {
@@ -2797,14 +2792,13 @@ impl Database {
                 r.get::<_, String>(2)?,
                 r.get::<_, Vec<u8>>(3)?,
                 r.get::<_, String>(4)?,
-                r.get::<_, String>(5)?,
-                r.get::<_, i64>(6)? != 0,
+                r.get::<_, i64>(5)? != 0,
             ))
         })?;
 
         let mut out = Vec::new();
         for row in raw_rows {
-            let (id, mod_id, kind, enc, min_severity, digest_mode, enabled) = row?;
+            let (id, mod_id, kind, enc, min_severity, enabled) = row?;
             let config_json = decrypt_secret(&self.master_key, &enc)
                 .ok()
                 .and_then(|plain| String::from_utf8(plain).ok());
@@ -2814,7 +2808,6 @@ impl Database {
                 kind,
                 config_json,
                 min_severity,
-                digest_mode,
                 enabled,
             });
         }

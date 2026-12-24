@@ -84,7 +84,6 @@ fn channel(id: &str) -> AlertChannelRecord {
         kind: "ntfy".to_owned(),
         config_json: Some(r#"{"topic":"ally"}"#.to_owned()),
         min_severity: "WARN".to_owned(),
-        digest_mode: "instant".to_owned(),
         enabled: true,
     }
 }

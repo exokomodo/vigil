@@ -12,7 +12,6 @@ column access_requests.status TEXT
 column access_requests.user_id TEXT
 column access_requests.user_reason TEXT
 column alert_channels.config_enc BLOB
-column alert_channels.digest_mode TEXT
 column alert_channels.id TEXT
 column alert_channels.kind TEXT
 column alert_channels.min_severity TEXT
@@ -152,7 +151,6 @@ field AccountabilityDigest.user_id: String
 field ActiveGrantsApiResponse.grants: Vec<serde_json::Value>
 field AlertChannelEntry.status: &'static str
 field AlertChannelRecord.config_json: Option<String>
-field AlertChannelRecord.digest_mode: String
 field AlertChannelRecord.id: String
 field AlertChannelRecord.kind: String
 field AlertChannelRecord.min_severity: String
@@ -290,6 +288,7 @@ field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String
 field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
+field GrantUses.0: BTreeMap<String, u64>
 field HandOverReq.to_moderator_id: String
 field HealthFlags.local_ai_state: Option<String>
 field HeartbeatPayload.active_policy_sha256: String
@@ -524,7 +523,6 @@ field UnlockGrantRecord.reason: String
 field UnlockGrantRecord.scope_json: String
 field UnlockGrantRecord.signature_b64: String
 field UpsertAlertChannelReq.config: serde_json::Value
-field UpsertAlertChannelReq.digest_mode: String
 field UpsertAlertChannelReq.id: Option<String>
 field UpsertAlertChannelReq.kind: String
 field UpsertAlertChannelReq.min_severity: String
