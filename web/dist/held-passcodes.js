@@ -1,6 +1,7 @@
 // Guides a moderator through creating, setting and recording a passcode that the user must not know.
 // The passcode is only in memory and in one element of the page. Never put it in a request, a URL,
 // storage, a log or an input: a password manager could offer a saved input value at sign-in.
+import { reportFailure } from "./failure-messages.js";
 import { createPasscode } from "./passcode.js";
 const ADMINISTRATOR_STRENGTH = "This password is long enough that nobody can guess it. It can still be read over your shoulder.";
 const GUIDES = {
@@ -133,7 +134,10 @@ export function setupHeldPasscodes({ request, setStatus }) {
         const userIds = [...new Set(allDevices.map((device) => device.user_id))];
         const loaded = await Promise.all(userIds.map(async (userId) => {
             const path = `/api/v1/mod/users/${encodeURIComponent(userId)}/held-passcodes`;
-            const answer = await request(path).catch(() => null);
+            const answer = await request(path).catch((err) => {
+                reportFailure("load_held_passcodes", err);
+                return null;
+            });
             return [userId, answer];
         }));
         if (thisLoad !== latestLoad)
@@ -252,7 +256,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
             setStatus(done);
         }
         catch (err) {
-            setStatus(`Could not change the record: ${String(err)}`, true);
+            setStatus(reportFailure("change_held_passcode", err), true);
         }
         await reload();
     }
@@ -379,7 +383,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
                 await request(passcodePath(device.id, guide.kind), { method: "POST" });
             }
             catch (err) {
-                setStatus(`Not recorded yet, try again: ${String(err)}`, true);
+                setStatus(reportFailure("record_held_passcode", err), true);
                 return;
             }
             if (flow === current) {

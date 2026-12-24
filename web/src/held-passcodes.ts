@@ -2,6 +2,7 @@
 // The passcode is only in memory and in one element of the page. Never put it in a request, a URL,
 // storage, a log or an input: a password manager could offer a saved input value at sign-in.
 
+import { reportFailure } from "./failure-messages.js";
 import { createPasscode, type PasscodeKind } from "./passcode.js";
 
 interface DeviceItem {
@@ -214,7 +215,10 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
     const loaded = await Promise.all(
       userIds.map(async (userId) => {
         const path = `/api/v1/mod/users/${encodeURIComponent(userId)}/held-passcodes`;
-        const answer = await request<HeldPasscodesResponse>(path).catch(() => null);
+        const answer = await request<HeldPasscodesResponse>(path).catch((err) => {
+          reportFailure("load_held_passcodes", err);
+          return null;
+        });
         return [userId, answer] as const;
       })
     );
@@ -378,7 +382,7 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
       await request<unknown>(path, init);
       setStatus(done);
     } catch (err) {
-      setStatus(`Could not change the record: ${String(err)}`, true);
+      setStatus(reportFailure("change_held_passcode", err), true);
     }
     await reload();
   }
@@ -549,7 +553,7 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
         try {
           await request<unknown>(passcodePath(device.id, guide.kind), { method: "POST" });
         } catch (err) {
-          setStatus(`Not recorded yet, try again: ${String(err)}`, true);
+          setStatus(reportFailure("record_held_passcode", err), true);
           return;
         }
         if (flow === current) {

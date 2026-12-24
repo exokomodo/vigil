@@ -1,6 +1,7 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
+import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { showStatus } from "./status.js";
@@ -183,15 +184,6 @@ const SIGNED_OUT_NOTICES: Record<View, string> = {
 
 const UNKNOWN = "Unknown";
 
-class HttpError extends Error {
-  constructor(
-    readonly status: number,
-    body: string
-  ) {
-    super(`HTTP ${status}: ${body}`);
-  }
-}
-
 function byId<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);
   if (!el) {
@@ -276,12 +268,17 @@ async function apiFetch<T>(
   if (token) {
     headers.set("Authorization", `Bearer ${token}`);
   }
-  const resp = await fetch(path, { ...init, headers });
+  const resp = await fetch(path, { ...init, headers }).catch(() => {
+    throw new NoAnswerError();
+  });
   if (!resp.ok) {
-    const body = await resp.text();
+    const body = await resp.text().catch(() => "");
     throw new HttpError(resp.status, body);
   }
-  return (await resp.json()) as T;
+  // The parser's own error repeats part of the answer, which can hold a token.
+  return (await resp.json().catch(() => {
+    throw new NoAnswerError("the answer could not be read");
+  })) as T;
 }
 
 // Every request of the user view goes through here, so that nothing of a session stays once it has ended.
@@ -342,7 +339,7 @@ async function loadProfiles(): Promise<void> {
       )
       .join("");
   } catch (err) {
-    grid.innerHTML = `<p class="muted">Could not load starter profiles (${escapeHtml(String(err))}).</p>`;
+    grid.innerHTML = mutedText(reportFailure("load_profiles", err));
   }
 }
 
@@ -367,7 +364,7 @@ async function loadDashboard(): Promise<void> {
       sessionToken = null;
       showSessionControls();
     }
-    setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
+    setStatus(reportFailure("load_dashboard", err), true);
     renderGapsUnknown("mod");
   }
 }
@@ -448,7 +445,7 @@ async function loadModeratorCheckIns(userId: string): Promise<void> {
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), checkIns);
   } catch (err) {
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
-    setStatus(`Failed to load check-ins: ${String(err)}`, true);
+    setStatus(reportFailure("load_check_ins", err), true);
   }
 }
 
@@ -581,7 +578,7 @@ function renderRequests(requests: AccessRequestSummary[]): void {
         setStatus(`Denied access request ${id}`);
         await loadDashboard();
       } catch (err) {
-        setStatus(`Failed to deny request: ${String(err)}`, true);
+        setStatus(reportFailure("deny_request", err), true);
       }
     });
   });
@@ -766,7 +763,7 @@ function renderGaps(view: View, users: UserGaps[], devices: DeviceSummary[]): vo
         renderGaps(view, users, devices);
       } catch (err) {
         btn.disabled = false;
-        setViewStatus(view, `Could not load older silent periods: ${String(err)}`, true);
+        setViewStatus(view, reportFailure(`${view}_older_gaps`, err), true);
       }
     });
   });
@@ -866,7 +863,7 @@ async function handleLogout(view: View, everywhere: boolean): Promise<void> {
     await apiFetch<{ sessions_ended: number }>(path, { method: "POST" }, token);
   } catch (err) {
     if (!(err instanceof HttpError && err.status === 401)) {
-      setViewStatus(view, `You are still signed in. Could not sign out: ${String(err)}`, true);
+      setViewStatus(view, reportFailure("sign_out", err), true);
       return;
     }
     notice = everywhere
@@ -898,7 +895,7 @@ async function handleLogin(): Promise<void> {
     setStatus(`Signed in as ${res.moderator_id}`);
     await loadDashboard();
   } catch (err) {
-    setStatus(`Login failed: ${String(err)}`, true);
+    setStatus(reportFailure("sign_in", err), true);
   }
 }
 
@@ -917,7 +914,7 @@ async function handleOfflineCalc(): Promise<void> {
     byId<HTMLElement>("offline-result").textContent = `${res.response_code} (${res.action})`;
     setStatus("Computed single-use offline response code");
   } catch (err) {
-    setStatus(`Offline calculation failed: ${String(err)}`, true);
+    setStatus(reportFailure("offline_code", err), true);
   }
 }
 
@@ -969,7 +966,7 @@ async function restoreUserView(requestedUser: string | null): Promise<void> {
       setUserStatus("Your session has ended. Sign in with a new code from your ally", true);
     } else if (userToken === token) {
       renderUserUnavailable();
-      setUserStatus(`Could not load user summary: ${String(err)}`, true);
+      setUserStatus(reportFailure("user_summary", err), true);
     }
   }
 }
@@ -994,9 +991,9 @@ async function handleUserLogin(): Promise<void> {
     signedInUserId = res.user_id;
     codeEl.value = "";
     byId<HTMLInputElement>("user-portal-id").value = res.user_id;
-    await fetchUserSummary(res.user_id);
+    await handleUserSummary();
   } catch (err) {
-    setUserStatus(`Sign-in failed: ${String(err)}`, true);
+    setUserStatus(reportFailure("user_sign_in", err), true);
   }
 }
 
@@ -1014,7 +1011,7 @@ async function handleCreateLoginCode(): Promise<void> {
     byId<HTMLElement>("mod-login-code").textContent = res.login_code;
     setStatus(`Sign-in code for ${userId} expires ${formatTs(res.expires_at)}`);
   } catch (err) {
-    setStatus(`Could not create sign-in code: ${String(err)}`, true);
+    setStatus(reportFailure("create_sign_in_code", err), true);
   }
 }
 
@@ -1023,7 +1020,7 @@ async function handleUserSummary(): Promise<void> {
   try {
     await fetchUserSummary(userId);
   } catch (err) {
-    setUserStatus(`Could not load user summary: ${String(err)}`, true);
+    setUserStatus(reportFailure("user_summary", err), true);
   }
 }
 
@@ -1046,7 +1043,7 @@ async function handleModCheckIn(): Promise<void> {
     await loadModeratorCheckIns(userId);
     await loadDashboard();
   } catch (err) {
-    setStatus(`Failed to post ally note: ${String(err)}`, true);
+    setStatus(reportFailure("send_ally_note", err), true);
   }
 }
 
@@ -1066,9 +1063,9 @@ async function handleUserCheckIn(): Promise<void> {
     });
     noteEl.value = "";
     setUserStatus("Saved your daily accountability check-in");
-    await fetchUserSummary(userId);
+    await handleUserSummary();
   } catch (err) {
-    setUserStatus(`Failed to save check-in: ${String(err)}`, true);
+    setUserStatus(reportFailure("save_check_in", err), true);
   }
 }
 
