@@ -4,9 +4,9 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>Vigil: open, self-hosted accountability software</title>
-<meta name="description" content="Vigil understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. Open source and self-hosted.">
+<meta name="description" content="Vigil filters what a device can reach and tells someone you trust when that protection stops working or goes quiet. Early, open source and self-hosted. Linux first.">
 <meta property="og:title" content="Vigil: silence is a signal">
-<meta property="og:description" content="Open, self-hosted accountability software with no dark periods and two keys to turn it off.">
+<meta property="og:description" content="Open, self-hosted accountability software that tells someone you trust when a device goes quiet. Early software, Linux first.">
 <meta name="theme-color" content="#f4f1e8">
 <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' fill='%23111111'/%3E%3Crect x='3' y='3' width='15' height='26' fill='%23f4f1e8'/%3E%3Crect x='21' y='3' width='8' height='11' fill='%23f5c400'/%3E%3Crect x='21' y='17' width='8' height='12' fill='%23d42b1e'/%3E%3C/svg%3E">
 <link rel="preload" href="fonts/jost-latin-wght-normal.woff2" as="font" type="font/woff2" crossorigin>
@@ -257,6 +257,7 @@ ol.steps li::before { content: counter(s); font-size: 1.5rem; font-weight: 700; 
 .tiers div { display: grid; grid-template-columns: minmax(9rem, 15rem) minmax(0, 1fr); gap: 0.25rem var(--space-4); align-items: baseline; padding: clamp(1rem, 2.5vw, 1.5rem) clamp(1.25rem, 3.5vw, 2.25rem); }
 .tiers dt { font-size: 1.375rem; font-weight: 700; line-height: 1.2; }
 .tiers dd { margin: 0; color: var(--color-text-secondary); }
+.tiers b { color: var(--color-text); font-weight: 700; }
 
 .facts { margin: 0; padding: 0; list-style: none; display: grid; gap: 0.75rem; color: var(--color-text-secondary); }
 .facts li { display: grid; grid-template-columns: 1.4rem minmax(0, 1fr); align-items: baseline; }
@@ -322,7 +323,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   </a>
   <nav class="links" aria-label="Sections">
     <a href="#ideas">How it works</a>
-    <a href="#two-keys">Two keys</a>
+    <a href="#two-keys">Turning it off</a>
     <a href="#self-host">Self-host</a>
     <a href="#status">Status</a>
     <a class="keep" href="https://github.com/exokomodo/vigil">GitHub</a>
@@ -333,9 +334,9 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
   <div class="wrap">
     <div class="hero cells">
       <div class="hero-main">
-        <p class="label">Open source · self-hosted · v0.2.0</p>
+        <p class="label">Open source · self-hosted · early software</p>
         <h1>Silence is a&nbsp;signal.</h1>
-        <p class="lede">Vigil is accountability software that understands what is happening on your devices, steps in at the moment it matters, and shares an honest record with someone you trust. <strong>When the record goes quiet, that gets reported too.</strong></p>
+        <p class="lede">Vigil is accountability software. It filters what a device can reach and tells someone you trust, your ally, when that protection is tampered with. <strong>When the device goes quiet, that gets reported too.</strong> Today it protects Linux computers. <a href="#platforms">Other platforms are in development.</a></p>
         <div class="actions">
           <a class="btn primary" href="#self-host">Host it yourself</a>
           <a class="btn" href="https://github.com/exokomodo/vigil">Read the source</a>
@@ -344,7 +345,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <div class="art" aria-hidden="true"><i class="a"></i><i class="b"></i><i class="c"></i><i class="d"></i></div>
       <figure class="day pad" aria-labelledby="day-cap">
         <div class="day-head label">
-          <span><b>Tuesday</b> · one phone</span>
+          <span><b>Tuesday</b> · one computer</span>
           <span>check-ins expected <b>288</b> · received <b>270</b></span>
         </div>
         <div role="img" aria-label="A 24 hour timeline of one device. Most of the day is accounted for as work, social, other or idle time. Between 14:05 and 15:35 the device sent no check-ins, and that span is marked as dark.">
@@ -366,7 +367,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           <div class="beats"></div>
           <div class="hours" aria-hidden="true"><span>00</span><span>06</span><span>12</span><span>18</span><span>24</span></div>
         </div>
-        <p class="gap-note"><em>14:05 → 15:35 · no signal</em><br>18 check-ins missed · ally notified 14:20 · logged permanently</p>
+        <p class="gap-note"><em>14:05 → 15:35 · no signal</em><br>18 check-ins missed · ally notified 14:36 · kept on the record</p>
         <ul class="legend">
           <li><i style="background:var(--color-cat-work)"></i>Work</li>
           <li><i style="background:var(--color-cat-social)"></i>Social</li>
@@ -374,7 +375,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           <li><i style="background:var(--color-bg-raised)"></i>Idle, still checking in</li>
           <li><i style="background:var(--color-alarm-solid)"></i>Dark</li>
         </ul>
-        <figcaption class="fine" id="day-cap">Illustration. Missed check-in alerts work today. The per-app time breakdown is in development.</figcaption>
+        <figcaption class="fine" id="day-cap">Illustration, with a check-in every 5 minutes and an alert after 30 minutes of silence. Those alerts work today on Linux. The breakdown by activity, and a lasting record of when each silence ended, are in development.</figcaption>
       </figure>
     </div>
   </div>
@@ -383,13 +384,13 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
     <div class="wrap">
       <div class="head">
         <p class="label">What makes it different</p>
-        <h2>It understands what’s on the screen, and it notices what’s missing.</h2>
-        <p class="intro">Most accountability tools watch one thing, usually a list of web addresses, and assume that no data means no problem. Vigil is built on two ideas that close those gaps.</p>
+        <h2>Built to understand what’s on the screen, and to notice what’s missing.</h2>
+        <p class="intro">A tool that only watches a list of web addresses can mistake no data for no problem. Vigil is designed around two ideas that close that gap. Most of this section describes where it is going, not what it does today.</p>
       </div>
       <div class="cells two">
         <article class="stack pad">
           <h3>Seen on the device, interrupted in the moment</h3>
-          <p>A model running on your own device reads what is on screen: the search being typed, the page, the image. When it recognises trouble it steps in right then, before the habit finishes the sentence.</p>
+          <p>A model running on your own device will read what is on screen: the search being typed, the page, the image. When it recognises trouble it will step in right then, before the habit finishes the sentence.</p>
           <div class="mock" aria-hidden="true">
             <div class="searchbar"><span>Search</span><b></b><b></b><b></b><i></i></div>
             <div class="interrupt">
@@ -399,12 +400,12 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             </div>
             <p class="wire">leaves the device: <em>22:14 · search · sexual intent · high confidence</em></p>
           </div>
-          <p>Only that label leaves the device. The screenshot and the words you typed never do.</p>
+          <p>Only that label will leave the device, never the screenshot or the words you typed.</p>
           <span class="tag">In development</span>
         </article>
         <article class="stack pad">
           <h3>Several witnesses, compared</h3>
-          <p>No single signal is trusted alone. Vigil lines up what each one says about the same stretch of time and reports where they disagree, with the evidence side by side.</p>
+          <p>No single signal should be trusted alone. Vigil will line up what each one says about the same stretch of time and report where they disagree, with the evidence side by side.</p>
           <div class="mock" aria-hidden="true">
             <dl class="evidence">
               <div><dt>Phone unlocked</dt><dd>2h 04m</dd></div>
@@ -414,8 +415,8 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             </dl>
             <p class="finding"><em>These don’t add up.</em> Two hours of use the filter never saw. Flagged for your ally.</p>
           </div>
-          <p>A switched-off filter, a deleted app, or a second route to the internet shows up as a contradiction instead of a clean report.</p>
-          <span class="tag">Check-in alerts work today · cross-checking in development</span>
+          <p>A switched-off filter, a deleted app, or a second route to the internet should show up as a contradiction instead of a clean report.</p>
+          <span class="tag">In development · check-in alerts work today on Linux</span>
         </article>
       </div>
     </div>
@@ -430,11 +431,11 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <div class="cells two">
         <div class="stack pad">
           <p>“Did you look at porn?” is one question. The Tuesday that vanished into seven hours of scrolling is another, and it deserves a conversation too.</p>
-          <p>Vigil is being built to report time by category across every enrolled device, with limits you can set on anything, so you and your ally can talk about the week you really had.</p>
+          <p>Vigil is being built to report time by category across every enrolled device, with limits you can set on any app or category, so you and your ally can talk about the week you really had.</p>
           <span class="tag">In development</span>
         </div>
         <div class="week stack pad" aria-label="Example weekly report">
-          <div class="week-title"><span>Week of 14 Dec</span><span>hours on screen</span></div>
+          <div class="week-title"><span>Example week</span><span>hours on screen</span></div>
           <ol>
             <li><span>Mon</span><span class="rows"><span style="--h:7.5;background:var(--color-cat-work)"></span><span style="--h:1.2;background:var(--color-cat-social)"></span><span style="--h:0.8;background:var(--color-cat-other)"></span></span><span class="tot">9h 30m</span></li>
             <li class="flag"><span>Tue</span><span class="rows"><span style="--h:3.1;background:var(--color-cat-work)"></span><span style="--h:7.2;background:var(--color-cat-social)"></span><span style="--h:1;background:var(--color-cat-other)"></span></span><span class="tot">11h 18m</span></li>
@@ -454,31 +455,33 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
     <div class="wrap">
       <div class="head">
         <p class="label">Turning it off</p>
-        <h2>You hold one key. Someone else holds the other.</h2>
+        <h2>Letting go of a device is a decision you share.</h2>
       </div>
       <div class="cells two">
         <div class="stack pad">
-          <p>The rules on your device are signed by a key that never lives on your device. Changing them, pausing them, or releasing the device goes through the people you chose.</p>
+          <p>The rules on your device are signed with a key that your ally keeps. Changing them, pausing them, or releasing the device is your ally’s decision. One ally can release a device, or your group can choose to have two people agree first:</p>
           <ol class="steps">
-            <li>Someone asks to release a device and says why.</li>
-            <li>A second person reviews the request and signs it.</li>
-            <li>The device gets a signed release, and everyone involved is told.</li>
+            <li>One ally asks to release a device and says why.</li>
+            <li>A second ally reviews the request and approves it.</li>
+            <li>The device gets a signed release, and the server logs who approved it.</li>
           </ol>
+          <p>The server runs the two-person step. The device itself checks one signature. We are working on devices that check for two.</p>
+          <span class="tag">Optional two-person approval works today · two signatures checked by the device in development</span>
         </div>
         <div class="keys stack pad" aria-hidden="true">
           <div class="key">
             <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><circle cx="22" cy="22" r="17"/></svg>
-            <b>First signature</b>
+            <b>First approval</b>
             <small>Requests the release, with a reason</small>
           </div>
           <div class="join">+</div>
           <div class="key">
             <svg viewBox="0 0 44 44" fill="none" stroke="currentColor" stroke-width="3"><rect x="5" y="5" width="34" height="34"/></svg>
-            <b>Second signature</b>
-            <small>A different person, on a different device</small>
+            <b>Second approval</b>
+            <small>A different person</small>
           </div>
           <div class="join">↓</div>
-          <div class="release">Signed release · logged · everyone notified</div>
+          <div class="release">One signed release · logged</div>
         </div>
       </div>
     </div>
@@ -489,14 +492,15 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <div class="head">
         <p class="label">Honest protection levels</p>
         <h2>Loud where it can’t be impossible.</h2>
-        <p class="intro">No software can make a device you fully control impossible to tamper with. Vigil tells you and your ally which protection level each device is really at, and where it can’t stop tampering, it makes tampering obvious.</p>
+        <p class="intro">No software can make a device you fully control impossible to tamper with. Where Vigil can’t stop tampering, it aims to make it obvious. Only Linux has a complete client today. The protection level shown for a device is the one it reports about itself; the server does not verify it.</p>
       </div>
       <dl class="cells tiers">
-        <div><dt>iPhone and iPad</dt><dd>Supervised devices managed by Vigil’s built-in MDM server, or Screen Time controls for devices that can’t be supervised.</dd></div>
-        <div><dt>Android</dt><dd>Device Owner mode with an always-on VPN in lockdown, so traffic can’t route around the filter.</dd></div>
-        <div><dt>macOS</dt><dd>A network system extension, a watchdog that restarts the daemon, and a configuration profile that locks browser DNS settings.</dd></div>
-        <div><dt>Windows</dt><dd>Boot-time firewall filters, a locked-down service, and managed browser policies.</dd></div>
-        <div><dt>Linux</dt><dd>An nftables lockdown and a systemd service, with a hardening guide for running without sudo.</dd></div>
+        <div><dt>Linux</dt><dd><b>Works today.</b> A DNS filter, firewall rules that are checked and repaired, and signed check-ins. It protects best when the person using the computer has no administrator rights.</dd></div>
+        <div><dt>Browser extension</dt><dd><b>Works today, on its own.</b> Blocks pages by address and search term in Chromium browsers and Firefox. It takes its settings from managed browser policy, not from your ally’s signed rules, and does not report to the server.</dd></div>
+        <div><dt>macOS</dt><dd><b>In development.</b> The status check, configuration profiles and menu bar app work. Filtering does not.</dd></div>
+        <div><dt>Windows</dt><dd><b>In development.</b> Vigil can work out the firewall rules but cannot apply them yet, so nothing is filtered.</dd></div>
+        <div><dt>Android</dt><dd><b>In development.</b> Parts of a Device Owner and VPN client exist, but no app you can use yet.</dd></div>
+        <div><dt>iPhone and iPad</dt><dd><b>In development.</b> Parts of a Screen Time and filtering client exist, but no app you can use yet. The server’s device management for supervised devices is incomplete.</dd></div>
       </dl>
     </div>
   </section>
@@ -506,14 +510,16 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <div class="head">
         <p class="label">For churches and groups</p>
         <h2>One binary. One database file. Your hardware.</h2>
-        <p class="intro">A church, a small group, or two friends can run Vigil on a machine they own. Nobody’s browsing history sits on a company’s servers.</p>
+        <p class="intro">A church, a small group, or two friends can run Vigil on a machine they own. The record stays on your server, not ours.</p>
       </div>
       <div class="cells two">
         <div class="stack pad">
           <ul class="facts">
-            <li><span><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen.</span></li>
-            <li><span><b>One server to run.</b> The web console, database, DNS gateway, and iOS device management ship in a single program.</span></li>
-            <li><span><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook.</span></li>
+            <li><span><b>No screenshots leave the device.</b> Vigil reports metadata, never images of your screen. <a href="https://github.com/exokomodo/vigil/blob/main/docs/no-image-data.md">How this is checked</a></span></li>
+            <li><span><b>One server to run.</b> The web console, database, and alerts ship in a single program. To reach it from other devices, put it behind a web server that provides HTTPS.</span></li>
+            <li><span><b>Alerts where you already are.</b> Email, ntfy, Matrix, Signal, or a webhook. An alert says that something happened, never what anyone typed.</span></li>
+            <li><span><b>Choose who runs it with care.</b> Whoever runs the server can read most of what it stores, including check-in notes. End-to-end encryption is planned.</span></li>
+            <li><span><b>Lookups go to a DNS provider.</b> The Linux client sends allowed lookups to Quad9 unless you name another resolver.</span></li>
             <li><span><b>Public domain.</b> MIT-0 code and CC0 docs. Fork it, audit it, rebrand it for your congregation.</span></li>
           </ul>
         </div>
@@ -523,14 +529,15 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
 <span class="p">$ </span>cd vigil
 <span class="p">$ </span>cargo run -p vigil-server
 
-<span class="c"># create the key that signs your rules</span>
-<span class="p">$ </span>vigilctl keygen --out moderator.key.json \
-    --pub-out moderator.pub
+<span class="c"># in a second terminal: create the key that signs the rules</span>
+<span class="p">$ </span>cargo run -p vigil-cli -- keygen \
+    --out moderator.key.json --pub-out moderator.pub
 
 <span class="c"># start from a ready-made profile</span>
-<span class="p">$ </span>vigilctl init-policy --profile standard \
-    --user-id usr_123 --out policy.toml</pre>
-          <p class="fine">Needs a Rust toolchain. Setup guides for each platform are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
+<span class="p">$ </span>cargo run -p vigil-cli -- init-policy \
+    --profile standard --user-id usr_123 \
+    --out policy.toml</pre>
+          <p class="fine">Needs a Rust toolchain. The key belongs on your ally’s computer, not on the device it protects. Guides are in the <a href="https://github.com/exokomodo/vigil/tree/main/docs">docs folder</a>.</p>
           <p class="hosted"><b>Rather not run a server?</b> A hosted Vigil is planned. It will be a paid service. Running it yourself stays free, and the code stays in the public domain.</p>
         </div>
       </div>
@@ -542,29 +549,34 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       <div class="head">
         <p class="label">Where it stands</p>
         <h2>What works today, and what doesn’t yet.</h2>
-        <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished.</p>
+        <p class="intro">Vigil is early software. A project about transparency should say plainly what is finished. These lists describe the current source code, which is newer than the v0.2.0 release. The <a href="https://github.com/exokomodo/vigil/blob/main/docs/architecture/features.md">feature inventory</a> has every feature and its limits.</p>
       </div>
       <div class="cells two status">
         <div class="stack pad">
-          <h3><i aria-hidden="true"></i>Working in v0.2.0</h3>
+          <h3><i aria-hidden="true"></i>Working today</h3>
           <ul>
-            <li>Signed rules that a device can’t roll back</li>
-            <li>DNS and TLS filtering with enforced SafeSearch</li>
-            <li>Alerts when a device stops checking in</li>
-            <li>Tamper reports for firewall changes, clock changes, and VPN or DNS bypass attempts</li>
-            <li>Two-person approval to release a device</li>
-            <li>Daily digest, streaks, and check-ins between you and your ally</li>
+            <li>Rules signed by your ally. A Linux device checks the signature itself and refuses older versions</li>
+            <li>DNS filtering on Linux: allowed and blocked sites, and enforced SafeSearch</li>
+            <li>Linux firewall rules against common ways around the filter, checked and repaired at each check-in</li>
+            <li>Alerts when a Linux device stops checking in, after 30 minutes to 4 hours in the ready-made profiles</li>
+            <li>Reports from Linux of firewall changes, clock changes, restarts, and lookups of known encrypted DNS services</li>
+            <li>Optional two-person approval to release a device, run by the server</li>
+            <li>A summary in the web console, with streaks and check-ins between you and your ally</li>
+            <li>A browser extension that blocks pages by address and search term</li>
           </ul>
         </div>
         <div class="stack pad next">
           <h3><i aria-hidden="true"></i>In development</h3>
           <ul>
+            <li>Complete clients for macOS, Windows, Android, iPhone and iPad</li>
+            <li>Blocking by category, app limits, and curfews</li>
+            <li>Devices that require two signatures before they let go</li>
             <li>On-device understanding of screen content, with interruptions in the moment</li>
             <li>Cross-checking signals against each other and showing the evidence</li>
-            <li>Time-use reporting by app and category</li>
+            <li>Time-use reporting by app and category, and digests sent on a schedule</li>
             <li>A permanent ledger of every silent period, with its length and cause</li>
-            <li>Reports that catch up after a device has been offline</li>
-            <li>OpenTelemetry export, so you can build your own dashboards</li>
+            <li>A full activity journal that catches up after a device has been offline</li>
+            <li>End-to-end encryption, so that whoever runs the server cannot read your data</li>
             <li>A paid hosted option for groups that don’t want to run a server</li>
           </ul>
         </div>

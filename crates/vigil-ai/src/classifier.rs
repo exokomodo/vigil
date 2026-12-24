@@ -3,19 +3,17 @@
 
 use std::collections::BTreeMap;
 
-use serde::{Deserialize, Serialize};
+use vigil_core::ContentCategory;
 
 use crate::frame::VolatileFrame;
 
 /// Structured inference score emitted by a local [`VisionClassifier`] or [`TextClassifier`].
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq)]
 pub struct ClassificationScore {
-    /// Classification label (e.g., `"nsfw_explicit"`, `"explicit_text"`, `"safe"`).
-    pub label: String,
+    /// What was recognized, or `None` when the content is not flagged.
+    pub category: Option<ContentCategory>,
     /// Calibrated probability score in `0.0..=1.0`.
     pub confidence: f64,
-    /// `true` when the classification indicates flagged content (not `"safe"`).
-    pub flagged: bool,
 }
 
 /// Pluggable on-device vision classifier operating solely on an ephemeral [`VolatileFrame`].
@@ -48,7 +46,7 @@ pub trait TextClassifier: Send + Sync {
 #[derive(Debug, Clone)]
 pub struct QuantizedInt8VisionClassifier {
     model_name: String,
-    flagged_label: String,
+    category: ContentCategory,
     weights: [i8; 4],
     bias: i32,
     dequant_scale: f64,
@@ -59,14 +57,14 @@ impl QuantizedInt8VisionClassifier {
     #[must_use]
     pub fn new(
         model_name: impl Into<String>,
-        flagged_label: impl Into<String>,
+        category: ContentCategory,
         weights: [i8; 4],
         bias: i32,
         dequant_scale: f64,
     ) -> Self {
         Self {
             model_name: model_name.into(),
-            flagged_label: flagged_label.into(),
+            category,
             weights,
             bias,
             dequant_scale,
@@ -80,7 +78,7 @@ impl QuantizedInt8VisionClassifier {
     pub fn reference_default() -> Self {
         Self::new(
             "vigil-int8-vision-ref-v1",
-            "nsfw_explicit",
+            ContentCategory::Adult,
             [6, -3, -6, 8],
             -120,
             0.005,
@@ -143,15 +141,9 @@ impl VisionClassifier for QuantizedInt8VisionClassifier {
         }
         let logit = f64::from(acc) * self.dequant_scale;
         let confidence = sigmoid(logit);
-        let flagged = confidence >= 0.5;
         ClassificationScore {
-            label: if flagged {
-                self.flagged_label.clone()
-            } else {
-                "safe".to_owned()
-            },
+            category: (confidence >= 0.5).then_some(self.category),
             confidence,
-            flagged,
         }
     }
 }
@@ -160,7 +152,7 @@ impl VisionClassifier for QuantizedInt8VisionClassifier {
 #[derive(Debug, Clone)]
 pub struct QuantizedInt8TextClassifier {
     model_name: String,
-    flagged_label: String,
+    category: ContentCategory,
     token_weights: BTreeMap<String, i8>,
     bias: i32,
     dequant_scale: f64,
@@ -171,7 +163,7 @@ impl QuantizedInt8TextClassifier {
     #[must_use]
     pub fn new(
         model_name: impl Into<String>,
-        flagged_label: impl Into<String>,
+        category: ContentCategory,
         weights: impl IntoIterator<Item = (String, i8)>,
         bias: i32,
         dequant_scale: f64,
@@ -183,7 +175,7 @@ impl QuantizedInt8TextClassifier {
             .collect();
         Self {
             model_name: model_name.into(),
-            flagged_label: flagged_label.into(),
+            category,
             token_weights,
             bias,
             dequant_scale,
@@ -195,7 +187,7 @@ impl QuantizedInt8TextClassifier {
     pub fn reference_default() -> Self {
         Self::new(
             "vigil-int8-text-ref-v1",
-            "explicit_text",
+            ContentCategory::Adult,
             [
                 ("nsfw".to_owned(), 45),
                 ("explicit".to_owned(), 45),
@@ -227,15 +219,9 @@ impl TextClassifier for QuantizedInt8TextClassifier {
             }
         }
         let confidence = sigmoid(f64::from(acc) * self.dequant_scale);
-        let flagged = confidence >= 0.5;
         ClassificationScore {
-            label: if flagged {
-                self.flagged_label.clone()
-            } else {
-                "safe".to_owned()
-            },
+            category: (confidence >= 0.5).then_some(self.category),
             confidence,
-            flagged,
         }
     }
 }

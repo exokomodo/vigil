@@ -27,16 +27,18 @@ cargo run -p vigil-server   # control plane and web console on http://127.0.0.1:
 ./target/release/vigilctl --help
 ```
 
-`vigil-server` creates its database, `vigil.db`, in the current directory unless you pass `--db`.
+`vigil-server` creates its database, `vigil.db`, in the current directory unless you pass `--db`,
+and its keys beside it in `vigil.db.keys`.
 See the [README](./README.md) for the `vigilctl` and macOS quickstarts, and [docs/](./docs/) for
 platform hardening guides.
 
 ### TypeScript
 
-Run the browser extension tests with:
+Run the browser extension and console tests with:
 
 ```sh
 make test/unit/browser-ext
+make test/unit/web
 ```
 
 The JavaScript compiled into `web/dist/` and `browser-ext/dist/` is committed, and `vigil-server`

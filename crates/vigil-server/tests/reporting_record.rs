@@ -206,7 +206,7 @@ impl Harness {
             os_version: "6.12".to_owned(),
             client_version: "0.2.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: events.to_vec(),
             usage: None,
@@ -367,7 +367,7 @@ async fn an_overdue_device_is_reported_by_a_later_sweep_if_the_first_cannot_stor
     h.clock.advance(3_601);
     h.sql(BREAK);
     sweep_deadman_switch(&h.state).await.expect_err("broken");
-    assert_eq!(h.device(LAPTOP).deadman_state, "healthy");
+    assert_eq!(h.device(LAPTOP).deadman_state, "unknown");
     assert_eq!(h.notifier.snapshot(), []);
 
     h.sql(REPAIR);
@@ -398,6 +398,7 @@ async fn severe_events_stay_visible_whatever_number_of_minor_ones_follows() {
     let h = harness();
     let tamper = severe();
     let digest_path = format!("mod/users/{SAM}/digest");
+    assert_eq!(h.heartbeat(1, &[]).await, StatusCode::OK);
     h.clock.set(T0 + DAY);
     assert_eq!(
         h.report(PHONE, std::slice::from_ref(&tamper)).await,
@@ -683,7 +684,57 @@ async fn a_released_device_that_an_earlier_version_revived_is_released_after_an_
             .deadman_state
     };
     assert_eq!(state(LAPTOP), "unenrolled");
-    assert_eq!(state(PHONE), "healthy");
+    assert_eq!(state(PHONE), "unknown");
+}
+
+#[tokio::test]
+async fn a_device_without_a_heartbeat_is_not_healthy_after_an_upgrade() {
+    let h = harness();
+    assert_eq!(h.heartbeat(1, &[]).await, StatusCode::OK);
+    h.sql("UPDATE devices SET deadman_state = 'healthy';");
+    let db = Database::open(&h.db_path, generate_master_key()).expect("reopen");
+    let devices = db.list_devices(None).expect("devices");
+    let state = |id| {
+        let device = devices.iter().find(|d| d.id == id).expect("device");
+        device.deadman_state.as_str()
+    };
+    assert_eq!(state(LAPTOP), "healthy");
+    assert_eq!(state(PHONE), "unknown");
+}
+
+#[tokio::test]
+async fn what_no_device_has_reported_is_unknown_in_the_digest() {
+    let h = harness();
+    let digest_path = format!("mod/users/{SAM}/digest");
+    h.clock.set(T0 + 2 * DAY);
+    let (_, digest) = h.moderator(Method::GET, &digest_path, &json!({})).await;
+    assert_eq!(digest["clean_streak_days"], Value::Null);
+    assert_eq!(digest["protection_score"], Value::Null);
+    assert_eq!(digest["window"]["healthy_device_count"], 0);
+    let triage = digest["triage"].as_array().expect("triage");
+    assert_eq!(triage.len(), 2);
+    for item in triage {
+        let headline = item["headline"].as_str().expect("headline");
+        assert!(
+            headline.ends_with("has not reported since it was enrolled"),
+            "{headline}"
+        );
+        assert_eq!(item["severity"], "warn");
+    }
+
+    // The phone still has not reported, so it lowers the score like a degraded device.
+    assert_eq!(h.heartbeat(1, &[]).await, StatusCode::OK);
+    let (_, digest) = h.moderator(Method::GET, &digest_path, &json!({})).await;
+    assert_eq!(digest["clean_streak_days"], 2);
+    assert_eq!(digest["protection_score"], 85);
+    assert_eq!(digest["window"]["healthy_device_count"], 1);
+    assert_eq!(digest["triage"].as_array().map(Vec::len), Some(1));
+
+    // A streak of no days is a number, not an unknown.
+    assert_eq!(h.report(PHONE, &[severe()]).await, StatusCode::OK);
+    let (_, digest) = h.moderator(Method::GET, &digest_path, &json!({})).await;
+    assert_eq!(digest["clean_streak_days"], 0);
+    assert_eq!(digest["protection_score"], 75);
 }
 
 #[tokio::test]

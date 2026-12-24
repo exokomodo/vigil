@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries | All Rust tests | Real `nftables` rules, the systemd unit |
 | macOS | Release binaries, Swift package | All Rust tests | The Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, without `libvigil_ffi.so` | Nothing | Any device or emulator, calls into Rust |
+| Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, `web-ext lint` | The extension running in a browser |
 
@@ -141,9 +141,9 @@ container or virtual machine needs a resolver on the host that it can reach. TLS
 
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
 private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
-time, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+time, the [uses of single-use grants](./protocol.md#single-use-grants), and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
-heartbeat, and every 15 seconds if something happened. A lock lets only one daemon use the directory.
+heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
 
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
@@ -167,9 +167,11 @@ release, and with 143 when it is told to stop, so the unit restarts it in every 
 **Known limits today.**
 
 - That the DNS proxy answers does not show that the system sends its lookups there.
-- Active grants are not saved. After a restart they apply again from the first heartbeat on.
-- The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
-  enforcing and sending, but forgets no event, and gets no new policy, grant or release.
+- Active grants are not saved. After a restart they apply again from the first heartbeat on, except a
+  single-use grant whose use is over.
+- The daemon cannot follow the server to another signing key. If the server's
+  [lost keys were replaced](./trust-and-keys.md#lost-keys), it rejects the answers: it keeps enforcing and
+  sending, but forgets no event, and gets no new policy, grant or release until it is enrolled again.
 
 **Build.**
 
@@ -345,8 +347,9 @@ What the code does:
   Only then does it ask its caller for a frame.
 - The frame is a `VolatileFrame`. It cannot be serialized or cloned, and its memory is zeroed when
   dropped, which happens straight after scoring.
-- After enough consecutive flagged frames, it returns a `LocalAiAlert`: time, app, domain if known, label,
-  confidence, frame count and action name. There is no image field.
-- The action name is a label. No intervention is implemented (#56).
+- After enough consecutive flagged frames, it returns a `ContentFinding`, which holds
+  [labels only](./protocol.md#content-findings). It reduces the host to the registrable domain and leaves out
+  the app.
+- The action is `none` unless the caller sets another one. No intervention is implemented (#56).
 - The bundled classifiers are small reference scorers for tests. The image scorer uses average colour, and
   the text scorer adds up a few word weights. Neither is a trained model.

@@ -7,7 +7,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
-use crate::registrable_domain::RegistrableDomain;
+use crate::content::RegistrableDomain;
 
 /// Version of the report. It changes when a field, category or event name is added, because a server
 /// refuses the ones that it does not know.

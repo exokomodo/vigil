@@ -28,6 +28,10 @@ valid for another. Every prefix ends with a newline byte.
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
+| Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+
+The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
+`exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
 
 Offline codes use an HMAC rather than a signature, with the label `exokomodo-vigil-v1-offline`
 (`crates/vigil-core/src/offline.rs`). All source files are in `crates/vigil-core/src/`.
@@ -111,11 +115,33 @@ the others. The daemon reports it once, as a `POLICY_ROLLBACK_ATTEMPT` with the 
 because no event kind says exactly that. The metadata tells whether the moderator signed it. A policy that cannot
 be applied does not hold back the grants either.
 
-`single_use` is carried in the payload, but nothing enforces it today. The server has a
-`revoked_at` column, but no route sets it.
+The server has a `revoked_at` column, but no route sets it.
 
 The message format has no maximum lifetime, and a device does not apply one. The server
 [refuses grants that last too long](./server.md#lifetimes-a-moderator-can-choose).
+
+### Single-use grants
+
+What one use is depends on the scope. `crates/vigil-core/src/grant_use.rs` defines it.
+
+| Scope | One use | What `single_use` changes |
+| --- | --- | --- |
+| `allow_domain` | Begins with the first lookup that would be blocked without the grant. Lasts one hour, or until `expires_at` if that is sooner | Without it, the domain is open until `expires_at` |
+| `allow_app` | The same, from the first launch that would be blocked | Nothing today, because no client checks app launches |
+| `pause_filtering`, `captive_portal_bypass` | One stretch, from when the device has the grant until `expires_at` | Nothing. The signer sets the length |
+| `travel_window` | The validity window, which the server reads. The device does nothing with it | Nothing |
+| `unenroll` | The release. A released device applies no more grants | Nothing |
+
+Lookups during a use are not counted, because one page causes many. A lookup that the policy or another grant
+allows does not begin a use.
+
+The Linux daemon enforces this without the server. It saves the end of a use, by grant ID, in its state file
+before it answers the lookup. If it cannot save, the domain stays blocked. The end is fixed: neither a grant that
+the server relays again nor a restart moves it, and a grant ID whose use is over never works again on that device.
+The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
+same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
+
+The C ABI and the browser extension do not look at `single_use`. No shim passes them a grant today.
 
 ## Device request signing
 
@@ -169,8 +195,9 @@ applies `TamperEventKind::report_rule` to what it receives:
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
-for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
-server records for anything else is in [server.md](./server.md#reported-events).
+for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
+not contain [image data](../no-image-data.md), which the server removes. What the server records for anything
+else is in [server.md](./server.md#reported-events).
 
 **Upgrade the server before the clients.** A newer client can report kinds that an older server does not know. The
 server then keeps the heartbeat and the other events, stores the unknown one under the kind it received at
@@ -182,10 +209,44 @@ the whole heartbeat, so that the device ends up as `missing`:
 - an unknown severity,
 - an unknown field in a heartbeat whose event kinds are all known and that has no `usage`.
 
+### Content findings
+
+On-device content analysis reports with the kind `LOCAL_AI_FLAGGED`. Its metadata is a `ContentFinding`
+(`crates/vigil-core/src/content.rs`) and may hold nothing else:
+
+| Field | Values |
+| --- | --- |
+| `category` | `adult` or `proxy-bypass`, as described in [`data/content-categories.toml`](../../data/content-categories.toml) |
+| `confidence_percent` | A whole number from 0 to 100 |
+| `surface` | `search`, `page`, `image` or `in_app_text` |
+| `platform` | `linux`, `macos`, `windows`, `ios`, `android` or `other` |
+| `domain` | The registrable domain, or left out |
+| `found_at` | Unix seconds, the same as the time of the event |
+| `action` | What the device did: `none`, `pause`, `delay`, `ally_prompt` or `block` |
+
+It has no field for text, an address, an app or an image. The event ID has to be `evt_` and 32 lowercase hex digits,
+so that it cannot carry text either. The kind has one more form, which the daemon uses for
+[findings its queue could not keep](#unacknowledged-events).
+
+There is no public suffix list, so the domain is always the last two labels of the host. That never says more than
+the registrable domain, and sometimes less:
+
+- `sam.github.io` is reported as `github.io`.
+- A site under a shared suffix such as `co.uk` or `com.au` is reported without a domain.
+- IP addresses, names on a local network and names that are not ASCII are left out.
+
+**What the types cannot rule out:** a client that is built to leak can still encode something in a made-up domain or
+event ID. The contract guards against mistakes, not against a hostile client.
+
+The server refuses a finding in any other form, but [records that one came](./server.md#reported-events). A finding
+with a category or another value that is newer than the server counts as malformed too, so the server has to be
+upgraded first. Servers up to 0.2.0 store the metadata without checking it.
+
 ### Sequence numbers
 
 If `seq` does not increase, the server stores a `CLOCK_TAMPER` event, sets the device to
-`tamper_suspected`, alerts and returns 409. It does not detect skipped numbers today (#24).
+`tamper_suspected`, alerts and returns 409. Skipped numbers are accepted and recorded in the
+[gap ledger](./server.md#gap-ledger).
 
 The daemon saves the number before it sends it, so a restart never uses one twice. What happens after a
 failure depends on whether the server can have stored the heartbeat:
@@ -215,8 +276,17 @@ each kind that lost events, the next heartbeat carries one more event of that ki
 
 ### Health flags
 
-The server treats a device as `healthy` when `dns_proxy_active`, `network_filter_active` and
-`clock_verified` are all true, and as `degraded` otherwise.
+The server decides from `dns_proxy_active`, `network_filter_active` and `clock_verified`
+(`HealthFlags::state`):
+
+| Reported | State |
+| --- | --- |
+| All three true | `healthy` |
+| At least one false | `degraded` |
+| None false, at least one left out | `unknown`, which counts as `degraded` in the score |
+
+A client may leave a flag out. The heartbeat is accepted, and the flag is stored as left out and never filled in.
+Servers up to 0.2.0 refuse such a heartbeat because of its signature, so upgrade the server first.
 
 The Linux daemon measures each flag just before it sends the heartbeat:
 
@@ -227,7 +297,13 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
-The flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
+`local_ai_state` is the state of content analysis: `running`, `paused_battery`, `paused_thermal`, `disabled` or
+`failed`. A dark screen, or an app that is not monitored, counts as `running`. No client has content analysis yet,
+so the daemon always reports `disabled`, also when the policy asks for it. The state does not affect whether a device
+is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
+not know a state accepts the heartbeat and stores `unrecognized`.
+
+**The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
 This has effects that are not faults:
 
@@ -387,6 +463,8 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
 | 9 | `clean_unenroll` | Removes enforcement and stops the agent |
 
+The console offers all five.
+
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
@@ -397,3 +475,24 @@ the code there, and otherwise
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes
 them today.
+
+## Log chain
+
+The server links the rows of `audit_log` and `tamper_events` into one chain, in the order it wrote them.
+`crates/vigil-core/src/log_chain.rs` holds the format, and the server and `vigilctl verify-log` both use it.
+What the chain proves is in [trust-and-keys.md](./trust-and-keys.md#what-the-log-chain-proves).
+
+| Value | SHA-256 of the prefix, then the canonical JSON of |
+| --- | --- |
+| Start | `chain_id` (random), `older_audit_rows` and `older_event_rows` |
+| Entry | `number` (from 1), `prev_hash`, and `row`: the table name and every column of the row as stored |
+
+`prev_hash` is the hash of the entry before it, or of the start for entry 1. Hashes are lowercase hex.
+
+A checkpoint is a `SignedLogCheckpoint`:
+
+| Field | Content |
+| --- | --- |
+| `payload_jcs` | Canonical JSON of `chain_id`, `entries` (how many the chain has), `head_hash` (of the last one) and `signed_at` |
+| `server_pk_b64` | The key that signed it. A verifier compares it with the key it was given and does not trust it |
+| `signature_ed25519` | The signature |

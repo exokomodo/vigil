@@ -51,27 +51,33 @@ impl VolatileFrame {
     ///
     /// Returns [`FrameError`] if dimensions are zero or `pixels.len() != width * height * channels`.
     pub fn new(width: u32, height: u32, channels: u8, pixels: Vec<u8>) -> Result<Self, FrameError> {
-        if width == 0 || height == 0 || channels == 0 {
-            return Err(FrameError::InvalidDimensions);
-        }
-        let expected = (width as usize)
-            .checked_mul(height as usize)
-            .and_then(|px| px.checked_mul(usize::from(channels)))
-            .ok_or(FrameError::InvalidDimensions)?;
-        if pixels.len() != expected {
-            return Err(FrameError::LengthMismatch {
-                expected,
-                actual: pixels.len(),
-            });
-        }
-        Ok(Self {
+        Self {
             width,
             height,
             channels,
             pixels,
             #[cfg(test)]
             zeroized_on_drop: None,
-        })
+        }
+        .validated()
+    }
+
+    /// Check the dimensions. Pixels that are refused are dropped as a frame, so they are zeroized too.
+    fn validated(self) -> Result<Self, FrameError> {
+        if self.width == 0 || self.height == 0 || self.channels == 0 {
+            return Err(FrameError::InvalidDimensions);
+        }
+        let expected = (self.width as usize)
+            .checked_mul(self.height as usize)
+            .and_then(|px| px.checked_mul(usize::from(self.channels)))
+            .ok_or(FrameError::InvalidDimensions)?;
+        if self.pixels.len() != expected {
+            return Err(FrameError::LengthMismatch {
+                expected,
+                actual: self.pixels.len(),
+            });
+        }
+        Ok(self)
     }
 
     /// Attach a test-only drop verification flag that records whether every byte
@@ -186,5 +192,26 @@ impl ZeroizeOnDrop for ScopedVolatileBuffer<'_> {}
 impl Drop for ScopedVolatileBuffer<'_> {
     fn drop(&mut self) {
         self.buf.zeroize();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn refused_pixels_are_zeroized() {
+        for (width, height) in [(0, 4), (3, 3), (u32::MAX, u32::MAX)] {
+            let probe = Arc::new(AtomicBool::new(false));
+            let refused = VolatileFrame {
+                width,
+                height,
+                channels: 3,
+                pixels: vec![0xAB; 48],
+                zeroized_on_drop: Some(Arc::clone(&probe)),
+            };
+            assert!(refused.validated().is_err());
+            assert!(probe.load(Ordering::SeqCst), "{width}x{height}");
+        }
     }
 }

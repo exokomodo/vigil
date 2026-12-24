@@ -36,28 +36,26 @@
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Healthy Devices</span>
-          <strong id="mod-kpi-devices" class="kpi-value">0 / 0</strong>
+          <strong id="mod-kpi-devices" class="kpi-value">—</strong>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Pending Requests</span>
-          <strong id="mod-kpi-requests" class="kpi-value">0</strong>
+          <strong id="mod-kpi-requests" class="kpi-value">—</strong>
         </div>
       </div>
 
       <div class="grid-2">
         <div class="card">
           <h2>Moderator Sign-In</h2>
-          <form id="login-form" class="form-stack">
-            <label>Email <input id="login-email" type="email" required placeholder="mod@example.org" /></label>
-            <label>Password <input id="login-password" type="password" required /></label>
-            <div class="actions">
-              <button type="submit" class="btn btn-primary">Sign In</button>
-              <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
-            </div>
+          <form id="login-form" method="post" class="form-stack">
+            <label>Email <input id="login-email" name="username" type="email" autocomplete="username" required placeholder="mod@example.org" /></label>
+            <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password" required /></label>
+            <button type="submit" class="btn btn-primary">Sign In</button>
           </form>
           <div id="mod-session" hidden>
             <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
             <div class="actions">
+              <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
               <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
               <button id="mod-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
             </div>
@@ -66,15 +64,16 @@
 
         <div class="card">
           <h2>Offline Break-Glass Code</h2>
-          <form id="offline-form" class="form-stack">
-            <label>Device ID <input id="offline-device-id" type="text" required placeholder="dev_..." /></label>
-            <label>Challenge <input id="offline-challenge" type="text" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
+          <form id="offline-form" method="post" class="form-stack">
+            <label>Device ID <input id="offline-device-id" name="device_id" type="text" autocomplete="off" required placeholder="dev_..." /></label>
+            <label>Challenge <input id="offline-challenge" name="challenge" type="text" autocomplete="off" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
             <label>Action
               <select id="offline-action">
-                <option value="unlock_temp_15m">Temporary 15m Unlock</option>
-                <option value="unlock_temp_1h">Temporary 1h Unlock</option>
-                <option value="pause_safesearch_1h">Pause SafeSearch 1h</option>
-                <option value="clean_unenroll">Clean Unenrollment</option>
+                <option value="captive_15m">Pause filtering for 15 minutes (Wi-Fi sign-in)</option>
+                <option value="pause_1h">Pause filtering for 1 hour</option>
+                <option value="pause_24h">Pause filtering for 24 hours</option>
+                <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
+                <option value="clean_unenroll">Unenroll and remove protection</option>
               </select>
             </label>
             <button type="submit" class="btn btn-primary">Compute Response Code</button>
@@ -91,7 +90,7 @@
       <div class="grid-2">
         <div class="card">
           <h2>Daily Ally Check-In &amp; Encouragement</h2>
-          <form id="mod-checkin-form" class="form-stack">
+          <form id="mod-checkin-form" method="post" class="form-stack">
             <label>Protected User
               <select id="mod-checkin-user" required>
                 <option value="">Sign in to load users…</option>
@@ -120,6 +119,12 @@
       </div>
 
       <div class="card">
+        <h2>Signing Key</h2>
+        <p class="muted">Each moderator needs a signing key of their own, created on their own device. The server never receives the private half.</p>
+        <p><a href="/key-setup">Create a signing key</a></p>
+      </div>
+
+      <div class="card">
         <h2>Starter Accountability Profiles</h2>
         <p class="muted">Opinionated public-domain starter bundles (`standard`, `strict`, `focus`) ready via <code>vigilctl init-policy</code>.</p>
         <div id="profiles-grid" class="profiles-grid"><p class="muted">Loading starter profiles…</p></div>
@@ -145,6 +150,27 @@
       </div>
 
       <div class="card">
+        <h2>Passcodes You Hold for Someone</h2>
+        <p class="muted">Some protection depends on a secret that the user must not know: the Screen Time passcode of an iPhone or iPad, or the administrator password of a computer. This page creates one and guides you through setting it. Vigil records only that you hold it, and since when.</p>
+        <div id="held-list"><p class="muted">Sign in to see who holds passcodes.</p></div>
+        <form id="held-form" method="post" class="form-stack held-start">
+          <label>Device
+            <select id="held-device" required>
+              <option value="">Sign in to load devices…</option>
+            </select>
+          </label>
+          <button id="held-start-btn" type="submit" class="btn btn-primary" disabled>Set a New Passcode</button>
+        </form>
+        <div id="held-flow" class="held-flow" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>Silent Periods</h2>
+        <p class="muted">Every time a device was not heard from when a heartbeat was due. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
+        <div id="mod-gaps-list"><p class="muted">Sign in to view silent periods.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Pending Temporary Access Requests</h2>
         <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
       </div>
@@ -166,6 +192,12 @@
           </tbody>
         </table>
       </div>
+
+      <div class="card">
+        <h2>Server Log Checkpoint</h2>
+        <p class="muted">Save a copy now and then, and keep it away from whoever runs the server. It can later show whether entries up to that point were changed or removed, using <code>vigilctl verify-log</code>.</p>
+        <p id="mod-log-checkpoint" class="muted">Sign in to get a checkpoint.</p>
+      </div>
     </section>
 
     <!-- Transparent User View -->
@@ -173,12 +205,12 @@
       <div class="card">
         <h2>Transparent User Accountability View</h2>
         <p class="muted">No secret surveillance: you and your ally see the exact same rules, device health, streak, and check-ins.</p>
-        <form id="user-login-form" class="form-inline">
-          <input id="user-login-code" type="text" required autocomplete="off" placeholder="Sign-in code from your ally (ulc_...)" />
+        <form id="user-login-form" method="post" class="form-inline">
+          <input id="user-login-code" name="login_code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" aria-label="Sign-in code" required placeholder="Sign-in code from your ally (ulc_...)" />
           <button type="submit" class="btn btn-primary">Sign In</button>
         </form>
-        <form id="user-portal-form" class="form-inline">
-          <input id="user-portal-id" type="text" required placeholder="usr_..." />
+        <form id="user-portal-form" method="post" class="form-inline">
+          <input id="user-portal-id" name="user_id" type="text" autocomplete="off" aria-label="User ID" required placeholder="usr_..." />
           <button type="submit" class="btn btn-primary">Load My Summary</button>
         </form>
         <div id="user-session" hidden>
@@ -201,7 +233,7 @@
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Healthy Devices</span>
-          <strong id="user-active-devices" class="kpi-value">0 / 0</strong>
+          <strong id="user-active-devices" class="kpi-value">—</strong>
         </div>
         <div class="kpi-card">
           <span class="kpi-label">Active Policy</span>
@@ -212,7 +244,7 @@
       <div class="grid-2">
         <div class="card">
           <h2>Post Daily Check-In</h2>
-          <form id="user-checkin-form" class="form-stack">
+          <form id="user-checkin-form" method="post" class="form-stack">
             <label>How are you doing today?
               <select id="user-checkin-mood">
                 <option value="strong">Strong — steady today</option>
@@ -236,8 +268,20 @@
       </div>
 
       <div class="card">
+        <h2>Silent Periods</h2>
+        <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
+        <div id="user-gaps-list"><p class="muted">Load your user ID above to see silent periods.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Mutual Check-Ins &amp; Ally Notes</h2>
         <div id="user-checkins-list"><p class="muted">No check-ins loaded yet.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Server Log Checkpoint</h2>
+        <p class="muted">Save a copy now and then, and keep it away from whoever runs the server. It can later show whether entries up to that point were changed or removed, using <code>vigilctl verify-log</code>.</p>
+        <p id="user-log-checkpoint" class="muted">Load your summary to get a checkpoint.</p>
       </div>
 
       <div class="card">

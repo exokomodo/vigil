@@ -1,0 +1,172 @@
+{
+  "comment": "Public test keys. Shared by crates/vigil-core/src/key_text.rs and web/src/key-text.ts. Saved keys depend on this format, so do not change an expected value.",
+  "keys": [
+    {
+      "seed_hex": "1111111111111111111111111111111111111111111111111111111111111111",
+      "public_key_b64": "0EqyMnQrtKs6E2i9RhXk5tAiSrcaAWuvhSCjMsl3hzc",
+      "key_id": "modkey_ELpoLIrRNROXHotW",
+      "text": "vigil_mod_v1_248H248H248H248H248H248H248H248H248H248H248H248H248T6H4J28"
+    },
+    {
+      "seed_hex": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "public_key_b64": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+      "key_id": "modkey_Vkdap1RjR0wChd9d",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44"
+    },
+    {
+      "seed_hex": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "public_key_b64": "dqFZIESm5PURJlvKc6YE2QsFKdHfYCvjChmpJXZg0fU",
+      "key_id": "modkey_r4IpWPLXWvuR-Kj0",
+      "text": "vigil_mod_v1_ZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZZTSKG4Z0"
+    }
+  ],
+  "accepted": [
+    {
+      "name": "lower case",
+      "text": "vigil_mod_v1_000g40r40m30e209185gr38e1w8124gk2gahc5rr34d1p70x3rfj1txx44",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    },
+    {
+      "name": "upper case",
+      "text": "VIGIL_MOD_V1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    },
+    {
+      "name": "line ending and padding",
+      "text": "  vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44\r\n",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    },
+    {
+      "name": "groups of four",
+      "text": "vigil_mod_v1_ 000G 40R4 0M30 E209 185G R38E 1W81 24GK 2GAH C5RR 34D1 P70X 3RFJ 1TXX 44",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    },
+    {
+      "name": "groups on several lines",
+      "text": "vigil_mod_v1_\n000G40R40M30E209\n185GR38E1W8124GK\n2GAHC5RR34D1P70X\n3RFJ1TXX44",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    },
+    {
+      "name": "hyphens",
+      "text": "vigil_mod_v1_000G-40R4-0M30-E209-185G-R38E-1W81-24GK-2GAH-C5RR-34D1-P70X-3RFJ-1TXX-44",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    },
+    {
+      "name": "letters read as digits",
+      "text": "vigil_mod_v1_OOOG4OR4OM3OE2O9l85GR38EIW8I24GK2GAHC5RR34DIP7OX3RFJITXX44",
+      "key_id": "modkey_Vkdap1RjR0wChd9d"
+    }
+  ],
+  "refused": [
+    {
+      "name": "nothing",
+      "text": "",
+      "error": "empty"
+    },
+    {
+      "name": "only spaces",
+      "text": " \n\t",
+      "error": "empty"
+    },
+    {
+      "name": "no prefix",
+      "text": "000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "not_a_vigil_key"
+    },
+    {
+      "name": "another word",
+      "text": "correct horse battery staple",
+      "error": "not_a_vigil_key"
+    },
+    {
+      "name": "public key",
+      "text": "A6EHv_POEL4dcN0Y50vAmWfk1jCbpQ1fHdyGZBJVMbg",
+      "error": "not_a_vigil_key"
+    },
+    {
+      "name": "misspelled prefix",
+      "text": "vigli_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "not_a_vigil_key"
+    },
+    {
+      "name": "another kind",
+      "text": "vigil_dev_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "wrong_kind"
+    },
+    {
+      "name": "another kind without a body",
+      "text": "vigil_dev",
+      "error": "wrong_kind"
+    },
+    {
+      "name": "later version",
+      "text": "vigil_mod_v2_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "unsupported_version"
+    },
+    {
+      "name": "cut inside the prefix",
+      "text": "vigil_mo",
+      "error": "truncated"
+    },
+    {
+      "name": "prefix only",
+      "text": "vigil_mod_v1_",
+      "error": "truncated"
+    },
+    {
+      "name": "half a key",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W812",
+      "error": "truncated"
+    },
+    {
+      "name": "last character missing",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX4",
+      "error": "truncated"
+    },
+    {
+      "name": "one character too many",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX440",
+      "error": "too_long"
+    },
+    {
+      "name": "key given twice",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44\nvigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "too_long"
+    },
+    {
+      "name": "one wrong character",
+      "text": "vigil_mod_v1_000G40R40M30E209185GS38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "mistyped"
+    },
+    {
+      "name": "two characters swapped",
+      "text": "vigil_mod_v1_000G404R0M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "mistyped"
+    },
+    {
+      "name": "wrong checksum character",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXY44",
+      "error": "mistyped"
+    },
+    {
+      "name": "last character has unused bits set",
+      "text": "vigil_mod_v1_000G40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX45",
+      "error": "mistyped"
+    },
+    {
+      "name": "letter that is not used",
+      "text": "vigil_mod_v1_000U40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "mistyped"
+    },
+    {
+      "name": "character outside ASCII",
+      "text": "vigil_mod_v1_000é40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "mistyped"
+    },
+    {
+      "name": "dotless i",
+      "text": "vigil_mod_v1_000ı40R40M30E209185GR38E1W8124GK2GAHC5RR34D1P70X3RFJ1TXX44",
+      "error": "mistyped"
+    }
+  ]
+}

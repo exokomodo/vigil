@@ -2,7 +2,7 @@
 
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde::Serialize;
-use vigil_core::registrable_domain::RegistrableDomain;
+use vigil_core::content::RegistrableDomain;
 use vigil_core::usage::{USAGE_BUCKET_SECS, local_day};
 use vigil_core::{AppCategory, AppId, UsageAttributes, UsageEvent, UsageRecord, UsageReport};
 

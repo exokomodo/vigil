@@ -7,11 +7,15 @@
 pub mod api;
 pub mod bootstrap;
 pub mod clock;
+pub mod content_reports;
 pub mod db;
 pub mod deadman;
 pub mod destination;
 pub mod dns_gateway;
+pub mod gaps;
 pub mod grant_limits;
+pub mod held_passcodes;
+pub mod keys;
 pub mod login;
 pub mod mdm;
 pub mod notify;
@@ -121,6 +125,13 @@ impl AppState {
         self
     }
 
+    /// Sign with `server_keypair` instead of the one [`AppState::new`] generated.
+    #[must_use]
+    pub fn with_server_keypair(mut self, server_keypair: ServerKeypair) -> Self {
+        self.server_keypair = server_keypair;
+        self
+    }
+
     /// Keep reported usage for `days`.
     #[must_use]
     pub fn with_usage_retention_days(mut self, days: u32) -> Self {
@@ -139,9 +150,7 @@ impl AppState {
 /// Generate a fresh 32-byte random master key for encrypting secrets at rest.
 #[must_use]
 pub fn generate_master_key() -> [u8; 32] {
-    let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
-    key
+    std::array::from_fn(|_| OsRng.next_u32().to_le_bytes()[0])
 }
 
 /// Build the Axum [`Router`] backed by `state`.

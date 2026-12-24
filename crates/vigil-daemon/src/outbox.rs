@@ -187,6 +187,8 @@ fn importance(event: &TelemetryEvent) -> TelemetrySeverity {
 
 #[cfg(test)]
 mod tests {
+    use vigil_core::ContentReport;
+
     use super::*;
 
     fn event(kind: TamperEventKind, severity: TelemetrySeverity, ts: u64) -> TelemetryEvent {
@@ -216,6 +218,23 @@ mod tests {
     }
 
     const LIMIT: u64 = MAX_QUEUED_EVENTS as u64;
+
+    #[test]
+    fn a_report_of_dropped_findings_follows_the_content_contract() {
+        let mut outbox = Outbox::default();
+        for ts in 0..=2_000 {
+            outbox.push(event(
+                TamperEventKind::LocalAiFlagged,
+                TelemetrySeverity::Warn,
+                ts,
+            ));
+        }
+        let report = &outbox.next_batch().events[0];
+        assert!(matches!(
+            ContentReport::from_event(report),
+            Ok(ContentReport::Dropped(dropped)) if dropped.dropped_events == 1
+        ));
+    }
 
     #[test]
     fn events_leave_the_queue_only_when_acknowledged() {

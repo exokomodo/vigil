@@ -178,6 +178,9 @@ jobs:
             exit 1
           fi
 
+      - name: Run web console unit tests
+        run: make test/unit/web
+
       - name: Check the extension package
         run: make check/browser-ext/package
 
@@ -229,6 +232,9 @@ jobs:
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Validate Gradle wrapper
+        uses: gradle/actions/wrapper-validation@e8fca55a592a1b6a1217db26eec54c8faaf5aceb # v6.5.0
 
       - name: Set up Java
         uses: actions/setup-java@d1374f8ac74474200d16ef8ecee22c7ae7a51880 # v6.3.0

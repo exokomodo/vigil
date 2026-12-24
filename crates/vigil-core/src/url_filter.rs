@@ -11,6 +11,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 
 use crate::clock::ClockHealth;
+use crate::content::ContentCategory;
 use crate::policy::{GrantScope, PolicyBundle, UnlockGrant, normalize_domain};
 
 /// Bundled `CC0-1.0` search-query keyword deny lists from `data/explicit-terms.toml`.
@@ -36,6 +37,9 @@ pub struct KeywordList {
     /// Human-readable description of the list.
     #[serde(default)]
     pub description: String,
+    /// What a search for one of the terms is about.
+    #[serde(default)]
+    pub category: Option<ContentCategory>,
     /// Denied search keywords or multi-word phrases.
     pub terms: Vec<String>,
 }

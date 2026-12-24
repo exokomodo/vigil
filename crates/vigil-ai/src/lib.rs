@@ -4,14 +4,13 @@
 //! Structural privacy guarantees (Design 0001 Section 3.3):
 //! - [`VolatileFrame`] holds pixel buffers strictly in volatile RAM, omits `Serialize`/`Clone`
 //!   and any disk/network export APIs, and deterministically zeroizes RAM on [`Drop`].
-//! - [`LocalAiAlert`] emits strictly structured metadata (`timestamp`, `app_id`,
-//!   `domain_if_known`, `classification_label`, `confidence_score`, `sustained_frames`,
-//!   `action_taken`)—permanently zero raw screenshots and zero blurred/redacted thumbnails.
+//! - The pipeline reports a [`vigil_core::ContentFinding`], which has no field for text, an image or a
+//!   full host name.
 //! - [`SensitiveAppGuard`] enforces hardcoded non-overridable baseline exclusions for password
 //!   managers, banking/finance apps, healthcare/medical apps, OS lock screens, and any OS
 //!   secure surface (`FLAG_SECURE`, `NSWindowSharingNone`, secure text entry).
-//! - [`ResourceBudgetGuard`] pauses cleanly under `< 15%` battery (`AI_PAUSED_BATTERY`),
-//!   thermal throttling (`AI_PAUSED_THERMAL`), screen sleep, or unmonitored foreground categories.
+//! - [`ResourceBudgetGuard`] pauses cleanly under `< 15%` battery, thermal throttling,
+//!   screen sleep, or unmonitored foreground categories.
 
 pub mod classifier;
 pub mod frame;
@@ -28,14 +27,17 @@ pub use guard::{
     BASELINE_LOCK_SCREEN_APPS, BASELINE_PASSWORD_MANAGERS, DeviceResourceState, ExclusionReason,
     MIN_BATTERY_PERCENT, ResourceBudgetGuard, SensitiveAppGuard,
 };
-pub use pipeline::{LocalAiAlert, LocalAiPipeline, PipelineDecision, SustainedConfidenceTracker};
+pub use pipeline::{LocalAiPipeline, PipelineDecision, SustainedConfidenceTracker};
 
 #[cfg(test)]
 mod tests {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 
-    use vigil_core::LocalAiConfig;
+    use vigil_core::{
+        ContentAction, ContentAnalysisState, ContentCategory, ContentPlatform, ContentReport,
+        ContentSurface, LocalAiConfig, RegistrableDomain,
+    };
     use zeroize::{Zeroize, ZeroizeOnDrop};
 
     use super::*;
@@ -58,6 +60,13 @@ mod tests {
         }
     }
 
+    fn adult(confidence: f64) -> ClassificationScore {
+        ClassificationScore {
+            category: Some(ContentCategory::Adult),
+            confidence,
+        }
+    }
+
     fn enabled_config() -> LocalAiConfig {
         LocalAiConfig {
             enabled: true,
@@ -77,6 +86,93 @@ mod tests {
             screen_awake: true,
             foreground_app_category: Some("browsers".to_owned()),
         }
+    }
+
+    /// Compiles only while `$type` implements none of the traits: with one of them, `check` is ambiguous.
+    macro_rules! assert_implements_none {
+        ($type:ty: $($forbidden:path),+) => {{
+            trait Check<Marker> {
+                fn check() {}
+            }
+            impl<T: ?Sized> Check<()> for T {}
+            $({
+                struct Forbidden;
+                impl<T: ?Sized + $forbidden> Check<Forbidden> for T {}
+            })+
+            <$type as Check<_>>::check();
+        }};
+    }
+
+    #[test]
+    fn a_frame_cannot_be_copied_or_serialized() {
+        assert_implements_none!(VolatileFrame: Clone, serde::Serialize, serde::de::DeserializeOwned);
+        assert_implements_none!(ScopedVolatileBuffer<'static>: Clone, serde::Serialize);
+    }
+
+    #[test]
+    fn every_way_through_the_pipeline_zeroizes_the_frame_before_it_returns() {
+        struct PanickingClassifier;
+        impl VisionClassifier for PanickingClassifier {
+            fn model_name(&self) -> &'static str {
+                "panicking-test-classifier"
+            }
+
+            fn classify(&self, _frame: &VolatileFrame) -> ClassificationScore {
+                panic!("classifier failed");
+            }
+        }
+
+        let frame = || {
+            let probe = Arc::new(AtomicBool::new(false));
+            let frame = VolatileFrame::new(4, 4, 3, [250, 20, 10].repeat(16))
+                .expect("frame")
+                .with_drop_zeroize_probe(Arc::clone(&probe));
+            (frame, probe)
+        };
+        let browser = AppSurfaceContext {
+            app_id: "org.mozilla.firefox".to_owned(),
+            app_category: Some("browsers".to_owned()),
+            is_secure_surface: false,
+            domain_if_known: None,
+        };
+        let secure = AppSurfaceContext {
+            is_secure_surface: true,
+            ..browser.clone()
+        };
+        let awake = healthy_browser_resources();
+        let asleep = DeviceResourceState {
+            screen_awake: false,
+            ..awake.clone()
+        };
+
+        let vision = QuantizedInt8VisionClassifier::reference_default();
+        let mut pipeline = LocalAiPipeline::new(&enabled_config(), vision);
+        let mut outcomes = Vec::new();
+        for (context, resources) in [
+            (&secure, &awake),
+            (&browser, &asleep),
+            (&browser, &awake),
+            (&browser, &awake),
+        ] {
+            let (captured, probe) = frame();
+            let decision = pipeline.evaluate_frame(context, resources, 1_000, captured);
+            assert!(probe.load(Ordering::SeqCst), "{decision:?}");
+            outcomes.push(match decision {
+                PipelineDecision::SkippedSensitiveApp(_) => "skipped",
+                PipelineDecision::Paused(_) => "paused",
+                PipelineDecision::BelowThreshold(_) => "below",
+                PipelineDecision::Alert(_) => "alert",
+            });
+        }
+        assert_eq!(outcomes, ["skipped", "paused", "below", "alert"]);
+
+        let (captured, probe) = frame();
+        let mut pipeline = LocalAiPipeline::new(&enabled_config(), PanickingClassifier);
+        let run = std::panic::AssertUnwindSafe(|| {
+            pipeline.evaluate_frame(&browser, &awake, 1_000, captured);
+        });
+        assert!(std::panic::catch_unwind(run).is_err());
+        assert!(probe.load(Ordering::SeqCst), "after a panic");
     }
 
     #[test]
@@ -118,53 +214,47 @@ mod tests {
     }
 
     #[test]
-    fn local_ai_alert_json_schema_is_strictly_metadata_only() {
-        let alert = LocalAiAlert {
-            timestamp: 1_798_100_000,
+    fn a_finding_leaves_out_the_app_and_everything_below_the_registrable_domain() {
+        let mut pipeline = LocalAiPipeline::new(
+            &enabled_config(),
+            CountingVisionClassifier {
+                calls: Arc::new(AtomicUsize::new(0)),
+                score: adult(0.94),
+            },
+        )
+        .with_action_taken(ContentAction::Pause);
+        let context = AppSurfaceContext {
             app_id: "org.mozilla.firefox".to_owned(),
-            domain_if_known: Some("example-adult.test".to_owned()),
-            classification_label: "nsfw_explicit".to_owned(),
-            confidence_score: 0.94,
-            sustained_frames: 2,
-            action_taken: "friction_shield".to_owned(),
+            app_category: Some("browsers".to_owned()),
+            is_secure_surface: false,
+            domain_if_known: Some("private-page.example.test".to_owned()),
+        };
+        let mut run = || {
+            let frame = VolatileFrame::new(2, 2, 3, vec![255; 12]).expect("frame");
+            pipeline.evaluate_frame(&context, &healthy_browser_resources(), 1_798_100_000, frame)
+        };
+        assert!(matches!(run(), PipelineDecision::BelowThreshold(_)));
+        let PipelineDecision::Alert(finding) = run() else {
+            panic!("expected a finding");
         };
 
-        let val = serde_json::to_value(&alert).expect("serialize metadata alert");
-        let obj = val.as_object().expect("JSON object");
-
-        // Exact 7 metadata-only keys; permanently zero image/screenshot/thumbnail fields.
-        let mut keys: Vec<&str> = obj.keys().map(String::as_str).collect();
-        keys.sort_unstable();
+        let event = finding.to_telemetry_event();
         assert_eq!(
-            keys,
-            vec![
-                "action_taken",
-                "app_id",
-                "classification_label",
-                "confidence_score",
-                "domain_if_known",
-                "sustained_frames",
-                "timestamp",
-            ]
+            ContentReport::from_event(&event),
+            Ok(ContentReport::Finding(finding))
         );
-        for forbidden in [
-            "image",
-            "screenshot",
-            "thumbnail",
-            "blurred_thumbnail",
-            "pixels",
-            "frame_b64",
-            "media",
-        ] {
-            assert!(
-                !obj.contains_key(forbidden),
-                "LocalAiAlert must never contain forbidden field '{forbidden}'"
-            );
-        }
-
-        let evt = alert.to_telemetry_event("evt_ai_1");
-        assert_eq!(evt.kind, vigil_core::TamperEventKind::LocalAiFlagged);
-        assert_eq!(evt.metadata["app_id"], "org.mozilla.firefox");
+        assert_eq!(
+            event.metadata,
+            serde_json::json!({
+                "category": "adult",
+                "confidence_percent": 94,
+                "surface": "image",
+                "platform": ContentPlatform::current(),
+                "domain": "example.test",
+                "found_at": 1_798_100_000,
+                "action": "pause",
+            })
+        );
     }
 
     #[test]
@@ -174,11 +264,7 @@ mod tests {
         let capture_calls = Arc::new(AtomicUsize::new(0));
         let classifier = CountingVisionClassifier {
             calls: Arc::clone(&calls),
-            score: ClassificationScore {
-                label: "nsfw_explicit".to_owned(),
-                confidence: 0.99,
-                flagged: true,
-            },
+            score: adult(0.99),
         };
         let mut pipeline = LocalAiPipeline::new(&enabled_config(), classifier);
         let resources = healthy_browser_resources();
@@ -309,11 +395,7 @@ mod tests {
         let calls = Arc::new(AtomicUsize::new(0));
         let classifier = CountingVisionClassifier {
             calls: Arc::clone(&calls),
-            score: ClassificationScore {
-                label: "nsfw_explicit".to_owned(),
-                confidence: 0.95,
-                flagged: true,
-            },
+            score: adult(0.95),
         };
         let mut pipeline = LocalAiPipeline::new(&enabled_config(), classifier);
         let browser_ctx = AppSurfaceContext {
@@ -323,7 +405,7 @@ mod tests {
             domain_if_known: Some("example.test".to_owned()),
         };
 
-        // Battery < 15% emits AI_PAUSED_BATTERY and skips inference.
+        // Battery < 15% reports a battery pause and skips inference.
         let low_battery = DeviceResourceState {
             battery_percent: 14,
             thermal_throttled: false,
@@ -338,11 +420,11 @@ mod tests {
             PipelineDecision::Paused(AiResourceStatus::AiPausedBattery)
         );
         assert_eq!(
-            AiResourceStatus::AiPausedBattery.as_str(),
-            "AI_PAUSED_BATTERY"
+            AiResourceStatus::AiPausedBattery.reported_state(),
+            ContentAnalysisState::PausedBattery
         );
 
-        // Thermal throttling emits AI_PAUSED_THERMAL.
+        // Thermal throttling reports a thermal pause.
         let thermal = DeviceResourceState {
             battery_percent: 90,
             thermal_throttled: true,
@@ -357,8 +439,8 @@ mod tests {
             PipelineDecision::Paused(AiResourceStatus::AiPausedThermal)
         );
         assert_eq!(
-            AiResourceStatus::AiPausedThermal.as_str(),
-            "AI_PAUSED_THERMAL"
+            AiResourceStatus::AiPausedThermal.reported_state(),
+            ContentAnalysisState::PausedThermal
         );
 
         // Screen asleep pauses cleanly.
@@ -389,12 +471,26 @@ mod tests {
             PipelineDecision::Paused(AiResourceStatus::AiPausedUnmonitoredCategory)
         );
 
-        // Off by default (LocalAiConfig::default().enabled == false) returns AI_DISABLED.
+        // Off by default (LocalAiConfig::default().enabled == false) is reported as disabled.
         let default_guard = ResourceBudgetGuard::from_config(&LocalAiConfig::default());
         assert_eq!(
             default_guard.evaluate(&healthy_browser_resources()),
             AiResourceStatus::AiDisabled
         );
+        for (status, state) in [
+            (AiResourceStatus::AiDisabled, ContentAnalysisState::Disabled),
+            (AiResourceStatus::AiActive, ContentAnalysisState::Running),
+            (
+                AiResourceStatus::AiPausedScreenAsleep,
+                ContentAnalysisState::Running,
+            ),
+            (
+                AiResourceStatus::AiPausedUnmonitoredCategory,
+                ContentAnalysisState::Running,
+            ),
+        ] {
+            assert_eq!(status.reported_state(), state);
+        }
 
         assert_eq!(calls.load(Ordering::SeqCst), 0);
     }
@@ -404,55 +500,26 @@ mod tests {
         let mut tracker = SustainedConfidenceTracker::new(0.88, 2);
 
         // Below threshold does not advance streak.
-        assert_eq!(
-            tracker.record(&ClassificationScore {
-                label: "nsfw_explicit".to_owned(),
-                confidence: 0.87,
-                flagged: true,
-            }),
-            None
-        );
+        assert_eq!(tracker.record(&adult(0.87)), None);
         assert_eq!(tracker.current_streak(), 0);
 
         // Single high-confidence frame is not yet sustained (needs 2).
-        assert_eq!(
-            tracker.record(&ClassificationScore {
-                label: "nsfw_explicit".to_owned(),
-                confidence: 0.91,
-                flagged: true,
-            }),
-            None
-        );
+        assert_eq!(tracker.record(&adult(0.91)), None);
         assert_eq!(tracker.current_streak(), 1);
 
         // Safe frame resets streak cleanly.
         assert_eq!(
             tracker.record(&ClassificationScore {
-                label: "safe".to_owned(),
-                confidence: 0.12,
-                flagged: false,
+                category: None,
+                confidence: 0.12
             }),
             None
         );
         assert_eq!(tracker.current_streak(), 0);
 
         // Two consecutive >= 0.88 frames emit sustained alert!
-        assert_eq!(
-            tracker.record(&ClassificationScore {
-                label: "nsfw_explicit".to_owned(),
-                confidence: 0.88,
-                flagged: true,
-            }),
-            None
-        );
-        assert_eq!(
-            tracker.record(&ClassificationScore {
-                label: "nsfw_explicit".to_owned(),
-                confidence: 0.95,
-                flagged: true,
-            }),
-            Some(2)
-        );
+        assert_eq!(tracker.record(&adult(0.88)), None);
+        assert_eq!(tracker.record(&adult(0.95)), Some(2));
 
         // End-to-end deterministic INT8 vision pipeline test.
         let vision = QuantizedInt8VisionClassifier::reference_default();
@@ -485,37 +552,36 @@ mod tests {
 
         assert!(matches!(
             pipeline.evaluate_frame(&browser_ctx, &resources, 1_000, cool_pixels()),
-            PipelineDecision::BelowThreshold(score) if !score.flagged
+            PipelineDecision::BelowThreshold(score) if score.category.is_none()
         ));
         // Frame #1 flagged -> below sustained count (1 < 2)
         assert!(matches!(
             pipeline.evaluate_frame(&browser_ctx, &resources, 1_005, hot_pixels()),
-            PipelineDecision::BelowThreshold(score) if score.flagged && score.confidence >= 0.88
+            PipelineDecision::BelowThreshold(score) if score.category.is_some() && score.confidence >= 0.88
         ));
-        // Frame #2 consecutive flagged -> emits strictly metadata-only LocalAiAlert!
+        // Frame #2 consecutive flagged -> emits a finding
         match pipeline.evaluate_frame(&browser_ctx, &resources, 1_010, hot_pixels()) {
-            PipelineDecision::Alert(alert) => {
-                assert_eq!(alert.timestamp, 1_010);
-                assert_eq!(alert.app_id, "org.mozilla.firefox");
+            PipelineDecision::Alert(finding) => {
+                assert_eq!(finding.found_at, 1_010);
                 assert_eq!(
-                    alert.domain_if_known.as_deref(),
-                    Some("flagged.example.test")
+                    finding.domain.as_ref().map(RegistrableDomain::as_str),
+                    Some("example.test")
                 );
-                assert_eq!(alert.classification_label, "nsfw_explicit");
-                assert!(alert.confidence_score >= 0.88);
-                assert_eq!(alert.sustained_frames, 2);
-                assert_eq!(alert.action_taken, "friction_shield");
+                assert_eq!(finding.category, ContentCategory::Adult);
+                assert!(finding.confidence_percent.percent() >= 88);
+                assert_eq!(finding.surface, ContentSurface::Image);
+                assert_eq!(finding.action, ContentAction::None);
             }
-            other => panic!("expected LocalAiAlert on 2nd consecutive frame, got {other:?}"),
+            other => panic!("expected a finding on 2nd consecutive frame, got {other:?}"),
         }
 
         // Deterministic INT8 text classifier check.
         let text_clf = QuantizedInt8TextClassifier::reference_default();
         let bad_text = text_clf.classify_text("explicit nsfw porn");
-        assert!(bad_text.flagged);
+        assert_eq!(bad_text.category, Some(ContentCategory::Adult));
         assert!(bad_text.confidence > 0.90);
         let good_text = text_clf.classify_text("rust docs reference guide");
-        assert!(!good_text.flagged);
+        assert_eq!(good_text.category, None);
         assert!(good_text.confidence < 0.20);
     }
 }

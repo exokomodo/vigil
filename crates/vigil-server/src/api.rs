@@ -15,25 +15,30 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, StarterProfileMetadata,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
-    derive_offline_secret, device_short_id, render_mobileconfig, sign_server_time,
-    starter_profile_catalog, verify_device_request, verify_grant, verify_policy,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, SignedEnvelope,
+    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
+    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
+    verify_grant, verify_policy,
 };
 
 use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
+use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
-    AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
-    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, OfflineReleaseCode,
-    PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord, QuorumRequestWithApprovals,
-    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
-    is_acting_role,
+    AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DevicePinRecord,
+    DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
+    OfflineReleaseCode, PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord,
+    QuorumRequestWithApprovals, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
+    WindowSummary, WriteTransaction, is_acting_role,
 };
+use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
+use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
+use crate::held_passcodes;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
@@ -60,7 +65,7 @@ const USER_LOGIN_CODE_TTL_SECS: u64 = 900;
 
 const USER_SESSION_TTL_SECS: u64 = 30 * 86_400;
 
-const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
+pub(crate) const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
     max_requests: 30,
     window_secs: 60,
 };
@@ -151,7 +156,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Embedded Web Portal
         .route("/", get(web::index))
         .route("/assets/app.js", get(web::app_js))
+        .route("/assets/passcode.js", get(web::passcode_js))
+        .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
         .route("/assets/styles.css", get(web::styles_css))
+        .route("/key-setup", get(web::key_setup))
+        .route("/assets/key-setup.js", get(web::key_setup_js))
+        .route("/assets/key-text.js", get(web::key_text_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
         .route("/api/v1/profiles", get(list_starter_profiles))
@@ -165,6 +175,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(mod_create_user).get(mod_list_users),
         )
         .route("/api/v1/mod/users/{user_id}/digest", get(mod_user_digest))
+        .route("/api/v1/mod/users/{user_id}/gaps", get(gaps::mod_user_gaps))
         .route(
             "/api/v1/mod/users/{user_id}/usage",
             get(usage::mod_user_usage),
@@ -243,6 +254,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/logout", post(user_logout))
         .route("/api/v1/user/logout-all", post(user_logout_all))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
+        .route("/api/v1/user/{user_id}/gaps", get(gaps::user_gaps))
         .route("/api/v1/user/{user_id}/usage", get(usage::user_usage))
         .route(
             "/api/v1/user/{user_id}/check-ins",
@@ -267,6 +279,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
+        .merge(held_passcodes::routes())
         .with_state(state)
 }
 
@@ -857,7 +870,18 @@ fn validate_check_in_input(mood: &str, note: &str) -> Result<(String, String), A
             "check-in note exceeds 2000 character limit".to_owned(),
         ));
     }
+    refuse_binary_data("note", trimmed_note)?;
     Ok((normalized_mood, trimmed_note.to_owned()))
+}
+
+/// Refuse text that would store an image. The answer does not repeat the text.
+pub(crate) fn refuse_binary_data(field: &str, text: &str) -> Result<(), ApiError> {
+    if contains_binary_data(text) {
+        return Err(ApiError::BadRequest(format!(
+            "{field} must not contain images or other binary data"
+        )));
+    }
+    Ok(())
 }
 
 async fn mod_list_user_check_ins(
@@ -1171,6 +1195,9 @@ struct QuorumActionResp {
     quorum: QuorumRequestRecord,
     approvals: Vec<QuorumApprovalRecord>,
     grant: Option<UnlockGrantRecord>,
+    /// False when the server has no record of the key the device pinned, so it could not check that the
+    /// device will accept the grant.
+    pinned_key_known: bool,
 }
 
 async fn mod_create_unenroll_quorum(
@@ -1197,6 +1224,17 @@ async fn mod_create_unenroll_quorum(
     } else {
         (None, None)
     };
+    let pin = state.db.get_device_pin(&device.id)?;
+    if grant_payload_jcs.is_none()
+        && let Some(ref pin) = pin
+        && pin.moderator_id == moderator.id
+    {
+        return Err(ApiError::BadRequest(format!(
+            "device {} accepts only a release signed by your key; attach a signed unenroll \
+             grant_envelope when opening the request",
+            device.id
+        )));
+    }
 
     let quorum = QuorumRequestRecord {
         id: format!("qrm_{}", Uuid::new_v4().simple()),
@@ -1241,6 +1279,7 @@ async fn mod_create_unenroll_quorum(
             quorum,
             approvals,
             grant: None,
+            pinned_key_known: pin.is_some(),
         }),
     ))
 }
@@ -1288,7 +1327,8 @@ async fn mod_approve_quorum(
         .any(|a| a.moderator_id == moderator.id)
     {
         return Err(ApiError::Conflict(format!(
-            "moderator {} already approved quorum request {quorum_id}; a distinct second moderator is required",
+            "moderator {} already approved quorum request {quorum_id}; a distinct second moderator \
+             has to complete it, or open a new request",
             moderator.id
         )));
     }
@@ -1322,46 +1362,37 @@ async fn mod_approve_quorum(
         )
     };
 
+    let pin = state.db.get_device_pin(&quorum.device_id)?;
     let will_satisfy = counted_ids.len() >= quorum.required_approvals as usize;
-    let selected_grant_source: Option<(ModeratorRecord, SignedEnvelope)> = if will_satisfy {
-        if let Some(env) = req.grant_envelope.clone() {
-            Some((moderator.clone(), env))
-        } else {
-            // Fall back to a verified UnenrollGrant envelope provided by an earlier approver.
-            let mut found = None;
-            for prev in &counted {
-                if let (Some(payload_jcs), Some(sig_b64)) =
-                    (&prev.grant_payload_jcs, &prev.signature_b64)
-                    && let Some(prev_mod) = state.db.get_moderator_by_id(&prev.moderator_id)?
-                {
-                    let env = SignedEnvelope {
-                        payload_jcs: payload_jcs.clone(),
-                        moderator_key_id: prev.moderator_key_id.clone(),
-                        signature_ed25519: sig_b64.clone(),
-                    };
-                    // One attached before the server limited lifetimes may not be acceptable. It is
-                    // passed over here, before this approval is recorded, so that this moderator can
-                    // still attach another.
-                    if verify_unenroll_grant_envelope(&prev_mod, &quorum.device_id, &env, now)
-                        .is_ok()
-                    {
-                        found = Some((prev_mod, env));
-                        break;
-                    }
-                }
-            }
-            if found.is_none() {
-                log_not_completed("no signed release grant")?;
-                return Err(ApiError::BadRequest(
-                    "finalizing 2-of-2 unenroll quorum requires a Moderator-signed UnenrollGrant grant_envelope"
-                        .to_owned(),
-                ));
-            }
-            found
-        }
+    let release_grant = if will_satisfy {
+        select_release_grant(
+            &state,
+            pin.as_ref(),
+            &quorum.device_id,
+            req.grant_envelope.as_ref().map(|env| (&moderator, env)),
+            &counted,
+            now,
+        )?
     } else {
         None
     };
+    // The pinned moderator approves once, so an approval of theirs without a grant could never be used.
+    let pinned_grant_missing = req.grant_envelope.is_none()
+        && pin.as_ref().is_some_and(|p| p.moderator_id == moderator.id);
+    if pinned_grant_missing || (will_satisfy && release_grant.is_none()) {
+        log_not_completed(if pin.is_some() {
+            "no release grant signed by the pinned key"
+        } else {
+            "no signed release grant"
+        })?;
+        return Err(unusable_release_grant(
+            &quorum.device_id,
+            pin.as_ref(),
+            &moderator.id,
+            &counted,
+            &assignments,
+        ));
+    }
 
     let (grant_payload_jcs, signature_b64) = match &req.grant_envelope {
         Some(env) => (
@@ -1371,21 +1402,23 @@ async fn mod_approve_quorum(
         None => (None, None),
     };
 
-    let approvals = state.db.add_quorum_approval(&QuorumApprovalRecord {
+    let approval = QuorumApprovalRecord {
         quorum_id: quorum_id.clone(),
         moderator_id: moderator.id.clone(),
         moderator_key_id: moderator.signing_key_id.clone(),
         grant_payload_jcs,
         signature_b64,
         approved_at: now,
-    })?;
+    };
+    let approvals = match &release_grant {
+        Some(grant) => state.db.finalize_quorum_request(&approval, grant)?,
+        None => state.db.add_quorum_approval(&approval)?,
+    };
 
-    let grant = if let Some((signing_mod, env)) = selected_grant_source {
-        let grant_record =
-            verify_and_store_grant(&state, &signing_mod, &quorum.device_id, env, now)?;
-        state
-            .db
-            .resolve_quorum_request(&quorum_id, "approved", Some(&grant_record.id), now)?;
+    if let Some(ref grant_record) = release_grant {
+        if pin.is_none() {
+            audit_unknown_pin(&state, &moderator.id, grant_record, now)?;
+        }
         "approved".clone_into(&mut quorum.status);
         quorum.grant_id = Some(grant_record.id.clone());
         quorum.resolved_at = Some(now);
@@ -1402,16 +1435,15 @@ async fn mod_approve_quorum(
             }),
             now,
         )?;
-        Some(grant_record)
     } else {
         log_not_completed("too few approvals from moderators who may act")?;
-        None
-    };
+    }
 
     Ok(Json(QuorumActionResp {
         quorum,
         approvals,
-        grant,
+        grant: release_grant,
+        pinned_key_known: pin.is_some(),
     }))
 }
 
@@ -1446,6 +1478,87 @@ impl From<QuorumApprovalRecord> for QuorumApprovalSummary {
             approved_at: approval.approved_at,
         }
     }
+}
+
+/// Choose the release grant to store: the final approver's if the device can verify it, otherwise one
+/// attached to an approval in `counted`. Without a known pin the first usable grant is taken.
+///
+/// An attached grant that is no longer acceptable is passed over before the final approval is recorded, so
+/// that the approver can still attach another.
+fn select_release_grant(
+    state: &AppState,
+    pin: Option<&DevicePinRecord>,
+    device_id: &str,
+    attached: Option<(&ModeratorRecord, &SignedEnvelope)>,
+    counted: &[&QuorumApprovalRecord],
+    now: u64,
+) -> Result<Option<UnlockGrantRecord>, ApiError> {
+    let mut candidates: Vec<(ModeratorRecord, SignedEnvelope)> = attached
+        .map(|(signer, envelope)| (signer.clone(), envelope.clone()))
+        .into_iter()
+        .collect();
+    for approval in counted {
+        if let (Some(payload_jcs), Some(signature)) =
+            (&approval.grant_payload_jcs, &approval.signature_b64)
+            && let Some(signer) = state.db.get_moderator_by_id(&approval.moderator_id)?
+        {
+            candidates.push((
+                signer,
+                SignedEnvelope {
+                    payload_jcs: payload_jcs.clone(),
+                    moderator_key_id: approval.moderator_key_id.clone(),
+                    signature_ed25519: signature.clone(),
+                },
+            ));
+        }
+    }
+    Ok(candidates
+        .into_iter()
+        .filter(|(_, envelope)| {
+            pin.is_none_or(|pin| pin.moderator_key_id == envelope.moderator_key_id)
+        })
+        .find_map(|(signer, envelope)| {
+            verify_unenroll_grant_envelope(&signer, device_id, &envelope, now).ok()?;
+            verify_grant_record(&signer, device_id, envelope, now).ok()
+        }))
+}
+
+fn unusable_release_grant(
+    device_id: &str,
+    pin: Option<&DevicePinRecord>,
+    approver_id: &str,
+    counted: &[&QuorumApprovalRecord],
+    assignments: &[ModeratorAssignment],
+) -> ApiError {
+    let Some(pin) = pin else {
+        return ApiError::BadRequest(
+            "finalizing 2-of-2 unenroll quorum requires a Moderator-signed UnenrollGrant grant_envelope"
+                .to_owned(),
+        );
+    };
+    let signer = &pin.moderator_id;
+    let signer_may_act = assignments
+        .iter()
+        .any(|a| &a.moderator_id == signer && is_acting_role(&a.role));
+    let next_step = if signer == approver_id {
+        "attach a grant_envelope signed by that key".to_owned()
+    } else if !signer_may_act {
+        format!(
+            "{signer} has no acting role for this user and needs one before the release can complete"
+        )
+    } else if counted.iter().any(|a| &a.moderator_id == signer) {
+        format!(
+            "{signer} approved without a grant that can still be used, so open a new request with \
+             their signed grant"
+        )
+    } else {
+        format!("{signer} has to approve this request with a signed grant")
+    };
+    ApiError::Conflict(format!(
+        "approval not recorded: device {device_id} accepts only a release signed by moderator \
+         {signer} (key {}); {next_step}",
+        pin.moderator_key_id
+    ))
 }
 
 async fn mod_list_quorum(
@@ -1488,6 +1601,11 @@ fn verify_unenroll_grant_envelope(
             "grant device_id '{}' does not match target device '{expected_device_id}'",
             verified.grant.device_id
         )));
+    }
+    if verified.grant.expires_at <= now {
+        return Err(ApiError::BadRequest(
+            "the unenroll grant has already expired".to_owned(),
+        ));
     }
     check_grant_limits(&verified.grant, now).map_err(|e| ApiError::BadRequest(e.to_string()))
 }
@@ -1627,18 +1745,12 @@ struct UpsertAlertChannelReq {
     config: serde_json::Value,
     #[serde(default = "default_warn")]
     min_severity: String,
-    #[serde(default = "default_instant")]
-    digest_mode: String,
     #[serde(default = "default_true")]
     enabled: bool,
 }
 
 fn default_warn() -> String {
     "WARN".to_owned()
-}
-
-fn default_instant() -> String {
-    "instant".to_owned()
 }
 
 /// An alert channel as its owner sees it.
@@ -1697,7 +1809,6 @@ async fn mod_upsert_alert_channel(
             serde_json::to_string(&req.config).map_err(|e| ApiError::BadRequest(e.to_string()))?,
         ),
         min_severity: min_sev.as_str().to_owned(),
-        digest_mode: req.digest_mode,
         enabled: req.enabled,
     };
 
@@ -1726,7 +1837,7 @@ async fn mod_upsert_alert_channel(
             "ALERT_CHANNEL_DISABLED"
         }
     };
-    // The settings hold the destination and its credentials, and `digest_mode` is free text.
+    // The settings hold the destination and its credentials.
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
@@ -1755,11 +1866,14 @@ struct UserSummaryResp {
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
-    clean_streak_days: u64,
-    protection_score: u8,
+    clean_streak_days: Option<u64>,
+    protection_score: Option<u8>,
     window: WindowSummary,
+    silence: SilenceSummary,
+    gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
+    log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1882,7 +1996,10 @@ fn end_user_sessions(
 }
 
 /// Require a user session, and return its token and the user's ID.
-fn authenticate_user(state: &AppState, headers: &HeaderMap) -> Result<(String, String), ApiError> {
+pub(crate) fn authenticate_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, String), ApiError> {
     let token = extract_bearer_token(headers)
         .ok_or_else(|| ApiError::Unauthorized("missing user session token".to_owned()))?;
     let user_id = state
@@ -2003,8 +2120,11 @@ async fn user_summary(
         clean_streak_days: digest.clean_streak_days,
         protection_score: digest.protection_score,
         window: digest.window,
+        silence: digest.silence,
+        gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
+        log_checkpoint: digest.log_checkpoint,
     }))
 }
 
@@ -2103,6 +2223,8 @@ async fn device_enroll(
     let now = state.clock.now_unix_ts();
     let device_pk = DevicePublicKey::from_base64url(&req.device_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid device_pk_b64: {e}")))?;
+    refuse_binary_data("device_name", &req.device_name)?;
+    refuse_binary_data("platform", &req.platform)?;
 
     let token_rec = state
         .db
@@ -2147,6 +2269,7 @@ async fn device_enroll(
         heartbeat_grace_sec: grace_sec,
         enrolled_at: now,
     })?;
+    state.db.record_device_pin(&device_id, &moderator, now)?;
 
     state.db.append_audit_log(
         "device",
@@ -2157,6 +2280,8 @@ async fn device_enroll(
             "user_id": token_rec.user_id,
             "platform": known_platform(&req.platform),
             "protection_tier": tier_str,
+            "pinned_moderator_id": moderator.id,
+            "pinned_moderator_key_id": moderator.signing_key_id,
         }),
         now,
     )?;
@@ -2213,10 +2338,11 @@ async fn device_heartbeat(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
         .map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let (payload, events, usage) = read_heartbeat(received, &device_pk).map_err(|e| match e {
-        HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
-        HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
-    })?;
+    let (mut payload, events, usage) =
+        read_heartbeat(received, &device_pk).map_err(|e| match e {
+            HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
+            HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
+        })?;
     if payload.device_id != device.id {
         return Err(ApiError::Forbidden(
             "heartbeat device_id does not match authenticated device".to_owned(),
@@ -2229,16 +2355,26 @@ async fn device_heartbeat(
         .db
         .get_latest_policy(&device.user_id, Some(&device.id))?;
     let latest_policy_version = latest_policy.as_ref().map_or(0, |p| p.version);
-    let policy_grace_sec = latest_policy
+    let policy = latest_policy
         .as_ref()
-        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
-        .map(|b| b.enforcement.heartbeat_grace_sec);
+        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
+    let policy_grace_sec = policy.as_ref().map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let new_state = if payload.health_flags.is_healthy() {
-        "healthy"
-    } else {
-        "degraded"
-    };
+    let new_state = state_for_travel_window(
+        payload.health_flags.state().as_str(),
+        state.db.has_active_travel_window(&device.id, now)?,
+    );
+
+    let mut removed_from_health = RemovedMedia::default();
+    if let Some(ai_state) = &mut payload.health_flags.local_ai_state {
+        if contains_binary_data(ai_state.as_str()) {
+            removed_from_health.add(RemovedMedia {
+                values: 1,
+                bytes: ai_state.as_str().len(),
+            });
+        }
+        ai_state.discard_unrecognized();
+    }
 
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -2265,6 +2401,8 @@ async fn device_heartbeat(
         if !tx.record_heartbeat(&heartbeat)? {
             return Ok::<_, ApiError>(None);
         }
+        audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
+        tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
@@ -2412,6 +2550,8 @@ async fn device_create_access_request(
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
     let req: CreateAccessRequestReq =
         serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    refuse_binary_data("requested_scope", &req.requested_scope)?;
+    refuse_binary_data("user_reason", &req.user_reason)?;
     let now = state.clock.now_unix_ts();
 
     let record = AccessRequestRecord {
@@ -2603,7 +2743,36 @@ fn device_event_record(
     }
 }
 
+/// Record that image data which a device sent was not stored, unless there was none. The entry holds
+/// nothing that the device chose.
+fn audit_removed_media(
+    tx: &WriteTransaction<'_>,
+    device_id: &str,
+    source: &str,
+    removed: RemovedMedia,
+    now: u64,
+) -> Result<(), DbError> {
+    if removed.is_empty() {
+        return Ok(());
+    }
+    tx.append_audit_log(
+        "device",
+        device_id,
+        "IMAGE_DATA_REMOVED",
+        Some(device_id),
+        &serde_json::json!({
+            "source": source,
+            "values": removed.values,
+            "bytes": removed.bytes,
+        }),
+        now,
+    )
+}
+
 /// Record the events that a device reported, and return the alerts to send once `tx` is committed.
+///
+/// Image data is taken out of an event before anything else reads it. The event itself is kept, because
+/// it may report tampering.
 fn ingest_device_events(
     tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
@@ -2612,12 +2781,16 @@ fn ingest_device_events(
     now: u64,
 ) -> Result<Vec<AlertMessage>, ApiError> {
     let mut alerts = Vec::new();
+    let mut removed = RemovedMedia::default();
     for reported in events {
-        alerts.extend(match reported {
+        let mut reported = reported.clone();
+        removed.add(reported.remove_media(new_event_id));
+        alerts.extend(match &reported {
             ReportedEvent::Known(event) => ingest_device_event(tx, device, seq, event, now)?,
             ReportedEvent::Unknown(event) => ingest_unknown_event(tx, device, seq, event, now)?,
         });
     }
+    audit_removed_media(tx, &device.id, "events", removed, now)?;
     Ok(alerts)
 }
 
@@ -2700,6 +2873,7 @@ fn ingest_device_event(
     now: u64,
 ) -> Result<Option<AlertMessage>, ApiError> {
     let mut event = reported.clone();
+    let malformed_content = content_reports::discard_malformed(&mut event, new_event_id);
     event.severity = event.severity.max(reported.kind.report_rule().min_severity);
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
 
@@ -2751,6 +2925,17 @@ fn ingest_device_event(
         }
     }
 
+    if malformed_content {
+        tx.append_audit_log(
+            "device",
+            &device.id,
+            "CONTENT_REPORT_REJECTED",
+            Some(&device.id),
+            &serde_json::json!({ "event_id": event.event_id }),
+            now,
+        )?;
+    }
+
     if let Some(basis) = &release {
         tx.set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
         tx.append_audit_log(
@@ -2776,8 +2961,54 @@ fn ingest_device_event(
     }))
 }
 
+/// Verify and store a grant from a single moderator. A grant signed by a key other than the one the device
+/// pinned is refused, because the device would reject it.
 fn verify_and_store_grant(
     state: &AppState,
+    moderator: &ModeratorRecord,
+    expected_device_id: &str,
+    envelope: SignedEnvelope,
+    now: u64,
+) -> Result<UnlockGrantRecord, ApiError> {
+    let record = verify_grant_record(moderator, expected_device_id, envelope, now)?;
+    let pin = state.db.get_device_pin(expected_device_id)?;
+    if let Some(ref pin) = pin
+        && pin.moderator_key_id != record.moderator_key_id
+    {
+        return Err(ApiError::Conflict(format!(
+            "device {expected_device_id} accepts only grants signed by moderator {} (key {})",
+            pin.moderator_id, pin.moderator_key_id
+        )));
+    }
+    state.db.insert_unlock_grant(&record)?;
+    if pin.is_none() {
+        audit_unknown_pin(state, &moderator.id, &record, now)?;
+    }
+    Ok(record)
+}
+
+/// Record that a grant was stored for a device whose pinned key the server does not know.
+fn audit_unknown_pin(
+    state: &AppState,
+    moderator_id: &str,
+    grant: &UnlockGrantRecord,
+    now: u64,
+) -> Result<(), ApiError> {
+    state.db.append_audit_log(
+        "moderator",
+        moderator_id,
+        "GRANT_PINNED_KEY_UNKNOWN",
+        Some(&grant.device_id),
+        &serde_json::json!({
+            "grant_id": grant.id,
+            "moderator_key_id": grant.moderator_key_id,
+        }),
+        now,
+    )?;
+    Ok(())
+}
+
+fn verify_grant_record(
     moderator: &ModeratorRecord,
     expected_device_id: &str,
     envelope: SignedEnvelope,
@@ -2800,7 +3031,7 @@ fn verify_and_store_grant(
     let scope_json = serde_json::to_string(&verified.grant.scope)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let record = UnlockGrantRecord {
+    Ok(UnlockGrantRecord {
         id: verified.grant.grant_id.clone(),
         device_id: verified.grant.device_id.clone(),
         moderator_id: moderator.id.clone(),
@@ -2813,10 +3044,7 @@ fn verify_and_store_grant(
         signature_b64: envelope.signature_ed25519,
         revoked_at: None,
         created_at: now,
-    };
-
-    state.db.insert_unlock_grant(&record)?;
-    Ok(record)
+    })
 }
 
 /// Check the one-time token that stands in for a session while no moderator exists.
