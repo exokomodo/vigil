@@ -169,6 +169,8 @@ interface StarterProfileMeta {
 
 let sessionToken: string | null = localStorage.getItem("vigil_mod_token");
 let userToken: string | null = localStorage.getItem("vigil_user_token");
+let signedInUserId: string | null = null;
+let latestUserLoad = 0;
 
 type View = "mod" | "user";
 const VIEWS: readonly View[] = ["mod", "user"];
@@ -280,6 +282,29 @@ async function apiFetch<T>(
     throw new HttpError(resp.status, body);
   }
   return (await resp.json()) as T;
+}
+
+// Every request of the user view goes through here, so that nothing of a session stays once it has ended.
+async function userFetch<T>(path: string, init: RequestInit = {}): Promise<T> {
+  const token = userToken;
+  try {
+    return await apiFetch<T>(path, init, token);
+  } catch (err) {
+    if (err instanceof HttpError && err.status === 401 && token !== null && token === userToken) {
+      forgetUserSession(token);
+    }
+    throw err;
+  }
+}
+
+function forgetUserSession(token: string): void {
+  userToken = null;
+  if (localStorage.getItem("vigil_user_token") === token) {
+    localStorage.removeItem("vigil_user_token");
+  }
+  byId<HTMLInputElement>("user-portal-id").value = "";
+  renderUserUnavailable();
+  showSessionControls();
 }
 
 function setViewStatus(view: View, msg: string, isError = false): void {
@@ -736,6 +761,7 @@ function renderGaps(view: View, users: UserGaps[], devices: DeviceSummary[]): vo
       btn.disabled = true;
       try {
         const page = await fetchOlderGaps(view, user);
+        if (!btn.isConnected) return;
         user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
         renderGaps(view, users, devices);
       } catch (err) {
@@ -747,12 +773,10 @@ function renderGaps(view: View, users: UserGaps[], devices: DeviceSummary[]): vo
 }
 
 function fetchOlderGaps(view: View, user: UserGaps): Promise<GapPage> {
-  const base = view === "mod" ? "/api/v1/mod/users" : "/api/v1/user";
-  return apiFetch<GapPage>(
-    `${base}/${encodeURIComponent(user.user_id)}/gaps?before=${user.gaps.next_before}`,
-    {},
-    view === "mod" ? sessionToken : userToken
-  );
+  const path = `${encodeURIComponent(user.user_id)}/gaps?before=${user.gaps.next_before}`;
+  return view === "mod"
+    ? apiFetch<GapPage>(`/api/v1/mod/users/${path}`)
+    : userFetch<GapPage>(`/api/v1/user/${path}`);
 }
 
 function renderUserSummary(summary: UserPortalSummary): void {
@@ -812,7 +836,9 @@ function renderUserUnavailable(): void {
   }
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
+  renderGapsUnknown("user");
   byId<HTMLDivElement>("user-devices-list").innerHTML = mutedText("Could not load devices.");
+  byId<HTMLParagraphElement>("user-log-checkpoint").textContent = "Could not load a checkpoint.";
   byId<HTMLPreElement>("user-portal-output").textContent = "Could not load the summary.";
 }
 
@@ -895,19 +921,56 @@ async function handleOfflineCalc(): Promise<void> {
   }
 }
 
-async function fetchUserSummary(userId: string): Promise<void> {
+async function fetchUserSummary(userId: string, notice?: string): Promise<void> {
+  const thisLoad = ++latestUserLoad;
   renderGapsUnknown("user");
   try {
-    const summary = await apiFetch<UserPortalSummary>(
-      `/api/v1/user/${encodeURIComponent(userId)}/summary`,
-      {},
-      userToken
+    const summary = await userFetch<UserPortalSummary>(
+      `/api/v1/user/${encodeURIComponent(userId)}/summary`
     );
+    if (thisLoad !== latestUserLoad) return;
     renderUserSummary(summary);
-    setUserStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    setUserStatus(
+      notice ?? `Loaded transparent accountability summary for ${summary.display_name}`
+    );
   } catch (err) {
+    if (thisLoad !== latestUserLoad) return;
     renderUserUnavailable();
     throw err;
+  }
+}
+
+// The server says whose session it is, so no ID is stored that could belong to someone else.
+async function restoreUserView(requestedUser: string | null): Promise<void> {
+  const idField = byId<HTMLInputElement>("user-portal-id");
+  if (requestedUser) {
+    idField.value = requestedUser;
+  }
+  const token = userToken;
+  if (token === null) {
+    if (requestedUser) await handleUserSummary();
+    return;
+  }
+  setUserStatus("Loading your summary");
+  try {
+    const { user_id } = await userFetch<{ user_id: string }>("/api/v1/user/session");
+    if (userToken !== token) return;
+    signedInUserId = user_id;
+    idField.value = user_id;
+    const isForAnother = requestedUser !== null && requestedUser !== user_id;
+    await fetchUserSummary(
+      user_id,
+      isForAnother
+        ? "The link you opened is for another user. This is your own summary"
+        : undefined
+    );
+  } catch (err) {
+    if (userToken === null) {
+      setUserStatus("Your session has ended. Sign in with a new code from your ally", true);
+    } else if (userToken === token) {
+      renderUserUnavailable();
+      setUserStatus(`Could not load user summary: ${String(err)}`, true);
+    }
   }
 }
 
@@ -925,6 +988,10 @@ async function handleUserLogin(): Promise<void> {
     userToken = res.token;
     localStorage.setItem("vigil_user_token", userToken);
     showSessionControls();
+    if (signedInUserId !== null && signedInUserId !== res.user_id) {
+      byId<HTMLTextAreaElement>("user-checkin-note").value = "";
+    }
+    signedInUserId = res.user_id;
     codeEl.value = "";
     byId<HTMLInputElement>("user-portal-id").value = res.user_id;
     await fetchUserSummary(res.user_id);
@@ -993,14 +1060,10 @@ async function handleUserCheckIn(): Promise<void> {
     return;
   }
   try {
-    await apiFetch<CheckInItem>(
-      `/api/v1/user/${encodeURIComponent(userId)}/check-ins`,
-      {
-        method: "POST",
-        body: JSON.stringify({ mood, note }),
-      },
-      userToken
-    );
+    await userFetch<CheckInItem>(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
+      method: "POST",
+      body: JSON.stringify({ mood, note }),
+    });
     noteEl.value = "";
     setUserStatus("Saved your daily accountability check-in");
     await fetchUserSummary(userId);
@@ -1101,10 +1164,5 @@ window.addEventListener("DOMContentLoaded", () => {
   if (requestedTab === "user" || requestedUser) {
     activateTab("user");
   }
-  if (requestedUser) {
-    byId<HTMLInputElement>("user-portal-id").value = requestedUser;
-    void fetchUserSummary(requestedUser).catch((err) => {
-      setUserStatus(`Could not load user summary: ${String(err)}`, true);
-    });
-  }
+  void restoreUserView(requestedUser);
 });

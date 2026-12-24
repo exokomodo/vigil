@@ -570,6 +570,7 @@ field UserLoginCodeResp.user_id: String
 field UserLoginReq.login_code: String
 field UserLoginResp.token: String
 field UserLoginResp.user_id: String
+field UserSessionResp.user_id: String
 field UserRecord.display_name: String
 field UserRecord.email: Option<String>
 field UserRecord.id: String
