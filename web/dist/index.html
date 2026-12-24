@@ -150,6 +150,21 @@
       </div>
 
       <div class="card">
+        <h2>Passcodes You Hold for Someone</h2>
+        <p class="muted">Some protection depends on a secret that the user must not know: the Screen Time passcode of an iPhone or iPad, or the administrator password of a computer. This page creates one and guides you through setting it. Vigil records only that you hold it, and since when.</p>
+        <div id="held-list"><p class="muted">Sign in to see who holds passcodes.</p></div>
+        <form id="held-form" method="post" class="form-stack held-start">
+          <label>Device
+            <select id="held-device" required>
+              <option value="">Sign in to load devices…</option>
+            </select>
+          </label>
+          <button id="held-start-btn" type="submit" class="btn btn-primary" disabled>Set a New Passcode</button>
+        </form>
+        <div id="held-flow" class="held-flow" hidden></div>
+      </div>
+
+      <div class="card">
         <h2>Pending Temporary Access Requests</h2>
         <div id="requests-list"><p class="muted">Sign in to view pending requests.</p></div>
       </div>

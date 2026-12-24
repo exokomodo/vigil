@@ -148,7 +148,7 @@ test/unit/browser-ext: ## Run browser extension filter tests
 	node --test browser-ext/tests/*.test.mjs
 
 .PHONY: test/unit/web
-test/unit/web: ## Run web console key format tests
+test/unit/web: ## Run web console tests
 	node --test web/tests/*.test.mjs
 
 .PHONY: test/integration

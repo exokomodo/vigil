@@ -50,6 +50,11 @@ column heartbeats.counters_json TEXT
 column heartbeats.device_id TEXT
 column heartbeats.health_flags_json TEXT
 column heartbeats.protection_tier TEXT
+column held_passcodes.device_id TEXT
+column held_passcodes.handover_to TEXT
+column held_passcodes.holder_id TEXT
+column held_passcodes.id TEXT
+column held_passcodes.kind TEXT
 column log_chain.chain_id TEXT
 column log_chain.head_hash TEXT
 column log_checkpoint.payload_jcs TEXT
@@ -285,6 +290,7 @@ field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String
 field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
+field HandOverReq.to_moderator_id: String
 field HealthFlags.local_ai_state: Option<String>
 field HeartbeatPayload.active_policy_sha256: String
 field HeartbeatPayload.client_version: String
@@ -293,6 +299,12 @@ field HeartbeatPayload.os_version: String
 field HeartbeatPayload.platform: String
 field HeartbeatResponse.pending_grant_ids: Vec<String>
 field HeartbeatResponse.server_time_sig_ed25519: String
+field HeldPasscodeRecord.device_id: String
+field HeldPasscodeRecord.handover_to: Option<String>
+field HeldPasscodeRecord.holder_id: String
+field HeldPasscodeRecord.id: String
+field HeldPasscodeRecord.kind: String
+field HeldPasscodeView.holder_name: String
 field KeywordList.description: String
 field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
@@ -406,6 +418,8 @@ field ParsedUrl.normalized_path: String
 field ParsedUrl.query_params: Vec<(String, String)>
 field ParsedUrl.raw_query: String
 field ParsedUrl.scheme: Option<String>
+field PartnerView.display_name: String
+field PartnerView.moderator_id: String
 field PolicyBundle.device_id: Option<String>
 field PolicyBundle.policy_id: String
 field PolicyBundle.user_id: String

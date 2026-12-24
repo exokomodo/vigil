@@ -1,6 +1,7 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
+import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 
 interface UserSummaryItem {
@@ -245,6 +246,8 @@ function setStatus(msg: string, isError = false): void {
   banner.className = isError ? "banner banner-error" : "banner banner-ok";
 }
 
+const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
+
 async function loadProfiles(): Promise<void> {
   const grid = byId<HTMLDivElement>("profiles-grid");
   try {
@@ -281,9 +284,11 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderRequests(data.pending_requests);
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
+    void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
   } catch (err) {
     renderModeratorUnavailable();
+    heldPasscodes.showUnavailable();
     if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
       sessionToken = null;
       showSessionControls();

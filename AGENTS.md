@@ -80,11 +80,11 @@ these matter day to day.
 | `make fix` | Safe clippy fixes, then `cargo fmt` |
 | `make check/spelling` | Spelling in Markdown and the TypeScript sources |
 | `make check/markdown` | Markdown lint (`make fix/markdown` applies the safe fixes) |
-| `make test` | Unit, documentation, browser extension and integration tests |
+| `make test` | Unit, documentation, web console, browser extension and integration tests |
 | `make test/unit/rust` | Workspace unit and documentation tests |
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
-| `make test/unit/web` | The console's key format tests |
+| `make test/unit/web` | The console's key format and passcode tests |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |

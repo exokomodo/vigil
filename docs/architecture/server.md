@@ -42,6 +42,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
+| `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `rate_limit.rs` | In-memory limits for user routes and moderator sign-in |
@@ -83,6 +84,7 @@ it begins.
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
+| `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 
 No table has a column for images, page content or usage time. A test fails when a column that can hold text is added
 without review.
@@ -147,7 +149,7 @@ sibling subdomain. `authenticate_moderator` in `api.rs` applies the rule, and a 
 calls `authenticate_moderator_to_read`.
 
 These `GET` routes call that and accept the cookie alone: `/mod/users`, `/mod/users/{user_id}/digest`,
-`/mod/users/{user_id}/check-ins`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
+`/mod/users/{user_id}/check-ins`, `/mod/users/{user_id}/held-passcodes`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
 `/mod/requests`, `/mod/events`, `/mod/audit`, `/mod/alerts/channels` and `/mod/mdm/devices/{udid}`, all under
 `/api/v1`. They change nothing, write no audit entry and create no credential. The server allows no
 cross-origin access, so another page can cause such a request but not read the answer.
@@ -218,8 +220,8 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
-| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands |
+| Any role, including `viewer` | Read the digest, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
@@ -284,10 +286,37 @@ a `viewer`, or have no assignment:
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
 | Generated offline release code | Not accepted as the reason for a release. [The device still accepts the code](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Unexpired grant | Not relayed, not accepted as the reason for a release, and not counted as a travel window. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
+| Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
 | Published policy, enrolled device, user session, completed release | Unchanged |
 
 Apart from a cancelled MDM command, nothing is deleted or marked, so what has not expired counts again if the
 moderator gets an acting role back.
+
+### Held passcodes
+
+A moderator can hold a passcode that the user must not know. [The guide](../held-passcodes.md) describes the
+flow in the console. The passcode is created in the moderator's browser. The server has no route, column or log
+line for it, and the two `POST` routes refuse any request body with 400.
+
+All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `ios` device, or
+`administrator_password` for a `windows`, `macos` or `linux` one.
+
+| Route | Who | Effect |
+| --- | --- | --- |
+| `GET /users/{user_id}/held-passcodes` | Any assigned moderator | The current records, and who can take over. That second list is empty for a `viewer` |
+| `POST /devices/{id}/held-passcodes/{kind}` | The holder, the named successor, or any acting moderator if there is no record | Records that the caller holds a new passcode from now on, and ends the earlier record |
+| `POST /devices/{id}/held-passcodes/{kind}/confirm` | The holder | Records that they still have it |
+| `PUT /devices/{id}/held-passcodes/{kind}/handover` | The holder or a `primary` | Names the successor in `to_moderator_id`. Naming the holder withdraws it |
+| `DELETE /devices/{id}/held-passcodes/{kind}` | The holder or a `primary` | Ends the record |
+
+- **The routes that change something need an acting role.** A `viewer` gets a 403.
+- **The holder stays on record until the successor has set a new passcode.** Nobody else can record over them (409).
+- **The server cannot check any of this.** A record is what a moderator said, not proof that a passcode is set.
+- **Audit entries** are `HELD_PASSCODE_RECORDED`, `_CONFIRMED`, `_HANDOVER_SET`, `_ENDED` and `_REMINDER_SENT`, and
+  `HELD_PASSCODE_CHANGE_REFUSED` when an acting moderator tries something that the rules above do not allow.
+- **Reminders** go out with the dead-man's-switch sweep. When the holder has not confirmed for 180 days, the server
+  sends a `HELD_PASSCODE_CHECK_DUE` alert at `WARN`, and another every 30 days until they do. As with every alert, it
+  goes to all moderators assigned to the user. A released device causes none.
 
 ### Lifetimes a moderator can choose
 
@@ -436,7 +465,7 @@ to `WARN`.
 
 Alerts are sent for a missing device, a sequence problem, reported events at `WARN` or above, releases,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`. Access requests and check-ins are `INFO`, so they reach only channels set to
+`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests and check-ins are `INFO`, so they reach only channels set to
 that level.
 
 ### Where alerts may go

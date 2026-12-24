@@ -15,6 +15,9 @@ use vigil_core::{GrantScope, LogChainError, OfflineSecret, SignedEnvelope, Signe
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::notify::constant_time_str_eq;
 
+mod held_passcodes;
+
+pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 mod log_chain;
 
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
@@ -1298,6 +1301,7 @@ impl Database {
              WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
+        conn.execute_batch(held_passcodes::SCHEMA)?;
         backfill_device_pins(&conn)?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);
         log_chain::upgrade(&mut conn)?;

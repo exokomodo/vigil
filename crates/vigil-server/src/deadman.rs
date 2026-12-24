@@ -13,6 +13,7 @@ use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use crate::AppState;
 use crate::db::{DbError, TamperEventRecord};
+use crate::held_passcodes::send_reminders;
 use crate::notify::{AlertDetails, AlertMessage};
 
 /// Summary of a device state transition performed by a dead-man's-switch sweep.
@@ -156,7 +157,7 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 #[must_use]
@@ -167,6 +168,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             ticker.tick().await;
             if let Err(err) = sweep_deadman_switch(&state).await {
                 tracing::error!(error = %err, "dead-man's-switch sweep failed");
+            }
+            if let Err(err) = send_reminders(&state).await {
+                tracing::error!(error = %err, "held passcode reminders failed");
             }
             state
                 .refusals

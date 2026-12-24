@@ -21,6 +21,7 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [iOS / iPadOS Tier-1 & Tier-2 Supervised MDM Hardening Guide](./ios-hardening.md)
 - [Android Device Owner (Tier-2) Hardening & Provisioning Guide](./android-hardening.md)
 - [Homepage Deployment (`vigil.exokomodo.com`)](./site-deployment.md)
+- [Passcodes a Partner Holds](./held-passcodes.md)
 
 ## Defense-in-Depth & Privacy Guides
 

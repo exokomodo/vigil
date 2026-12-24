@@ -8,6 +8,8 @@ const APP_JS: &str = include_str!("../../../web/dist/app.js");
 const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
 const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
 const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
+const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
+const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -17,13 +19,27 @@ pub async fn index() -> Html<&'static str> {
 
 /// Serve the compiled TypeScript frontend bundle.
 pub async fn app_js() -> Response {
+    script(APP_JS)
+}
+
+/// Serve the module that creates passcodes in the browser.
+pub async fn passcode_js() -> Response {
+    script(PASSCODE_JS)
+}
+
+/// Serve the module that guides a moderator through holding a passcode.
+pub async fn held_passcodes_js() -> Response {
+    script(HELD_PASSCODES_JS)
+}
+
+fn script(source: &'static str) -> Response {
     (
         StatusCode::OK,
         [(
             header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        APP_JS,
+        source,
     )
         .into_response()
 }
@@ -60,15 +76,4 @@ pub async fn key_setup_js() -> Response {
 /// Serve the compiled script that reads and writes the text form of a signing key.
 pub async fn key_text_js() -> Response {
     script(KEY_TEXT_JS)
-}
-
-fn script(source: &'static str) -> Response {
-    (
-        [(
-            header::CONTENT_TYPE,
-            "application/javascript; charset=utf-8",
-        )],
-        source,
-    )
-        .into_response()
 }
