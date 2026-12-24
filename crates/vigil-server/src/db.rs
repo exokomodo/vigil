@@ -605,6 +605,28 @@ pub struct NewHeartbeat<'a> {
     pub heartbeat_grace_sec: Option<u64>,
 }
 
+/// Whether a database belongs to the server keys it was opened with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerKeyStatus {
+    /// It belongs to these keys.
+    Match,
+    /// It belongs to other keys.
+    Mismatch,
+    /// It is in use, but no keys were recorded.
+    Unrecorded,
+    /// It is not in use, and no keys were recorded.
+    Unused,
+}
+
+/// What stopped working when a database was moved to other server keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyReplacement {
+    /// Alert channels that get no alerts until their settings are saved again.
+    pub unusable_alert_channels: usize,
+    /// Devices, not yet released, that have to be enrolled again unless they were enrolled with these keys.
+    pub stranded_devices: usize,
+}
+
 /// A generated offline code that releases a device (`offline_release_codes`). The code itself is not
 /// stored.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -1213,6 +1235,13 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_check_ins_user_created
                 ON check_ins(user_id, created_at DESC);
 
+            CREATE TABLE IF NOT EXISTS server_key_identity (
+                id                INTEGER PRIMARY KEY CHECK (id = 1),
+                master_key_check  TEXT NOT NULL,
+                signing_pk_b64    TEXT NOT NULL,
+                recorded_at       INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS offline_release_codes (
                 id                TEXT PRIMARY KEY,
                 device_id         TEXT NOT NULL REFERENCES devices(id),
@@ -1256,6 +1285,117 @@ impl Database {
         let done = work(&tx)?;
         tx.0.commit().map_err(DbError::from)?;
         Ok(done)
+    }
+
+    /// Compare the master key and `signing_pk_b64` with the keys this database belongs to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn server_key_status(&self, signing_pk_b64: &str) -> Result<ServerKeyStatus, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let recorded = conn
+            .query_row(
+                "SELECT master_key_check, signing_pk_b64 FROM server_key_identity WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((check, pk)) = recorded {
+            let matches = check == master_key_check(&self.master_key) && pk == signing_pk_b64;
+            return Ok(if matches {
+                ServerKeyStatus::Match
+            } else {
+                ServerKeyStatus::Mismatch
+            });
+        }
+        let in_use: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM moderators)
+                 OR EXISTS (SELECT 1 FROM users)
+                 OR EXISTS (SELECT 1 FROM devices)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(if in_use {
+            ServerKeyStatus::Unrecorded
+        } else {
+            ServerKeyStatus::Unused
+        })
+    }
+
+    /// Record that this database belongs to its master key and `signing_pk_b64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] if keys are already recorded, or on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn record_server_keys(&self, signing_pk_b64: &str, now: u64) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO server_key_identity (id, master_key_check, signing_pk_b64, recorded_at)
+             VALUES (1, ?1, ?2, ?3)",
+            params![
+                master_key_check(&self.master_key),
+                signing_pk_b64,
+                to_i64(now)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Move this database to its master key and `signing_pk_b64`, and write to the audit log what
+    /// stops working. Nothing is deleted: a channel that cannot be decrypted is listed as unusable,
+    /// and the dead-man's switch stays armed for every device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure, in which case nothing has changed.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn replace_server_keys(
+        &self,
+        signing_pk_b64: &str,
+        now: u64,
+    ) -> Result<KeyReplacement, DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let channels = undecryptable_alert_channels(&tx, &self.master_key)?;
+        let devices = tx
+            .prepare("SELECT id FROM devices WHERE unenrolled_at IS NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        tx.execute(
+            "INSERT INTO server_key_identity (id, master_key_check, signing_pk_b64, recorded_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+               master_key_check = excluded.master_key_check,
+               signing_pk_b64 = excluded.signing_pk_b64,
+               recorded_at = excluded.recorded_at",
+            params![
+                master_key_check(&self.master_key),
+                signing_pk_b64,
+                to_i64(now)
+            ],
+        )?;
+        let details = serde_json::json!({
+            "signing_pk_b64": signing_pk_b64,
+            "unusable_alert_channel_ids": channels,
+            "stranded_device_ids": devices,
+        });
+        insert_audit(
+            &tx,
+            "operator",
+            "vigil-server",
+            "SERVER_KEYS_REPLACED",
+            None,
+            &details,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(KeyReplacement {
+            unusable_alert_channels: channels.len(),
+            stranded_devices: devices.len(),
+        })
     }
 
     /// Count registered moderators (used to detect bootstrap state).
@@ -3680,6 +3820,30 @@ pub fn sha256_hex(data: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+fn master_key_check(master_key: &[u8; 32]) -> String {
+    let mut mac = HmacSha256::new_from_slice(master_key).expect("HMAC accepts 32-byte key");
+    mac.update(b"exokomodo-vigil:master-key-check-v1");
+    sha256_hex(&mac.finalize().into_bytes())
+}
+
+fn undecryptable_alert_channels(
+    conn: &Connection,
+    master_key: &[u8; 32],
+) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare("SELECT id, config_enc FROM alert_channels")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, blob) = row?;
+        if decrypt_secret(master_key, &blob).is_err() {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Encrypt secret bytes using SHA-256 CTR keystream + HMAC-SHA256 encrypt-then-MAC (`nonce[16] || ct || tag[32]`).

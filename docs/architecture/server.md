@@ -8,18 +8,25 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--listen` | `127.0.0.1:8080` | HTTP bind address |
 | `--db` | `vigil.db` | SQLite file |
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
+| `--key-file` | The `--db` path followed by `.keys` | File holding the [server's keys](./trust-and-keys.md#server-key-and-master-key), created for a new database |
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 
-The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
+The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file, and
+`VIGIL_SERVER_KEYS` can hold the contents of the key file.
 
-`vigil-server assign-primary --db <file> --user <id> --moderator <id>` does not start the server. It
-[gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator).
+Two commands do their work and exit instead of starting the server. Both take `--db` and `--key-file`, and
+refuse a database that no server has used:
 
-It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
-keys: both server keys are regenerated on every start (#44). It is single-tenant (#46). Ctrl-C, or `SIGTERM`
-on Unix, stops it after [the alerts under way](#delivery-and-failures) have ended.
+| Command | Does |
+| --- | --- |
+| `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
+| `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
+
+The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It is
+single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
+[the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
 | --- | --- |
@@ -27,6 +34,7 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 | `api.rs` | Router, handlers and authentication |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
+| `keys.rs` | Creates, loads and replaces the server's keys |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
@@ -68,6 +76,7 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `quorum_approvals` | Approvals for those requests, with any attached grant |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
+| `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 
 No table has a column for images, page content or usage time.
 
@@ -213,7 +222,8 @@ whether it is unknown or belongs to another moderator. There is no route that de
 `enabled` to false instead.
 
 Each channel has a `status`. `unusable` means that its stored settings cannot be decrypted or read, so it gets
-no alerts. After a restart that is every channel (#44). If they cannot be decrypted, `config_json` is null.
+no alerts. After [lost keys were replaced](./trust-and-keys.md#lost-keys) that is every channel. If they cannot be
+decrypted, `config_json` is null.
 Saving the channel again with its `id` repairs it. `ready` says nothing about whether the destination answers.
 
 ### User sessions
@@ -539,8 +549,8 @@ until the device next connects.
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
 quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts, releases,
-[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go) and
-[alerts that were not delivered](#delivery-and-failures).
+[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go),
+[alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
 **Every moderator on the server can read the log, so an entry holds no text that a device, a user or a moderator
 wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the

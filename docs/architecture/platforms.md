@@ -168,8 +168,9 @@ release, and with 143 when it is told to stop, so the unit restarts it in every 
 
 - That the DNS proxy answers does not show that the system sends its lookups there.
 - Active grants are not saved. After a restart they apply again from the first heartbeat on.
-- The server creates a new signing key at every start (#44). The daemon then rejects its answers: it keeps
-  enforcing and sending, but forgets no event, and gets no new policy, grant or release.
+- The daemon cannot follow the server to another signing key. If the server's
+  [lost keys were replaced](./trust-and-keys.md#lost-keys), it rejects the answers: it keeps enforcing and
+  sending, but forgets no event, and gets no new policy, grant or release until it is enrolled again.
 
 **Build.**
 
