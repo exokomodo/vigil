@@ -2917,17 +2917,66 @@ impl Database {
             "SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![to_i64(limit as u64)], |r| {
-            Ok(AuditLogRecord {
-                id: r.get(0)?,
-                actor_type: r.get(1)?,
-                actor_id: r.get(2)?,
-                action: r.get(3)?,
-                target_id: r.get(4)?,
-                details_json: r.get(5)?,
-                created_at: from_i64(r.get(6)?),
-            })
-        })?;
+        let rows = stmt.query_map(params![to_i64(limit as u64)], read_audit_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// List the latest audit entries that concern `moderator_id`: what they did themselves, what
+    /// happened to their account or alert channels, and everything about a user assigned to them, with
+    /// that user's devices, requests, policies, grants and MDM commands. An entry about the server
+    /// itself names nobody and is visible to every moderator.
+    ///
+    /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
+    /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_audit_log_for_moderator(
+        &self,
+        moderator_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AuditLogRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "WITH my_users AS (
+                 SELECT user_id AS id FROM moderator_assignments WHERE moderator_id = ?1
+             ), my_devices AS (
+                 SELECT id FROM devices WHERE user_id IN my_users
+             ), my_targets AS (
+                 SELECT ?1 AS id
+                 UNION SELECT id FROM my_users
+                 UNION SELECT id FROM my_devices
+                 UNION SELECT id FROM access_requests WHERE user_id IN my_users
+                 UNION SELECT id FROM quorum_requests WHERE user_id IN my_users
+                 UNION SELECT id FROM alert_channels WHERE moderator_id = ?1
+             )
+             SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
+             FROM audit_log
+             WHERE CASE actor_type
+                       WHEN 'moderator' THEN actor_id = ?1
+                       WHEN 'device' THEN actor_id IN my_devices
+                       WHEN 'user' THEN actor_id IN my_users
+                       ELSE target_id IS NULL
+                   END
+                OR CASE action
+                       WHEN 'POLICY_PUBLISHED' THEN target_id IN (
+                           SELECT id FROM policies WHERE user_id IN my_users
+                       )
+                       WHEN 'GRANT_ISSUED' THEN target_id IN (
+                           SELECT id FROM unlock_grants WHERE device_id IN my_devices
+                       )
+                       WHEN 'MDM_COMMAND_QUEUED' THEN target_id IN (
+                           SELECT c.command_uuid
+                           FROM mdm_commands c JOIN mdm_enrollments e ON e.udid = c.udid
+                           WHERE e.device_id IN my_devices
+                       )
+                       ELSE target_id IN my_targets
+                   END
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![moderator_id, to_i64(limit as u64)], read_audit_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
@@ -4293,6 +4342,18 @@ fn active_grants(
         }
     }
     Ok(grants)
+}
+
+fn read_audit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLogRecord> {
+    Ok(AuditLogRecord {
+        id: r.get(0)?,
+        actor_type: r.get(1)?,
+        actor_id: r.get(2)?,
+        action: r.get(3)?,
+        target_id: r.get(4)?,
+        details_json: r.get(5)?,
+        created_at: from_i64(r.get(6)?),
+    })
 }
 
 fn insert_audit(
