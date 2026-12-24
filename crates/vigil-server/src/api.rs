@@ -31,6 +31,7 @@ use crate::db::{
     QuorumRequestWithApprovals, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
     WindowSummary, WriteTransaction, is_acting_role,
 };
+use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
 use crate::grant_limits::check_grant_limits;
@@ -2324,11 +2325,15 @@ async fn device_heartbeat(
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
         .map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let new_state = if payload.health_flags.is_healthy() {
+    let reported_state = if payload.health_flags.is_healthy() {
         "healthy"
     } else {
         "degraded"
     };
+    let new_state = state_for_travel_window(
+        reported_state,
+        state.db.has_active_travel_window(&device.id, now)?,
+    );
 
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
