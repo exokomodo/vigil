@@ -8,18 +8,25 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--listen` | `127.0.0.1:8080` | HTTP bind address |
 | `--db` | `vigil.db` | SQLite file |
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
+| `--key-file` | The `--db` path followed by `.keys` | File holding the [server's keys](./trust-and-keys.md#server-key-and-master-key), created for a new database |
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 
-The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
+The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file, and
+`VIGIL_SERVER_KEYS` can hold the contents of the key file.
 
-`vigil-server assign-primary --db <file> --user <id> --moderator <id>` does not start the server. It
-[gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator).
+Two commands do their work and exit instead of starting the server. Both take `--db` and `--key-file`, and
+refuse a database that no server has used:
 
-It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
-keys: both server keys are regenerated on every start (#44). It is single-tenant (#46). Ctrl-C, or `SIGTERM`
-on Unix, stops it after [the alerts under way](#delivery-and-failures) have ended.
+| Command | Does |
+| --- | --- |
+| `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
+| `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
+
+The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It is
+single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
+[the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
 | --- | --- |
@@ -27,12 +34,17 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 | `api.rs` | Router, handlers and authentication |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
+| `keys.rs` | Creates, loads and replaces the server's keys |
+| `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
+| `db/gaps.rs` | Tables and queries of the gap ledger |
 | `deadman.rs` | Dead-man's-switch sweep |
+| `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
+| `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `rate_limit.rs` | In-memory limits for user routes and moderator sign-in |
@@ -41,7 +53,9 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 ## Data model
 
 The schema is created in `Database::init_connection` in `db.rs` with `CREATE TABLE IF NOT EXISTS`.
-There is no migration framework. The database runs in WAL mode with foreign keys on.
+There is no migration framework. `log_chain::upgrade` in `db/log_chain.rs` adds the chain columns, to old and new
+databases alike. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
+it begins.
 
 | Table | Holds |
 | --- | --- |
@@ -53,13 +67,20 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `moderator_assignments` | Which moderator is assigned to which user, and in what role |
 | `enrollment_tokens` | Hashes of single-use device enrollment tokens |
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
+| `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
 | `policies` | Every published signed policy version |
 | `unlock_grants` | Signed grants, including releases |
 | `access_requests` | Exceptions requested from a device, and their outcome |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
+| `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
+| `heartbeat_schedules` | How often each device was last told to send heartbeats |
+| `server_presence` | One row: when this server first and last said that it runs, and when it will again |
+| `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
 | `audit_log` | Administrative and security actions |
+| `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
+| `log_checkpoint` | One row: the latest signed checkpoint of the chain |
 | `mdm_enrollments` | Apple devices known to the MDM endpoints |
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_commands` | Queued MDM commands and their results |
@@ -68,8 +89,11 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `quorum_approvals` | Approvals for those requests, with any attached grant |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
+| `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
+| `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 
-No table has a column for images, page content or usage time.
+No table has a column for images, page content or usage time. A test fails when a column that can hold text is added
+without review.
 
 ## Routes and authentication
 
@@ -77,7 +101,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/assets/*` | None |
+| Console | `/`, `/key-setup`, `/assets/*` | None |
 | Public | `/api/v1/health`, `/api/v1/profiles` | None |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
@@ -88,11 +112,28 @@ All routes are registered in `build_router` in `api.rs`.
 | User sign-in | `/api/v1/user/login` | Single-use login code |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
 | Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
+
+### Key setup page
+
+`/key-setup` lets a moderator create their [signing key](./trust-and-keys.md#moderator-signing-key) in their own
+browser, without an account. It shows the key once, offers to copy or print it, puts it in a username and
+password form so that a password manager can save it, and then asks for it back. Only when the saved key
+matches does the page show the public key, which goes into the registration request.
+
+- **The private key stays in the browser.** The page's content security policy lets it load its own script and
+  style and nothing else, so requests and form submissions are blocked. The page stores nothing.
+- **It needs HTTPS**, except on a loopback address. Browsers offer no key functions without it, and someone on the
+  network could change the page.
+- **Whoever runs the server controls the page** and could change it to keep keys. A moderator who does not trust
+  them should use `vigilctl keygen` on their own computer.
+- The console has the same address as this page, so a password manager may fill the signing key into the sign-in
+  form. The console does not send a password that looks like a Vigil key.
 
 ### Moderator sessions
 
@@ -115,7 +156,7 @@ sibling subdomain. `authenticate_moderator` in `api.rs` applies the rule, and a 
 calls `authenticate_moderator_to_read`.
 
 These `GET` routes call that and accept the cookie alone: `/mod/users`, `/mod/users/{user_id}/digest`,
-`/mod/users/{user_id}/check-ins`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
+`/mod/users/{user_id}/check-ins`, `/mod/users/{user_id}/held-passcodes`, `/mod/users/{user_id}/gaps`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
 `/mod/requests`, `/mod/events`, `/mod/audit`, `/mod/alerts/channels` and `/mod/mdm/devices/{udid}`, all under
 `/api/v1`. They change nothing, write no audit entry and create no credential. The server allows no
 cross-origin access, so another page can cause such a request but not read the answer.
@@ -146,7 +187,16 @@ end another person's sessions.
 A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. No route changes a password.
+working. No route changes a password. Registration is only in the API: the console has no form for it.
+
+#### Console forms
+
+Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
+as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
+takes a signing key (`/key-setup` does), a bootstrap token or an alert channel's settings. Every form is `method="post"`, so if the script
+does not run, what was typed goes into the request body and not into the address, and the server answers 405.
+The sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers to
+save the password when the form is removed. It returns when the dashboard answers 401.
 
 #### Sign-in attempts
 
@@ -177,8 +227,8 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, check-ins, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
-| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands |
+| Any role, including `viewer` | Read the digest, gaps, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
@@ -213,7 +263,8 @@ whether it is unknown or belongs to another moderator. There is no route that de
 `enabled` to false instead.
 
 Each channel has a `status`. `unusable` means that its stored settings cannot be decrypted or read, so it gets
-no alerts. After a restart that is every channel (#44). If they cannot be decrypted, `config_json` is null.
+no alerts. After [lost keys were replaced](./trust-and-keys.md#lost-keys) that is every channel. If they cannot be
+decrypted, `config_json` is null.
 Saving the channel again with its `id` repairs it. `ready` says nothing about whether the destination answers.
 
 ### User sessions
@@ -225,7 +276,8 @@ session that lasts 30 days, or until the user [ends it](#ending-sessions).
 The summary and check-in routes accept either that session or a signed request from one of the user's
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
 limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
-log.
+log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
+too.
 
 A separate operator role is planned in #39.
 
@@ -242,10 +294,37 @@ a `viewer`, or have no assignment:
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
 | Generated offline release code | Not accepted as the reason for a release. [The device still accepts the code](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Unexpired grant | Not relayed, not accepted as the reason for a release, and not counted as a travel window. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
+| Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
 | Published policy, enrolled device, user session, completed release | Unchanged |
 
 Apart from a cancelled MDM command, nothing is deleted or marked, so what has not expired counts again if the
 moderator gets an acting role back.
+
+### Held passcodes
+
+A moderator can hold a passcode that the user must not know. [The guide](../held-passcodes.md) describes the
+flow in the console. The passcode is created in the moderator's browser. The server has no route, column or log
+line for it, and the two `POST` routes refuse any request body with 400.
+
+All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `ios` device, or
+`administrator_password` for a `windows`, `macos` or `linux` one.
+
+| Route | Who | Effect |
+| --- | --- | --- |
+| `GET /users/{user_id}/held-passcodes` | Any assigned moderator | The current records, and who can take over. That second list is empty for a `viewer` |
+| `POST /devices/{id}/held-passcodes/{kind}` | The holder, the named successor, or any acting moderator if there is no record | Records that the caller holds a new passcode from now on, and ends the earlier record |
+| `POST /devices/{id}/held-passcodes/{kind}/confirm` | The holder | Records that they still have it |
+| `PUT /devices/{id}/held-passcodes/{kind}/handover` | The holder or a `primary` | Names the successor in `to_moderator_id`. Naming the holder withdraws it |
+| `DELETE /devices/{id}/held-passcodes/{kind}` | The holder or a `primary` | Ends the record |
+
+- **The routes that change something need an acting role.** A `viewer` gets a 403.
+- **The holder stays on record until the successor has set a new passcode.** Nobody else can record over them (409).
+- **The server cannot check any of this.** A record is what a moderator said, not proof that a passcode is set.
+- **Audit entries** are `HELD_PASSCODE_RECORDED`, `_CONFIRMED`, `_HANDOVER_SET`, `_ENDED` and `_REMINDER_SENT`, and
+  `HELD_PASSCODE_CHANGE_REFUSED` when an acting moderator tries something that the rules above do not allow.
+- **Reminders** go out with the dead-man's-switch sweep. When the holder has not confirmed for 180 days, the server
+  sends a `HELD_PASSCODE_CHECK_DUE` alert at `WARN`, and another every 30 days until they do. As with every alert, it
+  goes to all moderators assigned to the user. A released device causes none.
 
 ### Lifetimes a moderator can choose
 
@@ -291,21 +370,31 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 
 | State | Set when |
 | --- | --- |
-| `healthy` | At enrollment, or a heartbeat reports the core health flags as true |
+| `unknown` | At enrollment, until the first heartbeat, or a heartbeat leaves out a core health flag and reports none as false |
+| `healthy` | A heartbeat reports the core health flags as true and no travel window is active |
 | `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
-| `travel` | A sweep finds an active `travel_window` grant |
+| `travel` | The device would be `healthy`, and a heartbeat or sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
 
-Any accepted heartbeat sets the state to `healthy` or `degraded` again. What the health flags mean is described
-in [protocol.md](./protocol.md#health-flags).
+During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
+the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
+`tamper_suspected` stay visible while a device travels.
+
+Any accepted heartbeat sets the state to `healthy`, `travel`, `degraded` or `unknown` again, unless an event in it sets
+`tamper_suspected` or `unenrolled`. After a window ends, `travel` remains until the next heartbeat, or until a
+sweep finds the device overdue. What the health flags mean is described in
+[protocol.md](./protocol.md#health-flags).
 
 **`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
 exact repeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`
 changes it. The refusals are recorded as `RELEASED_DEVICE_REFUSED`, [once an hour](#repeated-refusals). To
 protect the hardware again, enroll it again, which creates a new device. Earlier versions let a heartbeat
 revive a released device. At start, the server sets every such device back to `unenrolled`.
+
+Earlier versions called a device `healthy` from its enrollment. At start, the server sets every such device that
+has never sent a heartbeat to `unknown`.
 
 ## Reported events
 
@@ -326,6 +415,7 @@ One refused event does not affect the others or the heartbeat:
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
+| Metadata or an ID with [image data](../no-image-data.md#what-the-server-does-with-an-image) in it | The same as without it, with the size in place of each value removed from the metadata. An ID is replaced by one from the server, so a repeat of that event is stored again | One `IMAGE_DATA_REMOVED` for each request |
 | A `LOCAL_AI_FLAGGED` event that is not a [content finding](./protocol.md#content-findings) | Its own kind, at `WARN` or above, with only the reason `malformed_content_report` as metadata. An ID that could hold text is replaced by one from the server, so a repeat of that event is stored again | `CONTENT_REPORT_REJECTED`, with nothing from the metadata |
 
 All but the exact repeat alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
@@ -342,12 +432,12 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 ## Dead-man's switch
 
 `sweep_deadman_switch` in `deadman.rs` runs at each interval. For every device that is not
-`unenrolled` or already `missing`:
+`unenrolled` or [already `missing`](#a-device-that-stays-missing):
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
-2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only while the
-   moderator who issued it has an acting role, for 7 days at most, and only when its stored scope parses as
-   `travel_window`.
+2. If a `travel_window` grant is active, it changes `healthy` to `travel`, keeps any other state, and stops
+   there. A grant counts only while the moderator who issued it has an acting role, for 7 days at most, and
+   only when its stored scope parses as `travel_window`.
    A scope that does not parse does not count, and is logged as a warning.
 3. If the silence is longer than the device's grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
@@ -360,11 +450,81 @@ The grace window comes from the user's policy and is refreshed on each heartbeat
 | `focus` profile | 10 minutes | 2 hours |
 | `strict` profile | 5 minutes | 30 minutes |
 
-The daemon does not read the interval from policy today. It uses `--heartbeat-secs`, which defaults to
-900.
+The daemon follows the interval in its policy, or `--heartbeat-secs` if that is shorter. The default for it
+is 900. Daemons from before the gap ledger ignored the policy and always used `--heartbeat-secs`.
 
-A device that is already `missing` is skipped, so there is one alert per outage. When it returns, nothing
-records when the outage ended or how long it lasted. The gap ledger in #24 changes both.
+### A device that stays missing
+
+`missing` is not the end. While the silence lasts, the sweep stores another `CRITICAL_DEADMAN` event and alerts
+again every 24 hours. An active travel window holds this off, as it does the first alert. An accepted heartbeat
+ends it.
+
+The event's metadata has `server_down_sec`, the part of the silence in which the server itself was not running.
+The alert does not, so after a long server outage the first sweep can alert for every device. The console shows how
+much of it was the server.
+
+## Gap ledger
+
+The `gaps` table records every period in which a device was not heard from when it should have been. It does not
+depend on the device's state, a pause, a travel window or the grace window: those decide about alerts, not about
+what is recorded. `update_gap_ledger` in `deadman.rs` runs before each sweep.
+
+- **A gap opens** when no heartbeat was accepted for longer than the interval plus the smaller of the interval and
+  60 seconds. The interval is that of the policy in force at the last heartbeat, or 900 seconds.
+- **It starts at the last heartbeat**, or at enrollment if there was none, because nothing is known after that. It can
+  therefore be longer than the actual outage by up to one interval.
+- **The next accepted heartbeat closes it**, in the same transaction. If the sweep had not opened a row yet, the
+  heartbeat adds a closed one.
+- **Releasing the device closes it too**, at the time of the release and with the cause `unknown`.
+- **Skipped sequence numbers** are counted in `skipped_heartbeats`. If the heartbeat after them came in time, the row has
+  the kind `sequence` and not `silence`. A number is skipped when the device sent a heartbeat that the server never
+  accepted.
+- **Events sent to `/events` do not close a gap.** Only a heartbeat does.
+
+A short stop that ends before the next heartbeat was due is not a gap.
+
+### Causes
+
+`classify` in `gaps.rs` picks the first one that fits when the gap closes. The uptime comes from the device, which can
+lie about it, and the console says so wherever it shows a cause that rests on it. The daemon reports the uptime of its
+own process, so a lower value means that the daemon or the whole machine was restarted. Nothing tells these apart.
+
+| Cause | Evidence |
+| --- | --- |
+| `unknown` | The gap began before the server recorded its own outages |
+| `server_down` | Without the server's own outages, the device was never overdue |
+| `unknown` | There was no heartbeat before the gap to compare with, or the uptime is higher than the time that passed allows |
+| `restarted` | The uptime is lower than before the gap |
+| `stopped_or_asleep` | The uptime grew by less than the time that passed |
+| `travel_window`, `pause` | The uptime grew by the time that passed, and a grant issued before the gap covered all of it |
+| `disconnected` | The uptime grew by the time that passed |
+
+A gap that is still open is `unknown`. `covered_by` names a grant that covered the whole gap whatever the cause is, so
+a restart during a travel window shows as both. A journal that proves what a device did while offline is planned in #25.
+
+### Server downtime
+
+A server that is not running hears nobody. `spawn_deadman_scheduler` stores in `server_presence` when it last ran, at
+every sweep. At a start, and when a sweep comes more than two intervals late (at least 60 seconds), for example because
+the machine was suspended, the time since then goes into `server_outages`. The recorded start can be early by up to one
+sweep interval.
+
+`server_down_sec` in a gap is the part of it in such an outage. A device that was silent on its own for too long before
+or after the outage does not get the cause `server_down`.
+
+### Permanence
+
+Triggers in the database refuse to delete a gap, to change a closed one, to change where an open one started, and to
+replace one through an insert. The same holds for `server_outages`. No route or command changes either. This protects
+against mistakes and faulty code. Someone who can write to the database file can drop the triggers, which hash chaining
+in #27 is meant to reveal.
+
+### Reading it
+
+`GET /api/v1/mod/users/{user_id}/gaps` and `GET /api/v1/user/{user_id}/gaps` return the open gaps and the latest 100
+closed ones. `older` says how many more there are, and `?before=<next_before>` lists the next page. The digest and the
+user's summary have the open ones and the latest 10 in `gaps`, and the totals for their window in `silence`. The
+totals keep silence and server downtime apart.
 
 ## Alerts
 
@@ -384,7 +544,7 @@ to `WARN`.
 
 Alerts are sent for a missing device, a sequence problem, reported events at `WARN` or above, releases,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`. Access requests and check-ins are `INFO`, so they reach only channels set to
+`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests and check-ins are `INFO`, so they reach only channels set to
 that level.
 
 ### Where alerts may go
@@ -440,7 +600,9 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | Reported events, releases and MDM removal | None |
 
-The `digest_mode` setting is stored but nothing reads it, so every alert is sent immediately.
+Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
+setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
+unused column.
 
 ### Delivery and failures
 
@@ -465,9 +627,14 @@ address, which can hold a token, and the other server's reply.
 ## Digest
 
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
-last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
-check-ins. Events are counted in the database without a limit. It is calculated on request and is not sent on a schedule. It contains no time-use data
-(#35).
+last severe event, a 0 to 100 protection score, counts for the window, suggested next steps, recent
+check-ins and the [silent periods](#gap-ledger). Events are counted in the database without a limit. The streak and the score are `null` while no
+active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
+request and is not sent on a schedule. It contains no time-use data (#35).
+
+`log_checkpoint` in the digest, and in the user's summary, is the latest [signed checkpoint](#log-chain) of the
+server's log, or null before the first one. The console offers it to moderators and users as a file to save. Nobody
+holds a copy unless they save one.
 
 ## DNS gateway
 
@@ -540,8 +707,8 @@ until the device next connects.
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
 quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts, releases,
-[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go) and
-[alerts that were not delivered](#delivery-and-failures).
+[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go),
+[alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
 **Every moderator on the server can read the log, so an entry holds no text that a device, a user or a moderator
 wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
@@ -553,7 +720,8 @@ Entries that an earlier version wrote are kept as they are.
 
 A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
 not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
-counted and those whose role had lapsed.
+counted and those whose role had lapsed. A grant stored for a device whose pinned moderator key the server does
+not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
@@ -561,8 +729,37 @@ ID, kind, minimum severity and whether it is enabled, and never its destination 
 
 Sign-outs are logged. Successful sign-ins by moderators and check-ins they post are not logged.
 
-The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
-checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.
+`GET /api/v1/mod/audit` returns the latest 200 rows.
+
+### Log chain
+
+The code only ever inserts rows into `audit_log` and `tamper_events`. Both are linked into
+[one hash chain](./protocol.md#log-chain), so a later change to a row can be found.
+[What that proves](./trust-and-keys.md#what-the-log-chain-proves) depends on somebody keeping a checkpoint.
+
+- **A row and its place in the chain are stored in one transaction.** Where the change that a row describes uses
+  `Database::in_transaction`, it is part of that transaction too. Many moderator routes write their audit entry
+  after the change, in a second transaction.
+- **The server signs the head of the chain** with its Ed25519 key after a sweep, when the chain has grown and the
+  latest checkpoint is an hour old or was signed with another key. The log is flushed to disk first, so a power
+  failure does not leave it shorter than a checkpoint that was given out.
+- **Rows from before the upgrade are not in the chain.** Their chain columns are null. The start of the chain
+  records how many there were, so adding or deleting one is found, but editing one is not.
+- **The server does not start** if the rows are chained and the `log_chain` row is gone. Restore the database.
+- **Do not run an older version on an upgraded database.** The rows it writes are outside the chain, and
+  `verify-log` reports them.
+- `heartbeats`, and every other table, are not in the chain.
+
+To check a database, run this on a machine that can read it. The server may keep running.
+
+```sh
+vigilctl verify-log --db vigil.db --checkpoint vigil-log-checkpoint.json --server-key <server_pk_b64>
+```
+
+It prints how many entries the checkpoint covers, how many came later and how many older rows are not covered, or
+says what is wrong and exits with an error. Copy a database with SQLite's backup command, or copy its `-wal`
+file too. Without that file the latest entries are absent, and the log looks truncated. So does a database
+restored from a backup that is older than the checkpoint.
 
 ### Repeated refusals
 

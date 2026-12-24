@@ -1,10 +1,12 @@
-"use strict";
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
+import { setupHeldPasscodes } from "./held-passcodes.js";
+import { looksLikeVigilKey } from "./key-text.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 // What to say once the page has been loaded again after signing out.
 const SIGNED_OUT_NOTICE = "vigil_signed_out_notice";
+const UNKNOWN = "Unknown";
 class HttpError extends Error {
     status;
     constructor(status, body) {
@@ -19,6 +21,7 @@ function byId(id) {
     }
     return el;
 }
+const loginForm = byId("login-form");
 function escapeHtml(text) {
     return text
         .replaceAll("&", "&amp;")
@@ -31,6 +34,23 @@ function formatTs(ts) {
         return "never";
     return new Date(ts * 1000).toISOString();
 }
+function showOrUnknown(value, show) {
+    return typeof value === "number" ? show(value) : UNKNOWN;
+}
+function mutedText(text) {
+    return `<p class="muted">${escapeHtml(text)}</p>`;
+}
+function mutedRow(columns, text) {
+    return `<tr><td colspan="${columns}" class="muted">${escapeHtml(text)}</td></tr>`;
+}
+function summarizeKnownHtml(values, summarize) {
+    const known = values.filter((value) => typeof value === "number");
+    if (known.length === 0)
+        return UNKNOWN;
+    const unknown = values.length - known.length;
+    const note = unknown > 0 ? `<br/><span class="kpi-label">${unknown} unknown</span>` : "";
+    return `${escapeHtml(summarize(known))}${note}`;
+}
 function tierBadgeClass(tier) {
     if (tier === "TIER_2_HARDENED")
         return "badge badge-ok";
@@ -41,7 +61,7 @@ function tierBadgeClass(tier) {
 function stateBadgeClass(state) {
     if (state === "healthy")
         return "badge badge-ok";
-    if (state === "travel" || state === "degraded")
+    if (state === "travel" || state === "degraded" || state === "unknown")
         return "badge badge-warn";
     return "badge badge-bad";
 }
@@ -79,6 +99,7 @@ function setStatus(msg, isError = false) {
     banner.textContent = msg;
     banner.className = isError ? "banner banner-error" : "banner banner-ok";
 }
+const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 async function loadProfiles() {
     const grid = byId("profiles-grid");
     try {
@@ -90,10 +111,7 @@ async function loadProfiles() {
         grid.innerHTML = profiles
             .map((p) => `
         <article class="profile-card">
-          <div class="triage-head">
-            <h3>${escapeHtml(p.name)}</h3>
-            <span class="${tierBadgeClass(p.recommended_tier)}">${escapeHtml(p.recommended_tier)}</span>
-          </div>
+          <h3>${escapeHtml(p.name)}</h3>
           <p class="muted">${escapeHtml(p.tagline)}</p>
           <p>${escapeHtml(p.summary)}</p>
           <p class="muted">SafeSearch: ${escapeHtml(p.safesearch_summary)} · Grace ${p.heartbeat_grace_sec}s</p>
@@ -106,38 +124,58 @@ async function loadProfiles() {
     }
 }
 async function loadDashboard(notice) {
+    const token = sessionToken;
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
         renderModeratorKpis(data);
-        renderTriage(byId("triage-list"), data.triage ?? []);
-        populateModeratorUsers(data.users ?? [], data.digests ?? []);
+        renderTriage(byId("triage-list"), data.triage, data.devices);
+        populateModeratorUsers(data.users, data.digests ?? []);
         renderDevices(data.devices);
         renderRequests(data.pending_requests);
         renderEvents(data);
+        renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
+        void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
+        renderGaps("mod", data.digests ?? [], data.devices);
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
+        renderModeratorUnavailable();
+        heldPasscodes.showUnavailable();
+        if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
+            sessionToken = null;
+            showSessionControls();
+        }
         setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
+        renderGapsUnknown("mod");
     }
 }
 function renderModeratorKpis(data) {
     const digests = data.digests ?? [];
-    const bestStreak = digests.reduce((max, d) => Math.max(max, d.clean_streak_days), 0);
-    const avgScore = digests.length > 0
-        ? Math.round(digests.reduce((acc, d) => acc + d.protection_score, 0) / digests.length)
-        : null;
     const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
-    byId("mod-kpi-streak").textContent =
-        digests.length > 0 ? `${bestStreak}d` : "—";
-    byId("mod-kpi-score").textContent =
-        avgScore !== null ? `${avgScore} / 100` : "—";
+    byId("mod-kpi-streak").innerHTML = summarizeKnownHtml(digests.map((d) => d.clean_streak_days), (streaks) => `${Math.max(...streaks)}d`);
+    byId("mod-kpi-score").innerHTML = summarizeKnownHtml(digests.map((d) => d.protection_score), (scores) => `${Math.round(scores.reduce((sum, s) => sum + s, 0) / scores.length)} / 100`);
     byId("mod-kpi-devices").textContent =
         `${healthyDevices} / ${data.devices.length}`;
     byId("mod-kpi-requests").textContent = String(data.pending_requests.length);
 }
+function renderModeratorUnavailable() {
+    for (const id of ["streak", "score", "devices", "requests"]) {
+        byId(`mod-kpi-${id}`).textContent = UNKNOWN;
+    }
+    renderTriage(byId("triage-list"), undefined, []);
+    renderCheckIns(byId("mod-checkins-list"), undefined);
+    byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices.");
+    byId("requests-list").innerHTML = mutedText("Could not load access requests.");
+    byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
+}
 function populateModeratorUsers(users, digests) {
     const select = byId("mod-checkin-user");
     const previous = select.value;
+    if (!users) {
+        select.innerHTML = `<option value="">Could not load protected users</option>`;
+        renderCheckIns(byId("mod-checkins-list"), undefined);
+        return;
+    }
     if (users.length === 0) {
         select.innerHTML = `<option value="">No assigned protected users yet</option>`;
         renderCheckIns(byId("mod-checkins-list"), []);
@@ -151,7 +189,7 @@ function populateModeratorUsers(users, digests) {
     }
     const selectedId = select.value;
     const selectedDigest = digests.find((d) => d.user_id === selectedId);
-    renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins ?? []);
+    renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins);
 }
 async function loadModeratorCheckIns(userId) {
     if (!userId)
@@ -161,12 +199,24 @@ async function loadModeratorCheckIns(userId) {
         renderCheckIns(byId("mod-checkins-list"), checkIns);
     }
     catch (err) {
+        renderCheckIns(byId("mod-checkins-list"), undefined);
         setStatus(`Failed to load check-ins: ${String(err)}`, true);
     }
 }
-function renderTriage(container, items) {
+function emptyTriageText(devices) {
+    if (devices.length === 0)
+        return "No enrolled devices yet, so there is nothing to check.";
+    return devices.every((d) => d.deadman_state === "healthy")
+        ? "All enrolled devices look healthy with zero open action items."
+        : "No open action items.";
+}
+function renderTriage(container, items, devices) {
+    if (!items) {
+        container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
+        return;
+    }
     if (items.length === 0) {
-        container.innerHTML = `<p class="muted">All enrolled devices look healthy with zero open action items.</p>`;
+        container.innerHTML = mutedText(emptyTriageText(devices));
         return;
     }
     container.innerHTML = items
@@ -182,6 +232,10 @@ function renderTriage(container, items) {
         .join("");
 }
 function renderCheckIns(container, items) {
+    if (!items) {
+        container.innerHTML = mutedText("Could not load check-ins.");
+        return;
+    }
     if (items.length === 0) {
         container.innerHTML = `<p class="muted">No check-ins recorded yet. Start the conversation cleanly.</p>`;
         return;
@@ -200,6 +254,18 @@ function renderCheckIns(container, items) {
       </div>`)
         .join("");
 }
+function renderLogCheckpoint(id, checkpoint) {
+    const box = byId(id);
+    if (!checkpoint) {
+        box.textContent = "The server has not provided a checkpoint.";
+        return;
+    }
+    const link = document.createElement("a");
+    link.href = `data:application/json,${encodeURIComponent(JSON.stringify(checkpoint))}`;
+    link.download = "vigil-log-checkpoint.json";
+    link.textContent = "Save the latest checkpoint";
+    box.replaceChildren(link);
+}
 function renderDevices(devices) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
@@ -213,8 +279,8 @@ function renderDevices(devices) {
         <td>${escapeHtml(d.platform)}</td>
         <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
         <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
-        <td>v${d.active_policy_version}</td>
-        <td>${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})</td>
+        <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
+        <td>${d.last_heartbeat_at === null ? "never" : `${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`)
         .join("");
 }
@@ -269,26 +335,171 @@ function renderEvents(data) {
         <td>${formatTs(ev.received_at)}</td>
         <td><span class="badge ${ev.severity === "INFO" ? "badge-ok" : "badge-bad"}">${escapeHtml(ev.severity)}</span></td>
         <td>${escapeHtml(ev.kind)}</td>
-        <td><code>${escapeHtml(ev.device_id)}</code></td>
-        <td><code>${escapeHtml(ev.metadata_json)}</code></td>
+        <td class="cell-wrap"><code>${escapeHtml(ev.device_id)}</code></td>
+        <td class="cell-wrap"><code>${escapeHtml(ev.metadata_json)}</code></td>
       </tr>`)
         .join("");
     if (data.events_not_shown > 0) {
         tbody.innerHTML += `<tr><td colspan="5" class="muted">${data.events_not_shown} more events are not shown, ${data.severe_events_not_shown} of them HIGH_TAMPER or above.</td></tr>`;
     }
 }
+const GAP_CAUSES = {
+    unknown: "Cause unknown",
+    server_down: "The Vigil server was not running",
+    restarted: "Vigil was restarted, or the device was off, going by the uptime the device reports",
+    stopped_or_asleep: "Vigil was stopped or the device was asleep for part of this time, going by the uptime the device reports",
+    disconnected: "The device reports that Vigil kept running, but its heartbeats did not get here",
+    travel_window: "Approved travel window. The device reports that Vigil kept running",
+    pause: "During an approved pause of filtering. The device reports that Vigil kept running",
+};
+const GAP_COVERS = {
+    travel_window: "An approved travel window covered all of it.",
+    pause: "An approved pause of filtering covered all of it. A pause does not excuse silence.",
+};
+function formatDuration(totalSecs) {
+    const units = [
+        ["d", Math.floor(totalSecs / 86400)],
+        ["h", Math.floor(totalSecs / 3600) % 24],
+        ["m", Math.floor(totalSecs / 60) % 60],
+        ["s", Math.floor(totalSecs) % 60],
+    ];
+    const first = units.findIndex(([, count]) => count > 0);
+    if (first < 0)
+        return "0s";
+    return units
+        .slice(first, first + 2)
+        .filter(([, count]) => count > 0)
+        .map(([unit, count]) => `${count}${unit}`)
+        .join(" ");
+}
+function plural(count, one, many) {
+    return `${count} ${count === 1 ? one : many}`;
+}
+function gapBadge(gap) {
+    if (gap.ended_at === null)
+        return `<span class="badge badge-bad">STILL SILENT</span>`;
+    if (gap.cause === "server_down")
+        return `<span class="badge badge-info">SERVER DOWN</span>`;
+    if (gap.kind === "sequence")
+        return `<span class="badge badge-warn">HEARTBEATS LOST</span>`;
+    return gap.cause === "unknown"
+        ? `<span class="badge badge-bad">UNEXPLAINED</span>`
+        : `<span class="badge badge-warn">ENDED</span>`;
+}
+function gapCauseText(gap) {
+    if (gap.ended_at === null)
+        return "The cause can be judged once the device reports again";
+    if (gap.ended_by_release)
+        return "The device was released before it reported again. Cause unknown";
+    return GAP_CAUSES[gap.cause] ?? "Cause unknown";
+}
+function gapNotes(gap) {
+    const notes = [];
+    if (gap.server_down_sec > 0) {
+        notes.push(`The Vigil server was not running for ${formatDuration(gap.server_down_sec)} of it.`);
+    }
+    if (gap.covered_by !== null) {
+        notes.push(GAP_COVERS[gap.covered_by] ?? "A grant covered all of it.");
+    }
+    if (gap.skipped_heartbeats) {
+        notes.push(`${plural(gap.skipped_heartbeats, "numbered heartbeat", "numbered heartbeats")} never arrived.`);
+    }
+    if (gap.uptime_after_sec !== null) {
+        const before = gap.uptime_before_sec === null ? "unknown" : formatDuration(gap.uptime_before_sec);
+        notes.push(`Uptime reported by the device: ${before} before, ${formatDuration(gap.uptime_after_sec)} after.`);
+    }
+    return notes;
+}
+function gapCard(gap, deviceName) {
+    const headline = gap.kind === "sequence"
+        ? `${deviceName}: heartbeats missing within ${formatDuration(gap.duration_sec)}`
+        : `${deviceName}: silent for ${formatDuration(gap.duration_sec)}`;
+    const until = gap.ended_at === null ? "now" : formatTs(gap.ended_at);
+    return `
+    <div class="triage-card">
+      <div class="triage-head">
+        <strong>${escapeHtml(headline)}</strong>
+        ${gapBadge(gap)}
+      </div>
+      <p>${escapeHtml(gapCauseText(gap))}.</p>
+      <p class="muted">${escapeHtml(`${formatTs(gap.started_at)} until ${until}`)}</p>
+      <p class="muted">${escapeHtml(gapNotes(gap).join(" "))}</p>
+    </div>`;
+}
+function silenceText({ silence, window }) {
+    const parts = [
+        `Last ${plural(window.days, "day", "days")}: ${plural(silence.gap_count, "silent period", "silent periods")}`,
+    ];
+    if (silence.open_gap_count > 0)
+        parts.push(`${silence.open_gap_count} still open`);
+    if (silence.gap_count > 0) {
+        parts.push(`${formatDuration(silence.silent_sec)} in total while the server was running`);
+    }
+    if (silence.server_down_sec > 0) {
+        parts.push(`${formatDuration(silence.server_down_sec)} while it was not`);
+    }
+    if (silence.sequence_gap_count > 0) {
+        parts.push(`heartbeats lost ${plural(silence.sequence_gap_count, "other time", "other times")}`);
+    }
+    return `${parts.join(", ")}.`;
+}
+function renderGapsUnknown(view) {
+    byId(`${view}-gaps-list`).innerHTML =
+        `<p class="muted">Not loaded, so whether devices were silent is unknown.</p>`;
+}
+function renderGaps(view, users, devices) {
+    const container = byId(`${view}-gaps-list`);
+    if (users.length === 0) {
+        container.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
+        return;
+    }
+    const names = new Map(devices.map((d) => [d.id, d.name]));
+    container.innerHTML = users
+        .map((user, index) => `
+      <h3>${escapeHtml(user.display_name)}</h3>
+      <p class="muted">${escapeHtml(silenceText(user))}</p>
+      ${user.gaps.gaps.length === 0
+        ? `<p class="muted">No silent periods have been recorded.</p>`
+        : user.gaps.gaps.map((gap) => gapCard(gap, names.get(gap.device_id) ?? gap.device_id)).join("")}
+      ${user.gaps.older > 0
+        ? `<button type="button" class="btn" data-older-gaps="${index}">Show Older (${user.gaps.older})</button>`
+        : ""}`)
+        .join("");
+    container.querySelectorAll("button[data-older-gaps]").forEach((btn) => {
+        const user = users[Number(btn.dataset.olderGaps)];
+        if (!user)
+            return;
+        btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+                const page = await fetchOlderGaps(view, user);
+                user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
+                renderGaps(view, users, devices);
+            }
+            catch (err) {
+                btn.disabled = false;
+                setStatus(`Could not load older silent periods: ${String(err)}`, true);
+            }
+        });
+    });
+}
+function fetchOlderGaps(view, user) {
+    const base = view === "mod" ? "/api/v1/mod/users" : "/api/v1/user";
+    return apiFetch(`${base}/${encodeURIComponent(user.user_id)}/gaps?before=${user.gaps.next_before}`, {}, view === "mod" ? sessionToken : userToken);
+}
 function renderUserSummary(summary) {
-    const streak = summary.clean_streak_days ?? 0;
-    const score = summary.protection_score ?? 0;
     const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
-    byId("user-streak-days").textContent = `${streak}d`;
-    byId("user-protection-score").textContent = `${score} / 100`;
+    byId("user-streak-days").textContent = showOrUnknown(summary.clean_streak_days, (days) => `${days}d`);
+    byId("user-protection-score").textContent = showOrUnknown(summary.protection_score, (score) => `${score} / 100`);
     byId("user-active-devices").textContent =
         `${healthyCount} / ${summary.devices.length}`;
     byId("user-policy-version").textContent =
-        summary.active_policy_version !== null ? `v${summary.active_policy_version}` : "None";
-    renderTriage(byId("user-triage-list"), summary.triage ?? []);
-    renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins ?? []);
+        summary.active_policy_version === null
+            ? "None"
+            : showOrUnknown(summary.active_policy_version, (version) => `v${version}`);
+    renderTriage(byId("user-triage-list"), summary.triage, summary.devices);
+    renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
+    renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
     const devicesBox = byId("user-devices-list");
     if (summary.devices.length === 0) {
         devicesBox.innerHTML = `<p class="muted">No devices enrolled yet.</p>`;
@@ -308,10 +519,31 @@ function renderUserSummary(summary) {
         </div>`)
             .join("");
     }
+    if (summary.gaps && summary.silence && summary.window) {
+        const { user_id, display_name, gaps, silence, window } = summary;
+        renderGaps("user", [{ user_id, display_name, gaps, silence, window }], summary.devices);
+    }
     byId("user-portal-output").textContent = JSON.stringify(summary, null, 2);
 }
+function renderUserUnavailable() {
+    for (const id of ["streak-days", "protection-score", "active-devices", "policy-version"]) {
+        byId(`user-${id}`).textContent = UNKNOWN;
+    }
+    renderTriage(byId("user-triage-list"), undefined, []);
+    renderCheckIns(byId("user-checkins-list"), undefined);
+    byId("user-devices-list").innerHTML = mutedText("Could not load devices.");
+    byId("user-portal-output").textContent = "Could not load the summary.";
+}
 function showSessionControls() {
-    byId("mod-session").hidden = sessionToken === null;
+    const modSession = byId("mod-session");
+    modSession.hidden = sessionToken === null;
+    if (sessionToken !== null) {
+        loginForm.remove();
+    }
+    else if (!loginForm.isConnected) {
+        loginForm.reset();
+        modSession.before(loginForm);
+    }
     byId("user-session").hidden = userToken === null;
 }
 // End the session on the server first. If that fails, the token still works, so the page keeps it and
@@ -338,10 +570,15 @@ async function handleLogout(view, everywhere) {
     sessionStorage.setItem(SIGNED_OUT_NOTICE, notice);
     window.location.replace(`/?tab=${view}`);
 }
-async function handleLogin(ev) {
-    ev.preventDefault();
+async function handleLogin() {
     const email = byId("login-email").value.trim();
-    const password = byId("login-password").value;
+    const passwordInput = byId("login-password");
+    const password = passwordInput.value;
+    if (looksLikeVigilKey(password)) {
+        passwordInput.value = "";
+        setStatus("That is a signing key, not your password. It was not sent.", true);
+        return;
+    }
     try {
         const res = await apiFetch("/api/v1/mod/login", {
             method: "POST",
@@ -357,8 +594,7 @@ async function handleLogin(ev) {
         setStatus(`Login failed: ${String(err)}`, true);
     }
 }
-async function handleOfflineCalc(ev) {
-    ev.preventDefault();
+async function handleOfflineCalc() {
     const deviceId = byId("offline-device-id").value.trim();
     const challenge = byId("offline-challenge").value.trim();
     const action = byId("offline-action").value;
@@ -375,12 +611,18 @@ async function handleOfflineCalc(ev) {
     }
 }
 async function fetchUserSummary(userId) {
-    const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
-    renderUserSummary(summary);
-    setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    renderGapsUnknown("user");
+    try {
+        const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
+        renderUserSummary(summary);
+        setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+    }
+    catch (err) {
+        renderUserUnavailable();
+        throw err;
+    }
 }
-async function handleUserLogin(ev) {
-    ev.preventDefault();
+async function handleUserLogin() {
     const codeEl = byId("user-login-code");
     try {
         const res = await apiFetch("/api/v1/user/login", {
@@ -413,8 +655,7 @@ async function handleCreateLoginCode() {
         setStatus(`Could not create sign-in code: ${String(err)}`, true);
     }
 }
-async function handleUserSummary(ev) {
-    ev.preventDefault();
+async function handleUserSummary() {
     const userId = byId("user-portal-id").value.trim();
     try {
         await fetchUserSummary(userId);
@@ -423,8 +664,7 @@ async function handleUserSummary(ev) {
         setStatus(`Could not load user summary: ${String(err)}`, true);
     }
 }
-async function handleModCheckIn(ev) {
-    ev.preventDefault();
+async function handleModCheckIn() {
     const userId = byId("mod-checkin-user").value.trim();
     const mood = byId("mod-checkin-mood").value;
     const noteEl = byId("mod-checkin-note");
@@ -447,8 +687,7 @@ async function handleModCheckIn(ev) {
         setStatus(`Failed to post ally note: ${String(err)}`, true);
     }
 }
-async function handleUserCheckIn(ev) {
-    ev.preventDefault();
+async function handleUserCheckIn() {
     const userId = byId("user-portal-id").value.trim();
     const mood = byId("user-checkin-mood").value;
     const noteEl = byId("user-checkin-note");
@@ -487,15 +726,27 @@ function setupTabs() {
         });
     });
 }
+function onSubmit(form, handler) {
+    let pending = false;
+    form.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        if (pending)
+            return;
+        pending = true;
+        void handler().finally(() => {
+            pending = false;
+        });
+    });
+}
 window.addEventListener("DOMContentLoaded", () => {
     setupTabs();
-    byId("login-form").addEventListener("submit", (e) => void handleLogin(e));
-    byId("offline-form").addEventListener("submit", (e) => void handleOfflineCalc(e));
-    byId("user-login-form").addEventListener("submit", (e) => void handleUserLogin(e));
+    onSubmit(loginForm, handleLogin);
+    onSubmit(byId("offline-form"), handleOfflineCalc);
+    onSubmit(byId("user-login-form"), handleUserLogin);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
-    byId("user-portal-form").addEventListener("submit", (e) => void handleUserSummary(e));
-    byId("mod-checkin-form").addEventListener("submit", (e) => void handleModCheckIn(e));
-    byId("user-checkin-form").addEventListener("submit", (e) => void handleUserCheckIn(e));
+    onSubmit(byId("user-portal-form"), handleUserSummary);
+    onSubmit(byId("mod-checkin-form"), handleModCheckIn);
+    onSubmit(byId("user-checkin-form"), handleUserCheckIn);
     byId("mod-checkin-user").addEventListener("change", (e) => {
         const target = e.currentTarget;
         void loadModeratorCheckIns(target.value);

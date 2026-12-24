@@ -444,7 +444,7 @@ pub struct UnlockGrant {
     pub not_before: u64,
     /// Unix timestamp (seconds) when the grant expires (inclusive).
     pub expires_at: u64,
-    /// Whether this grant may only be redeemed once.
+    /// Whether this grant may only be used once. [`crate::grant_use`] defines a use.
     #[serde(default)]
     pub single_use: bool,
 }
@@ -660,15 +660,12 @@ impl PolicyEvaluator {
         blocklist: Option<&BlocklistRef<'_>>,
         clock: ClockHealth,
     ) -> Decision {
-        let normalized = normalize_domain(domain);
-        let trusted_now = clock.trusted_now();
-        let grants_permitted =
-            !(clock.is_tampered() && self.policy.enforcement.fail_closed_on_clock_tamper);
-
-        if grants_permitted && let Some(grant_id) = self.find_domain_grant(&normalized, trusted_now)
-        {
-            return Decision::Allow(DecisionReason::ActiveGrant { grant_id });
+        if let Some(grant) = self.active_domain_grants(domain, clock).next() {
+            return Decision::Allow(DecisionReason::ActiveGrant {
+                grant_id: grant.grant_id.clone(),
+            });
         }
+        let normalized = normalize_domain(domain);
 
         if self
             .deny_domains
@@ -799,26 +796,29 @@ impl PolicyEvaluator {
         Decision::Allow(DecisionReason::DefaultAllow)
     }
 
-    fn find_domain_grant(&self, normalized_domain: &str, trusted_now: u64) -> Option<String> {
-        let device_id = self.policy.device_id.as_deref();
-        for grant in &self.grants {
-            if !grant.is_active_at(device_id, trusted_now) {
-                continue;
-            }
-            match &grant.scope {
-                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => {
-                    return Some(grant.grant_id.clone());
-                }
-                GrantScope::AllowDomain(pattern) => {
-                    let norm_pattern = normalize_rule_pattern(pattern);
-                    if domain_matches_pattern(normalized_domain, &norm_pattern) {
-                        return Some(grant.grant_id.clone());
+    /// The attached grants that allow `domain` at the time of `clock`. There are none when `clock` is
+    /// tampered and `fail_closed_on_clock_tamper` is set.
+    pub fn active_domain_grants(
+        &self,
+        domain: &str,
+        clock: ClockHealth,
+    ) -> impl Iterator<Item = &UnlockGrant> {
+        let normalized = normalize_domain(domain);
+        let permitted =
+            !(clock.is_tampered() && self.policy.enforcement.fail_closed_on_clock_tamper);
+        self.grants.iter().filter(move |grant| {
+            permitted
+                && grant.is_active_at(self.policy.device_id.as_deref(), clock.trusted_now())
+                && match &grant.scope {
+                    GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => true,
+                    GrantScope::AllowDomain(pattern) => {
+                        domain_matches_pattern(&normalized, &normalize_rule_pattern(pattern))
+                    }
+                    GrantScope::AllowApp(_) | GrantScope::TravelWindow | GrantScope::Unenroll => {
+                        false
                     }
                 }
-                GrantScope::AllowApp(_) | GrantScope::TravelWindow | GrantScope::Unenroll => {}
-            }
-        }
-        None
+        })
     }
 
     fn find_app_grant(&self, app_id: &str, trusted_now: u64) -> Option<String> {
