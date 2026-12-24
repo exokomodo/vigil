@@ -9,6 +9,10 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Feature inventory](./architecture/features.md)
 - [Developer onboarding](./dev-onboarding.md)
 
+## Moderator Guides
+
+- [Keeping the signing key in a password manager](./signing-key-storage.md)
+
 ## Hardening & Deployment Guides
 
 - [Linux Tier-2 Hardening & Non-`sudo` Deployment Guide](./linux-hardening.md)

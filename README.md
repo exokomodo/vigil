@@ -82,6 +82,8 @@ cargo build --workspace
 ./target/debug/vigilctl keygen --out moderator.key.json --pub-out moderator.pub
 ```
 
+To keep the key in a password manager instead of a file, see [docs/signing-key-storage.md](./docs/signing-key-storage.md).
+
 ### 2. Compile a Compact `lists.blk` Blocklist & Sign a Policy Bundle
 
 ```sh

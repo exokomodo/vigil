@@ -27,13 +27,15 @@ A moderator creates the key in one of two places:
 - **In a browser**, on the server's [key setup page](./server.md#key-setup-page). It suits people who do not
   use a command line.
 - **With `vigilctl keygen`**, which writes a JSON file (mode 0600 on Unix), or one line of text with
-  `--format text`. `vigilctl key-text --key <file>` prints an existing key as one line, so that it can move
-  into a password manager.
+  `--format text`. With `--store <command>` it hands the key to a password manager instead of writing a file.
+  `vigilctl key-text --key <file>` prints an existing key as one line, so that it can move into a password
+  manager.
 
-The signing commands read a file in either form with `--key`. The server receives the public key when the
-moderator registers.
+The signing commands read a file in either form with `--key`, or run a command that prints the key with
+`--key-cmd`. [Keeping the signing key in a password manager](../signing-key-storage.md) describes both options and
+has recipes. The server receives the public key when the moderator registers.
 
-Reading keys from a password manager (#69) and rotation and recovery (#71) are planned. There is no rotation
+Rotation and recovery (#71) are planned. There is no rotation
 path today. Keys for release holders who are not moderators come with #28.
 
 #### Text form of the key
