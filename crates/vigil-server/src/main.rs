@@ -16,6 +16,7 @@ use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
 use vigil_server::notify::AlertDispatcher;
+use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
 
 #[derive(Debug, Parser)]
@@ -60,6 +61,15 @@ struct Args {
     /// that is the address of the proxy, so all clients share this number. 0 answers none.
     #[arg(long, value_name = "COUNT", default_value_t = DEFAULT_QUERIES_PER_MINUTE)]
     dns_queries_per_minute: u32,
+
+    /// Days that reported time in apps is kept, from 1 to 3650. Older usage is deleted.
+    #[arg(
+        long,
+        value_name = "DAYS",
+        default_value_t = DEFAULT_USAGE_RETENTION_DAYS,
+        value_parser = clap::value_parser!(u32).range(1..=3650)
+    )]
+    usage_retention_days: u32,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -154,7 +164,8 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         open_database(&args.db, &key_source, now).map_err(|err| err.to_string())?;
     let mut state = AppState::new(db)
         .with_server_keypair(server_keypair)
-        .with_dns_queries_per_minute(args.dns_queries_per_minute);
+        .with_dns_queries_per_minute(args.dns_queries_per_minute)
+        .with_usage_retention_days(args.usage_retention_days);
     state.dispatcher = AlertDispatcher::new()
         .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
     let mut generated_token = None;

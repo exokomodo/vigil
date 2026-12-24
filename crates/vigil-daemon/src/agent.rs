@@ -894,6 +894,7 @@ impl DaemonAgent {
             health_flags,
             counters_since_last: self.pending_events.counters().clone(),
             events: batch.events.clone(),
+            usage: None,
         };
 
         let asked = Instant::now();

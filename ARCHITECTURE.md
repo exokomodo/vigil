@@ -60,7 +60,7 @@ their own machine.
    metadata. No wire type or table has a field for screenshots or image data, and tests fail when
    one is added. See [no-image-data.md](./docs/no-image-data.md) for what they cover.
 
-There is no usage or screen-time reporting yet (#20).
+The server can store time spent in apps, but no client reports it yet (#20).
 
 ## Where a change goes
 

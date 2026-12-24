@@ -22,6 +22,7 @@ pub mod notify;
 pub mod rate_limit;
 pub mod refusals;
 pub mod reported;
+pub mod usage;
 pub mod web;
 
 use std::net::SocketAddr;
@@ -40,6 +41,7 @@ use crate::login::PasswordChecker;
 use crate::notify::AlertDispatcher;
 use crate::rate_limit::{RateLimiter, SharedCounters};
 use crate::refusals::RefusalLog;
+use crate::usage::DEFAULT_USAGE_RETENTION_DAYS;
 
 /// Shared application state injected into Axum handlers and background schedulers.
 pub struct AppState {
@@ -63,6 +65,8 @@ pub struct AppState {
     pub password_checker: PasswordChecker,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
     pub bootstrap_token: Option<BootstrapToken>,
+    /// Days that reported usage is kept.
+    pub usage_retention_days: u32,
 }
 
 impl AppState {
@@ -80,6 +84,7 @@ impl AppState {
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
+            usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
         }
     }
 
@@ -102,6 +107,7 @@ impl AppState {
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
+            usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
         }
     }
 
@@ -123,6 +129,13 @@ impl AppState {
     #[must_use]
     pub fn with_server_keypair(mut self, server_keypair: ServerKeypair) -> Self {
         self.server_keypair = server_keypair;
+        self
+    }
+
+    /// Keep reported usage for `days`.
+    #[must_use]
+    pub fn with_usage_retention_days(mut self, days: u32) -> Self {
+        self.usage_retention_days = days;
         self
     }
 

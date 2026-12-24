@@ -25,6 +25,9 @@ mod log_chain;
 
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+mod usage;
+
+pub use usage::{UsageQuery, UsageSummary};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -49,6 +52,10 @@ pub enum DbError {
     /// The change would break a rule about who holds which role for a user.
     #[error("{0}")]
     AssignmentRefused(#[from] AssignmentRefusal),
+
+    /// The dates of a usage query are not a period.
+    #[error("from and to must be dates as YYYY-MM-DD, with from not after to")]
+    InvalidUsagePeriod,
 
     /// Password hashing or verification failure.
     #[error("password hash error: {0}")]
@@ -1311,6 +1318,7 @@ impl Database {
              WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
+        conn.execute_batch(usage::SCHEMA)?;
         conn.execute_batch(held_passcodes::SCHEMA)?;
         backfill_device_pins(&conn)?;
         conn.set_transaction_behavior(TransactionBehavior::Immediate);

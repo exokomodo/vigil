@@ -110,7 +110,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-110 | Usage telemetry schema | Planned | #30 |
+| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. No client reports any, and the console does not show it |
 | F-111 | Usage collectors | Planned | #31, #32, #33 |
 | F-112 | Weekly time-use digest | Planned | #35 |
 | F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |

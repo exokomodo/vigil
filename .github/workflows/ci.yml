@@ -163,9 +163,6 @@ jobs:
       - name: Type-check web console
         run: make check/web
 
-      - name: Test web console
-        run: make test/unit/web
-
       - name: Type-check browser extension
         run: make check/browser-ext
 

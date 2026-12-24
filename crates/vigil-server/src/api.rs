@@ -45,6 +45,7 @@ use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
+use crate::usage;
 use crate::web;
 
 /// Default session lifetime (24 hours).
@@ -121,6 +122,7 @@ impl From<DbError> for ApiError {
         match err {
             DbError::NotFound(m) => Self::NotFound(m),
             DbError::Conflict(m) => Self::Conflict(m),
+            DbError::InvalidUsagePeriod => Self::BadRequest(err.to_string()),
             DbError::AssignmentRefused(refusal) => match refusal {
                 AssignmentRefusal::PrimaryRole | AssignmentRefusal::GrantPrimary => {
                     Self::Forbidden(refusal.to_string())
@@ -174,6 +176,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/mod/users/{user_id}/digest", get(mod_user_digest))
         .route("/api/v1/mod/users/{user_id}/gaps", get(gaps::mod_user_gaps))
+        .route(
+            "/api/v1/mod/users/{user_id}/usage",
+            get(usage::mod_user_usage),
+        )
         .route(
             "/api/v1/mod/users/{user_id}/check-ins",
             get(mod_list_user_check_ins).post(mod_create_check_in),
@@ -249,6 +255,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/logout-all", post(user_logout_all))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
         .route("/api/v1/user/{user_id}/gaps", get(gaps::user_gaps))
+        .route("/api/v1/user/{user_id}/usage", get(usage::user_usage))
         .route(
             "/api/v1/user/{user_id}/check-ins",
             post(user_create_check_in),
@@ -2002,12 +2009,12 @@ pub(crate) fn authenticate_user(
     Ok((token, user_id))
 }
 
-struct UserActor {
-    actor_type: &'static str,
-    actor_id: String,
+pub(crate) struct UserActor {
+    pub(crate) actor_type: &'static str,
+    pub(crate) actor_id: String,
 }
 
-fn authenticate_user_access(
+pub(crate) fn authenticate_user_access(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,
@@ -2331,10 +2338,11 @@ async fn device_heartbeat(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
         .map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let (mut payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
-        HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
-        HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
-    })?;
+    let (mut payload, events, usage) =
+        read_heartbeat(received, &device_pk).map_err(|e| match e {
+            HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
+            HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
+        })?;
     if payload.device_id != device.id {
         return Err(ApiError::Forbidden(
             "heartbeat device_id does not match authenticated device".to_owned(),
@@ -2401,6 +2409,7 @@ async fn device_heartbeat(
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
     send_alerts(&state, &device.user_id, &alerts).await;
+    let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
     let active_grants = state.db.list_active_grants(&device.id, now)?;
     let pending_grant_ids = active_grants.into_iter().map(|g| g.id).collect();
@@ -2416,6 +2425,7 @@ async fn device_heartbeat(
         latest_policy_version,
         pending_grant_ids,
         server_time_sig_ed25519: server_time_sig,
+        usage_schema_version,
     }))
 }
 

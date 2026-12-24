@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::held_passcodes::send_reminders;
 use crate::notify::{AlertDetails, AlertMessage};
+use crate::usage::prune_usage;
 
 /// How often a device that stays `missing` is reported again.
 pub const REMINDER_INTERVAL_SECS: u64 = 86_400;
@@ -207,7 +208,7 @@ fn presence_due_at(now: u64, interval: Duration) -> u64 {
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// updates the gap ledger, sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// updates the gap ledger, calls [`prune_usage`], sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 ///
@@ -243,6 +244,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
                 .sign_log_checkpoint_if_due(&state.server_keypair, state.clock.now_unix_ts())
             {
                 tracing::error!(error = %err, "signing the log checkpoint failed");
+            }
+            if let Err(err) = prune_usage(&state) {
+                tracing::error!(error = %err, "deleting old usage failed");
             }
         }
     })

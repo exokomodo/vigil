@@ -16,6 +16,7 @@ use crate::content::{ContentAnalysisState, ReportedAnalysisState};
 use crate::crypto::CryptoError;
 use crate::jcs::to_canonical_string;
 use crate::policy::ProtectionTier;
+use crate::usage::UsageReport;
 
 /// Domain separation prefix for signed device heartbeats.
 pub const HEARTBEAT_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:heartbeat:v1\n";
@@ -297,6 +298,10 @@ pub struct HeartbeatPayload {
     /// Tamper/bypass/audit events queued since the last heartbeat.
     #[serde(default)]
     pub events: Vec<TelemetryEvent>,
+    /// Time spent in apps. Left out unless the server's last answer had
+    /// [`HeartbeatResponse::usage_schema_version`], because an older server refuses the whole heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageReport>,
 }
 
 /// Device-signed heartbeat wire payload (Design 0001 Section 4.3).
@@ -320,6 +325,10 @@ pub struct HeartbeatResponse {
     pub pending_grant_ids: Vec<String>,
     /// Server Ed25519 signature anchoring `server_unix_ts` for this device.
     pub server_time_sig_ed25519: String,
+    /// The usage reports that the server reads. An answer with it also confirms that the usage in the
+    /// heartbeat was handled, so the device may forget it. An older server leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_schema_version: Option<u32>,
 }
 
 /// Sign a [`HeartbeatPayload`] using the device's Ed25519 identity keypair.
@@ -502,6 +511,7 @@ mod tests {
             health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         };
 
         let mut signed = sign_heartbeat(payload, &dev_kp).expect("sign heartbeat");
@@ -604,6 +614,92 @@ mod tests {
         assert!(verify_heartbeat_json(&serde_json::json!([]), keypair.public_key()).is_err());
         let other = DeviceKeypair::generate();
         assert!(verify_heartbeat_json(&received, other.public_key()).is_err());
+    }
+
+    /// A heartbeat and an answer as versions up to 0.2.0 read them.
+    #[derive(Serialize, Deserialize)]
+    struct OldHeartbeatPayload {
+        device_id: String,
+        seq: u64,
+        device_unix_ts: u64,
+        monotonic_uptime_sec: u64,
+        active_policy_version: u64,
+        active_policy_sha256: String,
+        platform: String,
+        os_version: String,
+        client_version: String,
+        protection_tier: String,
+        health_flags: serde_json::Value,
+        counters_since_last: serde_json::Value,
+        events: Vec<TelemetryEvent>,
+    }
+
+    #[derive(Deserialize)]
+    struct OldSignedHeartbeat {
+        #[serde(flatten)]
+        payload: OldHeartbeatPayload,
+        signature_ed25519: String,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct OldHeartbeatResponse {
+        server_unix_ts: u64,
+        latest_policy_version: u64,
+        pending_grant_ids: Vec<String>,
+        server_time_sig_ed25519: String,
+    }
+
+    #[test]
+    fn an_older_server_accepts_a_heartbeat_unless_it_has_usage() {
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let accepted_by_old_server = |usage: Option<UsageReport>| {
+            let payload = HeartbeatPayload {
+                device_id: "dev_1".to_owned(),
+                seq: 1,
+                device_unix_ts: 1_797_533_700,
+                monotonic_uptime_sec: 1,
+                active_policy_version: 0,
+                active_policy_sha256: String::new(),
+                platform: "linux".to_owned(),
+                os_version: "6.12".to_owned(),
+                client_version: "0.3.0".to_owned(),
+                protection_tier: ProtectionTier::Tier1Standard,
+                health_flags: HealthFlags::default(),
+                counters_since_last: TelemetryCounters::default(),
+                events: Vec::new(),
+                usage,
+            };
+            let sent = serde_json::to_string(&sign_heartbeat(payload, &keypair).expect("sign"));
+            let old: OldSignedHeartbeat =
+                serde_json::from_str(&sent.expect("json")).expect("an old server reads it");
+            let message = build_heartbeat_signing_message(&old.payload).expect("message");
+            keypair
+                .public_key()
+                .verify_raw(&message, &old.signature_ed25519)
+                .is_ok()
+        };
+        assert!(accepted_by_old_server(None));
+        assert!(!accepted_by_old_server(Some(UsageReport::default())));
+    }
+
+    #[test]
+    fn an_answer_says_that_usage_is_read_only_if_the_server_reads_it() {
+        let old = OldHeartbeatResponse {
+            server_unix_ts: 1,
+            latest_policy_version: 2,
+            pending_grant_ids: vec!["grn_1".to_owned()],
+            server_time_sig_ed25519: "sig".to_owned(),
+        };
+        let mut answer: HeartbeatResponse =
+            serde_json::from_str(&serde_json::to_string(&old).expect("json")).expect("old answer");
+        assert_eq!(answer.usage_schema_version, None);
+
+        answer.usage_schema_version = Some(crate::usage::USAGE_SCHEMA_VERSION);
+        let sent = serde_json::to_string(&answer).expect("json");
+        assert!(sent.contains("usage_schema_version"));
+        let read: OldHeartbeatResponse =
+            serde_json::from_str(&sent).expect("an old device reads it");
+        assert_eq!(read, old);
     }
 
     #[test]

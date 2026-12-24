@@ -299,6 +299,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
             health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         };
         let signed = sign_heartbeat(payload, &dev_kp).expect("sign hb");
         let body = serde_json::to_vec(&signed).expect("ser hb");

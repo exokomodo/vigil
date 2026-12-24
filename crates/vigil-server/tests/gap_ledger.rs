@@ -158,6 +158,7 @@ impl Harness {
             health_flags: HealthFlags::default(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         };
         let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
         let body = serde_json::to_vec(&signed).expect("body");
