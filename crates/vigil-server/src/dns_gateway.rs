@@ -757,9 +757,9 @@ impl GatewayWitness {
     /// Cross-check all home-enrolled devices against their active heartbeats in `SQLite`.
     ///
     /// When a home-enrolled device is actively heartbeating (within its heartbeat grace window,
-    /// not `unenrolled`/`missing`/`travel`) while silent on the DNS gateway for more than
-    /// `grace_sec`, persists a `GATEWAY_WITNESS_MISSING` (`HIGH_TAMPER`) telemetry event +
-    /// audit log entry and fans out Moderator alerts to all assigned moderators.
+    /// not `unenrolled`/`missing`/`travel`, and with no active travel window) while silent on the
+    /// DNS gateway for more than `grace_sec`, persists a `GATEWAY_WITNESS_MISSING` (`HIGH_TAMPER`)
+    /// telemetry event + audit log entry and fans out Moderator alerts to all assigned moderators.
     ///
     /// # Errors
     ///
@@ -779,7 +779,8 @@ impl GatewayWitness {
             if matches!(
                 device.deadman_state.as_str(),
                 "unenrolled" | "missing" | "travel"
-            ) {
+            ) || state.db.has_active_travel_window(&device.id, now)?
+            {
                 continue;
             }
             let Some(last_hb) = device.last_heartbeat_at else {
