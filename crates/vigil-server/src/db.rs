@@ -557,6 +557,15 @@ pub struct QuorumRequestWithApprovals {
     pub approvals: Vec<QuorumApprovalRecord>,
 }
 
+/// The one moderator key a device was given to pin at enrollment (`device_moderator_pins`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePinRecord {
+    /// Moderator who issued the enrollment token.
+    pub moderator_id: String,
+    /// ID of the key returned to the device.
+    pub moderator_key_id: String,
+}
+
 /// Input parameters for registering a new enrolled device.
 pub struct NewDevice<'a> {
     /// Device ID.
@@ -1059,6 +1068,13 @@ impl Database {
                 unenrolled_at           INTEGER
             );
 
+            CREATE TABLE IF NOT EXISTS device_moderator_pins (
+                device_id        TEXT PRIMARY KEY REFERENCES devices(id),
+                moderator_id     TEXT NOT NULL REFERENCES moderators(id),
+                moderator_key_id TEXT NOT NULL,
+                pinned_at        INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS policies (
                 id               TEXT PRIMARY KEY,
                 user_id          TEXT NOT NULL REFERENCES users(id),
@@ -1259,6 +1275,7 @@ impl Database {
              WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
             ",
         )?;
+        backfill_device_pins(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -2087,6 +2104,54 @@ impl Database {
         })
     }
 
+    /// Record which moderator's key `device_id` was given to pin at enrollment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure, including when the device already has a pin.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn record_device_pin(
+        &self,
+        device_id: &str,
+        moderator: &ModeratorRecord,
+        pinned_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO device_moderator_pins (device_id, moderator_id, moderator_key_id, pinned_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                device_id,
+                moderator.id,
+                moderator.signing_key_id,
+                to_i64(pinned_at)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetch the moderator key `device_id` pinned, or `None` if the server has no record of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_device_pin(&self, device_id: &str) -> Result<Option<DevicePinRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT moderator_id, moderator_key_id FROM device_moderator_pins WHERE device_id = ?1",
+            params![device_id],
+            |r| {
+                Ok(DevicePinRecord {
+                    moderator_id: r.get(0)?,
+                    moderator_key_id: r.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
+    }
+
     /// Decrypt a device's stored `K_offline` secret.
     ///
     /// # Errors
@@ -2295,26 +2360,7 @@ impl Database {
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO unlock_grants (
-                id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
-                payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
-            params![
-                grant.id,
-                grant.device_id,
-                grant.moderator_id,
-                grant.scope_json,
-                grant.reason,
-                to_i64(grant.not_before),
-                to_i64(grant.expires_at),
-                grant.payload_jcs,
-                grant.moderator_key_id,
-                grant.signature_b64,
-                to_i64(grant.created_at),
-            ],
-        )?;
-        Ok(())
+        insert_grant(&conn, grant)
     }
 
     /// List all non-revoked active unlock grants for `device_id` at `now_ts`.
@@ -3368,42 +3414,7 @@ impl Database {
         approval: &QuorumApprovalRecord,
     ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let existing: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
-                params![approval.quorum_id, approval.moderator_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if existing.is_some() {
-            return Err(DbError::Conflict(format!(
-                "moderator {} has already approved quorum request {}",
-                approval.moderator_id, approval.quorum_id
-            )));
-        }
-
-        conn.execute(
-            "INSERT INTO quorum_approvals (
-                quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                approval.quorum_id,
-                approval.moderator_id,
-                approval.moderator_key_id,
-                approval.grant_payload_jcs,
-                approval.signature_b64,
-                to_i64(approval.approved_at),
-            ],
-        )?;
-
-        let mut stmt = conn.prepare(
-            "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
-             FROM quorum_approvals
-             WHERE quorum_id = ?1
-             ORDER BY approved_at ASC, moderator_id ASC",
-        )?;
-        let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        insert_quorum_approval(&conn, approval)
     }
 
     /// List all recorded approvals for `quorum_id`.
@@ -3441,18 +3452,34 @@ impl Database {
         resolved_at: u64,
     ) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let updated = conn.execute(
-            "UPDATE quorum_requests
-             SET status = ?1, grant_id = ?2, resolved_at = ?3
-             WHERE id = ?4 AND status = 'pending'",
-            params![status, grant_id, to_i64(resolved_at), quorum_id],
+        resolve_quorum(&conn, quorum_id, status, grant_id, resolved_at)
+    }
+
+    /// Record the final approval, store the release grant and mark the request approved, all or nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending, or
+    /// [`DbError::Sqlite`] on database errors. Nothing is stored in either case.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn finalize_quorum_request(
+        &self,
+        approval: &QuorumApprovalRecord,
+        grant: &UnlockGrantRecord,
+    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let approvals = insert_quorum_approval(&tx, approval)?;
+        insert_grant(&tx, grant)?;
+        resolve_quorum(
+            &tx,
+            &approval.quorum_id,
+            "approved",
+            Some(&grant.id),
+            approval.approved_at,
         )?;
-        if updated != 1 {
-            return Err(DbError::Conflict(format!(
-                "quorum request {quorum_id} is not pending or does not exist"
-            )));
-        }
-        Ok(())
+        tx.commit()?;
+        Ok(approvals)
     }
 
     /// List all quorum requests (with their approvals) visible to `moderator_id`.
@@ -4276,6 +4303,112 @@ fn check_assignment_change(
             .any(|a| a.moderator_id != target && is_acting_role(&a.role));
     if !someone_can_act {
         return Err(AssignmentRefusal::LastActing);
+    }
+    Ok(())
+}
+
+/// Fill in pins for devices enrolled before `device_moderator_pins` existed.
+///
+/// Enrollment stamps the consumed token and the device with the same time, so the token that enrolled a
+/// device is always among the user's tokens consumed at `enrolled_at`. If those tokens came from more than
+/// one moderator the pin stays unknown.
+fn backfill_device_pins(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO device_moderator_pins (device_id, moderator_id, moderator_key_id, pinned_at)
+         SELECT d.id, m.id, m.signing_key_id, d.enrolled_at
+         FROM devices d
+         JOIN enrollment_tokens t ON t.user_id = d.user_id AND t.consumed_at = d.enrolled_at
+         JOIN moderators m ON m.id = t.moderator_id
+         WHERE NOT EXISTS (SELECT 1 FROM device_moderator_pins p WHERE p.device_id = d.id)
+         GROUP BY d.id
+         HAVING COUNT(DISTINCT m.id) = 1",
+        [],
+    )?;
+    Ok(())
+}
+
+fn insert_grant(conn: &Connection, grant: &UnlockGrantRecord) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO unlock_grants (
+            id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
+            payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+        params![
+            grant.id,
+            grant.device_id,
+            grant.moderator_id,
+            grant.scope_json,
+            grant.reason,
+            to_i64(grant.not_before),
+            to_i64(grant.expires_at),
+            grant.payload_jcs,
+            grant.moderator_key_id,
+            grant.signature_b64,
+            to_i64(grant.created_at),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_quorum_approval(
+    conn: &Connection,
+    approval: &QuorumApprovalRecord,
+) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
+            params![approval.quorum_id, approval.moderator_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing.is_some() {
+        return Err(DbError::Conflict(format!(
+            "moderator {} has already approved quorum request {}",
+            approval.moderator_id, approval.quorum_id
+        )));
+    }
+
+    conn.execute(
+        "INSERT INTO quorum_approvals (
+            quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            approval.quorum_id,
+            approval.moderator_id,
+            approval.moderator_key_id,
+            approval.grant_payload_jcs,
+            approval.signature_b64,
+            to_i64(approval.approved_at),
+        ],
+    )?;
+
+    let mut stmt = conn.prepare(
+        "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+         FROM quorum_approvals
+         WHERE quorum_id = ?1
+         ORDER BY approved_at ASC, moderator_id ASC",
+    )?;
+    let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+fn resolve_quorum(
+    conn: &Connection,
+    quorum_id: &str,
+    status: &str,
+    grant_id: Option<&str>,
+    resolved_at: u64,
+) -> Result<(), DbError> {
+    let updated = conn.execute(
+        "UPDATE quorum_requests
+         SET status = ?1, grant_id = ?2, resolved_at = ?3
+         WHERE id = ?4 AND status = 'pending'",
+        params![status, grant_id, to_i64(resolved_at), quorum_id],
+    )?;
+    if updated != 1 {
+        return Err(DbError::Conflict(format!(
+            "quorum request {quorum_id} is not pending or does not exist"
+        )));
     }
     Ok(())
 }
