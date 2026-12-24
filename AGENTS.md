@@ -125,7 +125,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple` and `build/shims/apple/ios`, on macOS |
-| Android Shim Build | `build/shims/android` |
+| Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
@@ -143,6 +143,9 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **A real word that the spelling check rejects** goes in `words` in [`cspell.json`](cspell.json). Correct a
   misspelling instead of listing it. British and American spellings both pass.
 - **All checks must be green**, including any that GitHub would let you merge without.
+- **A skipped matrix job reports one check under its unexpanded name**, such as `Rust Tests (${{ matrix.platform }})`.
+  Do not make "Rust Tests" or "Release Build" a required check while the whole job can be skipped: the expanded name
+  never reports and the pull request cannot merge. A skipped job without a matrix keeps its name and counts as passed.
 - **Workflow actions are pinned to a commit**, with the version in a comment. Keep new ones that way.
 
 ### Scope discipline
@@ -165,8 +168,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
   each.
 - **Fix the shared source of truth**, usually `vigil-core`, not one caller of it.
 - **If a symptom persists after a fix, check the environment before the code.** The console is compiled into the
-  server, so an edit to `web/src` does nothing until `make build/web` and a new server build. The server also
-  creates new keys on every start (#44), so devices enrolled before a restart reject its time signatures.
+  server, so an edit to `web/src` does nothing until `make build/web` and a new server build.
 
 ### Say it once
 

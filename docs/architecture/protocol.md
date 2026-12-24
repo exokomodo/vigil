@@ -290,6 +290,8 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
 | 9 | `clean_unenroll` | Removes enforcement and stops the agent |
 
+The console offers all five.
+
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 

@@ -665,7 +665,8 @@ async fn what_a_moderator_types_stays_out_of_the_audit_log() {
         details("GRANT_ISSUED"),
         json!({ "device_id": SAM_LAPTOP, "scope": "allow_domain" })
     );
-    assert_eq!(entries.len(), 5);
+    assert!(details("GRANT_PINNED_KEY_UNKNOWN")["moderator_key_id"].is_string());
+    assert_eq!(entries.len(), 6);
     for entry in &entries {
         let clean = !entry.details_json.contains(&typed)
             && entry.target_id.as_ref().is_none_or(|t| !t.contains(&typed));

@@ -915,6 +915,20 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
 
     // 7. 2-of-2 Multi-Moderator Unenroll Quorum Workflow!
     let now = state.clock.now_unix_ts();
+    let unenroll_grant_mod1 = sign_grant(
+        &UnlockGrant {
+            grant_id: "grt_quorum_unenroll_1".to_owned(),
+            device_id: device_id.clone(),
+            issued_by_moderator_id: mod1_id.clone(),
+            scope: GrantScope::Unenroll,
+            reason: "Cosigned clean unenroll".to_owned(),
+            not_before: now,
+            expires_at: now + 3_600,
+            single_use: true,
+        },
+        &mod1_kp,
+    )
+    .expect("sign mod1 grant");
     let create_quorum_resp = http
         .post(format!(
             "{base_url}/api/v1/mod/devices/{device_id}/unenroll-quorum"
@@ -922,6 +936,7 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
         .bearer_auth(&mod1_tok)
         .json(&serde_json::json!({
             "reason": "Clean hardware upgrade approved by both moderators",
+            "grant_envelope": unenroll_grant_mod1,
         }))
         .send()
         .await
@@ -985,26 +1000,12 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     assert_eq!(mod2_quorum_list[0]["request"]["id"], quorum_id);
     assert_eq!(mod2_quorum_list[0]["request"]["status"], "pending");
 
-    // Assigned distinct second moderator (mod2) approves with Moderator-signed UnenrollGrant ->
-    // 200 OK, status == "approved", grant issued and immediately fetchable by the device!
-    let unenroll_grant_mod2 = sign_grant(
-        &UnlockGrant {
-            grant_id: "grt_quorum_unenroll_1".to_owned(),
-            device_id: device_id.clone(),
-            issued_by_moderator_id: mod2_id.clone(),
-            scope: GrantScope::Unenroll,
-            reason: "Cosigned clean unenroll".to_owned(),
-            not_before: now,
-            expires_at: now + 3_600,
-            single_use: true,
-        },
-        &mod2_kp,
-    )
-    .expect("sign mod2 grant");
+    // Assigned distinct second moderator (mod2) approves -> 200 OK, status == "approved", and the
+    // grant mod1 attached is issued and immediately fetchable by the device.
     let approve_resp = http
         .post(format!("{base_url}/api/v1/mod/quorum/{quorum_id}/approve"))
         .bearer_auth(&mod2_tok)
-        .json(&serde_json::json!({ "grant_envelope": unenroll_grant_mod2 }))
+        .json(&serde_json::json!({}))
         .send()
         .await
         .expect("cosign approve");
