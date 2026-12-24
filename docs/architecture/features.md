@@ -40,7 +40,7 @@ the crate named in the section heading.
 | F-023 | CNAME checks and ECH stripping | Implemented | `src/dns_proxy.rs` |
 | F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs` |
 | F-025 | Firewall tamper detection and repair | Implemented | `src/firewall.rs`. Checked at each heartbeat. Covers the `inet vigil` table only |
-| F-026 | Signed heartbeats | Implemented | `src/agent.rs` |
+| F-026 | Signed heartbeats | Implemented | `src/agent.rs`. As often as the policy asks (`heartbeat_interval`) |
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Planned | #25 |
@@ -70,8 +70,8 @@ the crate named in the section heading.
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
 | F-063 | Separate operator role | Planned | #39 |
 | F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
-| F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
-| F-066 | Permanent record of silent periods | Planned | #24 |
+| F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing |
+| F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
 | F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
 | F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |

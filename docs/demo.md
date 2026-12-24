@@ -53,7 +53,7 @@ make demo/device            # A signed heartbeat every 5 seconds
 make demo/device TAMPER=1   # The same, but reporting a switched-off firewall
 ```
 
-It enrolls as "Simulated laptop" with a 20-second grace window. Stop it with Ctrl-C, and within about 25 seconds the console shows it as `missing`, with a `CRITICAL_DEADMAN` event. Press **Refresh Dashboard** to see the change. Run the target again and the same device recovers.
+It enrolls as "Simulated laptop" with a 20-second grace window. Stop it with Ctrl-C, and within about 25 seconds the console shows it as `missing`, with a `CRITICAL_DEADMAN` event. Press **Refresh Dashboard** to see the change. Run the target again and the same device recovers. **Silent Periods** then lists the outage with its length and cause, there and in the user view.
 
 For other timings, run the example directly. The grace window is fixed when the device first enrolls.
 

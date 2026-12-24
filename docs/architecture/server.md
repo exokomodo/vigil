@@ -36,7 +36,9 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
+| `db/gaps.rs` | Tables and queries of the gap ledger |
 | `deadman.rs` | Dead-man's-switch sweep |
+| `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
@@ -71,6 +73,10 @@ it begins.
 | `access_requests` | Exceptions requested from a device, and their outcome |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
+| `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
+| `heartbeat_schedules` | How often each device was last told to send heartbeats |
+| `server_presence` | One row: when this server first and last said that it runs, and when it will again |
+| `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
@@ -106,6 +112,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User sign-in | `/api/v1/user/login` | Single-use login code |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
 | Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
 
@@ -149,7 +156,7 @@ sibling subdomain. `authenticate_moderator` in `api.rs` applies the rule, and a 
 calls `authenticate_moderator_to_read`.
 
 These `GET` routes call that and accept the cookie alone: `/mod/users`, `/mod/users/{user_id}/digest`,
-`/mod/users/{user_id}/check-ins`, `/mod/users/{user_id}/held-passcodes`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
+`/mod/users/{user_id}/check-ins`, `/mod/users/{user_id}/held-passcodes`, `/mod/users/{user_id}/gaps`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
 `/mod/requests`, `/mod/events`, `/mod/audit`, `/mod/alerts/channels` and `/mod/mdm/devices/{udid}`, all under
 `/api/v1`. They change nothing, write no audit entry and create no credential. The server allows no
 cross-origin access, so another page can cause such a request but not read the answer.
@@ -220,7 +227,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read the digest, gaps, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
@@ -269,7 +276,8 @@ session that lasts 30 days, or until the user [ends it](#ending-sessions).
 The summary and check-in routes accept either that session or a signed request from one of the user's
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
 limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
-log.
+log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
+too.
 
 A separate operator role is planned in #39.
 
@@ -423,7 +431,7 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 ## Dead-man's switch
 
 `sweep_deadman_switch` in `deadman.rs` runs at each interval. For every device that is not
-`unenrolled` or already `missing`:
+`unenrolled` or [already `missing`](#a-device-that-stays-missing):
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
 2. If a `travel_window` grant is active, it changes `healthy` to `travel`, keeps any other state, and stops
@@ -441,11 +449,81 @@ The grace window comes from the user's policy and is refreshed on each heartbeat
 | `focus` profile | 10 minutes | 2 hours |
 | `strict` profile | 5 minutes | 30 minutes |
 
-The daemon does not read the interval from policy today. It uses `--heartbeat-secs`, which defaults to
-900.
+The daemon follows the interval in its policy, or `--heartbeat-secs` if that is shorter. The default for it
+is 900. Daemons from before the gap ledger ignored the policy and always used `--heartbeat-secs`.
 
-A device that is already `missing` is skipped, so there is one alert per outage. When it returns, nothing
-records when the outage ended or how long it lasted. The gap ledger in #24 changes both.
+### A device that stays missing
+
+`missing` is not the end. While the silence lasts, the sweep stores another `CRITICAL_DEADMAN` event and alerts
+again every 24 hours. An active travel window holds this off, as it does the first alert. An accepted heartbeat
+ends it.
+
+The event's metadata has `server_down_sec`, the part of the silence in which the server itself was not running.
+The alert does not, so after a long server outage the first sweep can alert for every device. The console shows how
+much of it was the server.
+
+## Gap ledger
+
+The `gaps` table records every period in which a device was not heard from when it should have been. It does not
+depend on the device's state, a pause, a travel window or the grace window: those decide about alerts, not about
+what is recorded. `update_gap_ledger` in `deadman.rs` runs before each sweep.
+
+- **A gap opens** when no heartbeat was accepted for longer than the interval plus the smaller of the interval and
+  60 seconds. The interval is that of the policy in force at the last heartbeat, or 900 seconds.
+- **It starts at the last heartbeat**, or at enrollment if there was none, because nothing is known after that. It can
+  therefore be longer than the actual outage by up to one interval.
+- **The next accepted heartbeat closes it**, in the same transaction. If the sweep had not opened a row yet, the
+  heartbeat adds a closed one.
+- **Releasing the device closes it too**, at the time of the release and with the cause `unknown`.
+- **Skipped sequence numbers** are counted in `skipped_heartbeats`. If the heartbeat after them came in time, the row has
+  the kind `sequence` and not `silence`. A number is skipped when the device sent a heartbeat that the server never
+  accepted.
+- **Events sent to `/events` do not close a gap.** Only a heartbeat does.
+
+A short stop that ends before the next heartbeat was due is not a gap.
+
+### Causes
+
+`classify` in `gaps.rs` picks the first one that fits when the gap closes. The uptime comes from the device, which can
+lie about it, and the console says so wherever it shows a cause that rests on it. The daemon reports the uptime of its
+own process, so a lower value means that the daemon or the whole machine was restarted. Nothing tells these apart.
+
+| Cause | Evidence |
+| --- | --- |
+| `unknown` | The gap began before the server recorded its own outages |
+| `server_down` | Without the server's own outages, the device was never overdue |
+| `unknown` | There was no heartbeat before the gap to compare with, or the uptime is higher than the time that passed allows |
+| `restarted` | The uptime is lower than before the gap |
+| `stopped_or_asleep` | The uptime grew by less than the time that passed |
+| `travel_window`, `pause` | The uptime grew by the time that passed, and a grant issued before the gap covered all of it |
+| `disconnected` | The uptime grew by the time that passed |
+
+A gap that is still open is `unknown`. `covered_by` names a grant that covered the whole gap whatever the cause is, so
+a restart during a travel window shows as both. A journal that proves what a device did while offline is planned in #25.
+
+### Server downtime
+
+A server that is not running hears nobody. `spawn_deadman_scheduler` stores in `server_presence` when it last ran, at
+every sweep. At a start, and when a sweep comes more than two intervals late (at least 60 seconds), for example because
+the machine was suspended, the time since then goes into `server_outages`. The recorded start can be early by up to one
+sweep interval.
+
+`server_down_sec` in a gap is the part of it in such an outage. A device that was silent on its own for too long before
+or after the outage does not get the cause `server_down`.
+
+### Permanence
+
+Triggers in the database refuse to delete a gap, to change a closed one, to change where an open one started, and to
+replace one through an insert. The same holds for `server_outages`. No route or command changes either. This protects
+against mistakes and faulty code. Someone who can write to the database file can drop the triggers, which hash chaining
+in #27 is meant to reveal.
+
+### Reading it
+
+`GET /api/v1/mod/users/{user_id}/gaps` and `GET /api/v1/user/{user_id}/gaps` return the open gaps and the latest 100
+closed ones. `older` says how many more there are, and `?before=<next_before>` lists the next page. The digest and the
+user's summary have the open ones and the latest 10 in `gaps`, and the totals for their window in `silence`. The
+totals keep silence and server downtime apart.
 
 ## Alerts
 
@@ -548,8 +626,8 @@ address, which can hold a token, and the other server's reply.
 ## Digest
 
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
-last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
-check-ins. Events are counted in the database without a limit. The streak and the score are `null` while no
+last severe event, a 0 to 100 protection score, counts for the window, suggested next steps, recent
+check-ins and the [silent periods](#gap-ledger). Events are counted in the database without a limit. The streak and the score are `null` while no
 active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
 request and is not sent on a schedule. It contains no time-use data (#35).
 

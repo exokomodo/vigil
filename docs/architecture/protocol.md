@@ -213,7 +213,8 @@ the whole heartbeat, so that the device ends up as `missing`:
 ### Sequence numbers
 
 If `seq` does not increase, the server stores a `CLOCK_TAMPER` event, sets the device to
-`tamper_suspected`, alerts and returns 409. It does not detect skipped numbers today (#24).
+`tamper_suspected`, alerts and returns 409. Skipped numbers are accepted and recorded in the
+[gap ledger](./server.md#gap-ledger).
 
 The daemon saves the number before it sends it, so a restart never uses one twice. What happens after a
 failure depends on whether the server can have stored the heartbeat:

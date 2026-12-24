@@ -44,7 +44,12 @@ column enrollment_tokens.expected_tier TEXT
 column enrollment_tokens.moderator_id TEXT
 column enrollment_tokens.token_hash TEXT
 column enrollment_tokens.user_id TEXT
+column gaps.cause TEXT
+column gaps.covered_by TEXT
+column gaps.device_id TEXT
+column gaps.kind TEXT
 column gateway_witness.device_id TEXT
+column heartbeat_schedules.device_id TEXT
 column heartbeats.counters_json TEXT
 column heartbeats.device_id TEXT
 column heartbeats.health_flags_json TEXT
@@ -283,6 +288,7 @@ field EvaluateUrlResponse.normalized_path: String
 field EvaluateUrlResponse.reason: String
 field FfiErrEnvelope.error: String
 field FfiOkEnvelope.data: T
+field Gap.device_id: String
 field GatewayWitnessFinding.device_id: String
 field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String

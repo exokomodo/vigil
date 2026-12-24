@@ -135,6 +135,7 @@ async function loadDashboard(notice) {
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
+        renderGaps("mod", data.digests ?? [], data.devices);
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
@@ -145,6 +146,7 @@ async function loadDashboard(notice) {
             showSessionControls();
         }
         setStatus(`Sign in to load Moderator Console (${String(err)})`, true);
+        renderGapsUnknown("mod");
     }
 }
 function renderModeratorKpis(data) {
@@ -341,6 +343,150 @@ function renderEvents(data) {
         tbody.innerHTML += `<tr><td colspan="5" class="muted">${data.events_not_shown} more events are not shown, ${data.severe_events_not_shown} of them HIGH_TAMPER or above.</td></tr>`;
     }
 }
+const GAP_CAUSES = {
+    unknown: "Cause unknown",
+    server_down: "The Vigil server was not running",
+    restarted: "Vigil was restarted, or the device was off, going by the uptime the device reports",
+    stopped_or_asleep: "Vigil was stopped or the device was asleep for part of this time, going by the uptime the device reports",
+    disconnected: "The device reports that Vigil kept running, but its heartbeats did not get here",
+    travel_window: "Approved travel window. The device reports that Vigil kept running",
+    pause: "During an approved pause of filtering. The device reports that Vigil kept running",
+};
+const GAP_COVERS = {
+    travel_window: "An approved travel window covered all of it.",
+    pause: "An approved pause of filtering covered all of it. A pause does not excuse silence.",
+};
+function formatDuration(totalSecs) {
+    const units = [
+        ["d", Math.floor(totalSecs / 86400)],
+        ["h", Math.floor(totalSecs / 3600) % 24],
+        ["m", Math.floor(totalSecs / 60) % 60],
+        ["s", Math.floor(totalSecs) % 60],
+    ];
+    const first = units.findIndex(([, count]) => count > 0);
+    if (first < 0)
+        return "0s";
+    return units
+        .slice(first, first + 2)
+        .filter(([, count]) => count > 0)
+        .map(([unit, count]) => `${count}${unit}`)
+        .join(" ");
+}
+function plural(count, one, many) {
+    return `${count} ${count === 1 ? one : many}`;
+}
+function gapBadge(gap) {
+    if (gap.ended_at === null)
+        return `<span class="badge badge-bad">STILL SILENT</span>`;
+    if (gap.cause === "server_down")
+        return `<span class="badge badge-info">SERVER DOWN</span>`;
+    if (gap.kind === "sequence")
+        return `<span class="badge badge-warn">HEARTBEATS LOST</span>`;
+    return gap.cause === "unknown"
+        ? `<span class="badge badge-bad">UNEXPLAINED</span>`
+        : `<span class="badge badge-warn">ENDED</span>`;
+}
+function gapCauseText(gap) {
+    if (gap.ended_at === null)
+        return "The cause can be judged once the device reports again";
+    if (gap.ended_by_release)
+        return "The device was released before it reported again. Cause unknown";
+    return GAP_CAUSES[gap.cause] ?? "Cause unknown";
+}
+function gapNotes(gap) {
+    const notes = [];
+    if (gap.server_down_sec > 0) {
+        notes.push(`The Vigil server was not running for ${formatDuration(gap.server_down_sec)} of it.`);
+    }
+    if (gap.covered_by !== null) {
+        notes.push(GAP_COVERS[gap.covered_by] ?? "A grant covered all of it.");
+    }
+    if (gap.skipped_heartbeats) {
+        notes.push(`${plural(gap.skipped_heartbeats, "numbered heartbeat", "numbered heartbeats")} never arrived.`);
+    }
+    if (gap.uptime_after_sec !== null) {
+        const before = gap.uptime_before_sec === null ? "unknown" : formatDuration(gap.uptime_before_sec);
+        notes.push(`Uptime reported by the device: ${before} before, ${formatDuration(gap.uptime_after_sec)} after.`);
+    }
+    return notes;
+}
+function gapCard(gap, deviceName) {
+    const headline = gap.kind === "sequence"
+        ? `${deviceName}: heartbeats missing within ${formatDuration(gap.duration_sec)}`
+        : `${deviceName}: silent for ${formatDuration(gap.duration_sec)}`;
+    const until = gap.ended_at === null ? "now" : formatTs(gap.ended_at);
+    return `
+    <div class="triage-card">
+      <div class="triage-head">
+        <strong>${escapeHtml(headline)}</strong>
+        ${gapBadge(gap)}
+      </div>
+      <p>${escapeHtml(gapCauseText(gap))}.</p>
+      <p class="muted">${escapeHtml(`${formatTs(gap.started_at)} until ${until}`)}</p>
+      <p class="muted">${escapeHtml(gapNotes(gap).join(" "))}</p>
+    </div>`;
+}
+function silenceText({ silence, window }) {
+    const parts = [
+        `Last ${plural(window.days, "day", "days")}: ${plural(silence.gap_count, "silent period", "silent periods")}`,
+    ];
+    if (silence.open_gap_count > 0)
+        parts.push(`${silence.open_gap_count} still open`);
+    if (silence.gap_count > 0) {
+        parts.push(`${formatDuration(silence.silent_sec)} in total while the server was running`);
+    }
+    if (silence.server_down_sec > 0) {
+        parts.push(`${formatDuration(silence.server_down_sec)} while it was not`);
+    }
+    if (silence.sequence_gap_count > 0) {
+        parts.push(`heartbeats lost ${plural(silence.sequence_gap_count, "other time", "other times")}`);
+    }
+    return `${parts.join(", ")}.`;
+}
+function renderGapsUnknown(view) {
+    byId(`${view}-gaps-list`).innerHTML =
+        `<p class="muted">Not loaded, so whether devices were silent is unknown.</p>`;
+}
+function renderGaps(view, users, devices) {
+    const container = byId(`${view}-gaps-list`);
+    if (users.length === 0) {
+        container.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
+        return;
+    }
+    const names = new Map(devices.map((d) => [d.id, d.name]));
+    container.innerHTML = users
+        .map((user, index) => `
+      <h3>${escapeHtml(user.display_name)}</h3>
+      <p class="muted">${escapeHtml(silenceText(user))}</p>
+      ${user.gaps.gaps.length === 0
+        ? `<p class="muted">No silent periods have been recorded.</p>`
+        : user.gaps.gaps.map((gap) => gapCard(gap, names.get(gap.device_id) ?? gap.device_id)).join("")}
+      ${user.gaps.older > 0
+        ? `<button type="button" class="btn" data-older-gaps="${index}">Show Older (${user.gaps.older})</button>`
+        : ""}`)
+        .join("");
+    container.querySelectorAll("button[data-older-gaps]").forEach((btn) => {
+        const user = users[Number(btn.dataset.olderGaps)];
+        if (!user)
+            return;
+        btn.addEventListener("click", async () => {
+            btn.disabled = true;
+            try {
+                const page = await fetchOlderGaps(view, user);
+                user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
+                renderGaps(view, users, devices);
+            }
+            catch (err) {
+                btn.disabled = false;
+                setStatus(`Could not load older silent periods: ${String(err)}`, true);
+            }
+        });
+    });
+}
+function fetchOlderGaps(view, user) {
+    const base = view === "mod" ? "/api/v1/mod/users" : "/api/v1/user";
+    return apiFetch(`${base}/${encodeURIComponent(user.user_id)}/gaps?before=${user.gaps.next_before}`, {}, view === "mod" ? sessionToken : userToken);
+}
 function renderUserSummary(summary) {
     const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
     byId("user-streak-days").textContent = showOrUnknown(summary.clean_streak_days, (days) => `${days}d`);
@@ -372,6 +518,10 @@ function renderUserSummary(summary) {
           </div>
         </div>`)
             .join("");
+    }
+    if (summary.gaps && summary.silence && summary.window) {
+        const { user_id, display_name, gaps, silence, window } = summary;
+        renderGaps("user", [{ user_id, display_name, gaps, silence, window }], summary.devices);
     }
     byId("user-portal-output").textContent = JSON.stringify(summary, null, 2);
 }
@@ -461,6 +611,7 @@ async function handleOfflineCalc() {
     }
 }
 async function fetchUserSummary(userId) {
+    renderGapsUnknown("user");
     try {
         const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
         renderUserSummary(summary);

@@ -26,7 +26,9 @@ pub mod state;
 pub mod templates;
 pub mod windows;
 
-pub use agent::{DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, retry_delay};
+pub use agent::{
+    DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, heartbeat_interval, retry_delay,
+};
 pub use dns_proxy::{DnsProxy, DnsProxyError, UdpUpstreamResolver, UpstreamResolver};
 pub use firewall::{
     FirewallBackend, FirewallError, FirewallWatchdog, InMemoryFirewallBackend, NftablesBackend,

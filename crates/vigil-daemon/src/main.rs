@@ -20,8 +20,8 @@ use vigil_daemon::templates::{
 use vigil_daemon::{
     DaemonAgent, EnrollOptions, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend,
     NftablesBackend, NftablesConfig, StateStore, SystemMacosBackend, UdpUpstreamResolver,
-    build_macos_status_report, render_launchdaemon_plist, render_macos_chrome_doh_plist,
-    render_macos_firefox_doh_plist, render_macos_install_script,
+    build_macos_status_report, heartbeat_interval, render_launchdaemon_plist,
+    render_macos_chrome_doh_plist, render_macos_firefox_doh_plist, render_macos_install_script,
     render_macos_safari_restrictions_plist, render_nftables_ruleset, retry_delay,
 };
 
@@ -127,7 +127,7 @@ enum Commands {
         #[arg(long)]
         portal_url: Option<String>,
 
-        /// Heartbeat cadence override in seconds.
+        /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
         heartbeat_secs: u64,
     },
@@ -402,6 +402,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             () = &mut stop => break,
             result = agent.send_heartbeat(uptime, unix_now()) => result,
         };
+        let interval = heartbeat_interval(agent.active_policy(), options.heartbeat_interval);
         let delay = match result {
             Ok(report) => {
                 failures = 0;
@@ -415,12 +416,12 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 if report.more_to_report {
                     FOLLOW_UP_DELAY
                 } else {
-                    options.heartbeat_interval
+                    interval
                 }
             }
             Err(err) => {
                 failures = failures.saturating_add(1);
-                let delay = retry_delay(failures, options.heartbeat_interval);
+                let delay = retry_delay(failures, interval);
                 tracing::warn!(
                     error = %err,
                     failures,

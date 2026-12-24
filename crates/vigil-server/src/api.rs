@@ -35,6 +35,7 @@ use crate::db::{
 use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
+use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
@@ -62,7 +63,7 @@ const USER_LOGIN_CODE_TTL_SECS: u64 = 900;
 
 const USER_SESSION_TTL_SECS: u64 = 30 * 86_400;
 
-const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
+pub(crate) const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
     max_requests: 30,
     window_secs: 60,
 };
@@ -171,6 +172,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(mod_create_user).get(mod_list_users),
         )
         .route("/api/v1/mod/users/{user_id}/digest", get(mod_user_digest))
+        .route("/api/v1/mod/users/{user_id}/gaps", get(gaps::mod_user_gaps))
         .route(
             "/api/v1/mod/users/{user_id}/check-ins",
             get(mod_list_user_check_ins).post(mod_create_check_in),
@@ -245,6 +247,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/logout", post(user_logout))
         .route("/api/v1/user/logout-all", post(user_logout_all))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
+        .route("/api/v1/user/{user_id}/gaps", get(gaps::user_gaps))
         .route(
             "/api/v1/user/{user_id}/check-ins",
             post(user_create_check_in),
@@ -1858,6 +1861,8 @@ struct UserSummaryResp {
     clean_streak_days: Option<u64>,
     protection_score: Option<u8>,
     window: WindowSummary,
+    silence: SilenceSummary,
+    gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
     log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
@@ -1983,7 +1988,10 @@ fn end_user_sessions(
 }
 
 /// Require a user session, and return its token and the user's ID.
-fn authenticate_user(state: &AppState, headers: &HeaderMap) -> Result<(String, String), ApiError> {
+pub(crate) fn authenticate_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, String), ApiError> {
     let token = extract_bearer_token(headers)
         .ok_or_else(|| ApiError::Unauthorized("missing user session token".to_owned()))?;
     let user_id = state
@@ -2036,7 +2044,7 @@ fn authenticate_user_access(
     Ok(actor)
 }
 
-fn enforce_user_rate_limit(
+pub(crate) fn enforce_user_rate_limit(
     state: &AppState,
     action: &'static str,
     user_id: &str,
@@ -2104,6 +2112,8 @@ async fn user_summary(
         clean_streak_days: digest.clean_streak_days,
         protection_score: digest.protection_score,
         window: digest.window,
+        silence: digest.silence,
+        gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
         log_checkpoint: digest.log_checkpoint,
@@ -2336,10 +2346,10 @@ async fn device_heartbeat(
         .db
         .get_latest_policy(&device.user_id, Some(&device.id))?;
     let latest_policy_version = latest_policy.as_ref().map_or(0, |p| p.version);
-    let policy_grace_sec = latest_policy
+    let policy = latest_policy
         .as_ref()
-        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
-        .map(|b| b.enforcement.heartbeat_grace_sec);
+        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
+    let policy_grace_sec = policy.as_ref().map(|b| b.enforcement.heartbeat_grace_sec);
 
     let new_state = state_for_travel_window(
         payload.health_flags.state().as_str(),
@@ -2383,6 +2393,7 @@ async fn device_heartbeat(
             return Ok::<_, ApiError>(None);
         }
         audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
+        tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
