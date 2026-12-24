@@ -126,6 +126,22 @@ All routes are registered in `build_router` in `api.rs`.
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
 
+### Security headers
+
+`with_security_headers` in `web.rs` runs on every response, errors and unknown paths included. It sends
+`X-Frame-Options: DENY`, `X-Content-Type-Options: nosniff`, `Referrer-Policy: no-referrer` and a
+`Content-Security-Policy`:
+
+| Response | What the policy allows |
+| --- | --- |
+| `/` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
+| `/key-setup` | Its own script and style, and no requests or form submissions |
+| Everything else | Nothing |
+
+The server does not send `Strict-Transport-Security`, because it speaks plain HTTP. The reverse proxy that ends TLS
+has to add it, for example in nginx with `add_header Strict-Transport-Security "max-age=31536000" always;`. The proxy
+should leave the other headers as they are, because a second policy makes the first one stricter.
+
 ### Key setup page
 
 `/key-setup` lets a moderator create their [signing key](./trust-and-keys.md#moderator-signing-key) in their own

@@ -85,6 +85,7 @@
     "nftables",
     "NNAPI",
     "nologin",
+    "nosniff",
     "ntfy",
     "NXDOMAIN",
     "OISD",

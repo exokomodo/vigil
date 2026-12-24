@@ -295,6 +295,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
         .merge(held_passcodes::routes())
+        .layer(axum::middleware::map_response(web::with_security_headers))
         .with_state(state)
 }
 
