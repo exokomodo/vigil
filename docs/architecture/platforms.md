@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries | All Rust tests | Real `nftables` rules, the systemd unit |
 | macOS | Release binaries, Swift package | All Rust tests | The Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, without `libvigil_ffi.so` | Nothing | Any device or emulator, calls into Rust |
+| Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, `web-ext lint` | The extension running in a browser |
 
