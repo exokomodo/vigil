@@ -115,7 +115,9 @@ do not notice that the wall clock was changed.
 **Enforcement.** `vigil-daemon run` enrolls, then runs three things in one process:
 
 - A UDP DNS proxy (`crates/vigil-daemon/src/dns_proxy.rs`). It answers blocked names with `NXDOMAIN`,
-  rewrites SafeSearch names, checks CNAME targets and strips ECH parameters.
+  rewrites SafeSearch names, checks CNAME targets and strips ECH parameters. It handles up to 256 queries at
+  once and drops more than that, along with upstream answers it cannot parse. A socket error does not end it.
+  A dropped query is only logged. `dns_proxy_active` turns false when the proxy itself stops answering.
 - An `nftables` table named `inet vigil` (`firewall.rs`). It blocks direct DNS, known DNS-over-HTTPS
   resolvers, QUIC, and common VPN and Tor ports. Direct DNS means UDP and TCP on ports 53 and 853, which
   includes DNS over TLS and DNS over QUIC. Each block applies to IPv4 and IPv6, both to traffic the host

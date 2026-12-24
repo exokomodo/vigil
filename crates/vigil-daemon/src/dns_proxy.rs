@@ -9,13 +9,14 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use tokio::net::UdpSocket;
+use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, ClockHealth, DnsMessage, PolicyBundle, PolicyEvaluator, SafeSearchMap,
-    TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response, build_query,
-    build_safesearch_cname_response, extract_cname_targets, normalize_domain, parse_query,
-    records_use, strip_ech_from_response,
+    AntiBypassDetector, BypassFinding, ClockHealth, DnsMessage, MAX_DNS_MESSAGE_LEN, PolicyBundle,
+    PolicyEvaluator, SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant,
+    build_nxdomain_response, build_query, build_safesearch_cname_response, extract_cname_targets,
+    normalize_domain, parse_query, records_use, strip_ech_from_response,
 };
 
 use crate::grant_ledger::GrantLedger;
@@ -141,6 +142,29 @@ struct Probe {
 /// How long the proxy may take to answer one probe.
 const PROBE_TIMEOUT: Duration = Duration::from_secs(1);
 
+/// Maximum concurrent DNS queries processed at once by [`DnsProxy::bind_and_serve`].
+const MAX_IN_FLIGHT_QUERIES: usize = 256;
+
+/// Brief pause after a transient UDP `recv_from` error so repeated socket errors do not busy-spin.
+const SOCKET_ERROR_BACKOFF: Duration = Duration::from_millis(10);
+
+#[async_trait]
+trait PacketIo: Send + Sync + 'static {
+    async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<Option<(usize, SocketAddr)>>;
+    async fn send_packet(&self, buf: &[u8], peer: SocketAddr) -> std::io::Result<usize>;
+}
+
+#[async_trait]
+impl PacketIo for UdpSocket {
+    async fn recv_packet(&self, buf: &mut [u8]) -> std::io::Result<Option<(usize, SocketAddr)>> {
+        self.recv_from(buf).await.map(Some)
+    }
+
+    async fn send_packet(&self, buf: &[u8], peer: SocketAddr) -> std::io::Result<usize> {
+        self.send_to(buf, peer).await
+    }
+}
+
 impl DnsProxy {
     /// Create a new [`DnsProxy`] enforcing `policy` with bundled `SafeSearch` rules.
     #[must_use]
@@ -240,6 +264,63 @@ impl DnsProxy {
         is_probe
     }
 
+    /// Count a blocked bypass attempt and queue its event. `cname_target` is the alias that `domain`
+    /// led to, if that is what was blocked.
+    fn record_bypass(
+        &self,
+        finding: &BypassFinding,
+        domain: &str,
+        cname_target: Option<&str>,
+        now_ts: u64,
+    ) {
+        let mut metadata = serde_json::json!({
+            "domain": domain,
+            "reason": finding.reason,
+        });
+        if let Some(target) = cname_target {
+            metadata["cname_target"] = target.into();
+        }
+        let mut metrics = self.metrics.lock().expect("dns metrics lock");
+        metrics.counters.dns_blocked += 1;
+        metrics.counters.bypass_attempts_blocked += 1;
+        metrics.events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: finding.severity,
+            kind: finding.kind,
+            metadata,
+        });
+    }
+
+    /// Whether an alias in `response` is blocked by the anti-bypass rules or the policy. Counts and
+    /// reports the block.
+    fn blocks_cname_chain(&self, domain: &str, response: &DnsMessage, now_ts: u64) -> bool {
+        let targets = extract_cname_targets(response);
+        let (bypass, denied) = {
+            let rt = self.runtime.read().expect("dns runtime read lock");
+            let bypass = targets
+                .iter()
+                .find_map(|target| Some((target, rt.antibypass.check_domain(target)?)));
+            let denied = bypass.is_none()
+                && targets
+                    .iter()
+                    .any(|target| rt.denies(target, &self.grant_ledger));
+            (bypass, denied)
+        };
+        if let Some((target, finding)) = bypass {
+            self.record_bypass(&finding, domain, Some(target), now_ts);
+            return true;
+        }
+        if denied {
+            self.metrics
+                .lock()
+                .expect("dns metrics lock")
+                .counters
+                .dns_blocked += 1;
+        }
+        denied
+    }
+
     /// Process a single raw DNS query packet and return the enforced raw DNS response packet.
     ///
     /// # Errors
@@ -275,21 +356,7 @@ impl DnsProxy {
 
         // 1. Layer 4 anti-bypass: block public DoH domains & iCloud Private Relay canaries.
         if let Some(finding) = bypass_finding {
-            {
-                let mut m = self.metrics.lock().expect("dns metrics lock");
-                m.counters.dns_blocked += 1;
-                m.counters.bypass_attempts_blocked += 1;
-                m.events.push(TelemetryEvent {
-                    event_id: format!("evt_{}", Uuid::new_v4().simple()),
-                    ts: now_ts,
-                    severity: finding.severity,
-                    kind: finding.kind,
-                    metadata: serde_json::json!({
-                        "domain": question.name,
-                        "reason": finding.reason,
-                    }),
-                });
-            }
+            self.record_bypass(&finding, &question.name, None, now_ts);
             return Ok(build_nxdomain_response(query_packet)?);
         }
 
@@ -315,29 +382,17 @@ impl DnsProxy {
         // 4. Forward to upstream resolver.
         let upstream_resp = self.upstream.forward(query_packet).await?;
 
-        // 5. CNAME-cloaking defense: inspect every CNAME hop in upstream answer against policy.
-        if let Ok(parsed_resp) = DnsMessage::parse(&upstream_resp) {
-            let cname_targets = extract_cname_targets(&parsed_resp);
-            if !cname_targets.is_empty() {
-                let cname_blocked = {
-                    let rt = self.runtime.read().expect("dns runtime read lock");
-                    cname_targets
-                        .iter()
-                        .any(|target| rt.denies(target, &self.grant_ledger))
-                };
-                if cname_blocked {
-                    self.metrics
-                        .lock()
-                        .expect("dns metrics lock")
-                        .counters
-                        .dns_blocked += 1;
-                    return Ok(build_nxdomain_response(query_packet)?);
-                }
-            }
+        // 5. Fail closed if the upstream response cannot be parsed, and inspect every CNAME hop
+        //    against both anti-bypass and policy rules.
+        let parsed_resp = DnsMessage::parse(&upstream_resp)?;
+        if self.blocks_cname_chain(&question.name, &parsed_resp, now_ts) {
+            return Ok(build_nxdomain_response(query_packet)?);
         }
 
         // 6. Strip ECH parameters from HTTPS/SVCB records so TLS SNI remains inspectable.
-        if strip_ech && let Ok((rewritten, did_strip)) = strip_ech_from_response(&upstream_resp) {
+        //    Malformed SVCB/HTTPS records fail closed instead of passing unstripped bytes.
+        if strip_ech {
+            let (rewritten, did_strip) = strip_ech_from_response(&upstream_resp)?;
             if did_strip {
                 self.metrics.lock().expect("dns metrics lock").ech_stripped += 1;
             }
@@ -407,22 +462,66 @@ impl DnsProxy {
         let bound = socket.local_addr()?;
         *self.probe.bound.lock().expect("dns probe lock") = Some(bound);
 
-        let handle = tokio::spawn(async move {
-            let mut buf = vec![0u8; 4096];
+        let handle = self.spawn_packet_loop(socket, MAX_IN_FLIGHT_QUERIES);
+        Ok((bound, handle))
+    }
+
+    fn spawn_packet_loop<I: PacketIo>(
+        self: Arc<Self>,
+        io: Arc<I>,
+        max_in_flight: usize,
+    ) -> JoinHandle<()> {
+        let limiter = Arc::new(Semaphore::new(max_in_flight.max(1)));
+        tokio::spawn(async move {
+            // Read one extra byte so datagrams exceeding MAX_DNS_MESSAGE_LEN are recognized and dropped.
+            let mut buf = vec![0u8; MAX_DNS_MESSAGE_LEN + 1];
+            let mut errors_in_a_row = 0u32;
             loop {
-                let Ok((len, peer)) = socket.recv_from(&mut buf).await else {
-                    break;
+                let (len, peer) = match io.recv_packet(&mut buf).await {
+                    Ok(Some(received)) => received,
+                    Ok(None) => break,
+                    Err(err) => {
+                        errors_in_a_row = errors_in_a_row.saturating_add(1);
+                        // Ever more rarely, so that a lasting error does not fill the log. The health
+                        // probe reports that one, because it gets no answer.
+                        if errors_in_a_row.is_power_of_two() {
+                            tracing::warn!(error = %err, errors_in_a_row, "DNS socket receive error");
+                        }
+                        tokio::time::sleep(SOCKET_ERROR_BACKOFF).await;
+                        continue;
+                    }
                 };
+                errors_in_a_row = 0;
+                if len == 0 || len > MAX_DNS_MESSAGE_LEN {
+                    tracing::debug!(len, "dropped out-of-bounds DNS datagram");
+                    continue;
+                }
                 let query = buf[..len].to_vec();
+                // The probe asks whether the proxy still works, not whether it is busy, so it takes no
+                // permit. It never waits for the upstream resolver.
+                if parse_query(&query).is_ok_and(|q| q.name == self.probe.name) {
+                    let now_ts = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs());
+                    if let Ok(resp) = self.handle_query(&query, now_ts).await {
+                        let _ = io.send_packet(&resp, peer).await;
+                    }
+                    continue;
+                }
+                let Ok(permit) = Arc::clone(&limiter).try_acquire_owned() else {
+                    tracing::debug!("dropped DNS query while concurrency limit is saturated");
+                    continue;
+                };
                 let proxy = Arc::clone(&self);
-                let sock = Arc::clone(&socket);
+                let sock = Arc::clone(&io);
                 tokio::spawn(async move {
+                    let _permit = permit;
                     let now_ts = std::time::SystemTime::now()
                         .duration_since(std::time::UNIX_EPOCH)
                         .map_or(0, |d| d.as_secs());
                     match proxy.handle_query(&query, now_ts).await {
                         Ok(resp) => {
-                            let _ = sock.send_to(&resp, peer).await;
+                            let _ = sock.send_packet(&resp, peer).await;
                         }
                         Err(err) => {
                             tracing::debug!(error = %err, "dropped invalid DNS query");
@@ -430,9 +529,7 @@ impl DnsProxy {
                     }
                 });
             }
-        });
-
-        Ok((bound, handle))
+        })
     }
 }
 
@@ -682,5 +779,230 @@ mod tests {
         assert_eq!(counters.bypass_attempts_blocked, 1);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, TamperEventKind::BypassDohAttempt);
+    }
+
+    struct SilentUpstream;
+    #[async_trait]
+    impl UpstreamResolver for SilentUpstream {
+        async fn forward(&self, _query: &[u8]) -> Result<Vec<u8>, DnsProxyError> {
+            std::future::pending().await
+        }
+    }
+
+    struct RawUpstream(HashMap<String, Vec<u8>>);
+    #[async_trait]
+    impl UpstreamResolver for RawUpstream {
+        async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsProxyError> {
+            let q = parse_query(query)?;
+            Ok(self.0.get(&q.name).cloned().unwrap_or_default())
+        }
+    }
+
+    type ScriptedPacket = std::io::Result<Option<(Vec<u8>, SocketAddr)>>;
+
+    struct ScriptedPacketIo {
+        inbound: Mutex<std::collections::VecDeque<ScriptedPacket>>,
+        outbound: Mutex<Vec<(Vec<u8>, SocketAddr)>>,
+        done: tokio::sync::Notify,
+    }
+
+    #[async_trait]
+    impl PacketIo for ScriptedPacketIo {
+        async fn recv_packet(
+            &self,
+            buf: &mut [u8],
+        ) -> std::io::Result<Option<(usize, SocketAddr)>> {
+            let next = self.inbound.lock().expect("inbound lock").pop_front();
+            match next {
+                Some(Ok(Some((data, peer)))) => {
+                    let len = data.len().min(buf.len());
+                    buf[..len].copy_from_slice(&data[..len]);
+                    Ok(Some((len, peer)))
+                }
+                Some(Ok(None)) | None => Ok(None),
+                Some(Err(err)) => Err(err),
+            }
+        }
+
+        async fn send_packet(&self, buf: &[u8], peer: SocketAddr) -> std::io::Result<usize> {
+            self.outbound
+                .lock()
+                .expect("outbound lock")
+                .push((buf.to_vec(), peer));
+            self.done.notify_waiters();
+            Ok(buf.len())
+        }
+    }
+
+    #[tokio::test]
+    async fn packet_loop_recovers_from_transient_socket_errors_and_drops_oversized_packets() {
+        let peer: SocketAddr = "127.0.0.1:54321".parse().expect("peer");
+        let valid_query = build_query(77, "docs.rs", TYPE_A).expect("query");
+        let oversized = vec![0u8; MAX_DNS_MESSAGE_LEN + 1];
+
+        let io = Arc::new(ScriptedPacketIo {
+            inbound: Mutex::new(std::collections::VecDeque::from([
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::ConnectionReset,
+                    "transient icmp unreachable",
+                )),
+                Err(std::io::Error::new(
+                    std::io::ErrorKind::Interrupted,
+                    "interrupted recv",
+                )),
+                Ok(Some((oversized, peer))),
+                Ok(Some((valid_query, peer))),
+                Ok(None),
+            ])),
+            outbound: Mutex::new(Vec::new()),
+            done: tokio::sync::Notify::new(),
+        });
+
+        let proxy = Arc::new(DnsProxy::new(
+            make_policy(),
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(TestUpstream {
+                responses: HashMap::new(),
+            }),
+        ));
+
+        let notified = io.done.notified();
+        let handle = Arc::clone(&proxy).spawn_packet_loop(Arc::clone(&io), 2);
+        tokio::time::timeout(Duration::from_secs(2), notified)
+            .await
+            .expect("query answered after transient socket errors");
+        handle.await.expect("packet loop finished cleanly");
+
+        let sent = io.outbound.lock().expect("outbound lock");
+        assert_eq!(sent.len(), 1);
+        let parsed = DnsMessage::parse(&sent[0].0).expect("parse answer");
+        assert_eq!(parsed.header.id, 77);
+        assert_eq!(parsed.header.rcode(), RCODE_NOERROR);
+    }
+
+    #[tokio::test]
+    async fn a_busy_proxy_drops_further_queries_and_still_answers_its_probe() {
+        let peer: SocketAddr = "127.0.0.1:54321".parse().expect("peer");
+        let proxy = Arc::new(DnsProxy::new(
+            make_policy(),
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(SilentUpstream),
+        ));
+        let packets = [
+            build_query(1, "docs.rs", TYPE_A).expect("waits for upstream"),
+            build_query(2, "blocked.example.test", TYPE_A).expect("no permit left"),
+            build_query(3, &proxy.probe.name, TYPE_A).expect("probe"),
+        ];
+        let io = Arc::new(ScriptedPacketIo {
+            inbound: Mutex::new(
+                packets
+                    .into_iter()
+                    .map(|packet| Ok(Some((packet, peer))))
+                    .collect(),
+            ),
+            outbound: Mutex::new(Vec::new()),
+            done: tokio::sync::Notify::new(),
+        });
+        Arc::clone(&proxy)
+            .spawn_packet_loop(Arc::clone(&io), 1)
+            .await
+            .expect("the loop ends with the script");
+        tokio::task::yield_now().await;
+
+        let sent = io.outbound.lock().expect("outbound lock");
+        let answered: Vec<u16> = sent
+            .iter()
+            .map(|(packet, _)| DnsMessage::parse(packet).expect("answer").header.id)
+            .collect();
+        assert_eq!(answered, [3]);
+    }
+
+    #[tokio::test]
+    async fn cname_to_antibypass_domain_and_malformed_upstream_packets_fail_closed() {
+        let mut cname_doh_rdata = Vec::new();
+        for label in ["dns", "google"] {
+            cname_doh_rdata.push(u8::try_from(label.len()).expect("len"));
+            cname_doh_rdata.extend_from_slice(label.as_bytes());
+        }
+        cname_doh_rdata.push(0);
+        let cname_doh = DnsMessage {
+            header: DnsHeader {
+                id: 1,
+                flags: 0x8180,
+                qdcount: 1,
+                ancount: 1,
+                nscount: 0,
+                arcount: 0,
+            },
+            questions: vec![DnsQuestion {
+                name: "alias-doh.test".to_owned(),
+                qtype: TYPE_A,
+                qclass: CLASS_IN,
+            }],
+            answers: vec![DnsRecord {
+                name: "alias-doh.test".to_owned(),
+                rtype: TYPE_CNAME,
+                rclass: CLASS_IN,
+                ttl: 60,
+                rdata: cname_doh_rdata,
+            }],
+            authorities: Vec::new(),
+            additionals: Vec::new(),
+        }
+        .to_bytes()
+        .expect("encode cname doh");
+
+        let mut map = HashMap::new();
+        map.insert("alias-doh.test".to_owned(), cname_doh);
+        map.insert("corrupt.test".to_owned(), vec![0x00, 0x01, 0x02]);
+        let bad_https = DnsMessage {
+            header: DnsHeader {
+                id: 2,
+                flags: 0x8180,
+                qdcount: 1,
+                ancount: 1,
+                nscount: 0,
+                arcount: 0,
+            },
+            questions: vec![DnsQuestion {
+                name: "bad-svcb.test".to_owned(),
+                qtype: TYPE_HTTPS,
+                qclass: CLASS_IN,
+            }],
+            answers: vec![DnsRecord {
+                name: "bad-svcb.test".to_owned(),
+                rtype: TYPE_HTTPS,
+                rclass: CLASS_IN,
+                ttl: 60,
+                rdata: vec![0x00], // truncated SVCB rdata
+            }],
+            authorities: Vec::new(),
+            additionals: Vec::new(),
+        }
+        .to_bytes()
+        .expect("encode bad https");
+        map.insert("bad-svcb.test".to_owned(), bad_https);
+
+        let proxy = DnsProxy::new(
+            make_policy(),
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(RawUpstream(map)),
+        );
+
+        let q_doh = build_query(21, "alias-doh.test", TYPE_A).expect("q");
+        let r_doh = proxy.handle_query(&q_doh, 2_000).await.expect("cname doh");
+        assert_eq!(
+            DnsMessage::parse(&r_doh).expect("parse").header.rcode(),
+            RCODE_NXDOMAIN
+        );
+        let (_, events) = proxy.drain_telemetry();
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, TamperEventKind::BypassDohAttempt);
+
+        let q_corrupt = build_query(22, "corrupt.test", TYPE_A).expect("q");
+        assert!(proxy.handle_query(&q_corrupt, 2_000).await.is_err());
+
+        let q_bad_svcb = build_query(23, "bad-svcb.test", TYPE_HTTPS).expect("q");
+        assert!(proxy.handle_query(&q_bad_svcb, 2_000).await.is_err());
     }
 }

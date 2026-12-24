@@ -213,6 +213,74 @@ fn build_gateway_fixtures() -> (PolicyBundle, Vec<u8>, HashMap<String, Vec<u8>>)
     (policy, lists_blk, responses)
 }
 
+struct FixedUpstream(Vec<u8>);
+
+#[async_trait]
+impl GatewayUpstreamResolver for FixedUpstream {
+    async fn forward(&self, _query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
+        Ok(self.0.clone())
+    }
+}
+
+/// An answer to `alias.test` with one record.
+fn answer(rtype: u16, rdata: Vec<u8>) -> Vec<u8> {
+    DnsMessage {
+        header: DnsHeader {
+            id: 1,
+            flags: 0x8180,
+            qdcount: 1,
+            ancount: 1,
+            nscount: 0,
+            arcount: 0,
+        },
+        questions: vec![DnsQuestion {
+            name: "alias.test".to_owned(),
+            qtype: rtype,
+            qclass: CLASS_IN,
+        }],
+        answers: vec![DnsRecord {
+            name: "alias.test".to_owned(),
+            rtype,
+            rclass: CLASS_IN,
+            ttl: 60,
+            rdata,
+        }],
+        authorities: Vec::new(),
+        additionals: Vec::new(),
+    }
+    .to_bytes()
+    .expect("encode answer")
+}
+
+#[tokio::test]
+async fn the_gateway_checks_aliases_and_refuses_answers_it_cannot_read() {
+    let (policy, lists_blk, _) = build_gateway_fixtures();
+    let gateway = |upstream: Vec<u8>| {
+        DnsGateway::new(
+            GatewayProfile::new(policy.clone()).with_blocklist(lists_blk.clone()),
+            Arc::new(FixedUpstream(upstream)),
+        )
+    };
+    let query = build_query(1, "alias.test", TYPE_A).expect("query");
+
+    let resolver_alias = answer(TYPE_CNAME, b"\x03dns\x06google\x00".to_vec());
+    let outcome = gateway(resolver_alias)
+        .handle_query(None, &query, 2_000)
+        .await
+        .expect("a blocked answer");
+    assert!(outcome.blocked);
+    let blocked = DnsMessage::parse(&outcome.response_packet).expect("parse");
+    assert_eq!(blocked.header.rcode(), RCODE_NXDOMAIN);
+
+    let truncated_https = answer(TYPE_HTTPS, vec![0]);
+    for unreadable in [vec![0, 1, 2], truncated_https] {
+        assert!(matches!(
+            gateway(unreadable).handle_query(None, &query, 2_000).await,
+            Err(DnsGatewayError::Wire(_))
+        ));
+    }
+}
+
 #[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
