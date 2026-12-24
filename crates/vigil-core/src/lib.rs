@@ -10,7 +10,9 @@ pub mod dns;
 pub mod grant_limits;
 pub mod input_check;
 pub mod jcs;
+pub mod key_text;
 pub mod log_chain;
+pub mod media;
 pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
@@ -55,11 +57,16 @@ pub use input_check::{
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
 };
+pub use key_text::{
+    KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,
+    parse_moderator_key,
+};
 pub use log_chain::{
     ChainLink, ChainReport, ChainStart, ChainVerifier, LOG_CHECKPOINT_DOMAIN_PREFIX,
     LOG_ENTRY_DOMAIN_PREFIX, LOG_START_DOMAIN_PREFIX, LogChainError, LogCheckpoint, LogRow,
     SignedLogCheckpoint, sign_log_checkpoint, verify_log_checkpoint,
 };
+pub use media::{RemovedMedia, contains_binary_data, contains_image, remove_media};
 pub use mobileconfig::{
     DEFAULT_APP_BUNDLE_ID, DEFAULT_DNS_PROXY_BUNDLE_ID, DEFAULT_FILTER_EXTENSION_BUNDLE_ID,
     DEFAULT_MDM_ACCESS_RIGHTS, MdmCommand, MdmEnrollmentProfileOptions, MobileConfigOptions,
@@ -82,9 +89,9 @@ pub use profiles::{
 };
 pub use protocol::{
     DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey, HEARTBEAT_DOMAIN_PREFIX,
-    HealthFlags, HeartbeatPayload, HeartbeatResponse, SERVER_TIME_DOMAIN_PREFIX, ServerKeypair,
-    ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent, sign_device_request,
-    sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat,
+    HealthFlags, HealthState, HeartbeatPayload, HeartbeatResponse, SERVER_TIME_DOMAIN_PREFIX,
+    ServerKeypair, ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent,
+    sign_device_request, sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat,
     verify_heartbeat_json, verify_server_time,
 };
 pub use quic::{

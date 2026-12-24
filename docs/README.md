@@ -9,6 +9,10 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Feature inventory](./architecture/features.md)
 - [Developer onboarding](./dev-onboarding.md)
 
+## Moderator Guides
+
+- [Keeping the signing key in a password manager](./signing-key-storage.md)
+
 ## Hardening & Deployment Guides
 
 - [Linux Tier-2 Hardening & Non-`sudo` Deployment Guide](./linux-hardening.md)
@@ -21,6 +25,7 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 ## Defense-in-Depth & Privacy Guides
 
 - [Self-Hosted DNS Gateway (`DoH`/`DoT`/`WireGuard`) & `GatewayWitness` Guide](./dns-gateway.md)
+- [No Image Data: the guarantee and what checks it](./no-image-data.md)
 - [Optional On-Device Local AI (`vigil-ai`) Privacy & Architecture Specification](./local-ai-privacy.md)
 
 ## Development

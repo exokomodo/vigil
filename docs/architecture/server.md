@@ -8,18 +8,25 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--listen` | `127.0.0.1:8080` | HTTP bind address |
 | `--db` | `vigil.db` | SQLite file |
 | `--sweep-interval-sec` | `60` | Time between dead-man's-switch sweeps, at least 5 |
+| `--key-file` | The `--db` path followed by `.keys` | File holding the [server's keys](./trust-and-keys.md#server-key-and-master-key), created for a new database |
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 
-The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file.
+The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file, and
+`VIGIL_SERVER_KEYS` can hold the contents of the key file.
 
-`vigil-server assign-primary --db <file> --user <id> --moderator <id>` does not start the server. It
-[gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator).
+Two commands do their work and exit instead of starting the server. Both take `--db` and `--key-file`, and
+refuse a database that no server has used:
 
-It serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It has no flag for
-keys: both server keys are regenerated on every start (#44). It is single-tenant (#46). Ctrl-C, or `SIGTERM`
-on Unix, stops it after [the alerts under way](#delivery-and-failures) have ended.
+| Command | Does |
+| --- | --- |
+| `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
+| `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
+
+The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It is
+single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
+[the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
 | --- | --- |
@@ -27,6 +34,7 @@ on Unix, stops it after [the alerts under way](#delivery-and-failures) have ende
 | `api.rs` | Router, handlers and authentication |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
+| `keys.rs` | Creates, loads and replaces the server's keys |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
@@ -56,6 +64,7 @@ it begins.
 | `moderator_assignments` | Which moderator is assigned to which user, and in what role |
 | `enrollment_tokens` | Hashes of single-use device enrollment tokens |
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
+| `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
 | `policies` | Every published signed policy version |
 | `unlock_grants` | Signed grants, including releases |
 | `access_requests` | Exceptions requested from a device, and their outcome |
@@ -73,8 +82,10 @@ it begins.
 | `quorum_approvals` | Approvals for those requests, with any attached grant |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
+| `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 
-No table has a column for images, page content or usage time.
+No table has a column for images, page content or usage time. A test fails when a column that can hold text is added
+without review.
 
 ## Routes and authentication
 
@@ -82,7 +93,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/assets/*` | None |
+| Console | `/`, `/key-setup`, `/assets/*` | None |
 | Public | `/api/v1/health`, `/api/v1/profiles` | None |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
@@ -98,6 +109,22 @@ All routes are registered in `build_router` in `api.rs`.
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
+
+### Key setup page
+
+`/key-setup` lets a moderator create their [signing key](./trust-and-keys.md#moderator-signing-key) in their own
+browser, without an account. It shows the key once, offers to copy or print it, puts it in a username and
+password form so that a password manager can save it, and then asks for it back. Only when the saved key
+matches does the page show the public key, which goes into the registration request.
+
+- **The private key stays in the browser.** The page's content security policy lets it load its own script and
+  style and nothing else, so requests and form submissions are blocked. The page stores nothing.
+- **It needs HTTPS**, except on a loopback address. Browsers offer no key functions without it, and someone on the
+  network could change the page.
+- **Whoever runs the server controls the page** and could change it to keep keys. A moderator who does not trust
+  them should use `vigilctl keygen` on their own computer.
+- The console has the same address as this page, so a password manager may fill the signing key into the sign-in
+  form. The console does not send a password that looks like a Vigil key.
 
 ### Moderator sessions
 
@@ -151,7 +178,16 @@ end another person's sessions.
 A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. No route changes a password.
+working. No route changes a password. Registration is only in the API: the console has no form for it.
+
+#### Console forms
+
+Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
+as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
+takes a signing key (`/key-setup` does), a bootstrap token or an alert channel's settings. Every form is `method="post"`, so if the script
+does not run, what was typed goes into the request body and not into the address, and the server answers 405.
+The sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers to
+save the password when the form is removed. It returns when the dashboard answers 401.
 
 #### Sign-in attempts
 
@@ -218,7 +254,8 @@ whether it is unknown or belongs to another moderator. There is no route that de
 `enabled` to false instead.
 
 Each channel has a `status`. `unusable` means that its stored settings cannot be decrypted or read, so it gets
-no alerts. After a restart that is every channel (#44). If they cannot be decrypted, `config_json` is null.
+no alerts. After [lost keys were replaced](./trust-and-keys.md#lost-keys) that is every channel. If they cannot be
+decrypted, `config_json` is null.
 Saving the channel again with its `id` repairs it. `ready` says nothing about whether the destination answers.
 
 ### User sessions
@@ -296,21 +333,31 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 
 | State | Set when |
 | --- | --- |
-| `healthy` | At enrollment, or a heartbeat reports the core health flags as true |
+| `unknown` | At enrollment, until the first heartbeat, or a heartbeat leaves out a core health flag and reports none as false |
+| `healthy` | A heartbeat reports the core health flags as true and no travel window is active |
 | `degraded` | A heartbeat reports one of them as false, or an Apple device checks out of MDM |
-| `travel` | A sweep finds an active `travel_window` grant |
+| `travel` | The device would be `healthy`, and a heartbeat or sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
 
-Any accepted heartbeat sets the state to `healthy` or `degraded` again. What the health flags mean is described
-in [protocol.md](./protocol.md#health-flags).
+During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
+the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
+`tamper_suspected` stay visible while a device travels.
+
+Any accepted heartbeat sets the state to `healthy`, `travel`, `degraded` or `unknown` again, unless an event in it sets
+`tamper_suspected` or `unenrolled`. After a window ends, `travel` remains until the next heartbeat, or until a
+sweep finds the device overdue. What the health flags mean is described in
+[protocol.md](./protocol.md#health-flags).
 
 **`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
 exact repeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`
 changes it. The refusals are recorded as `RELEASED_DEVICE_REFUSED`, [once an hour](#repeated-refusals). To
 protect the hardware again, enroll it again, which creates a new device. Earlier versions let a heartbeat
 revive a released device. At start, the server sets every such device back to `unenrolled`.
+
+Earlier versions called a device `healthy` from its enrollment. At start, the server sets every such device that
+has never sent a heartbeat to `unknown`.
 
 ## Reported events
 
@@ -331,6 +378,7 @@ One refused event does not affect the others or the heartbeat:
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
+| Metadata or an ID with [image data](../no-image-data.md#what-the-server-does-with-an-image) in it | The same as without it, with the size in place of each value removed from the metadata. An ID is replaced by one from the server, so a repeat of that event is stored again | One `IMAGE_DATA_REMOVED` for each request |
 
 The first four alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
 the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID
@@ -349,9 +397,9 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 `unenrolled` or already `missing`:
 
 1. It measures time since the last heartbeat, or since enrollment if there was none.
-2. If a `travel_window` grant is active, it sets `travel` and stops there. A grant counts only while the
-   moderator who issued it has an acting role, for 7 days at most, and only when its stored scope parses as
-   `travel_window`.
+2. If a `travel_window` grant is active, it changes `healthy` to `travel`, keeps any other state, and stops
+   there. A grant counts only while the moderator who issued it has an acting role, for 7 days at most, and
+   only when its stored scope parses as `travel_window`.
    A scope that does not parse does not count, and is logged as a warning.
 3. If the silence is longer than the device's grace window, it sets `missing`, stores a
    `CRITICAL_DEADMAN` event, writes to the audit log and alerts.
@@ -470,8 +518,9 @@ address, which can hold a token, and the other server's reply.
 
 `compute_user_accountability_digest` in `db.rs` builds the summary shown in the console: days since the
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps and recent
-check-ins. Events are counted in the database without a limit. It is calculated on request and is not sent on a schedule. It contains no time-use data
-(#35).
+check-ins. Events are counted in the database without a limit. The streak and the score are `null` while no
+active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
+request and is not sent on a schedule. It contains no time-use data (#35).
 
 `log_checkpoint` in the digest, and in the user's summary, is the latest [signed checkpoint](#log-chain) of the
 server's log, or null before the first one. The console offers it to moderators and users as a file to save. Nobody
@@ -548,8 +597,8 @@ until the device next connects.
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
 quorum steps, offline codes, login codes, user access, MDM activity, dead-man alerts, releases,
-[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go) and
-[alerts that were not delivered](#delivery-and-failures).
+[refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go),
+[alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
 **Every moderator on the server can read the log, so an entry holds no text that a device, a user or a moderator
 wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
@@ -561,7 +610,8 @@ Entries that an earlier version wrote are kept as they are.
 
 A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
 not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
-counted and those whose role had lapsed.
+counted and those whose role had lapsed. A grant stored for a device whose pinned moderator key the server does
+not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's

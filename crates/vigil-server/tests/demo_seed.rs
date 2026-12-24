@@ -11,6 +11,7 @@ use std::time::Duration;
 
 use reqwest::Client;
 use serde_json::{Value, json};
+use vigil_core::OfflineAction;
 use vigil_server::bootstrap::BootstrapToken;
 use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
@@ -118,6 +119,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
         ("Family desktop", "degraded"),
         ("Old MacBook", "tamper_suspected"),
         ("Traded-in phone", "unenrolled"),
+        ("Spare laptop", "unknown"),
         ("Travel tablet", "travel"),
         ("Pocket phone", "missing"),
     ]);
@@ -155,6 +157,20 @@ async fn seeded_server_shows_every_state_in_the_console() {
         strings(&events, "severity"),
         BTreeSet::from(["CRITICAL_DEADMAN", "HIGH_TAMPER", "INFO", "WARN"])
     );
+    let offline_unlock = events
+        .as_array()
+        .expect("events")
+        .iter()
+        .find(|event| event["kind"] == "OFFLINE_UNLOCK_USED")
+        .expect("offline unlock");
+    let metadata = offline_unlock["metadata_json"].as_str().expect("metadata");
+    let metadata: Value = serde_json::from_str(metadata).expect("metadata json");
+    let action: OfflineAction = metadata["action"]
+        .as_str()
+        .expect("action")
+        .parse()
+        .expect("offline action");
+    assert_eq!(metadata["action_code"], action.code());
 
     let login_code = json!({ "login_code": seeded.login_code });
     let session = server.sign_in("/api/v1/user/login", login_code).await;
@@ -185,7 +201,7 @@ async fn simulated_device_goes_dark_and_recovers(server: &Server, api: &Api, tok
         seed::beat(&mut device, tamper).await.expect("heartbeat");
         let devices = server.get("/api/v1/mod/devices", token).await;
         assert_eq!(device_states(&devices)["Simulated laptop"], state);
-        assert_eq!(devices.as_array().map(Vec::len), Some(7));
+        assert_eq!(devices.as_array().map(Vec::len), Some(8));
 
         tokio::time::timeout(Duration::from_secs(20), async {
             loop {

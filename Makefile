@@ -136,7 +136,7 @@ serve/site: ## Serve the homepage on localhost (SITE_PORT=8000)
 test: test/unit test/integration ## Run every unit and integration test
 
 .PHONY: test/unit
-test/unit: test/unit/rust test/unit/browser-ext ## Run unit tests
+test/unit: test/unit/rust test/unit/browser-ext test/unit/web ## Run unit tests
 
 .PHONY: test/unit/rust
 test/unit/rust: ## Run workspace unit and documentation tests
@@ -146,6 +146,10 @@ test/unit/rust: ## Run workspace unit and documentation tests
 .PHONY: test/unit/browser-ext
 test/unit/browser-ext: ## Run browser extension filter tests
 	node --test browser-ext/tests/*.test.mjs
+
+.PHONY: test/unit/web
+test/unit/web: ## Run web console key format tests
+	node --test web/tests/*.test.mjs
 
 .PHONY: test/integration
 test/integration: ## Run workspace integration tests

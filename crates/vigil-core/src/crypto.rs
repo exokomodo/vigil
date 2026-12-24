@@ -13,6 +13,7 @@ use getrandom::SysRng;
 use getrandom::rand_core::UnwrapErr;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
 
 use crate::jcs::{JcsError, canonicalize_json_str, to_canonical_string};
 use crate::policy::{PolicyBundle, UnlockGrant};
@@ -205,6 +206,10 @@ impl ModeratorKeypair {
             CryptoError::InvalidKey(format!("expected 32 secret key bytes, got {}", v.len()))
         })?;
         Ok(Self::from_secret_bytes(&seed))
+    }
+
+    pub(crate) fn secret_bytes(&self) -> Zeroizing<[u8; 32]> {
+        Zeroizing::new(self.signing_key.to_bytes())
     }
 
     /// Encode the 32-byte secret seed as unpadded base64url.

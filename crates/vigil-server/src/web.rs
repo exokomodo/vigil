@@ -5,6 +5,9 @@ use axum::response::{Html, IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!("../../../web/dist/index.html");
 const APP_JS: &str = include_str!("../../../web/dist/app.js");
+const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
+const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
+const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -31,6 +34,41 @@ pub async fn styles_css() -> Response {
         StatusCode::OK,
         [(header::CONTENT_TYPE, "text/css; charset=utf-8")],
         STYLES_CSS,
+    )
+        .into_response()
+}
+
+const KEY_SETUP_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Serve the page on which a moderator creates a signing key.
+///
+/// Its content security policy lets the page load its own script and style and send nothing, so the
+/// private key cannot leave the browser in a request or a form.
+pub async fn key_setup() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(KEY_SETUP_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the compiled script of the key setup page.
+pub async fn key_setup_js() -> Response {
+    script(KEY_SETUP_JS)
+}
+
+/// Serve the compiled script that reads and writes the text form of a signing key.
+pub async fn key_text_js() -> Response {
+    script(KEY_TEXT_JS)
+}
+
+fn script(source: &'static str) -> Response {
+    (
+        [(
+            header::CONTENT_TYPE,
+            "application/javascript; charset=utf-8",
+        )],
+        source,
     )
         .into_response()
 }

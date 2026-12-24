@@ -28,11 +28,21 @@ pub struct DeadmanTransition {
     pub elapsed_secs: u64,
 }
 
+/// Resolve the state to store for a device: an active travel window shows `healthy` as `travel`
+/// and leaves every other state unchanged.
+pub(crate) fn state_for_travel_window(state: &str, window_active: bool) -> &str {
+    if window_active && state == "healthy" {
+        "travel"
+    } else {
+        state
+    }
+}
+
 /// Execute a single dead-man's-switch sweep at the server clock's current timestamp.
 ///
 /// - Devices in `unenrolled` or already `missing` are skipped.
-/// - Devices covered by an active, non-revoked `travel_window` grant transition to `travel`
-///   without firing `CRITICAL_DEADMAN`.
+/// - Devices covered by an active, non-revoked `travel_window` grant never fire
+///   `CRITICAL_DEADMAN`. A `healthy` one transitions to `travel`; any other state is kept.
 /// - Devices silent for more than `heartbeat_grace_sec` transition to `missing`,
 ///   persist a `CRITICAL_DEADMAN` event to `tamper_events` & `audit_log`,
 ///   and dispatch a `CRITICAL_DEADMAN` alert to all configured notifiers.
@@ -54,15 +64,19 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
         let elapsed = now.saturating_sub(last_seen);
 
         if state.db.has_active_travel_window(&device.id, now)? {
-            if device.deadman_state != "travel"
-                && state
-                    .db
-                    .set_device_deadman_state(&device.id, "travel", None)?
+            let to_state = state_for_travel_window(&device.deadman_state, true);
+            if to_state != device.deadman_state
+                && state.db.replace_device_deadman_state(
+                    &device.id,
+                    &device.deadman_state,
+                    to_state,
+                )?
             {
+                let to_state = to_state.to_owned();
                 transitions.push(DeadmanTransition {
                     device_id: device.id,
                     from_state: device.deadman_state,
-                    to_state: "travel".to_owned(),
+                    to_state,
                     elapsed_secs: elapsed,
                 });
             }
@@ -165,4 +179,26 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             }
         }
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::state_for_travel_window;
+
+    #[test]
+    fn travel_replaces_only_healthy_and_only_during_a_window() {
+        assert_eq!(state_for_travel_window("healthy", true), "travel");
+        for state in [
+            "degraded",
+            "travel",
+            "missing",
+            "tamper_suspected",
+            "unenrolled",
+        ] {
+            assert_eq!(state_for_travel_window(state, true), state);
+        }
+        for state in ["healthy", "degraded", "tamper_suspected"] {
+            assert_eq!(state_for_travel_window(state, false), state);
+        }
+    }
 }

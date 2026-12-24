@@ -174,8 +174,9 @@ applies `TamperEventKind::report_rule` to what it receives:
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
-for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
-server records for anything else is in [server.md](./server.md#reported-events).
+for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
+not contain [image data](../no-image-data.md), which the server removes. What the server records for anything
+else is in [server.md](./server.md#reported-events).
 
 **Upgrade the server before the clients.** A newer client can report kinds that an older server does not know. The
 server then keeps the heartbeat and the other events, stores the unknown one under the kind it received at
@@ -220,8 +221,17 @@ each kind that lost events, the next heartbeat carries one more event of that ki
 
 ### Health flags
 
-The server treats a device as `healthy` when `dns_proxy_active`, `network_filter_active` and
-`clock_verified` are all true, and as `degraded` otherwise.
+The server decides from `dns_proxy_active`, `network_filter_active` and `clock_verified`
+(`HealthFlags::state`):
+
+| Reported | State |
+| --- | --- |
+| All three true | `healthy` |
+| At least one false | `degraded` |
+| None false, at least one left out | `unknown`, which counts as `degraded` in the score |
+
+A client may leave a flag out. The heartbeat is accepted, and the flag is stored as left out and never filled in.
+Servers up to 0.2.0 refuse such a heartbeat because of its signature, so upgrade the server first.
 
 The Linux daemon measures each flag just before it sends the heartbeat:
 
@@ -232,7 +242,7 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
-The flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
+**The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
 This has effects that are not faults:
 
@@ -284,6 +294,8 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 3 | `pause_24h` | Allows all domains for 24 hours |
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
 | 9 | `clean_unenroll` | Removes enforcement and stops the agent |
+
+The console offers all five.
 
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
