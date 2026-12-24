@@ -229,6 +229,12 @@ does not run, what was typed goes into the request body and not into the address
 The sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers to
 save the password when the form is removed. It returns when the dashboard answers 401.
 
+#### What the console shows
+
+Times are in the time zone of the browser, with the UTC timestamp in the title. Devices and users are named where
+the console has the name, with the ID after it. The dashboard's event list shows an event's metadata as labelled
+fields. No key is left out, and metadata that the fields cannot repeat exactly is also shown as it was stored.
+
 #### Sign-in attempts
 
 - **An address without an account gets the same answers.** The server checks the password against the hash

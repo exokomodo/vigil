@@ -1,6 +1,7 @@
 // Sends a moderator's answer to an access request.
 import { reportFailure } from "./failure-messages.js";
 import { checkGrant } from "./grant-text.js";
+import { localTime } from "./readable.js";
 function resolvePath(id) {
     return `/api/v1/mod/requests/${encodeURIComponent(id)}/resolve`;
 }
@@ -46,7 +47,6 @@ export async function approveRequest(asked, pasted, page) {
         page.setStatus(reportFailure("approve_request", err), true);
         return "failed";
     }
-    const until = new Date(checked.expiresAt * 1000).toLocaleString();
-    await page.reload(`Approved the request for ${asked.requested_scope} until ${until}. The device gets it at its next check-in`);
+    await page.reload(`Approved the request for ${asked.requested_scope} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`);
     return "approved";
 }

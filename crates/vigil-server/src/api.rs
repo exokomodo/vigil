@@ -164,6 +164,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/answer-request.js", get(web::answer_request_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
         .route("/assets/approve-panel.js", get(web::approve_panel_js))
+        .route("/assets/readable.js", get(web::readable_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))

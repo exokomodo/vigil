@@ -6,6 +6,15 @@ import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
+import {
+  codeHtml,
+  escapeHtml,
+  eventFieldsHtml,
+  formatDuration,
+  localTime,
+  namedHtml,
+  timeHtml,
+} from "./readable.js";
 import { showStatus } from "./status.js";
 import { tabForKey } from "./tabs.js";
 
@@ -196,19 +205,6 @@ function byId<T extends HTMLElement>(id: string): T {
 
 const loginForm = byId<HTMLFormElement>("login-form");
 
-function escapeHtml(text: string): string {
-  return text
-    .replaceAll("&", "&amp;")
-    .replaceAll("<", "&lt;")
-    .replaceAll(">", "&gt;")
-    .replaceAll('"', "&quot;");
-}
-
-function formatTs(ts: number | null): string {
-  if (!ts) return "never";
-  return new Date(ts * 1000).toISOString();
-}
-
 function showOrUnknown(
   value: number | null | undefined,
   show: (value: number) => string
@@ -341,7 +337,7 @@ async function loadProfiles(): Promise<void> {
           <h3>${escapeHtml(p.name)}</h3>
           <p class="muted">${escapeHtml(p.tagline)}</p>
           <p>${escapeHtml(p.summary)}</p>
-          <p class="muted">SafeSearch: ${escapeHtml(p.safesearch_summary)} · Grace ${p.heartbeat_grace_sec}s</p>
+          <p class="muted">SafeSearch: ${escapeHtml(p.safesearch_summary)} · Grace ${formatDuration(p.heartbeat_grace_sec)}</p>
           <p><code>vigilctl init-policy --profile ${escapeHtml(p.id)}</code></p>
         </article>`
       )
@@ -359,7 +355,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
     populateModeratorUsers(data.users, data.digests ?? []);
     renderDevices(data.devices);
-    renderRequests(data.pending_requests, data.moderator_id);
+    renderRequests(data.pending_requests, data.devices, data.moderator_id);
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
@@ -486,7 +482,7 @@ function renderTriage(
           <strong>${escapeHtml(item.headline)}</strong>
           <span class="${triageBadgeClass(item.severity)}">${escapeHtml(item.severity.toUpperCase())}</span>
         </div>
-        <p>${escapeHtml(item.next_step)}</p>
+        <p>${codeHtml(item.next_step)}</p>
         <p class="muted">${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code></p>
       </div>`
     )
@@ -511,7 +507,7 @@ function renderCheckIns(container: HTMLDivElement, items: CheckInItem[] | undefi
             <span class="${moodBadgeClass(ci.mood)}">${escapeHtml(ci.mood)}</span>
             <strong>${ci.author_role === "moderator" ? "Ally" : "User"}</strong>
           </span>
-          <span class="muted">${escapeHtml(formatTs(ci.created_at))}</span>
+          <span class="muted">${timeHtml(ci.created_at)}</span>
         </div>
         <p>${escapeHtml(ci.note)}</p>
       </div>`
@@ -542,18 +538,27 @@ function renderDevices(devices: DeviceSummary[]): void {
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><span class="muted">${escapeHtml(d.id)}</span></td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code></td>
         <td>${escapeHtml(d.platform)}</td>
         <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
         <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
-        <td>${d.last_heartbeat_at === null ? "never" : `${formatTs(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
+        <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`
     )
     .join("");
 }
 
-function renderRequests(requests: AccessRequestSummary[], moderatorId: string): void {
+function deviceNames(devices: DeviceSummary[]): Map<string, string> {
+  return new Map(devices.map((d) => [d.id, d.name]));
+}
+
+function renderRequests(
+  requests: AccessRequestSummary[],
+  devices: DeviceSummary[],
+  moderatorId: string
+): void {
+  const names = deviceNames(devices);
   const list = byId<HTMLDivElement>("requests-list");
   if (requests.length === 0) {
     list.innerHTML = `<p class="muted">No pending access requests.</p>`;
@@ -565,7 +570,8 @@ function renderRequests(requests: AccessRequestSummary[], moderatorId: string): 
       <div class="card-row">
         <div>
           <strong>${escapeHtml(r.requested_scope)}</strong>
-          <span class="muted">for ${r.requested_ttl_s}s on <code>${escapeHtml(r.device_id)}</code></span>
+          <span class="muted">for ${formatDuration(r.requested_ttl_s)} on</span>
+          ${namedHtml(names.get(r.device_id), r.device_id)}
           <p>${escapeHtml(r.user_reason)}</p>
         </div>
         <div class="actions">
@@ -601,6 +607,7 @@ function renderRequests(requests: AccessRequestSummary[], moderatorId: string): 
 
 function renderEvents(data: DashboardResponse): void {
   const events = data.recent_events;
+  const names = deviceNames(data.devices);
   const tbody = byId<HTMLTableSectionElement>("events-tbody");
   if (events.length === 0) {
     tbody.innerHTML = `<tr><td colspan="5" class="muted">No tamper events reported.</td></tr>`;
@@ -610,11 +617,11 @@ function renderEvents(data: DashboardResponse): void {
     .map(
       (ev) => `
       <tr>
-        <td>${formatTs(ev.received_at)}</td>
+        <td>${timeHtml(ev.received_at)}</td>
         <td><span class="badge ${ev.severity === "INFO" ? "badge-ok" : "badge-bad"}">${escapeHtml(ev.severity)}</span></td>
         <td>${escapeHtml(ev.kind)}</td>
-        <td class="cell-wrap"><code>${escapeHtml(ev.device_id)}</code></td>
-        <td class="cell-wrap"><code>${escapeHtml(ev.metadata_json)}</code></td>
+        <td class="cell-wrap">${namedHtml(names.get(ev.device_id), ev.device_id)}</td>
+        <td class="cell-wrap">${eventFieldsHtml(ev.metadata_json)}</td>
       </tr>`
     )
     .join("");
@@ -643,22 +650,6 @@ const GAP_COVERS: Record<string, string> = {
   travel_window: "An approved travel window covered all of it.",
   pause: "An approved pause of filtering covered all of it. A pause does not excuse silence.",
 };
-
-function formatDuration(totalSecs: number): string {
-  const units: [string, number][] = [
-    ["d", Math.floor(totalSecs / 86400)],
-    ["h", Math.floor(totalSecs / 3600) % 24],
-    ["m", Math.floor(totalSecs / 60) % 60],
-    ["s", Math.floor(totalSecs) % 60],
-  ];
-  const first = units.findIndex(([, count]) => count > 0);
-  if (first < 0) return "0s";
-  return units
-    .slice(first, first + 2)
-    .filter(([, count]) => count > 0)
-    .map(([unit, count]) => `${count}${unit}`)
-    .join(" ");
-}
 
 function plural(count: number, one: string, many: string): string {
   return `${count} ${count === 1 ? one : many}`;
@@ -707,7 +698,7 @@ function gapCard(gap: Gap, deviceName: string): string {
     gap.kind === "sequence"
       ? `${deviceName}: heartbeats missing within ${formatDuration(gap.duration_sec)}`
       : `${deviceName}: silent for ${formatDuration(gap.duration_sec)}`;
-  const until = gap.ended_at === null ? "now" : formatTs(gap.ended_at);
+  const until = gap.ended_at === null ? "now" : timeHtml(gap.ended_at);
   return `
     <div class="triage-card">
       <div class="triage-head">
@@ -715,7 +706,7 @@ function gapCard(gap: Gap, deviceName: string): string {
         ${gapBadge(gap)}
       </div>
       <p>${escapeHtml(gapCauseText(gap))}.</p>
-      <p class="muted">${escapeHtml(`${formatTs(gap.started_at)} until ${until}`)}</p>
+      <p class="muted">${timeHtml(gap.started_at)} until ${until}</p>
       <p class="muted">${escapeHtml(gapNotes(gap).join(" "))}</p>
     </div>`;
 }
@@ -748,7 +739,7 @@ function renderGaps(view: View, users: UserGaps[], devices: DeviceSummary[]): vo
     container.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
     return;
   }
-  const names = new Map(devices.map((d) => [d.id, d.name]));
+  const names = deviceNames(devices);
   container.innerHTML = users
     .map(
       (user, index) => `
@@ -823,7 +814,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
         <div class="card-row">
           <div>
             <strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})
-            <div class="muted">Last check-in: ${escapeHtml(formatTs(d.last_heartbeat_at))}</div>
+            <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
           </div>
           <div class="actions">
             <span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span>
@@ -1013,7 +1004,9 @@ async function handleUserLogin(): Promise<void> {
 }
 
 async function handleCreateLoginCode(): Promise<void> {
-  const userId = byId<HTMLSelectElement>("mod-checkin-user").value.trim();
+  const select = byId<HTMLSelectElement>("mod-checkin-user");
+  const userId = select.value.trim();
+  const user = select.selectedOptions[0]?.text ?? userId;
   if (!userId) {
     setStatus("Select a protected user before creating a sign-in code", true);
     return;
@@ -1024,7 +1017,7 @@ async function handleCreateLoginCode(): Promise<void> {
       { method: "POST" }
     );
     byId<HTMLElement>("mod-login-code").textContent = res.login_code;
-    setStatus(`Sign-in code for ${userId} expires ${formatTs(res.expires_at)}`);
+    setStatus(`Sign-in code for ${user} expires ${localTime(res.expires_at)}`);
   } catch (err) {
     setStatus(reportFailure("create_sign_in_code", err), true);
   }

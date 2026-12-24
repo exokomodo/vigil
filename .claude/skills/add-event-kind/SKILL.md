@@ -46,8 +46,9 @@ sends the new kind. Say this in the pull request. See the `protocol-change` skil
    shows its raw name as the headline until one is added there.
 
 4. **Console.** `renderEvents` in `web/src/app.ts` shows the kind and severity as received, so a new
-   kind needs no console change. If you give it its own label or styling, edit `web/src/app.ts`, run
-   `make generate` and commit `web/dist/app.js`.
+   kind needs no console change. Metadata keys are shown too, and one that reads badly gets a label
+   in `EVENT_LABELS` in `web/src/readable.ts`. If you give the kind its own label or styling, edit
+   `web/src/app.ts`. After either, run `make generate` and commit `web/dist/`.
 
 5. **Demo data (optional).** To show it in the demo, add it in
    `crates/vigil-server/examples/demo/seed.rs` and update the expected kinds in

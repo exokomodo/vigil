@@ -4,6 +4,7 @@
 
 import { reportFailure } from "./failure-messages.js";
 import { createPasscode, type PasscodeKind } from "./passcode.js";
+import { isoTime, localDay, timeTitle } from "./readable.js";
 
 interface DeviceItem {
   id: string;
@@ -180,7 +181,7 @@ const KIND_LABELS: Record<string, string> = {
 };
 
 const LAST_STEP = 4;
-const NON_BREAKING_HYPHEN = "\u2011";
+const NON_BREAKING_SPACE = "\u00a0";
 
 export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole) {
   const list = find("held-list");
@@ -279,14 +280,16 @@ export function setupHeldPasscodes({ request, setStatus }: HeldPasscodesConsole)
     const partnerName = (id: string): string =>
       partners.find((partner) => partner.moderator_id === id)?.display_name ?? id;
 
+    const summary = textEl(
+      "div",
+      `${userName(userId)}'s device. Held by ${isHolder ? "you" : held.holder_name} since `,
+      "muted"
+    );
+    summary.append(dayEl(held.held_since), ". Last confirmed ", dayEl(held.confirmed_at), ".");
     const about = document.createElement("div");
     about.append(
       textEl("strong", `${KIND_LABELS[held.kind] ?? held.kind} on ${deviceName}`),
-      textEl(
-        "div",
-        `${userName(userId)}'s device. Held by ${isHolder ? "you" : held.holder_name} since ${day(held.held_since)}. Last confirmed ${day(held.confirmed_at)}.`,
-        "muted"
-      )
+      summary
     );
     const notes: string[] = [];
     if (device?.deadman_state === "unenrolled") {
@@ -651,6 +654,9 @@ export function button(
   return el;
 }
 
-function day(ts: number): string {
-  return new Date(ts * 1000).toISOString().slice(0, 10).replaceAll("-", NON_BREAKING_HYPHEN);
+function dayEl(ts: number): HTMLTimeElement {
+  const el = textEl("time", localDay(ts).replaceAll(" ", NON_BREAKING_SPACE));
+  el.dateTime = isoTime(ts);
+  el.title = timeTitle(ts);
+  return el;
 }

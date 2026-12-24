@@ -69,6 +69,9 @@ before you add anything, and reuse what is there.
 - **Announce what happened.** Status messages go through `web/src/status.ts`, which has one live region for news and one
   for errors. Each view has its own banner: a message belongs to the view that caused it, whichever one is open, and
   nothing from a moderator's session goes into the user's. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
+- **Times, durations, IDs and event details go through `web/src/readable.ts`.** It shows a time in the reader's time
+  zone with the UTC timestamp in the title, and a name before the ID. Event details become labelled fields. A key
+  without a label of its own is still shown, and so is the original text when the fields cannot repeat it exactly.
 - **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer. Word every failed request
   with `reportFailure` from `web/src/failure-messages.ts`, and never put an error or the server's text on the page. It
   sends the technical part to the browser console, without the server's text where a password or a code is involved.
