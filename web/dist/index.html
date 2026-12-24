@@ -13,18 +13,21 @@
         <h1>Vigil</h1>
         <p class="subtitle">Public-Domain Accountability &amp; Content Protection Portal</p>
       </div>
-      <nav class="tabs" aria-label="Portal views">
-        <button class="tab active" data-tab="mod">Moderator Console</button>
-        <button class="tab" data-tab="user">Transparent User View</button>
-      </nav>
+      <div class="tabs" role="tablist" aria-label="Portal views">
+        <button id="tab-mod" type="button" class="tab active" role="tab" aria-selected="true" aria-controls="panel-mod" data-tab="mod">Moderator Console</button>
+        <button id="tab-user" type="button" class="tab" role="tab" aria-selected="false" aria-controls="panel-user" tabindex="-1" data-tab="user">Transparent User View</button>
+      </div>
     </div>
   </header>
 
   <main class="container">
-    <div id="status-banner" class="banner banner-info">Ready. Sign in as a Moderator or open the Transparent User View.</div>
+    <div id="status-banner" class="banner banner-info">
+      <div role="status">Ready. Sign in as a Moderator or open the Transparent User View.</div>
+      <div role="alert"></div>
+    </div>
 
     <!-- Moderator Console -->
-    <section data-panel="mod">
+    <section id="panel-mod" role="tabpanel" aria-labelledby="tab-mod" tabindex="0" data-panel="mod">
       <div id="mod-kpi-strip" class="kpi-grid" aria-label="Moderator accountability overview">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak (Best)</span>
@@ -201,16 +204,16 @@
     </section>
 
     <!-- Transparent User View -->
-    <section data-panel="user" hidden>
+    <section id="panel-user" role="tabpanel" aria-labelledby="tab-user" tabindex="0" data-panel="user" hidden>
       <div class="card">
         <h2>Transparent User Accountability View</h2>
         <p class="muted">No secret surveillance: you and your ally see the exact same rules, device health, streak, and check-ins.</p>
         <form id="user-login-form" method="post" class="form-inline">
-          <input id="user-login-code" name="login_code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" aria-label="Sign-in code" required placeholder="Sign-in code from your ally (ulc_...)" />
+          <label>Sign-in code from your ally <input id="user-login-code" name="login_code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required placeholder="ulc_..." /></label>
           <button type="submit" class="btn btn-primary">Sign In</button>
         </form>
         <form id="user-portal-form" method="post" class="form-inline">
-          <input id="user-portal-id" name="user_id" type="text" autocomplete="off" aria-label="User ID" required placeholder="usr_..." />
+          <label>User ID <input id="user-portal-id" name="user_id" type="text" autocomplete="off" required placeholder="usr_..." /></label>
           <button type="submit" class="btn btn-primary">Load My Summary</button>
         </form>
         <div id="user-session" hidden>

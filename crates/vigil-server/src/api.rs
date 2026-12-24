@@ -157,6 +157,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/", get(web::index))
         .route("/assets/app.js", get(web::app_js))
         .route("/assets/passcode.js", get(web::passcode_js))
+        .route("/assets/status.js", get(web::status_js))
+        .route("/assets/tabs.js", get(web::tabs_js))
         .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))

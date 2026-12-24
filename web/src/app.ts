@@ -3,6 +3,8 @@
 
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
+import { showStatus } from "./status.js";
+import { tabForKey } from "./tabs.js";
 
 interface UserSummaryItem {
   id: string;
@@ -275,9 +277,7 @@ async function apiFetch<T>(
 }
 
 function setStatus(msg: string, isError = false): void {
-  const banner = byId<HTMLDivElement>("status-banner");
-  banner.textContent = msg;
-  banner.className = isError ? "banner banner-error" : "banner banner-ok";
+  showStatus(byId<HTMLDivElement>("status-banner"), msg, isError);
 }
 
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
@@ -998,7 +998,12 @@ async function handleUserCheckIn(): Promise<void> {
 
 function activateTab(target: string): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>("[data-tab]");
-  buttons.forEach((b) => b.classList.toggle("active", b.dataset.tab === target));
+  buttons.forEach((b) => {
+    const isSelected = b.dataset.tab === target;
+    b.classList.toggle("active", isSelected);
+    b.setAttribute("aria-selected", String(isSelected));
+    b.tabIndex = isSelected ? 0 : -1;
+  });
   document.querySelectorAll<HTMLElement>("[data-panel]").forEach((panel) => {
     panel.hidden = panel.dataset.panel !== target;
   });
@@ -1006,11 +1011,19 @@ function activateTab(target: string): void {
 
 function setupTabs(): void {
   const buttons = document.querySelectorAll<HTMLButtonElement>("[data-tab]");
-  buttons.forEach((btn) => {
+  buttons.forEach((btn, index) => {
     btn.addEventListener("click", () => {
       if (btn.dataset.tab) {
         activateTab(btn.dataset.tab);
       }
+    });
+    btn.addEventListener("keydown", (ev) => {
+      if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey) return;
+      const next = tabForKey(ev.key, index, buttons.length);
+      if (next === null) return;
+      ev.preventDefault();
+      buttons[next]?.focus();
+      buttons[next]?.click();
     });
   });
 }

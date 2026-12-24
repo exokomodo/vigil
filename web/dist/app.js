@@ -2,6 +2,8 @@
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
+import { showStatus } from "./status.js";
+import { tabForKey } from "./tabs.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 // What to say once the page has been loaded again after signing out.
@@ -95,9 +97,7 @@ async function apiFetch(path, init = {}, token = sessionToken) {
     return (await resp.json());
 }
 function setStatus(msg, isError = false) {
-    const banner = byId("status-banner");
-    banner.textContent = msg;
-    banner.className = isError ? "banner banner-error" : "banner banner-ok";
+    showStatus(byId("status-banner"), msg, isError);
 }
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 async function loadProfiles() {
@@ -711,18 +711,33 @@ async function handleUserCheckIn() {
 }
 function activateTab(target) {
     const buttons = document.querySelectorAll("[data-tab]");
-    buttons.forEach((b) => b.classList.toggle("active", b.dataset.tab === target));
+    buttons.forEach((b) => {
+        const isSelected = b.dataset.tab === target;
+        b.classList.toggle("active", isSelected);
+        b.setAttribute("aria-selected", String(isSelected));
+        b.tabIndex = isSelected ? 0 : -1;
+    });
     document.querySelectorAll("[data-panel]").forEach((panel) => {
         panel.hidden = panel.dataset.panel !== target;
     });
 }
 function setupTabs() {
     const buttons = document.querySelectorAll("[data-tab]");
-    buttons.forEach((btn) => {
+    buttons.forEach((btn, index) => {
         btn.addEventListener("click", () => {
             if (btn.dataset.tab) {
                 activateTab(btn.dataset.tab);
             }
+        });
+        btn.addEventListener("keydown", (ev) => {
+            if (ev.altKey || ev.ctrlKey || ev.metaKey || ev.shiftKey)
+                return;
+            const next = tabForKey(ev.key, index, buttons.length);
+            if (next === null)
+                return;
+            ev.preventDefault();
+            buttons[next]?.focus();
+            buttons[next]?.click();
         });
     });
 }
