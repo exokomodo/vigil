@@ -1,0 +1,52 @@
+// Sends a moderator's answer to an access request.
+import { reportFailure } from "./failure-messages.js";
+import { checkGrant } from "./grant-text.js";
+import { localTime } from "./readable.js";
+function resolvePath(id) {
+    return `/api/v1/mod/requests/${encodeURIComponent(id)}/resolve`;
+}
+export function denyQuestion(asked) {
+    return `Deny this request for ${asked.requested_scope}?\n\n"${asked.user_reason}"\n\nYou cannot undo this. They would have to ask again.`;
+}
+export async function denyRequest(asked, page) {
+    if (!page.confirm(denyQuestion(asked)))
+        return;
+    try {
+        await page.request(resolvePath(asked.id), {
+            method: "POST",
+            body: JSON.stringify({ approve: false }),
+        });
+    }
+    catch (err) {
+        page.setStatus(reportFailure("deny_request", err), true);
+        return;
+    }
+    await page.reload(`Denied the request for ${asked.requested_scope}`);
+}
+const GRANT_PROBLEMS = {
+    empty: "Paste the signed grant first.",
+    private_key: "That looks like a private key, not a signed grant. It was not sent, and it was removed from this page. Never paste your key here.",
+    not_a_grant: "That is not a signed grant, so nothing was sent. Copy everything that vigilctl printed, from { to }.",
+    other_device: "That grant is for another device, so nothing was sent. Sign one with the command shown for this request.",
+    other_scope: "That grant allows something else than this request asks for, so nothing was sent. Sign one with the command shown for this request.",
+    expired: "That grant has already expired, so nothing was sent. Sign a new one and paste it right away.",
+};
+export async function approveRequest(asked, pasted, page) {
+    const checked = checkGrant(pasted, asked, Math.floor(Date.now() / 1000));
+    if ("problem" in checked) {
+        page.setStatus(GRANT_PROBLEMS[checked.problem], true);
+        return checked.problem;
+    }
+    try {
+        await page.request(resolvePath(asked.id), {
+            method: "POST",
+            body: JSON.stringify({ approve: true, grant_envelope: checked.envelope }),
+        });
+    }
+    catch (err) {
+        page.setStatus(reportFailure("approve_request", err), true);
+        return "failed";
+    }
+    await page.reload(`Approved the request for ${asked.requested_scope} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`);
+    return "approved";
+}

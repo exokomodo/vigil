@@ -65,6 +65,8 @@ pub enum NoticeKind {
     /// A device reported an event of a kind this server does not know. The alert does not name the kind,
     /// because the device chose the text.
     UnknownEventKind,
+    /// Nobody confirmed for a long time that a passcode is still held.
+    HeldPasscodeCheckDue,
     /// A device pinned other key holders, as enough of the previous ones had signed.
     ReleaseKeysChanged,
 }
@@ -78,6 +80,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "ACCESS_REQUEST_SUBMITTED",
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
+            Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
         }
     }
@@ -95,6 +98,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::UnknownEventKind) => {
                 "Device reported something this server is too old to understand"
             }
+            Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => {
                 "The keys that can release a device changed"
             }
@@ -167,6 +171,13 @@ pub enum AlertDetails {
         /// Server-generated check-in ID.
         check_in_id: String,
     },
+    /// A held passcode was not confirmed for a long time.
+    HeldPasscode {
+        /// The moderator who holds it.
+        holder_id: String,
+        /// When they last confirmed it.
+        confirmed_at: u64,
+    },
 }
 
 impl AlertDetails {
@@ -204,6 +215,10 @@ impl AlertDetails {
             }),
             Self::AccessRequest { request_id } => serde_json::json!({ "request_id": request_id }),
             Self::CheckIn { check_in_id } => serde_json::json!({ "check_in_id": check_in_id }),
+            Self::HeldPasscode {
+                holder_id,
+                confirmed_at,
+            } => serde_json::json!({ "holder_id": holder_id, "confirmed_at": confirmed_at }),
         }
     }
 }

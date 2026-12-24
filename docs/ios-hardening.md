@@ -16,7 +16,7 @@ This guide explains how to deploy **Vigil** on iOS / iPadOS (iOS 16+) under eith
 | **VPN Creation Lock** | Not lockable without Supervision | `allowVPNCreation = false` enforced by Supervised MDM |
 | **iCloud Private Relay** | Blocked via DNS canary (`mask.icloud.com` -> `NXDOMAIN`) | `allowCloudPrivateRelay = false` enforced by Supervised MDM + DNS canary |
 | **Date & Time Lock** | Monotonic clock-drift detection fails closed (`CLOCK_TAMPER`) | `forceAutomaticDateAndTime = true` + monotonic clock-drift fail-closed |
-| **Bypass Ceiling** | User can revoke Screen Time authorization (unless locked by Moderator Screen Time passcode) or toggle VPN off in Settings | Only DFU / factory wipe or hardware swap; triggers `MDM_PROFILE_REMOVED` (`CheckOut`) and `CRITICAL_DEADMAN` |
+| **Bypass Ceiling** | User can revoke Screen Time authorization (unless locked by [Moderator Screen Time passcode](./held-passcodes.md)) or toggle VPN off in Settings | Only DFU / factory wipe or hardware swap; triggers `MDM_PROFILE_REMOVED` (`CheckOut`) and `CRITICAL_DEADMAN` |
 
 ---
 

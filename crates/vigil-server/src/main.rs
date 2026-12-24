@@ -1,7 +1,7 @@
 //! `vigil-server` — Single-binary self-hosted Vigil control plane entrypoint.
 
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,12 +9,15 @@ use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
-use vigil_server::db::Database;
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
+use vigil_server::keys::{
+    KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
+};
 use vigil_server::notify::AlertDispatcher;
-use vigil_server::{AppState, build_app, generate_master_key};
+use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
+use vigil_server::{AppState, build_app};
 
 #[derive(Debug, Parser)]
 #[command(
@@ -41,6 +44,12 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: Option<PathBuf>,
 
+    /// File holding the server's encryption and signing keys, created for a new database. The
+    /// `VIGIL_SERVER_KEYS` environment variable can hold its contents instead. With neither, the
+    /// file is the database path followed by `.keys`.
+    #[arg(long, value_name = "PATH", global = true)]
+    key_file: Option<PathBuf>,
+
     /// Let alert channels use this destination although it is local, private or not encrypted.
     /// Repeat it for each one. Takes `https://HOST[:PORT]`, `http://HOST[:PORT]`,
     /// `smtps://HOST:PORT` (STARTTLS or TLS) or `smtp://HOST:PORT`, and covers only that scheme,
@@ -52,6 +61,15 @@ struct Args {
     /// that is the address of the proxy, so all clients share this number. 0 answers none.
     #[arg(long, value_name = "COUNT", default_value_t = DEFAULT_QUERIES_PER_MINUTE)]
     dns_queries_per_minute: u32,
+
+    /// Days that reported time in apps is kept, from 1 to 3650. Older usage is deleted.
+    #[arg(
+        long,
+        value_name = "DAYS",
+        default_value_t = DEFAULT_USAGE_RETENTION_DAYS,
+        value_parser = clap::value_parser!(u32).range(1..=3650)
+    )]
+    usage_retention_days: u32,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -72,14 +90,46 @@ enum Command {
         #[arg(long)]
         moderator: String,
     },
+
+    /// Move the database to other keys because its own are lost, then exit. Stop the server first.
+    ///
+    /// Uses the key file if there is one, and creates it otherwise. Moderators then have to save
+    /// their alert channels again, and every device has to be enrolled again.
+    ReplaceLostKeys,
+}
+
+fn run_command(
+    command: &Command,
+    db_path: &Path,
+    key_source: &KeySource,
+    now: u64,
+) -> Result<(), KeyError> {
+    match command {
+        Command::AssignPrimary { user, moderator } => {
+            assign_primary(db_path, key_source, user, moderator, now)?;
+            println!("{moderator} is now the primary moderator of {user}");
+        }
+        Command::ReplaceLostKeys => match replace_lost_keys(db_path, key_source, now)? {
+            Some(done) => println!(
+                "The database now belongs to the {key_source}.\n\
+                 Alert channels that get no alerts until they are saved again: {}\n\
+                 Devices to enroll again, unless they were enrolled with these keys: {}",
+                done.unusable_alert_channels, done.stranded_devices
+            ),
+            None => println!("The {key_source} already matches the database. Nothing was changed."),
+        },
+    }
+    Ok(())
 }
 
 fn assign_primary(
-    db: &Database,
+    db_path: &Path,
+    key_source: &KeySource,
     user: &str,
     moderator: &str,
-) -> Result<(), vigil_server::db::DbError> {
-    let now = SystemServerClock.now_unix_ts();
+    now: u64,
+) -> Result<(), KeyError> {
+    let db = open_used_database(db_path, key_source)?;
     db.assign_missing_primary(moderator, user, now)?;
     db.append_audit_log(
         "operator",
@@ -88,7 +138,8 @@ fn assign_primary(
         Some(user),
         &serde_json::json!({ "moderator_id": moderator, "role": "primary" }),
         now,
-    )
+    )?;
+    Ok(())
 }
 
 #[tokio::main]
@@ -101,14 +152,20 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .init();
 
     let args = Args::parse();
-    let master_key = generate_master_key();
-    let db = Database::open(&args.db, master_key)?;
-    if let Some(Command::AssignPrimary { user, moderator }) = &args.command {
-        assign_primary(&db, user, moderator).map_err(|err| err.to_string())?;
-        println!("{moderator} is now the primary moderator of {user}");
+    let key_source =
+        KeySource::from_operator(std::env::var_os(SERVER_KEYS_ENV), args.key_file, &args.db)
+            .map_err(|err| err.to_string())?;
+    let now = SystemServerClock.now_unix_ts();
+    if let Some(command) = &args.command {
+        run_command(command, &args.db, &key_source, now).map_err(|err| err.to_string())?;
         return Ok(());
     }
-    let mut state = AppState::new(db).with_dns_queries_per_minute(args.dns_queries_per_minute);
+    let (db, server_keypair) =
+        open_database(&args.db, &key_source, now).map_err(|err| err.to_string())?;
+    let mut state = AppState::new(db)
+        .with_server_keypair(server_keypair)
+        .with_dns_queries_per_minute(args.dns_queries_per_minute)
+        .with_usage_retention_days(args.usage_retention_days);
     state.dispatcher = AlertDispatcher::new()
         .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
     let mut generated_token = None;

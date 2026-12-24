@@ -9,7 +9,8 @@ use vigil_core::{
     MIN_RELEASE_THRESHOLD, ModeratorKeypair, ModeratorPublicKey, ReleaseGrant, ReleaseKeyHolders,
 };
 
-use crate::{ID_SEQ, check_device_id, load_keypair, load_public_key, unix_now_secs};
+use crate::signing_key::KeySource;
+use crate::{ID_SEQ, check_device_id, load_public_key, unix_now_secs};
 
 /// How far the start of the validity lies in the past, so that a server whose clock is a little behind
 /// accepts the message at once.
@@ -29,9 +30,8 @@ pub struct Message {
     #[arg(long, default_value_t = 3 * 86_400)]
     ttl_secs: u64,
 
-    /// Path to your keypair JSON file (from `vigilctl keygen`).
-    #[arg(long)]
-    key: PathBuf,
+    #[command(flatten)]
+    key: KeySource,
 
     /// Write the message with your signature to this path instead of stdout.
     #[arg(long)]
@@ -77,9 +77,8 @@ pub struct Cosign {
     #[arg(long)]
     envelope: PathBuf,
 
-    /// Path to your keypair JSON file (from `vigilctl keygen`).
-    #[arg(long)]
-    key: PathBuf,
+    #[command(flatten)]
+    key: KeySource,
 
     /// Write the message with your signature added to this path instead of stdout.
     #[arg(long)]
@@ -105,7 +104,7 @@ fn prepare(message: &Message) -> Result<Prepared, String> {
     }
     let now = unix_now_secs();
     Ok(Prepared {
-        keypair: load_keypair(&message.key)?,
+        keypair: message.key.load()?,
         reason: reason.to_owned(),
         not_before: now.saturating_sub(CLOCK_ALLOWANCE_SECS),
         expires_at: now.saturating_add(message.ttl_secs),
@@ -171,7 +170,7 @@ pub fn cosign(args: &Cosign) -> Result<(), String> {
     let mut envelope: CosignedEnvelope = serde_json::from_str(&raw)
         .map_err(|e| format!("failed to parse {}: {e}", args.envelope.display()))?;
     let (kind, summary) = describe(&envelope)?;
-    let keypair = load_keypair(&args.key)?;
+    let keypair = args.key.load()?;
     eprintln!("{summary}");
     envelope
         .add_signature(kind, &keypair)

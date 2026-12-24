@@ -1,0 +1,84 @@
+// The part of an access request in which a moderator pastes a grant that they signed with vigilctl.
+
+import { type AnswerConsole, approveRequest } from "./answer-request.js";
+import { type RequestedAccess, readScope, signGrantCommand } from "./grant-text.js";
+import { button, textEl } from "./held-passcodes.js";
+
+const CANNOT_GRANT =
+  "This request asks for something that Vigil does not know how to grant, so it cannot be approved here.";
+const ENDS_PROTECTION =
+  "Approving this would remove Vigil from the device, so it cannot be done here.";
+
+function commandBox(command: string, page: AnswerConsole): HTMLElement {
+  const box = textEl("div", "", "held-secret");
+  box.append(
+    textEl("code", command),
+    button("Copy Command", async () => {
+      try {
+        await navigator.clipboard.writeText(command);
+        page.setStatus("Copied the command. Put the path of your key file in it before you run it");
+      } catch {
+        page.setStatus("This browser did not allow copying. Select the text instead", true);
+      }
+    })
+  );
+  return box;
+}
+
+function signingStep(asked: RequestedAccess, moderatorId: string, page: AnswerConsole): HTMLElement {
+  const step = document.createElement("li");
+  const command = signGrantCommand(asked, moderatorId);
+  if (command === null) {
+    step.append(
+      "This request has characters in it that do not belong in a command, so check it with care. If it is right, sign a grant for exactly what it asks for with vigilctl sign-grant."
+    );
+    return step;
+  }
+  step.append(
+    "On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key. The time starts when you sign, and you can change how long it lasts.",
+    commandBox(command, page)
+  );
+  return step;
+}
+
+export function approvePanel(
+  asked: RequestedAccess,
+  moderatorId: string,
+  page: AnswerConsole
+): HTMLElement {
+  const scope = readScope(asked.requested_scope);
+  if (scope === null) return textEl("p", CANNOT_GRANT, "approve-panel");
+  if (scope.type === "unenroll") return textEl("p", ENDS_PROTECTION, "approve-panel");
+
+  const grant = document.createElement("textarea");
+  grant.rows = 6;
+  grant.autocomplete = "off";
+  grant.spellcheck = false;
+  const label = textEl("label", "Signed grant");
+  label.append(grant);
+
+  const steps = document.createElement("ol");
+  steps.append(
+    signingStep(asked, moderatorId, page),
+    textEl("li", "Paste everything it prints below. It is a signed grant, not your key.")
+  );
+
+  const panel = textEl("div", "", "approve-panel form-stack");
+  panel.append(
+    textEl(
+      "p",
+      "Only a grant signed with your key can approve this. The key stays with you: never paste it here."
+    ),
+    steps,
+    label,
+    button(
+      "Approve With This Grant",
+      async () => {
+        const result = await approveRequest(asked, grant.value, page);
+        if (result === "private_key") grant.value = "";
+      },
+      true
+    )
+  );
+  return panel;
+}

@@ -16,6 +16,9 @@ use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use zeroize::Zeroizing;
+
+use crate::policy::GrantScope;
 
 /// Domain separation label for offline key derivation and HMAC tags.
 pub const OFFLINE_DOMAIN: &[u8] = b"exokomodo-vigil-v1-offline";
@@ -76,6 +79,16 @@ impl OfflineAction {
             Self::Pause1h => "pause_1h",
             Self::Pause24h => "pause_24h",
             Self::AllowTempNetwork => "allow_temp_network",
+        }
+    }
+
+    /// For how many seconds this action pauses filtering, and as which scope.
+    #[must_use]
+    pub const fn pause(self) -> (u64, GrantScope) {
+        match self {
+            Self::Captive15m => (900, GrantScope::CaptivePortalBypass),
+            Self::Pause1h | Self::AllowTempNetwork => (3_600, GrantScope::PauseFiltering),
+            Self::Pause24h => (86_400, GrantScope::PauseFiltering),
         }
     }
 }
@@ -541,7 +554,7 @@ fn format_grouped(s: &str, group_size: usize) -> String {
 }
 
 /// Encode bytes into unpadded Crockford Base32 (MSB-first 5-bit groups, zero-padded on the right).
-fn crockford_encode(bytes: &[u8]) -> String {
+pub(crate) fn crockford_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity((bytes.len() * 8).div_ceil(5));
     let mut buffer: u32 = 0;
     let mut bits: u32 = 0;
@@ -565,8 +578,11 @@ fn crockford_encode(bytes: &[u8]) -> String {
 }
 
 /// Decode Crockford Base32 into exactly `expected_len` bytes.
-fn crockford_decode(encoded: &str, expected_len: usize) -> Result<Vec<u8>, &'static str> {
-    let mut out = Vec::with_capacity(expected_len);
+pub(crate) fn crockford_decode(
+    encoded: &str,
+    expected_len: usize,
+) -> Result<Vec<u8>, &'static str> {
+    let mut out = Zeroizing::new(Vec::with_capacity(expected_len));
     let mut buffer: u32 = 0;
     let mut bits: u32 = 0;
 
@@ -590,7 +606,7 @@ fn crockford_decode(encoded: &str, expected_len: usize) -> Result<Vec<u8>, &'sta
         return Err("decoded byte length mismatch");
     }
 
-    Ok(out)
+    Ok(std::mem::take(&mut *out))
 }
 
 const fn crockford_char_value(ch: char) -> Option<u8> {

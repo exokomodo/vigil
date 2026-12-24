@@ -19,7 +19,7 @@ the crate named in the section heading.
 | F-001 | Canonical JSON (RFC 8785) | Implemented | `src/jcs.rs` |
 | F-002 | Moderator-signed policies | Implemented | `src/crypto.rs` |
 | F-003 | Moderator-signed grants with scopes and expiry | Implemented | `src/crypto.rs`, `src/policy.rs` |
-| F-004 | Single-use grants | Partial | `src/policy.rs`. The field exists but nothing enforces it |
+| F-004 | Single-use grants | Partial | `src/grant_use.rs`. [One use](./protocol.md#single-use-grants) of a domain lasts up to an hour. Only the Linux daemon enforces it |
 | F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The Linux daemon saves the last version. The shims do not |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
 | F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
@@ -40,7 +40,7 @@ the crate named in the section heading.
 | F-023 | CNAME checks and ECH stripping | Implemented | `src/dns_proxy.rs` |
 | F-024 | `nftables` anti-bypass rules | Implemented | `src/firewall.rs` |
 | F-025 | Firewall tamper detection and repair | Implemented | `src/firewall.rs`. Checked at each heartbeat. Covers the `inet vigil` table only |
-| F-026 | Signed heartbeats | Implemented | `src/agent.rs` |
+| F-026 | Signed heartbeats | Implemented | `src/agent.rs`. As often as the policy asks (`heartbeat_interval`) |
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Planned | #25 |
@@ -50,7 +50,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-040 | C ABI for Swift and Kotlin | Implemented | `crates/vigil-ffi/src/lib.rs` |
+| F-040 | C ABI for Swift and Kotlin | Partial | `crates/vigil-ffi/src/lib.rs`. Only the unfinished shims call it. No enrollment, heartbeat or grant functions |
 | F-041 | macOS posture status and hardening bundle | Implemented | `crates/vigil-daemon/src/macos.rs` |
 | F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
 | F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
@@ -67,18 +67,18 @@ the crate named in the section heading.
 | --- | --- | --- | --- |
 | F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. Moderators and users can end their sessions. No route changes a password or disables an account |
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
-| F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
+| F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`, `user_session`). The console loads the summary again after a reload |
 | F-063 | Separate operator role | Planned | #39 |
-| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`). A released device is refused |
-| F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
-| F-066 | Permanent record of silent periods | Planned | #24 |
-| F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
+| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
+| F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing. A travel window raises the grace to 24 hours and does not suspend it |
+| F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. Names the grants that covered a part of a gap. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
+| F-067 | Access requests and approvals | Partial | `src/api.rs`, `web/src/answer-request.ts`, `web/src/grant-text.ts`. To approve one in the console, a moderator pastes a grant signed with `vigilctl`. The daemon has no command to send one |
 | F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
-| F-069 | Accountability digest in the console | Implemented | `src/db.rs`. Not sent on a schedule |
+| F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
-| F-072 | Tamper-evident audit log | Planned | #27 |
-| F-073 | Keys that survive a restart | Planned | #44 |
+| F-072 | Tamper-evident audit log | Partial | `src/db/log_chain.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. Audit and event rows only. Shows changes only against a checkpoint that someone saved, and none is sent automatically (#27) |
+| F-073 | Keys that survive a restart | Implemented | `src/keys.rs`. No key rotation |
 | F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs`. Open to anyone who can reach it, with a limit per source address |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
@@ -99,21 +99,23 @@ the crate named in the section heading.
 | F-091 | Collecting the signatures for a release | Implemented | `crates/vigil-server/src/release.rs`. Counts moderators who still have an acting role. Signing is done with `vigilctl`, not in the console |
 | F-092 | Several signatures checked by the device | Partial | `crates/vigil-core/src/release.rs`, `crates/vigil-daemon/src/agent/release.rs`. In the daemon. The phone apps cannot release at all, and for a device that only MDM manages the server checks. A device with one key holder cannot be released until another is added |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
-| F-094 | Key generation, and policy, grant and release signing | Implemented | `crates/vigil-cli/src/main.rs`, `crates/vigil-cli/src/release.rs` |
-| F-095 | Keys that suit password managers | Planned | #66, #67, #69 |
+| F-094 | Key generation, and policy, grant and release signing | Implemented | `crates/vigil-cli/src/main.rs`, `crates/vigil-cli/src/release.rs`. The key comes from a file or a command (`src/signing_key.rs`, `src/key_command.rs`) |
+| F-095 | Keys that suit password managers | Partial | `crates/vigil-core/src/key_text.rs`, `web/src/key-setup.ts`. Moderator signing keys only. Saving was tried only in Chromium. `vigilctl` reads and stores keys through [commands you give it](../signing-key-storage.md). Not every recipe there was run |
+| F-122 | Console sign-in that suits password managers | Partial | `web/dist/index.html`, `web/src/app.ts`. No form to register or change a password. Tried only in Chromium (#67) |
 | F-096 | Passkey sign-in | Planned | #68 |
 | F-097 | Key rotation and recovery | Planned | #71 |
+| F-123 | Guided handover of partner-held passcodes | Partial | `web/src/held-passcodes.ts`, `crates/vigil-server/src/held_passcodes.rs`. For iPhone, iPad, Windows, macOS and Linux. Records what the partner says and does not check the device. No iOS client enrolls itself yet, so an iPhone needs a device record made through the API |
 
 ## Time use and content understanding
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-110 | Usage telemetry schema | Planned | #30 |
+| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. No client reports any, and the console does not show it |
 | F-111 | Usage collectors | Planned | #31, #32, #33 |
 | F-112 | Weekly time-use digest | Planned | #35 |
 | F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |
-| F-114 | Label-only reporting contract | Planned | #54 |
+| F-114 | Label-only reporting contract | Partial | `crates/vigil-core/src/content.rs`, enforced by the server. No client sends findings yet. The daemon always reports the state `disabled`, and the state does not reach a gap ledger (#24, #54) |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |
 | F-116 | On-device interrupts | Planned | #56 |
-| F-117 | Tests that prove no image data is stored or sent | Planned | #40 |
+| F-117 | Tests that no image data is stored or sent | Implemented | [What they cover](../no-image-data.md). `crates/vigil-server/tests/image_data_schema.rs`, `image_data_removal.rs`, `crates/vigil-ai/tests/no_disk_writes.rs` |
 | F-118 | Cross-checked signals and findings with evidence | Planned | #60, #61 |

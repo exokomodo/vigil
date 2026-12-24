@@ -30,6 +30,10 @@ valid for another. Every prefix ends with a newline byte.
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
+| Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+
+The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
+`exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
 
 Offline codes use an HMAC rather than a signature, with the label `exokomodo-vigil-v1-offline`
 (`crates/vigil-core/src/offline.rs`). All source files are in `crates/vigil-core/src/`.
@@ -44,7 +48,7 @@ payload behaves differently by type:
   field that it does not know.
 - Heartbeats are verified over a re-serialization of the parsed payload. A field one side does not know
   changes the bytes that are checked, so verification fails until both sides are updated, unless the
-  field is omitted when absent. A heartbeat with an [unknown event kind](#events) is the exception: it is verified
+  field is omitted when absent. A heartbeat with an [unknown event kind](#events) or with [usage](#usage) is the exception: it is verified
   over the JSON that was received.
 
 ## Signed envelopes
@@ -102,11 +106,12 @@ issuing moderator, a scope, a reason, `not_before`, `expires_at` and `single_use
 | `allow_app` | Allows one app in `evaluate_app`, which no client calls today |
 | `captive_portal_bypass` | Allows all domains while active |
 | `pause_filtering` | Allows all domains while active |
-| `travel_window` | Suspends the dead-man's switch on the server (#26 plans to change this) |
+| `travel_window` | Raises the grace of the [dead-man's switch](./server.md#dead-mans-switch) on the server to 24 hours |
 | `unenroll` | None any more. The server and the daemon refuse it. [A release](#releases) needs several signatures |
 
 In the daemon, known DNS-over-HTTPS and iCloud Private Relay names are checked before grants, so they
-stay blocked during a pause. The firewall rules also stay in place.
+stay blocked during a pause. The firewall rules also stay in place, and the device goes on sending heartbeats and
+events. The server [records how long](./server.md#pauses-and-travel-windows) pauses and travel windows lasted.
 
 A device fetches active grants from `GET /api/v1/grants/active` when a heartbeat response lists
 pending grant IDs. It verifies each one against the pinned moderator key and skips those for another
@@ -115,11 +120,33 @@ the others. The daemon reports it once, as a `POLICY_ROLLBACK_ATTEMPT` with the 
 because no event kind says exactly that. The metadata tells whether the moderator signed it. A policy that cannot
 be applied does not hold back the grants either.
 
-`single_use` is carried in the payload, but nothing enforces it today. The server has a
-`revoked_at` column, but no route sets it.
+The server has a `revoked_at` column, but no route sets it.
 
 The message format has no maximum lifetime, and a device does not apply one. The server
 [refuses grants that last too long](./server.md#lifetimes-a-moderator-can-choose).
+
+### Single-use grants
+
+What one use is depends on the scope. `crates/vigil-core/src/grant_use.rs` defines it.
+
+| Scope | One use | What `single_use` changes |
+| --- | --- | --- |
+| `allow_domain` | Begins with the first lookup that would be blocked without the grant. Lasts one hour, or until `expires_at` if that is sooner | Without it, the domain is open until `expires_at` |
+| `allow_app` | The same, from the first launch that would be blocked | Nothing today, because no client checks app launches |
+| `pause_filtering`, `captive_portal_bypass` | One stretch, from when the device has the grant until `expires_at` | Nothing. The signer sets the length |
+| `travel_window` | The validity window, which the server reads. The device does nothing with it | Nothing |
+| `unenroll` | None. No device applies a grant with this scope | Nothing |
+
+Lookups during a use are not counted, because one page causes many. A lookup that the policy or another grant
+allows does not begin a use.
+
+The Linux daemon enforces this without the server. It saves the end of a use, by grant ID, in its state file
+before it answers the lookup. If it cannot save, the domain stays blocked. The end is fixed: neither a grant that
+the server relays again nor a restart moves it, and a grant ID whose use is over never works again on that device.
+The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
+same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
+
+The C ABI and the browser extension do not look at `single_use`. No shim passes them a grant today.
 
 ## Device request signing
 
@@ -157,8 +184,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `health_flags` | DNS proxy, network filter, owner/MDM, clock, and local AI state |
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
-
-There are no usage or screen-time fields. The planned schema is #30.
+| `usage` | Optional: [time spent in apps](#usage). No client sends it yet |
 
 ### Events
 
@@ -174,8 +200,9 @@ applies `TamperEventKind::report_rule` to what it receives:
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
-for the device. Sending the same event again under its ID is safe, and is how a client should retry. What the
-server records for anything else is in [server.md](./server.md#reported-events).
+for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
+not contain [image data](../no-image-data.md), which the server removes. What the server records for anything
+else is in [server.md](./server.md#reported-events).
 
 **Upgrade the server before the clients.** A newer client can report kinds that an older server does not know. The
 server then keeps the heartbeat and the other events, stores the unknown one under the kind it received at
@@ -185,12 +212,46 @@ the whole heartbeat, so that the device ends up as `missing`:
 
 - a server from before this rule, for any unknown kind,
 - an unknown severity,
-- an unknown field in a heartbeat whose event kinds are all known.
+- an unknown field in a heartbeat whose event kinds are all known and that has no `usage`.
+
+### Content findings
+
+On-device content analysis reports with the kind `LOCAL_AI_FLAGGED`. Its metadata is a `ContentFinding`
+(`crates/vigil-core/src/content.rs`) and may hold nothing else:
+
+| Field | Values |
+| --- | --- |
+| `category` | `adult` or `proxy-bypass`, as described in [`data/content-categories.toml`](../../data/content-categories.toml) |
+| `confidence_percent` | A whole number from 0 to 100 |
+| `surface` | `search`, `page`, `image` or `in_app_text` |
+| `platform` | `linux`, `macos`, `windows`, `ios`, `android` or `other` |
+| `domain` | The registrable domain, or left out |
+| `found_at` | Unix seconds, the same as the time of the event |
+| `action` | What the device did: `none`, `pause`, `delay`, `ally_prompt` or `block` |
+
+It has no field for text, an address, an app or an image. The event ID has to be `evt_` and 32 lowercase hex digits,
+so that it cannot carry text either. The kind has one more form, which the daemon uses for
+[findings its queue could not keep](#unacknowledged-events).
+
+There is no public suffix list, so the domain is always the last two labels of the host. That never says more than
+the registrable domain, and sometimes less:
+
+- `sam.github.io` is reported as `github.io`.
+- A site under a shared suffix such as `co.uk` or `com.au` is reported without a domain.
+- IP addresses, names on a local network and names that are not ASCII are left out.
+
+**What the types cannot rule out:** a client that is built to leak can still encode something in a made-up domain or
+event ID. The contract guards against mistakes, not against a hostile client.
+
+The server refuses a finding in any other form, but [records that one came](./server.md#reported-events). A finding
+with a category or another value that is newer than the server counts as malformed too, so the server has to be
+upgraded first. Servers up to 0.2.0 store the metadata without checking it.
 
 ### Sequence numbers
 
 If `seq` does not increase, the server stores a `CLOCK_TAMPER` event, sets the device to
-`tamper_suspected`, alerts and returns 409. It does not detect skipped numbers today (#24).
+`tamper_suspected`, alerts and returns 409. Skipped numbers are accepted and recorded in the
+[gap ledger](./server.md#gap-ledger).
 
 The daemon saves the number before it sends it, so a restart never uses one twice. What happens after a
 failure depends on whether the server can have stored the heartbeat:
@@ -220,8 +281,17 @@ each kind that lost events, the next heartbeat carries one more event of that ki
 
 ### Health flags
 
-The server treats a device as `healthy` when `dns_proxy_active`, `network_filter_active` and
-`clock_verified` are all true, and as `degraded` otherwise.
+The server decides from `dns_proxy_active`, `network_filter_active` and `clock_verified`
+(`HealthFlags::state`):
+
+| Reported | State |
+| --- | --- |
+| All three true | `healthy` |
+| At least one false | `degraded` |
+| None false, at least one left out | `unknown`, which counts as `degraded` in the score |
+
+A client may leave a flag out. The heartbeat is accepted, and the flag is stored as left out and never filled in.
+Servers up to 0.2.0 refuse such a heartbeat because of its signature, so upgrade the server first.
 
 The Linux daemon measures each flag just before it sends the heartbeat:
 
@@ -232,7 +302,13 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 | `device_owner_or_mdm_active` | No account of a person is in a group that leads to root, and no `sudo` rule names one |
 | `clock_verified` | The server confirmed the time since the daemon started, and `ClockGuard` found no tampering |
 
-The flags are booleans, so they cannot say "unknown". **A flag that could not be measured is false**, because a
+`local_ai_state` is the state of content analysis: `running`, `paused_battery`, `paused_thermal`, `disabled` or
+`failed`. A dark screen, or an app that is not monitored, counts as `running`. No client has content analysis yet,
+so the daemon always reports `disabled`, also when the policy asks for it. The state does not affect whether a device
+is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
+not know a state accepts the heartbeat and stores `unrecognized`.
+
+**The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
 This has effects that are not faults:
 
@@ -240,6 +316,113 @@ This has effects that are not faults:
 - After a restart the first heartbeat says `clock_verified: false`. The next one follows a second later.
 - `/etc/sudoers` is readable by root only. A daemon that runs as `_vigil` therefore reports
   `device_owner_or_mdm_active: false` wherever `sudo` is installed. The flag does not affect the state.
+
+### Usage
+
+`usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
+`crates/vigil-core/src/usage.rs` defines and checks it. **No client collects or sends it yet** (#31, #32, #33),
+nothing enforces a limit (#34), and there is no weekly digest of it (#35).
+
+```json
+{
+  "records": [
+    {
+      "start_unix_ts": 1797750000,
+      "utc_offset_min": 60,
+      "foreground_seconds": 1200,
+      "attributes": {
+        "vigil.app.id": "org.mozilla.firefox",
+        "vigil.app.category": "browsers",
+        "url.registered_domain": "example.com"
+      }
+    }
+  ],
+  "events": [
+    {
+      "event_id": "evt_0123456789abcdef0123456789abcdef",
+      "ts": 1797753595,
+      "utc_offset_min": 60,
+      "name": "vigil.limit.reached",
+      "attributes": { "vigil.app.category": "social" }
+    }
+  ]
+}
+```
+
+| Attribute | Value | In a record |
+| --- | --- | --- |
+| `vigil.app.id` | The operating system's ID for the app: up to 128 letters, digits and `.-_+!` | Required |
+| `vigil.app.category` | A name from `data/app-categories.toml` | Optional, stored as `uncategorized` |
+| `url.registered_domain` | The website shown, reduced to two labels as `RegistrableDomain::from_host` does | Optional |
+
+An event names at least one of them. The events are `vigil.limit.reached`, `vigil.limit.overridden` and
+`vigil.session.started_after_block`. They are not tamper events and do not alert.
+
+There is no public suffix list, so a host below a suffix like `co.uk` has no domain, and `sam.github.io` becomes
+`github.io`.
+
+#### Counting
+
+- **A record is the total for its hour so far**, not the change since the last report. The server keeps the highest
+  total for a device, hour, app and domain. A report that arrives twice or late therefore changes nothing. A
+  device that forgets its total within an hour reports too little, never too much.
+- **Only the app with the input focus counts**, so everything in one hour adds up to at most 3,600 seconds. Round
+  down. Time on a known website goes in a record with that domain and in no other record.
+- **An event is recognized by its ID**, which is random and stays the same when it is sent again.
+- **An empty report** says that the device measures usage and has nothing new. No report says nothing at all.
+
+#### The user's day
+
+A day is the one on the user's calendar where they were at the time. A bucket starts on a full hour of local time and
+carries the UTC offset in force at its start, so it never spans two days, also where the offset is not a whole hour.
+A day with a change of clocks or a flight can have more or fewer than 24 hours. If the offset
+changes within an hour, the bucket keeps its start and offset until it ends.
+
+#### What is refused
+
+An invalid record or event is left out and counted, and the rest of the report is stored. The heartbeat and its
+tamper events are accepted whatever `usage` contains, as long as the signature is valid. Refused are:
+
+- a field, attribute, category or event name that the server does not know,
+- a time more than 15 minutes ahead of the server, or more than 31 days old, or older than the server keeps usage,
+- zero seconds, more than have passed since the bucket started, or more than its hour has left,
+- everything after the first 500 records and 100 events of one heartbeat, or after 1,000 events of one device in a day.
+
+#### Old and new versions
+
+An older server refuses the whole heartbeat if it has `usage`. A server that reads usage says so with
+`usage_schema_version` in every heartbeat response, currently 1. A client must therefore:
+
+1. send `usage` only if the server's last answer had that field, and only what that version knows,
+2. forget what it reported only when the answer to that heartbeat has the field, because the server leaves it out
+   when it could not store the usage,
+3. after a 400 or 401, send the next heartbeat without `usage`, because the server may have been replaced by an
+   older one.
+
+Without `usage` a heartbeat has the same bytes as before, and older clients ignore the new response field.
+
+#### OpenTelemetry
+
+The shape follows OpenTelemetry, so that an export stays possible. There is no collector and no OTLP.
+
+| Here | In OpenTelemetry |
+| --- | --- |
+| The device, `platform` and `os_version` of the heartbeat, and the user | Resource attributes [`device.id`][otel-device], [`os.type`, `os.version`][otel-os] and [`user.id`][otel-user]. `macos` is `darwin` there |
+| A record | A data point of a [cumulative, monotonic sum][otel-metrics] in seconds, for example `vigil.app.foreground.time` with unit `s`. `start_unix_ts` is its start time |
+| An event | A log record with an event name |
+| `url.registered_domain` | [The same attribute][otel-url]. OpenTelemetry recommends the public suffix list for it, which is not used here |
+| `vigil.app.id`, `vigil.app.category` | Nothing. The [`app` namespace][otel-app] has no ID or category for an app, and the [naming rules][otel-naming] ask for a prefix of one's own instead of adding to an existing namespace |
+
+The names were checked against version 1.45.0 of the semantic conventions, where all of these attributes have the
+status "development" and may change.
+
+[otel-app]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/app.md
+[otel-device]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/device.md
+[otel-metrics]: https://github.com/open-telemetry/opentelemetry-specification/blob/main/specification/metrics/data-model.md#sums
+[otel-naming]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/general/naming.md
+[otel-os]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/os.md
+[otel-url]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/url.md
+[otel-user]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/user.md
 
 ## Releases
 
@@ -277,7 +460,7 @@ refuses once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `release_not_applie
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids` and a server signature over the device ID, time and policy version. The enrollment
+`pending_grant_ids`, `usage_schema_version` and a server signature over the device ID, time and policy version. The enrollment
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its
@@ -317,6 +500,8 @@ Offline codes let a moderator approve something when the device cannot reach the
 | 3 | `pause_24h` | Allows all domains for 24 hours |
 | 4 | `allow_temp_network` | Same effect as `pause_1h` |
 
+The console offers all five.
+
 Five failed attempts in an hour block further attempts until the oldest one expires. Each accepted
 code queues an `OFFLINE_UNLOCK_USED` event.
 
@@ -325,3 +510,24 @@ No code releases a device. Code 9 did in earlier versions. It is refused now, an
 `DaemonAgent` implements both sides of the device flow (`issue_offline_challenge` and
 `redeem_offline_code` in `crates/vigil-daemon/src/agent.rs`), but no `vigil-daemon` command exposes
 them today.
+
+## Log chain
+
+The server links the rows of `audit_log` and `tamper_events` into one chain, in the order it wrote them.
+`crates/vigil-core/src/log_chain.rs` holds the format, and the server and `vigilctl verify-log` both use it.
+What the chain proves is in [trust-and-keys.md](./trust-and-keys.md#what-the-log-chain-proves).
+
+| Value | SHA-256 of the prefix, then the canonical JSON of |
+| --- | --- |
+| Start | `chain_id` (random), `older_audit_rows` and `older_event_rows` |
+| Entry | `number` (from 1), `prev_hash`, and `row`: the table name and every column of the row as stored |
+
+`prev_hash` is the hash of the entry before it, or of the start for entry 1. Hashes are lowercase hex.
+
+A checkpoint is a `SignedLogCheckpoint`:
+
+| Field | Content |
+| --- | --- |
+| `payload_jcs` | Canonical JSON of `chain_id`, `entries` (how many the chain has), `head_hash` (of the last one) and `signed_at` |
+| `server_pk_b64` | The key that signed it. A verifier compares it with the key it was given and does not trust it |
+| `signature_ed25519` | The signature |

@@ -266,6 +266,7 @@ fn downgrade_state(dir: &Path) {
     let mut state: Value = serde_json::from_slice(&saved).expect("json");
     let fields = state.as_object_mut().expect("object");
     fields.insert("format".to_owned(), json!(1));
+    fields.insert("grant_uses".to_owned(), json!({ "grt_used": T0 }));
     fields.remove("release_holders").expect("holders");
     fields.remove("refused_releases").expect("refusals");
     std::fs::write(&path, state.to_string()).expect("write");
@@ -284,6 +285,10 @@ async fn a_device_from_an_earlier_version_goes_on_and_gets_a_second_holder_befor
     assert_eq!(agent.active_policy_version(), 1);
     let alone = ReleaseKeyHolders::from_single_key(world.moderator.public_key().clone());
     assert_eq!(agent.release_holders(), &alone);
+    let saved = std::fs::read(tmp.path().join("state.json")).expect("read");
+    let saved: Value = serde_json::from_slice(&saved).expect("json");
+    assert_eq!(saved["format"], 2);
+    assert_eq!(saved["grant_uses"], json!({ "grt_used": T0 }));
 
     // Neither one signature nor two release it, because the device trusts one key only.
     world.grant(&device_id, "grt_release", GrantScope::Unenroll);

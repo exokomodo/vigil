@@ -20,7 +20,7 @@ use vigil_core::{
     sign_device_request, sign_grant, sign_policy,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
-use vigil_server::db::{AccessRequestRecord, Database, NewDevice, UnlockGrantRecord};
+use vigil_server::db::{AccessRequestRecord, Database, NewDevice, NewHeartbeat, UnlockGrantRecord};
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::destination::{DestinationPolicy, HostResolver};
 use vigil_server::grant_limits::{MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS};
@@ -237,6 +237,32 @@ impl Harness {
         self.state.db.insert_unlock_grant(&record).expect("grant");
     }
 
+    fn device_was_healthy(&self) {
+        let db = &self.state.db;
+        let changed = db.set_device_deadman_state(SAM_LAPTOP, "healthy", None);
+        assert!(changed.expect("state"));
+    }
+
+    fn device_reported(&self) {
+        let now = self.clock.now_unix_ts();
+        let heartbeat = NewHeartbeat {
+            device_id: SAM_LAPTOP,
+            seq: 1,
+            device_unix_ts: now,
+            received_at: now,
+            monotonic_uptime_sec: 0,
+            active_policy_version: 0,
+            protection_tier: "TIER_2_HARDENED",
+            health_flags_json: "{}",
+            counters_json: "{}",
+            deadman_state: "healthy",
+            heartbeat_grace_sec: None,
+        };
+        let db = &self.state.db;
+        let recorded = db.in_transaction(|tx| tx.record_heartbeat(&heartbeat));
+        assert!(recorded.expect("heartbeat"));
+    }
+
     async fn state_after_sweep(&self) -> String {
         sweep_deadman_switch(&self.state).await.expect("sweep");
         let device = self.state.db.get_device(SAM_LAPTOP).expect("db");
@@ -370,6 +396,7 @@ async fn grants_are_relayed_only_while_their_issuer_may_act() {
 #[tokio::test]
 async fn a_travel_window_holds_off_the_switch_only_while_its_issuer_may_act() {
     let h = harness();
+    h.device_was_healthy();
     h.issue_grant(GrantScope::TravelWindow).await;
     h.clock.advance(DAY);
     sweep_deadman_switch(&h.state).await.expect("sweep");
@@ -496,8 +523,11 @@ async fn an_overlong_release_in_an_open_request_is_not_approved() {
 #[tokio::test]
 async fn an_earlier_overlong_travel_window_holds_off_the_switch_for_the_maximum_only() {
     let h = harness();
+    h.device_was_healthy();
     h.store_earlier_grant(GrantScope::TravelWindow, (T0, T0 + 365 * DAY));
-    h.clock.advance(MAX_TRAVEL_WINDOW_SECS);
+    h.clock.advance(MAX_TRAVEL_WINDOW_SECS - DAY);
+    h.device_reported();
+    h.clock.advance(DAY);
     assert_eq!(h.state_after_sweep().await, "travel");
     h.clock.advance(1);
     assert_eq!(h.state_after_sweep().await, "missing");
@@ -633,7 +663,8 @@ async fn what_a_moderator_types_stays_out_of_the_audit_log() {
         details("GRANT_ISSUED"),
         json!({ "device_id": SAM_LAPTOP, "scope": "allow_domain" })
     );
-    assert_eq!(entries.len(), 5);
+    assert!(details("GRANT_PINNED_KEY_UNKNOWN")["moderator_key_id"].is_string());
+    assert_eq!(entries.len(), 6);
     for entry in &entries {
         let clean = !entry.details_json.contains(&typed)
             && entry.target_id.as_ref().is_none_or(|t| !t.contains(&typed));

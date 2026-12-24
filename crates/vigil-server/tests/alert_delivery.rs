@@ -124,7 +124,6 @@ fn channel(id: &str, moderator: &str, config: &str) -> AlertChannelRecord {
         kind: "ntfy".to_owned(),
         config_json: Some(config.to_owned()),
         min_severity: "WARN".to_owned(),
-        digest_mode: "instant".to_owned(),
         enabled: true,
     }
 }
@@ -182,9 +181,10 @@ impl Harness {
             os_version: "6.12".to_owned(),
             client_version: "0.2.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events,
+            usage: None,
         };
         let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
         let body = serde_json::to_vec(&signed).expect("body");
@@ -419,4 +419,48 @@ async fn an_unusable_channel_is_recorded_and_shown_and_the_others_still_deliver(
     h.state.dispatcher.idle().await;
     assert_eq!(h.audited("ALERT_CHANNEL_UNUSABLE").len(), 3);
     assert_eq!(h.audited("ALERT_DELIVERY_FAILED").len(), 0);
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_channel_that_an_earlier_version_set_to_weekly_works_and_can_be_changed() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let path = tmp.path().join("vigil.db");
+    let key = generate_master_key();
+    let keypair = DeviceKeypair::generate();
+    let db = Database::open(&path, key).expect("db");
+    seed(&db, &keypair);
+    let old = channel("chn_old", ALLY, &ntfy(UNRESPONSIVE));
+    db.create_alert_channel(&old).expect("save");
+    drop(db);
+    rusqlite::Connection::open(&path)
+        .expect("open")
+        .execute_batch(
+            "ALTER TABLE alert_channels ADD COLUMN digest_mode TEXT NOT NULL DEFAULT 'instant';
+             UPDATE alert_channels SET digest_mode = 'weekly';",
+        )
+        .expect("earlier schema");
+
+    let h = serve(Database::open(&path, key).expect("upgrade"), keypair, &[]);
+    let _ = h.dispatch(TelemetrySeverity::Warn).await;
+    h.state.dispatcher.idle().await;
+    assert_eq!(h.audited("ALERT_DELIVERY_FAILED").len(), 1, "sent at once");
+
+    let (status, listed) = h.channels("GET", &Value::Null).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(listed[0]["id"], "chn_old");
+    assert!(listed[0].get("digest_mode").is_none());
+
+    // A client from before the setting was removed still sends it.
+    let mut change = json!({
+        "id": "chn_old",
+        "kind": "ntfy",
+        "config": { "base_url": "https://203.0.114.10", "topic": random() },
+        "digest_mode": "daily",
+    });
+    let (status, _) = h.channels("PUT", &change).await;
+    assert_eq!(status, StatusCode::OK);
+    change.as_object_mut().expect("object").remove("id");
+    let (status, created) = h.channels("PUT", &change).await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(created.get("digest_mode").is_none());
 }

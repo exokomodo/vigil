@@ -9,16 +9,16 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/app.ts`, `web/dist/index.html`, `web/dist/styles.css` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/key-setup.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
-| Served by | `vigil-server`, which embeds the three files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
+| Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
 
 ## `web/dist` is half generated
 
-- `web/dist/app.js` is compiled from `web/src/app.ts`. Never edit it. Run `make build/web` and commit the result
+- `web/dist/*.js` is compiled from `web/src/*.ts`. Never edit it. Run `make build/web` and commit the result
   with the source.
-- `web/dist/index.html` and `web/dist/styles.css` are written by hand, in place.
+- `web/dist/*.html`, `web/dist/styles.css` and `web/dist/favicon.svg` are written by hand, in place.
 - A new asset file needs an `include_str!` in `crates/vigil-server/src/web.rs` and a route in `build_router`. A
   file that is only added to `web/dist/` is never served.
 
@@ -41,6 +41,9 @@ before you add anything, and reuse what is there.
   existing one fits.
 - **A name shared by both files has the same value in both**, except `--font-sans`, because only the homepage ships
   a font. Change a value in both.
+- **The console has a dark mode.** One media query in `styles.css` gives the roles other palette values, so a
+  component that uses roles needs nothing more. It applies to screens only, because the recovery sheet is printed.
+  Check new colours in both modes. The homepage has no dark mode.
 - **Colour has a meaning in the console.** The four `--color-status-*` pairs are ok, info, warn and bad. Use them
   through the `badge-*` and `banner-*` classes, and always with a word, because colour alone does not reach
   everyone.
@@ -48,7 +51,9 @@ before you add anything, and reuse what is there.
   background.
 - **Keep it accessible:** a visible `:focus-visible` outline, a label on every input, readable contrast, and no
   motion for people who ask for reduced motion.
-- Check both at a phone width. Wide tables and long IDs are what usually break the layout.
+- Check both at a phone width. Wide tables and long IDs are what usually break the layout. Put a
+  console table in `.table-box` and `.table-scroll`, as the two in `index.html` are, so that
+  `web/src/table-scroll.ts` can show that there are more columns and let the keyboard scroll them.
 
 ## Console code
 
@@ -57,14 +62,35 @@ before you add anything, and reuse what is there.
   token. An unescaped value would let one act as the other.
 - **Look elements up with `byId`**, which throws when an ID is missing. The IDs in `index.html` and `app.ts` have
   to match.
-- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Nothing checks them,
-  so change them with the Rust types.
+- **The interfaces at the top of `app.ts` are hand-written copies of the server's responses.** Change them with the
+  Rust types. Only `StarterProfileMeta` is checked, by `crates/vigil-server/tests/console_types.rs`.
 - **Unknown is not healthy and not zero.** When a value is missing or a request fails, say so on the page.
 - **A state the server adds needs a badge.** Unrecognized device states and tiers fall through to the "bad" badge.
   Keep that default.
-- **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer.
+- **A held passcode stays in the page.** `web/src/held-passcodes.ts` shows it as text and drops it when the flow ends.
+  Never put it in a request, a URL, storage, a log or an input. An input could be saved by a password manager and
+  offered at sign-in. [`held-passcodes.md`](../docs/held-passcodes.md) lists the vendor pages behind its instructions,
+  so change both together.
+- **Announce what happened.** Status messages go through `web/src/status.ts`, which has one live region for news and one
+  for errors. Each view has its own banner: a message belongs to the view that caused it, whichever one is open, and
+  nothing from a moderator's session goes into the user's. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
+- **Times, durations, IDs and event details go through `web/src/readable.ts`.** It shows a time in the reader's time
+  zone with the UTC timestamp in the title, and a name before the ID. Event details become labelled fields. A key
+  without a label of its own is still shown, and so is the original text when the fields cannot repeat it exactly.
+- **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer. Word every failed request
+  with `reportFailure` from `web/src/failure-messages.ts`, and never put an error or the server's text on the page. It
+  sends the technical part to the browser console, without the server's text where a password or a code is involved.
+
+## Key setup page
+
+`web/src/key-setup.ts` handles a private signing key. The script must not send, store or log anything, and the page
+keeps the content security policy that `key_setup` in `crates/vigil-server/src/web.rs` sets.
+`web/src/key-text.ts` and `crates/vigil-core/src/key_text.rs` implement one format, so change them together with their
+shared vectors, and run `make test/unit/web`.
 
 ## Homepage claims
 
 The homepage and the console must not promise what the software does not do. Check
 [`features.md`](../docs/architecture/features.md) before writing a claim, and mark planned features as planned.
+When a status there changes, update the lists under "Where it stands" and the platform cards in `site/index.html` in
+the same change.

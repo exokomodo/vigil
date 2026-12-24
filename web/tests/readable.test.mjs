@@ -1,0 +1,137 @@
+import test from "node:test";
+import assert from "node:assert/strict";
+
+import * as dist from "../dist/readable.js";
+import * as source from "../src/readable.ts";
+
+const TS = Date.UTC(2026, 11, 23, 18, 2, 38) / 1000;
+const LONDON = { locale: "en-GB", timeZone: "Europe/London" };
+const AUCKLAND = { locale: "en-GB", timeZone: "Pacific/Auckland" };
+
+for (const [name, readable] of Object.entries({ dist, source })) {
+  const { codeHtml, eventFields, eventFieldsHtml, formatDuration, localDay, localTime, namedHtml, timeHtml } =
+    readable;
+  const pairs = (value) =>
+    eventFields(typeof value === "string" ? value : JSON.stringify(value)).map((field) => [
+      field.label,
+      field.value,
+    ]);
+
+  test(`${name}: a time is shown in the reader's time zone`, () => {
+    assert.equal(localTime(TS, LONDON), "23 Dec 2026, 18:02:38");
+    assert.equal(localTime(TS, AUCKLAND), "24 Dec 2026, 07:02:38");
+    assert.equal(localDay(TS, LONDON), "23 Dec 2026");
+    assert.equal(localDay(TS, AUCKLAND), "24 Dec 2026");
+    assert.equal(localTime(null, LONDON), "never");
+  });
+
+  test(`${name}: the full timestamp stays available`, () => {
+    assert.equal(
+      timeHtml(TS, AUCKLAND),
+      '<time datetime="2026-12-23T18:02:38Z" title="2026-12-23T18:02:38Z (UTC)">24 Dec 2026, 07:02:38</time>'
+    );
+    assert.equal(timeHtml(null), "never");
+  });
+
+  test(`${name}: a time that is no date is shown as received`, () => {
+    for (const ts of [-1, 1.5, 1e300, Number.MAX_SAFE_INTEGER]) {
+      assert.equal(localTime(ts), String(ts));
+      assert.equal(timeHtml(ts), String(ts));
+      assert.deepEqual(pairs({ reported_ts: ts })[0], ["Reported time", String(ts)]);
+    }
+  });
+
+  test(`${name}: a duration has at most two units`, () => {
+    assert.equal(formatDuration(0), "0s");
+    assert.equal(formatDuration(59), "59s");
+    assert.equal(formatDuration(3600), "1h");
+    assert.equal(formatDuration(90_061), "1d 1h");
+  });
+
+  test(`${name}: a name comes before the ID, and an ID without a name is still shown`, () => {
+    assert.equal(namedHtml("Laptop", "dev_1"), "<strong>Laptop</strong> <code>dev_1</code>");
+    assert.equal(namedHtml(undefined, "dev_1"), "<code>dev_1</code>");
+    assert.equal(
+      namedHtml("<b>", '"><i>'),
+      "<strong>&lt;b&gt;</strong> <code>&quot;&gt;&lt;i&gt;</code>"
+    );
+  });
+
+  test(`${name}: text between backticks becomes code, and stays escaped`, () => {
+    assert.equal(codeHtml("Run `a <b>` now"), "Run <code>a &lt;b&gt;</code> now");
+    assert.equal(codeHtml("one ` alone"), "one ` alone");
+  });
+
+  test(`${name}: event details become labelled fields`, () => {
+    assert.deepEqual(
+      pairs({
+        reason: "rules changed",
+        reapplied: false,
+        reapply_error: null,
+        elapsed_sec: 90_061,
+        server_down_sec: 0,
+        heartbeat_grace_sec: 1,
+      }),
+      [
+        ["Reason", "rules changed"],
+        ["Rules put back", "no"],
+        ["Error putting rules back", "no value"],
+        ["Silent for", "1d 1h (90061 seconds)"],
+        ["Server not running for", "0 seconds"],
+        ["Allowed silence", "1 second"],
+      ]
+    );
+    assert.match(
+      eventFieldsHtml(JSON.stringify({ detected_wall_ts: TS }), LONDON),
+      /<dt>Device clock showed<\/dt><dd><time datetime="2026-12-23T18:02:38Z"[^>]*>23 Dec 2026, 18:02:38<\/time>/
+    );
+  });
+
+  test(`${name}: every key is shown, known or not`, () => {
+    const odd = JSON.parse(
+      '{"new_field":1,"Odd Key":"x","":"y","__proto__":"p","constructor":"c","none":"","list":["a",{"b":[]}],"reported_metadata":{"reason":"z","deep":{"er":true}}}'
+    );
+    assert.deepEqual(pairs(odd), [
+      ["New field", "1"],
+      ["Odd Key", "x"],
+      ["(no name)", "y"],
+      ["__proto__", "p"],
+      ["Constructor", "c"],
+      ["None", "empty"],
+      ["List 1", "a"],
+      ["List 2: B", "empty"],
+      ["Reported details: Reason", "z"],
+      ["Reported details: Deep: Er", "yes"],
+    ]);
+  });
+
+  test(`${name}: details that are not an object, or cannot be read exactly, are shown as received`, () => {
+    assert.deepEqual(pairs("not json"), [["As received", "not json"]]);
+    assert.deepEqual(pairs(""), [["As received", ""]]);
+    assert.deepEqual(pairs("null"), [["Details", "no value"]]);
+    assert.deepEqual(pairs('"text"'), [["Details", "text"]]);
+    assert.deepEqual(pairs('["a","b"]'), [
+      ["Details 1", "a"],
+      ["Details 2", "b"],
+    ]);
+    const large = '{"count":18446744073709551615}';
+    assert.deepEqual(pairs(large).at(-1), ["As received", large]);
+    const repeated = '{"reason":"first","reason":"second"}';
+    assert.deepEqual(pairs(repeated).at(-1), ["As received", repeated]);
+    assert.equal(eventFieldsHtml("{}"), '<span class="muted">No details</span>');
+  });
+
+  test(`${name}: nothing a device wrote becomes HTML`, () => {
+    const attack = '<img src=x onerror="alert(1)">&';
+    for (const json of [
+      JSON.stringify({ [attack]: attack, reported_metadata: { [attack]: [attack] } }),
+      JSON.stringify(attack),
+      attack,
+    ]) {
+      const html = eventFieldsHtml(json);
+      assert.ok(!html.includes("<img"));
+      assert.ok(!html.includes('onerror="'));
+      assert.ok(html.includes("&lt;img src=x onerror="));
+    }
+  });
+}

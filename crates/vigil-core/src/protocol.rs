@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
+use crate::content::{ContentAnalysisState, ReportedAnalysisState};
 use crate::crypto::CryptoError;
 use crate::jcs::to_canonical_string;
 use crate::policy::ProtectionTier;
+use crate::usage::UsageReport;
 
 /// Domain separation prefix for signed device heartbeats.
 pub const HEARTBEAT_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:heartbeat:v1\n";
@@ -159,39 +161,80 @@ pub type ServerPublicKey = DevicePublicKey;
 pub type ServerKeypair = DeviceKeypair;
 
 /// Enforcement health flags reported inside each device heartbeat.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+///
+/// `None` means that the device did not report the flag. It is left out when serialized, so the signature
+/// of a heartbeat without the flag stays valid.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(default)]
-#[allow(clippy::struct_excessive_bools)]
 pub struct HealthFlags {
     /// Local DNS proxy is active and intercepting queries.
-    pub dns_proxy_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub dns_proxy_active: Option<bool>,
     /// OS firewall / network filter is active and matches expected fingerprint.
-    pub network_filter_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub network_filter_active: Option<bool>,
     /// Device Owner / MDM / non-sudo root separation is active.
-    pub device_owner_or_mdm_active: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device_owner_or_mdm_active: Option<bool>,
     /// Monotonic `ClockGuard` reports verified time.
-    pub clock_verified: bool,
-    /// Local AI screening state (`"disabled"` in Phase 1).
-    pub local_ai_state: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub clock_verified: Option<bool>,
+    /// State of on-device content analysis.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub local_ai_state: Option<ReportedAnalysisState>,
 }
 
-impl Default for HealthFlags {
-    fn default() -> Self {
-        Self {
-            dns_proxy_active: true,
-            network_filter_active: true,
-            device_owner_or_mdm_active: true,
-            clock_verified: true,
-            local_ai_state: "disabled".to_owned(),
+/// What the core [`HealthFlags`] say about a device.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum HealthState {
+    /// Every core component was reported as working.
+    Healthy,
+    /// At least one core component was reported as not working.
+    Degraded,
+    /// Nothing was reported as not working, but at least one core component was not reported.
+    Unknown,
+}
+
+impl HealthState {
+    /// The name used for the state of a device.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Healthy => "healthy",
+            Self::Degraded => "degraded",
+            Self::Unknown => "unknown",
         }
     }
 }
 
 impl HealthFlags {
-    /// Returns `true` if core enforcement components are healthy.
+    /// Flags that report every component as working.
     #[must_use]
-    pub const fn is_healthy(&self) -> bool {
-        self.dns_proxy_active && self.network_filter_active && self.clock_verified
+    pub fn healthy() -> Self {
+        Self {
+            dns_proxy_active: Some(true),
+            network_filter_active: Some(true),
+            device_owner_or_mdm_active: Some(true),
+            clock_verified: Some(true),
+            local_ai_state: Some(ContentAnalysisState::Disabled.into()),
+        }
+    }
+
+    /// Assess the core enforcement components: DNS proxy, network filter and clock.
+    #[must_use]
+    pub fn state(&self) -> HealthState {
+        let core = [
+            self.dns_proxy_active,
+            self.network_filter_active,
+            self.clock_verified,
+        ];
+        if core.contains(&Some(false)) {
+            HealthState::Degraded
+        } else if core.contains(&None) {
+            HealthState::Unknown
+        } else {
+            HealthState::Healthy
+        }
     }
 }
 
@@ -255,6 +298,10 @@ pub struct HeartbeatPayload {
     /// Tamper/bypass/audit events queued since the last heartbeat.
     #[serde(default)]
     pub events: Vec<TelemetryEvent>,
+    /// Time spent in apps. Left out unless the server's last answer had
+    /// [`HeartbeatResponse::usage_schema_version`], because an older server refuses the whole heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage: Option<UsageReport>,
 }
 
 /// Device-signed heartbeat wire payload (Design 0001 Section 4.3).
@@ -278,6 +325,10 @@ pub struct HeartbeatResponse {
     pub pending_grant_ids: Vec<String>,
     /// Server Ed25519 signature anchoring `server_unix_ts` for this device.
     pub server_time_sig_ed25519: String,
+    /// The usage reports that the server reads. An answer with it also confirms that the usage in the
+    /// heartbeat was handled, so the device may forget it. An older server leaves it out.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub usage_schema_version: Option<u32>,
 }
 
 /// Sign a [`HeartbeatPayload`] using the device's Ed25519 identity keypair.
@@ -457,9 +508,10 @@ mod tests {
             os_version: "6.12".to_owned(),
             client_version: "0.1.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags: HealthFlags::healthy(),
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
+            usage: None,
         };
 
         let mut signed = sign_heartbeat(payload, &dev_kp).expect("sign heartbeat");
@@ -562,6 +614,131 @@ mod tests {
         assert!(verify_heartbeat_json(&serde_json::json!([]), keypair.public_key()).is_err());
         let other = DeviceKeypair::generate();
         assert!(verify_heartbeat_json(&received, other.public_key()).is_err());
+    }
+
+    /// A heartbeat and an answer as versions up to 0.2.0 read them.
+    #[derive(Serialize, Deserialize)]
+    struct OldHeartbeatPayload {
+        device_id: String,
+        seq: u64,
+        device_unix_ts: u64,
+        monotonic_uptime_sec: u64,
+        active_policy_version: u64,
+        active_policy_sha256: String,
+        platform: String,
+        os_version: String,
+        client_version: String,
+        protection_tier: String,
+        health_flags: serde_json::Value,
+        counters_since_last: serde_json::Value,
+        events: Vec<TelemetryEvent>,
+    }
+
+    #[derive(Deserialize)]
+    struct OldSignedHeartbeat {
+        #[serde(flatten)]
+        payload: OldHeartbeatPayload,
+        signature_ed25519: String,
+    }
+
+    #[derive(Debug, PartialEq, Serialize, Deserialize)]
+    struct OldHeartbeatResponse {
+        server_unix_ts: u64,
+        latest_policy_version: u64,
+        pending_grant_ids: Vec<String>,
+        server_time_sig_ed25519: String,
+    }
+
+    #[test]
+    fn an_older_server_accepts_a_heartbeat_unless_it_has_usage() {
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let accepted_by_old_server = |usage: Option<UsageReport>| {
+            let payload = HeartbeatPayload {
+                device_id: "dev_1".to_owned(),
+                seq: 1,
+                device_unix_ts: 1_797_533_700,
+                monotonic_uptime_sec: 1,
+                active_policy_version: 0,
+                active_policy_sha256: String::new(),
+                platform: "linux".to_owned(),
+                os_version: "6.12".to_owned(),
+                client_version: "0.3.0".to_owned(),
+                protection_tier: ProtectionTier::Tier1Standard,
+                health_flags: HealthFlags::default(),
+                counters_since_last: TelemetryCounters::default(),
+                events: Vec::new(),
+                usage,
+            };
+            let sent = serde_json::to_string(&sign_heartbeat(payload, &keypair).expect("sign"));
+            let old: OldSignedHeartbeat =
+                serde_json::from_str(&sent.expect("json")).expect("an old server reads it");
+            let message = build_heartbeat_signing_message(&old.payload).expect("message");
+            keypair
+                .public_key()
+                .verify_raw(&message, &old.signature_ed25519)
+                .is_ok()
+        };
+        assert!(accepted_by_old_server(None));
+        assert!(!accepted_by_old_server(Some(UsageReport::default())));
+    }
+
+    #[test]
+    fn an_answer_says_that_usage_is_read_only_if_the_server_reads_it() {
+        let old = OldHeartbeatResponse {
+            server_unix_ts: 1,
+            latest_policy_version: 2,
+            pending_grant_ids: vec!["grn_1".to_owned()],
+            server_time_sig_ed25519: "sig".to_owned(),
+        };
+        let mut answer: HeartbeatResponse =
+            serde_json::from_str(&serde_json::to_string(&old).expect("json")).expect("old answer");
+        assert_eq!(answer.usage_schema_version, None);
+
+        answer.usage_schema_version = Some(crate::usage::USAGE_SCHEMA_VERSION);
+        let sent = serde_json::to_string(&answer).expect("json");
+        assert!(sent.contains("usage_schema_version"));
+        let read: OldHeartbeatResponse =
+            serde_json::from_str(&sent).expect("an old device reads it");
+        assert_eq!(read, old);
+    }
+
+    #[test]
+    fn known_answer_signed_heartbeat_without_every_health_flag() {
+        const STORED: &str = r#"{"active_policy_sha256":"abc","active_policy_version":7,"client_version":"0.1.0","counters_since_last":{"bypass_attempts_blocked":0,"dns_blocked":0,"dns_queries_total":0,"sni_blocked":0},"device_id":"dev_01KAT","device_unix_ts":1797533700,"events":[],"health_flags":{"dns_proxy_active":true,"network_filter_active":true},"monotonic_uptime_sec":120,"os_version":"6.12","platform":"linux","protection_tier":"TIER_1_STANDARD","seq":9,"signature_ed25519":"k2QP1unC6VHPB-FQa-7VCMaHp-E0nOSjKd7lU8RA0STTK6y_ngAuzt1G4_zDNu2W2BgJ01qpJwHWmQucyJ2XBA"}"#;
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let stored: SignedHeartbeat = serde_json::from_str(STORED).expect("parse stored heartbeat");
+
+        verify_heartbeat(&stored, keypair.public_key()).expect("verify stored heartbeat");
+        assert_eq!(stored.payload.health_flags.clock_verified, None);
+        assert_eq!(stored.payload.health_flags.state(), HealthState::Unknown);
+        assert_eq!(to_canonical_string(&stored).expect("canonical"), STORED);
+
+        let mut filled_in = stored;
+        filled_in.payload.health_flags.clock_verified = Some(true);
+        assert!(verify_heartbeat(&filled_in, keypair.public_key()).is_err());
+    }
+
+    #[test]
+    fn only_flags_that_were_reported_as_true_are_healthy() {
+        type Flag = fn(&mut HealthFlags) -> &mut Option<bool>;
+        let core: [Flag; 3] = [
+            |flags| &mut flags.dns_proxy_active,
+            |flags| &mut flags.network_filter_active,
+            |flags| &mut flags.clock_verified,
+        ];
+        assert_eq!(HealthFlags::default().state(), HealthState::Unknown);
+        assert_eq!(HealthFlags::healthy().state(), HealthState::Healthy);
+        for flag in core {
+            let mut flags = HealthFlags::healthy();
+            *flag(&mut flags) = None;
+            assert_eq!(flags.state(), HealthState::Unknown);
+            *flag(&mut flags) = Some(false);
+            assert_eq!(flags.state(), HealthState::Degraded);
+
+            let mut flags = HealthFlags::default();
+            *flag(&mut flags) = Some(false);
+            assert_eq!(flags.state(), HealthState::Degraded);
+        }
     }
 
     #[test]

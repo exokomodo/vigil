@@ -19,14 +19,14 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     DEFAULT_MDM_ACCESS_RIGHTS, MdmCommand, MdmEnrollmentProfileOptions, TamperEventKind,
-    TelemetrySeverity, parse_plist_dict, render_mdm_command_plist,
+    TelemetrySeverity, contains_image, parse_plist_dict, remove_media, render_mdm_command_plist,
     render_mdm_enrollment_mobileconfig,
 };
 
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, authenticate_moderator_to_read, ensure_moderator_assigned,
-    ensure_moderator_signing_role, generate_random_token, moderator_may_act,
+    ensure_moderator_signing_role, generate_random_token, moderator_may_act, refuse_binary_data,
 };
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
@@ -40,6 +40,9 @@ const EMPTY_PLIST_XML: &str = r#"<?xml version="1.0" encoding="UTF-8"?>
 <dict/>
 </plist>
 "#;
+
+/// Stored in place of a command response that contains an image.
+const REMOVED_RESPONSE: &str = "<!-- removed: image data -->";
 
 /// Query parameters that the enrollment profile puts in `CheckInURL` and `ServerURL`.
 ///
@@ -305,6 +308,8 @@ pub async fn mdm_checkin(
 
     match message_type {
         "Authenticate" => {
+            refuse_binary_data("UDID", udid)?;
+            refuse_binary_data("Topic", topic)?;
             let enrollment = match state
                 .db
                 .authenticate_mdm_enrollment(&secret, udid, topic, now)
@@ -350,6 +355,14 @@ pub async fn mdm_checkin(
                 .and_then(|v| v.as_str())
                 .map(str::trim)
                 .filter(|s| !s.is_empty());
+            refuse_binary_data("Topic", topic)?;
+            refuse_binary_data("PushMagic", push_magic)?;
+            let tokens = [Some(push_token_b64), unlock_token_b64];
+            if tokens.into_iter().flatten().any(contains_image) {
+                return Err(ApiError::BadRequest(
+                    "MDM tokens must not contain images".to_owned(),
+                ));
+            }
 
             let enrollment = state.db.update_mdm_token(
                 udid,
@@ -378,11 +391,12 @@ pub async fn mdm_checkin(
             let device = state.db.get_device(&secret.device_id)?.ok_or_else(|| {
                 ApiError::Internal("MDM enrollment secret has no device".to_owned())
             })?;
-            let metadata = serde_json::json!({
+            let mut metadata = serde_json::json!({
                 "udid": udid,
                 "topic": topic,
                 "source": "apple_mdm_checkout",
             });
+            let _ = remove_media(&mut metadata);
 
             let evt = TamperEventRecord {
                 id: format!("evt_{}", Uuid::new_v4().simple()),
@@ -490,9 +504,11 @@ pub async fn mdm_connect(
                 _ => "not_now",
             };
             if let Some(cmd_uuid) = command_uuid {
+                let has_image = contains_image(xml);
+                let response = if has_image { REMOVED_RESPONSE } else { xml };
                 let command = state
                     .db
-                    .update_mdm_command_result(cmd_uuid, udid, db_status, xml, now)?;
+                    .update_mdm_command_result(cmd_uuid, udid, db_status, response, now)?;
                 state.db.append_audit_log(
                     "device",
                     &secret.device_id,
@@ -502,6 +518,7 @@ pub async fn mdm_connect(
                         "udid": audited_udid(udid),
                         "status": status,
                         "known_command": command.is_some(),
+                        "image_data_removed": has_image,
                     }),
                     now,
                 )?;

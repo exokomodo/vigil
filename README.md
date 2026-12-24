@@ -2,7 +2,7 @@
 
 **Public-domain, self-hostable cross-platform accountability and content blocker.**
 
-Vigil replaces proprietary accountability SaaS products (such as Covenant Eyes / Victory Shield, Canopy, Accountable2You, Qustodio, and Bark) with an open, self-hosted suite built around **cryptographic User vs. Moderator authority separation**, honest OS protection tiers, dead-man's-switch tamper telemetry, defense-in-depth DNS filtering, and **permanently zero cloud screenshot uploads**.
+Vigil replaces proprietary accountability SaaS products (such as Covenant Eyes / Victory Shield, Canopy, Accountable2You, Qustodio, and Bark) with an open, self-hosted suite built around **cryptographic User vs. Moderator authority separation**, honest OS protection tiers, dead-man's-switch tamper telemetry, defense-in-depth DNS filtering, and **[permanently zero cloud screenshot uploads](./docs/no-image-data.md)**.
 
 - **Homepage & product overview:** <https://vigil.exokomodo.com> (source in [`site/`](./site/), [how it deploys](./docs/site-deployment.md))
 - **Architecture:** [ARCHITECTURE.md](./ARCHITECTURE.md), with per-topic pages in [`docs/architecture/`](./docs/architecture/README.md)
@@ -17,7 +17,9 @@ The proposal and design links point to another repository, `exokomodo/workspace`
 
 Per [ExoKomodo ADR 0002](https://github.com/exokomodo/workspace/blob/main/planning/decisions/0002-approved-workspace-languages.md), core logic, cryptography, policy evaluation, daemons, CLI, optional local AI, and the single-binary control plane are written in approved workspace languages (**Rust**, **TypeScript**, **Python**, and optional **C**), keeping OS-mandated Apple/Android shims (Swift/Kotlin) razor-thin.
 
-### Complete Workspace Layout (Phases 0–4)
+### Workspace Layout
+
+This tree says where code lives, not whether it works. See [what works today](#what-works-today).
 
 ```text
 vigil/
@@ -29,14 +31,13 @@ vigil/
 │   │                          # Layer 3 URL/keyword filter, Apple .mobileconfig & MDM plist builder,
 │   │                          # Layer 4 anti-bypass, offline break-glass & clock-tamper guard
 │   ├── vigil-ffi/             # Minimal JSON-envelope C ABI bridge for Apple Swift & Android Kotlin shims
-│   ├── vigil-ai/              # Optional metadata-only on-device local AI (off by default, unsafe_code = "forbid",
-│   │                          # zeroize VolatileFrame, SensitiveAppGuard, ResourceBudgetGuard, INT8 scorers)
+│   ├── vigil-ai/              # On-device classifier library with test scorers and no trained model; no client uses it
 │   ├── vigil-server/          # Single-binary self-hosted control plane (SQLite WAL, Axum REST API,
-│   │                          # built-in Apple MDM server, RFC 8484 DoH / RFC 7858 DoT / WireGuard DNS gateway,
-│   │                          # GatewayWitness, dead-man's-switch scheduler, Webhook/ntfy/SMTP/Matrix/Signal
-│   │                          # notifiers, multi-moderator fan-out & collecting release signatures, embedded web UI)
-│   ├── vigil-daemon/          # Cross-platform desktop daemon (Linux nftables, macOS LaunchDaemon watchdog,
-│   │                          # Windows WFP sublayer/filter compiler & DACL/GPO templates, DNS proxy, heartbeats)
+│   │                          # built-in Apple MDM server, RFC 8484 DoH gateway, dead-man's-switch scheduler,
+│   │                          # Webhook/ntfy/SMTP/Matrix/Signal notifiers, multi-moderator fan-out,
+│   │                          # collecting release signatures, embedded web UI)
+│   ├── vigil-daemon/          # Linux client (nftables, DNS proxy, heartbeats), macOS status & hardening templates,
+│   │                          # Windows WFP rule compiler & policy templates
 │   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, compile-lists,
 │                              # offline-code, mobileconfig, android-qr)
 ├── shims/
@@ -50,15 +51,20 @@ vigil/
 └── .github/CODEOWNERS         # * @exokomodo/admins
 ```
 
-### Delivery Roadmap (Complete — Phases 0–4)
+### What Works Today
 
-The phases below record when code was added. For what each feature does today, including parts that are not connected yet, see the [feature inventory](./docs/architecture/features.md).
+Linux is the only platform with a working device client. This is a summary: the [feature inventory](./docs/architecture/features.md) has the status of every feature, and [platforms](./docs/architecture/platforms.md) lists the gaps on each one.
 
-- **Phase 0 (Implemented):** Rust workspace foundation, `vigil-core` crypto/policy/offline/clock primitives, `vigilctl` CLI, CI, and `CC0-1.0` `data/` + `docs/` scaffolding.
-- **Phase 1 (Implemented):** `vigil-core` DNS/SNI/ECH/SafeSearch/anti-bypass extensions, self-hosted `vigil-server` control plane (SQLite WAL, REST API, dead-man's-switch scheduler, HMAC webhook/`ntfy`/SMTP alerts), embedded TypeScript Web Portal + Transparent User View, and Linux `nftables`/systemd `vigil-daemon` + Tier-2 hardening guide ([docs/linux-hardening.md](./docs/linux-hardening.md)).
-- **Phase 2 (Implemented):** Desktop parity for macOS (thin Swift Network System Extension + `vigil-ffi` C ABI bridge + Rust `LaunchDaemon` watchdog + `.mobileconfig` server endpoint & CLI + [docs/macos-hardening.md](./docs/macos-hardening.md)), Windows (declarative boot-time WFP filter compiler & tamper watchdog + Service DACL SDDL + Chrome/Edge/Firefox GPO templates + [docs/windows-hardening.md](./docs/windows-hardening.md)), and optional MV3 TypeScript `browser-ext/`.
-- **Phase 3 (Implemented):** Mobile clients for Android (thin Kotlin Device Owner + Always-On Lockdown `VpnService` + [docs/android-hardening.md](./docs/android-hardening.md)) and iOS/iPadOS (Tier 1 `FamilyControls` + Tier 2 Supervised MDM built into `vigil-server` + [docs/ios-hardening.md](./docs/ios-hardening.md)), plus zero-allocation `lists.blk` binary blocklists (`vigil_core::BlocklistRef`).
-- **Phase 4 (Implemented):** Optional self-hosted DNS gateway (`POST`/`GET /dns-query` RFC 8484 DoH, RFC 7858 DoT framing, WireGuard DNS-only split-tunnel config generator, and `GatewayWitness` cross-check — [docs/dns-gateway.md](./docs/dns-gateway.md)), optional metadata-only on-device local AI (`crates/vigil-ai/` with `zeroize` `VolatileFrame`, `SensitiveAppGuard`, `ResourceBudgetGuard`, and quantized INT8 reference scorers — [docs/local-ai-privacy.md](./docs/local-ai-privacy.md)), Matrix & Signal alert adapters, multi-moderator alert fan-out (primary + backup), and routes that collect the signatures for a release.
+- **Server, web console and `vigilctl`:** work. That covers signed policies and grants, the dead-man's switch, alerts, the digest, check-ins and the release workflow. The inventory lists their gaps.
+- **Linux:** `vigil-daemon run` enrolls, filters DNS, applies `nftables` rules and sends signed heartbeats. Category blocks, app blocks and curfews have no effect.
+- **macOS:** posture status, the hardening bundle and the menu bar app work. Filtering does not: the network extension never receives a policy, and blocks all external traffic without one.
+- **Windows:** no filtering. The rule compiler and policy templates exist, but the native backend is a placeholder that returns an error.
+- **Android, iOS and iPadOS:** no usable client. The shims cannot enroll, sync a policy, send heartbeats or forward allowed traffic. The server's Apple MDM support is partial.
+- **Browser extension:** filters URL paths and searches from managed browser settings, not from the signed policy.
+- **DNS gateway:** answers DNS over HTTPS with one default profile. Per-device profiles, DNS over TLS, WireGuard setup and the gateway witness check are not connected.
+- **On-device AI:** a library that no client uses, without a trained model.
+
+Planned work is in the [open issues](https://github.com/exokomodo/vigil/issues).
 
 ## `vigilctl` & Control-Plane Quickstart
 
@@ -76,6 +82,8 @@ cargo build --workspace
 ./target/debug/vigilctl keygen --out moderator.key.json --pub-out moderator.pub
 ```
 
+To keep the key in a password manager instead of a file, see [docs/signing-key-storage.md](./docs/signing-key-storage.md).
+
 ### 2. Compile a Compact `lists.blk` Blocklist & Sign a Policy Bundle
 
 ```sh
@@ -88,6 +96,8 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 
 ### 3. Compute an Offline Break-Glass Code
 
+No client has a way to enter a code yet.
+
 ```sh
 ./target/debug/vigilctl offline-code \
   --secret 000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f \
@@ -98,8 +108,8 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 
 ### 4. Multi-Moderator Alerting, DNS Gateway & Two-Signature Release
 
-- Configure **Webhook**, **`ntfy`**, **SMTP**, **Matrix**, or **Signal** channels per moderator via `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`).
-- Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query` and `/dns-query/{profile_id}`, with `GatewayWitness` detecting home-enrolled devices that stop querying the gateway while actively heartbeating.
+- Configure **Webhook**, **`ntfy`**, **SMTP**, **Matrix**, or **Signal** channels per moderator via `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`, `viewer`).
+- Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query`, with the default profile.
 - Releasing a device takes signatures from at least two of the key holders it pinned at enrollment, and the device checks them itself. Sign with `vigilctl sign-release` and `vigilctl cosign`. See [Release](./docs/architecture/trust-and-keys.md#release).
 
 ### 5. Daily Accountability Digest, Starter Profiles & macOS Companion
@@ -111,8 +121,10 @@ Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separate
 
 ## macOS Quickstart
 
+This runs the server, the posture check and the menu bar app. It does not filter traffic on the Mac ([what works today](#what-works-today)).
+
 ```sh
-# 1. Generate a signed starter policy and run server + portal
+# 1. Generate a key and an unsigned starter policy, then run server + portal
 vigilctl keygen --out moderator.json --pub-out moderator.pub
 vigilctl init-policy --profile standard --user-id usr_123 --out policy.toml
 cargo run -p vigil-server   # prints the token that registers the first moderator

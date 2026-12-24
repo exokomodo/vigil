@@ -15,30 +15,37 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, SignedEnvelope, StarterProfileMetadata,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
-    derive_offline_secret, device_short_id, render_mobileconfig, sign_server_time,
-    starter_profile_catalog, verify_device_request, verify_grant, verify_policy,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, SignedEnvelope,
+    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
+    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
+    verify_grant, verify_policy,
 };
 
 use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
+use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
     AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
     ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, TamperEventRecord,
     TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
 };
+use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
 use crate::dns_gateway;
+use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
+use crate::held_passcodes;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
+use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
+use crate::usage;
 use crate::web;
 
 /// Default session lifetime (24 hours).
@@ -58,7 +65,7 @@ const USER_LOGIN_CODE_TTL_SECS: u64 = 900;
 
 const USER_SESSION_TTL_SECS: u64 = 30 * 86_400;
 
-const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
+pub(crate) const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
     max_requests: 30,
     window_secs: 60,
 };
@@ -111,6 +118,7 @@ impl From<DbError> for ApiError {
         match err {
             DbError::NotFound(m) => Self::NotFound(m),
             DbError::Conflict(m) => Self::Conflict(m),
+            DbError::InvalidUsagePeriod => Self::BadRequest(err.to_string()),
             DbError::AssignmentRefused(refusal) => match refusal {
                 AssignmentRefusal::PrimaryRole | AssignmentRefusal::GrantPrimary => {
                     Self::Forbidden(refusal.to_string())
@@ -144,7 +152,24 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         // Embedded Web Portal
         .route("/", get(web::index))
         .route("/assets/app.js", get(web::app_js))
+        .route("/assets/passcode.js", get(web::passcode_js))
+        .route("/assets/status.js", get(web::status_js))
+        .route("/assets/tabs.js", get(web::tabs_js))
+        .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
+        .route("/assets/failure-messages.js", get(web::failure_messages_js))
+        .route("/assets/answer-request.js", get(web::answer_request_js))
+        .route("/assets/grant-text.js", get(web::grant_text_js))
+        .route("/assets/approve-panel.js", get(web::approve_panel_js))
+        .route("/assets/readable.js", get(web::readable_js))
+        .route("/assets/table-scroll.js", get(web::table_scroll_js))
+        .route("/assets/tab-url.js", get(web::tab_url_js))
+        .route("/assets/favicon.svg", get(web::favicon))
+        .route("/favicon.ico", get(web::favicon))
+        .route("/assets/pauses.js", get(web::pauses_js))
         .route("/assets/styles.css", get(web::styles_css))
+        .route("/key-setup", get(web::key_setup))
+        .route("/assets/key-setup.js", get(web::key_setup_js))
+        .route("/assets/key-text.js", get(web::key_text_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
         .route("/api/v1/profiles", get(list_starter_profiles))
@@ -158,6 +183,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(mod_create_user).get(mod_list_users),
         )
         .route("/api/v1/mod/users/{user_id}/digest", get(mod_user_digest))
+        .route("/api/v1/mod/users/{user_id}/gaps", get(gaps::mod_user_gaps))
+        .route(
+            "/api/v1/mod/users/{user_id}/usage",
+            get(usage::mod_user_usage),
+        )
         .route(
             "/api/v1/mod/users/{user_id}/check-ins",
             get(mod_list_user_check_ins).post(mod_create_check_in),
@@ -219,9 +249,12 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         // Transparent User Portal
         .route("/api/v1/user/login", post(user_login))
+        .route("/api/v1/user/session", get(user_session))
         .route("/api/v1/user/logout", post(user_logout))
         .route("/api/v1/user/logout-all", post(user_logout_all))
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
+        .route("/api/v1/user/{user_id}/gaps", get(gaps::user_gaps))
+        .route("/api/v1/user/{user_id}/usage", get(usage::user_usage))
         .route(
             "/api/v1/user/{user_id}/check-ins",
             post(user_create_check_in),
@@ -245,6 +278,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
+        .merge(held_passcodes::routes())
         .merge(release::routes())
         .with_state(state)
 }
@@ -845,7 +879,18 @@ fn validate_check_in_input(mood: &str, note: &str) -> Result<(String, String), A
             "check-in note exceeds 2000 character limit".to_owned(),
         ));
     }
+    refuse_binary_data("note", trimmed_note)?;
     Ok((normalized_mood, trimmed_note.to_owned()))
+}
+
+/// Refuse text that would store an image. The answer does not repeat the text.
+pub(crate) fn refuse_binary_data(field: &str, text: &str) -> Result<(), ApiError> {
+    if contains_binary_data(text) {
+        return Err(ApiError::BadRequest(format!(
+            "{field} must not contain images or other binary data"
+        )));
+    }
+    Ok(())
 }
 
 async fn mod_list_user_check_ins(
@@ -1043,16 +1088,20 @@ async fn mod_resolve_request(
             "approving an access request requires a signed grant_envelope".to_owned(),
         )
     })?;
-    let grant_record =
-        verify_and_store_grant(&state, &moderator, &access_req.device_id, envelope, now)?;
+    let (grant_record, pin_known) =
+        verify_grant_for_device(&state, &moderator, &access_req.device_id, envelope, now)?;
+    if grant_record.expires_at < now {
+        return Err(ApiError::BadRequest(
+            "the grant has already expired".to_owned(),
+        ));
+    }
 
-    state.db.resolve_access_request(
-        &request_id,
-        "approved",
-        &moderator.id,
-        Some(&grant_record.id),
-        now,
-    )?;
+    state
+        .db
+        .approve_access_request(&request_id, &grant_record, now)?;
+    if !pin_known {
+        audit_unknown_pin(&state, &moderator.id, &grant_record, now)?;
+    }
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
@@ -1221,18 +1270,12 @@ struct UpsertAlertChannelReq {
     config: serde_json::Value,
     #[serde(default = "default_warn")]
     min_severity: String,
-    #[serde(default = "default_instant")]
-    digest_mode: String,
     #[serde(default = "default_true")]
     enabled: bool,
 }
 
 fn default_warn() -> String {
     "WARN".to_owned()
-}
-
-fn default_instant() -> String {
-    "instant".to_owned()
 }
 
 /// An alert channel as its owner sees it.
@@ -1291,7 +1334,6 @@ async fn mod_upsert_alert_channel(
             serde_json::to_string(&req.config).map_err(|e| ApiError::BadRequest(e.to_string()))?,
         ),
         min_severity: min_sev.as_str().to_owned(),
-        digest_mode: req.digest_mode,
         enabled: req.enabled,
     };
 
@@ -1320,7 +1362,7 @@ async fn mod_upsert_alert_channel(
             "ALERT_CHANNEL_DISABLED"
         }
     };
-    // The settings hold the destination and its credentials, and `digest_mode` is free text.
+    // The settings hold the destination and its credentials.
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
@@ -1351,11 +1393,15 @@ struct UserSummaryResp {
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
-    clean_streak_days: u64,
-    protection_score: u8,
+    clean_streak_days: Option<u64>,
+    protection_score: Option<u8>,
     window: WindowSummary,
+    silence: SilenceSummary,
+    pauses: PauseSummary,
+    gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
+    log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1439,6 +1485,21 @@ async fn user_login(
     }))
 }
 
+#[derive(Debug, Serialize)]
+struct UserSessionResp {
+    user_id: String,
+}
+
+/// Say whose session the request was made with.
+async fn user_session(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Json<UserSessionResp>, ApiError> {
+    let (_, user_id) = authenticate_user(&state, &headers)?;
+    enforce_user_rate_limit(&state, "session", &user_id, USER_SUMMARY_LIMIT)?;
+    Ok(Json(UserSessionResp { user_id }))
+}
+
 /// End the session that the request was made with.
 async fn user_logout(
     State(state): State<Arc<AppState>>,
@@ -1478,7 +1539,10 @@ fn end_user_sessions(
 }
 
 /// Require a user session, and return its token and the user's ID.
-fn authenticate_user(state: &AppState, headers: &HeaderMap) -> Result<(String, String), ApiError> {
+pub(crate) fn authenticate_user(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<(String, String), ApiError> {
     let token = extract_bearer_token(headers)
         .ok_or_else(|| ApiError::Unauthorized("missing user session token".to_owned()))?;
     let user_id = state
@@ -1488,12 +1552,12 @@ fn authenticate_user(state: &AppState, headers: &HeaderMap) -> Result<(String, S
     Ok((token, user_id))
 }
 
-struct UserActor {
-    actor_type: &'static str,
-    actor_id: String,
+pub(crate) struct UserActor {
+    pub(crate) actor_type: &'static str,
+    pub(crate) actor_id: String,
 }
 
-fn authenticate_user_access(
+pub(crate) fn authenticate_user_access(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,
@@ -1531,7 +1595,7 @@ fn authenticate_user_access(
     Ok(actor)
 }
 
-fn enforce_user_rate_limit(
+pub(crate) fn enforce_user_rate_limit(
     state: &AppState,
     action: &'static str,
     user_id: &str,
@@ -1600,8 +1664,12 @@ async fn user_summary(
         clean_streak_days: digest.clean_streak_days,
         protection_score: digest.protection_score,
         window: digest.window,
+        silence: digest.silence,
+        pauses: digest.pauses,
+        gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
+        log_checkpoint: digest.log_checkpoint,
     }))
 }
 
@@ -1700,6 +1768,8 @@ async fn device_enroll(
     let now = state.clock.now_unix_ts();
     let device_pk = DevicePublicKey::from_base64url(&req.device_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid device_pk_b64: {e}")))?;
+    refuse_binary_data("device_name", &req.device_name)?;
+    refuse_binary_data("platform", &req.platform)?;
 
     let token_rec = state
         .db
@@ -1744,6 +1814,7 @@ async fn device_enroll(
         heartbeat_grace_sec: grace_sec,
         enrolled_at: now,
     })?;
+    state.db.record_device_pin(&device_id, &moderator, now)?;
 
     state.db.append_audit_log(
         "device",
@@ -1754,6 +1825,8 @@ async fn device_enroll(
             "user_id": token_rec.user_id,
             "platform": known_platform(&req.platform),
             "protection_tier": tier_str,
+            "pinned_moderator_id": moderator.id,
+            "pinned_moderator_key_id": moderator.signing_key_id,
         }),
         now,
     )?;
@@ -1810,10 +1883,11 @@ async fn device_heartbeat(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let Json(received) = Json::<serde_json::Value>::from_bytes(&body)
         .map_err(|e| ApiError::BadRequest(e.body_text()))?;
-    let (payload, events) = read_heartbeat(received, &device_pk).map_err(|e| match e {
-        HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
-        HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
-    })?;
+    let (mut payload, events, usage) =
+        read_heartbeat(received, &device_pk).map_err(|e| match e {
+            HeartbeatError::Malformed(_) => ApiError::BadRequest(e.to_string()),
+            HeartbeatError::Signature(_) => ApiError::Unauthorized(e.to_string()),
+        })?;
     if payload.device_id != device.id {
         return Err(ApiError::Forbidden(
             "heartbeat device_id does not match authenticated device".to_owned(),
@@ -1826,16 +1900,26 @@ async fn device_heartbeat(
         .db
         .get_latest_policy(&device.user_id, Some(&device.id))?;
     let latest_policy_version = latest_policy.as_ref().map_or(0, |p| p.version);
-    let policy_grace_sec = latest_policy
+    let policy = latest_policy
         .as_ref()
-        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
-        .map(|b| b.enforcement.heartbeat_grace_sec);
+        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
+    let policy_grace_sec = policy.as_ref().map(|b| b.enforcement.heartbeat_grace_sec);
 
-    let new_state = if payload.health_flags.is_healthy() {
-        "healthy"
-    } else {
-        "degraded"
-    };
+    let new_state = state_for_travel_window(
+        payload.health_flags.state().as_str(),
+        state.db.has_active_travel_window(&device.id, now)?,
+    );
+
+    let mut removed_from_health = RemovedMedia::default();
+    if let Some(ai_state) = &mut payload.health_flags.local_ai_state {
+        if contains_binary_data(ai_state.as_str()) {
+            removed_from_health.add(RemovedMedia {
+                values: 1,
+                bytes: ai_state.as_str().len(),
+            });
+        }
+        ai_state.discard_unrecognized();
+    }
 
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
@@ -1862,12 +1946,15 @@ async fn device_heartbeat(
         if !tx.record_heartbeat(&heartbeat)? {
             return Ok::<_, ApiError>(None);
         }
+        audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
+        tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
     send_alerts(&state, &device.user_id, &alerts).await;
+    let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
     let active_grants = state.db.list_active_grants(&device.id, now)?;
     let pending_grant_ids = active_grants.into_iter().map(|g| g.id).collect();
@@ -1883,6 +1970,7 @@ async fn device_heartbeat(
         latest_policy_version,
         pending_grant_ids,
         server_time_sig_ed25519: server_time_sig,
+        usage_schema_version,
     }))
 }
 
@@ -2007,6 +2095,8 @@ async fn device_create_access_request(
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
     let req: CreateAccessRequestReq =
         serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    refuse_binary_data("requested_scope", &req.requested_scope)?;
+    refuse_binary_data("user_reason", &req.user_reason)?;
     let now = state.clock.now_unix_ts();
 
     let record = AccessRequestRecord {
@@ -2156,7 +2246,36 @@ fn device_event_record(
     }
 }
 
+/// Record that image data which a device sent was not stored, unless there was none. The entry holds
+/// nothing that the device chose.
+fn audit_removed_media(
+    tx: &WriteTransaction<'_>,
+    device_id: &str,
+    source: &str,
+    removed: RemovedMedia,
+    now: u64,
+) -> Result<(), DbError> {
+    if removed.is_empty() {
+        return Ok(());
+    }
+    tx.append_audit_log(
+        "device",
+        device_id,
+        "IMAGE_DATA_REMOVED",
+        Some(device_id),
+        &serde_json::json!({
+            "source": source,
+            "values": removed.values,
+            "bytes": removed.bytes,
+        }),
+        now,
+    )
+}
+
 /// Record the events that a device reported, and return the alerts to send once `tx` is committed.
+///
+/// Image data is taken out of an event before anything else reads it. The event itself is kept, because
+/// it may report tampering.
 fn ingest_device_events(
     tx: &WriteTransaction<'_>,
     device: &DeviceRecord,
@@ -2165,12 +2284,16 @@ fn ingest_device_events(
     now: u64,
 ) -> Result<Vec<AlertMessage>, ApiError> {
     let mut alerts = Vec::new();
+    let mut removed = RemovedMedia::default();
     for reported in events {
-        alerts.extend(match reported {
+        let mut reported = reported.clone();
+        removed.add(reported.remove_media(new_event_id));
+        alerts.extend(match &reported {
             ReportedEvent::Known(event) => ingest_device_event(tx, device, seq, event, now)?,
             ReportedEvent::Unknown(event) => ingest_unknown_event(tx, device, seq, event, now)?,
         });
     }
+    audit_removed_media(tx, &device.id, "events", removed, now)?;
     Ok(alerts)
 }
 
@@ -2253,6 +2376,7 @@ fn ingest_device_event(
     now: u64,
 ) -> Result<Option<AlertMessage>, ApiError> {
     let mut event = reported.clone();
+    let malformed_content = content_reports::discard_malformed(&mut event, new_event_id);
     event.severity = event.severity.max(reported.kind.report_rule().min_severity);
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
 
@@ -2307,6 +2431,17 @@ fn ingest_device_event(
         }
     }
 
+    if malformed_content {
+        tx.append_audit_log(
+            "device",
+            &device.id,
+            "CONTENT_REPORT_REJECTED",
+            Some(&device.id),
+            &serde_json::json!({ "event_id": event.event_id }),
+            now,
+        )?;
+    }
+
     if let Some(release_id) = &release {
         tx.set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
         tx.append_audit_log(
@@ -2337,8 +2472,68 @@ fn is_single_signature_release(scope_json: &str) -> bool {
     serde_json::from_str::<GrantScope>(scope_json).is_ok_and(|scope| scope == GrantScope::Unenroll)
 }
 
+/// Verify and store a grant from a single moderator. A grant signed by a key other than the one the device
+/// pinned is refused, because the device would reject it.
 fn verify_and_store_grant(
     state: &AppState,
+    moderator: &ModeratorRecord,
+    expected_device_id: &str,
+    envelope: SignedEnvelope,
+    now: u64,
+) -> Result<UnlockGrantRecord, ApiError> {
+    let (record, pin_known) =
+        verify_grant_for_device(state, moderator, expected_device_id, envelope, now)?;
+    state.db.insert_unlock_grant(&record)?;
+    if !pin_known {
+        audit_unknown_pin(state, &moderator.id, &record, now)?;
+    }
+    Ok(record)
+}
+
+/// Check a grant without storing it. The flag says whether the server knows the key that the device
+/// pinned. If it does, the grant is signed with that key.
+fn verify_grant_for_device(
+    state: &AppState,
+    moderator: &ModeratorRecord,
+    expected_device_id: &str,
+    envelope: SignedEnvelope,
+    now: u64,
+) -> Result<(UnlockGrantRecord, bool), ApiError> {
+    let record = verify_grant_record(moderator, expected_device_id, envelope, now)?;
+    let pin = state.db.get_device_pin(expected_device_id)?;
+    if let Some(ref pin) = pin
+        && pin.moderator_key_id != record.moderator_key_id
+    {
+        return Err(ApiError::Conflict(format!(
+            "device {expected_device_id} accepts only grants signed by moderator {} (key {})",
+            pin.moderator_id, pin.moderator_key_id
+        )));
+    }
+    Ok((record, pin.is_some()))
+}
+
+/// Record that a grant was stored for a device whose pinned key the server does not know.
+fn audit_unknown_pin(
+    state: &AppState,
+    moderator_id: &str,
+    grant: &UnlockGrantRecord,
+    now: u64,
+) -> Result<(), ApiError> {
+    state.db.append_audit_log(
+        "moderator",
+        moderator_id,
+        "GRANT_PINNED_KEY_UNKNOWN",
+        Some(&grant.device_id),
+        &serde_json::json!({
+            "grant_id": grant.id,
+            "moderator_key_id": grant.moderator_key_id,
+        }),
+        now,
+    )?;
+    Ok(())
+}
+
+fn verify_grant_record(
     moderator: &ModeratorRecord,
     expected_device_id: &str,
     envelope: SignedEnvelope,
@@ -2367,7 +2562,7 @@ fn verify_and_store_grant(
     let scope_json = serde_json::to_string(&verified.grant.scope)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
 
-    let record = UnlockGrantRecord {
+    Ok(UnlockGrantRecord {
         id: verified.grant.grant_id.clone(),
         device_id: verified.grant.device_id.clone(),
         moderator_id: moderator.id.clone(),
@@ -2380,10 +2575,7 @@ fn verify_and_store_grant(
         signature_b64: envelope.signature_ed25519,
         revoked_at: None,
         created_at: now,
-    };
-
-    state.db.insert_unlock_grant(&record)?;
-    Ok(record)
+    })
 }
 
 /// Check the one-time token that stands in for a session while no moderator exists.

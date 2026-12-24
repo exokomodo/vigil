@@ -14,15 +14,30 @@ statements that runs at every start. There is no migration framework and no sche
   queries that use the new column fail on servers already in use. The tests will not show this, because each one
   starts with a new database.
 - **A new column therefore needs an explicit upgrade step** that also runs at start and is safe to repeat: check
-  for the column, then `ALTER TABLE ... ADD COLUMN` with a default. No such step exists yet, so the first one sets
-  the pattern. Raise it before writing it.
+  for the column, then `ALTER TABLE ... ADD COLUMN`, in one transaction. `upgrade` in `src/db/log_chain.rs` is the
+  pattern. Raise a new one before writing it.
 - **Test the upgrade.** Create a database file with the old schema, open it with `Database::open`, and use it.
 - **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
   They are the record that people rely on.
+- **`gaps` and `server_outages` have triggers** that refuse deletes and later changes. Never drop or loosen them. A new
+  column on `gaps` that is set when a gap opens belongs in `gaps_only_closed_once`.
 
-SQL stays in `src/db.rs`, with values bound through `params!` and never formatted into the statement. Store tokens
-and login codes as hashes only, as `moderator_sessions` does. The master key changes at every start (#44), so
-anything encrypted with `encrypt_secret` is unreadable after a restart.
+SQL stays in `src/db.rs` and its submodules in `src/db/`, with values bound through `params!` and never formatted into the statement. Store tokens
+and login codes as hashes only, as `moderator_sessions` does. Secrets that the server has to read back go through
+`encrypt_secret`.
+
+## Server keys
+
+`src/keys.rs` loads the master key and signing key, and `server_key_identity` records which keys a database belongs
+to. [`trust-and-keys.md`](../../docs/architecture/trust-and-keys.md#server-key-and-master-key) has the rules.
+
+- **Never create keys for a database that is in use.** A start with missing or different keys fails. Only the
+  `replace-lost-keys` command moves a database to other keys.
+- **The binary opens the database only through `src/keys.rs`**: `open_database` to serve, `open_used_database` in a
+  command. `Database::open` does not check the keys.
+- **Anything new encrypted with the master key needs a decision in `replace_server_keys`**, because it becomes
+  unreadable there. Report it there, and make sure that its readers cope.
+- **Never log or return key material**, including parser errors that could quote it.
 
 ## Authentication on every route
 
@@ -55,7 +70,10 @@ forgets to check is public**. Every new route needs a decision, made in the hand
   them.
 - **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. The
   audit list is visible to every moderator on the server today.
-- **Rows in `audit_log` and `tamper_events` are only ever inserted.** Do not add an update or delete.
+- **Rows in `audit_log` and `tamper_events` are only ever inserted**, through `append_audit` and `append_event` in
+  `src/db/log_chain.rs`, which link them into the log chain. An `INSERT` anywhere else breaks verification. Do not
+  add an update or delete. A new column of either table is not covered by the chain until `LogRow` in `vigil-core`
+  has it, and that changes the hash format.
 - **A rejected claim is itself an event.** When a device claims a release that was not approved, the server
   stores an `UNINSTALL_ATTEMPT` and keeps the dead-man's switch armed. Follow that: record the refusal, do not only
   return an error.
@@ -77,7 +95,9 @@ requests.
   narrowing them.
 - An alert leaves the server for a third-party service. Send the kind and severity, and as little detail as will
   do.
-- No column, field or route may hold image data. See the invariants in the root guide.
+- No column, field or route may hold image data. See the invariants in the root guide. A route that stores text from a
+  device or a user passes it through `refuse_binary_data`, or `remove_media` where refusing would lose a report, and
+  gets a case in `tests/image_data_removal.rs`.
 
 ## Running it
 

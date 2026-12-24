@@ -49,8 +49,9 @@ curl -fsS $VIGIL/api/v1/health
 
 The console is at <http://127.0.0.1:8080/>.
 
-The server creates new keys on every start (#44). After a restart, delete the database and begin again
-from this step. Enrolled devices and alert channels from the old run no longer work.
+The first start also creates the server's
+[keys](./architecture/trust-and-keys.md#server-key-and-master-key) in `target/dev/vigil.db.keys`. Later starts
+need that file. To begin again, delete both files.
 
 ## 3. Create a moderator, a user and a policy
 
@@ -224,7 +225,7 @@ exit
 - After a restart the daemon continues as the same device, and `--enrollment-token` is not needed. The next
   heartbeat carries a `DAEMON_KILLED_RESTARTED` event. To enroll a new device, remove the state directory.
 - If the server cannot be reached, the daemon logs `heartbeat failed` and tries again after 5 seconds or more.
-  Restarting the server itself is different, because it creates new keys (#44).
+  Restarting the server does no harm, as long as it finds its [keys](#2-start-the-server).
 
 ## 6. Change the console
 

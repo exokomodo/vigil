@@ -12,11 +12,13 @@ use tokio::net::UdpSocket;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, ClockHealth, Decision, DnsMessage, PolicyBundle, PolicyEvaluator,
-    SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response,
-    build_query, build_safesearch_cname_response, extract_cname_targets, normalize_domain,
-    parse_query, strip_ech_from_response,
+    AntiBypassDetector, ClockHealth, DnsMessage, PolicyBundle, PolicyEvaluator, SafeSearchMap,
+    TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response, build_query,
+    build_safesearch_cname_response, extract_cname_targets, normalize_domain, parse_query,
+    records_use, strip_ech_from_response,
 };
+
+use crate::grant_ledger::GrantLedger;
 
 /// Errors produced by [`DnsProxy`] or upstream DNS resolution.
 #[derive(Debug, thiserror::Error)]
@@ -79,9 +81,37 @@ impl UpstreamResolver for UdpUpstreamResolver {
 
 struct EnforcementRuntime {
     evaluator: PolicyEvaluator,
+    /// The same policy with only the grants whose use has to be recorded.
+    recorded_grants: PolicyEvaluator,
     antibypass: AntiBypassDetector,
     clock_health: ClockHealth,
     domain_categories: HashMap<String, Vec<String>>,
+}
+
+impl EnforcementRuntime {
+    fn enforce(&mut self, policy: PolicyBundle, grants: Vec<UnlockGrant>) {
+        let (recorded, others) = grants.into_iter().partition(records_use);
+        self.recorded_grants = PolicyEvaluator::new(policy.clone()).with_grants(recorded);
+        self.evaluator = PolicyEvaluator::new(policy).with_grants(others);
+    }
+
+    /// Whether `name` is blocked. A single-use grant is used only when nothing else allows the name.
+    fn denies(&self, name: &str, ledger: &GrantLedger) -> bool {
+        let categories: Vec<&str> = self
+            .domain_categories
+            .get(name)
+            .into_iter()
+            .flatten()
+            .map(String::as_str)
+            .collect();
+        self.evaluator
+            .evaluate_domain(name, &categories, self.clock_health)
+            .is_denied()
+            && !self
+                .recorded_grants
+                .active_domain_grants(name, self.clock_health)
+                .any(|grant| ledger.permits(grant, self.clock_health.trusted_now()))
+    }
 }
 
 struct ProxyMetrics {
@@ -97,6 +127,7 @@ pub struct DnsProxy {
     upstream: Arc<dyn UpstreamResolver>,
     metrics: Mutex<ProxyMetrics>,
     probe: Probe,
+    grant_ledger: GrantLedger,
 }
 
 /// What [`DnsProxy::answers_queries`] needs to recognize its own query.
@@ -119,10 +150,10 @@ impl DnsProxy {
         upstream: Arc<dyn UpstreamResolver>,
     ) -> Self {
         let antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
-        let evaluator = PolicyEvaluator::new(policy);
         Self {
             runtime: RwLock::new(EnforcementRuntime {
-                evaluator,
+                evaluator: PolicyEvaluator::new(policy.clone()),
+                recorded_grants: PolicyEvaluator::new(policy),
                 antibypass,
                 clock_health,
                 domain_categories: HashMap::new(),
@@ -139,6 +170,7 @@ impl DnsProxy {
                 answered: AtomicU64::new(0),
                 bound: Mutex::new(None),
             },
+            grant_ledger: GrantLedger::default(),
         }
     }
 
@@ -147,7 +179,13 @@ impl DnsProxy {
     pub fn update_policy(&self, policy: PolicyBundle, grants: Vec<UnlockGrant>) {
         let mut rt = self.runtime.write().expect("dns runtime write lock");
         rt.antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
-        rt.evaluator = PolicyEvaluator::new(policy).with_grants(grants);
+        rt.enforce(policy, grants);
+    }
+
+    /// The uses of single-use grants.
+    #[must_use]
+    pub const fn grant_ledger(&self) -> &GrantLedger {
+        &self.grant_ledger
     }
 
     /// Replace the active [`UnlockGrant`] set on the current policy evaluator.
@@ -155,7 +193,7 @@ impl DnsProxy {
     pub fn update_grants(&self, grants: Vec<UnlockGrant>) {
         let mut rt = self.runtime.write().expect("dns runtime write lock");
         let policy = rt.evaluator.policy().clone();
-        rt.evaluator = PolicyEvaluator::new(policy).with_grants(grants);
+        rt.enforce(policy, grants);
     }
 
     /// Update the monotonic-anchored [`ClockHealth`] evaluated on every DNS query.
@@ -217,24 +255,16 @@ impl DnsProxy {
         let is_probe = self.count_query(&question.name);
 
         // Snapshot enforcement decision under a brief read lock before any async upstream I/O.
-        let (bypass_finding, decision, safesearch_target, strip_ech) = {
+        let (bypass_finding, denied, safesearch_target, strip_ech) = {
             let rt = self.runtime.read().expect("dns runtime read lock");
             let bypass = rt.antibypass.check_domain(&question.name);
-            let cats_owned = rt
-                .domain_categories
-                .get(&question.name)
-                .cloned()
-                .unwrap_or_default();
-            let cat_refs: Vec<&str> = cats_owned.iter().map(String::as_str).collect();
-            let dec = rt
-                .evaluator
-                .evaluate_domain(&question.name, &cat_refs, rt.clock_health);
+            let denied = bypass.is_none() && rt.denies(&question.name, &self.grant_ledger);
             let ss = self
                 .safesearch_map
                 .lookup_rewrite(&question.name, &rt.evaluator.policy().safesearch)
                 .map(ToOwned::to_owned);
             let strip = rt.evaluator.policy().enforcement.strip_ech_records;
-            (bypass, dec, ss, strip)
+            (bypass, denied, ss, strip)
         };
 
         // A probe gets this far, so that it fails when the policy or the counters cannot be used.
@@ -264,7 +294,7 @@ impl DnsProxy {
         }
 
         // 2. Policy allow/deny & category evaluation (honoring active grants unless clock tampered).
-        if matches!(decision, Decision::Deny(_)) {
+        if denied {
             self.metrics
                 .lock()
                 .expect("dns metrics lock")
@@ -291,17 +321,9 @@ impl DnsProxy {
             if !cname_targets.is_empty() {
                 let cname_blocked = {
                     let rt = self.runtime.read().expect("dns runtime read lock");
-                    cname_targets.iter().any(|target| {
-                        let cats_owned = rt
-                            .domain_categories
-                            .get(target)
-                            .cloned()
-                            .unwrap_or_default();
-                        let cat_refs: Vec<&str> = cats_owned.iter().map(String::as_str).collect();
-                        rt.evaluator
-                            .evaluate_domain(target, &cat_refs, rt.clock_health)
-                            .is_denied()
-                    })
+                    cname_targets
+                        .iter()
+                        .any(|target| rt.denies(target, &self.grant_ledger))
                 };
                 if cname_blocked {
                     self.metrics

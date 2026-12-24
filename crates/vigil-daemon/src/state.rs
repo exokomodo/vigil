@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{ReleaseKeyHolders, SignedEnvelope};
+use vigil_core::{GrantUses, ReleaseKeyHolders, SignedEnvelope};
 
 use crate::outbox::Outbox;
 
@@ -80,6 +80,9 @@ pub struct DaemonState {
     pub outbox: Outbox,
     /// Hashes of the grants that were reported as unreadable, so that each is reported once.
     pub unreadable_grants: BTreeSet<String>,
+    /// Uses of single-use grants. Files from before they were recorded do not have it.
+    #[serde(default)]
+    pub grant_uses: GrantUses,
     /// Hashes of the releases and key holder changes that were refused, so that each is reported once.
     #[serde(default)]
     pub refused_releases: BTreeSet<String>,
@@ -116,6 +119,7 @@ impl DaemonState {
             policy: None,
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
+            grant_uses: GrantUses::default(),
             refused_releases: BTreeSet::new(),
             released: false,
             stopped_cleanly: false,

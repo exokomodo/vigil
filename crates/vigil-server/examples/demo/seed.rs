@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use vigil_core::{
-    GrantScope, HealthFlags, ProtectionTier, StarterProfileKind, TamperEventKind,
+    GrantScope, HealthFlags, OfflineAction, ProtectionTier, StarterProfileKind, TamperEventKind,
     TelemetrySeverity, build_starter_policy,
 };
 
@@ -102,6 +102,7 @@ pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
     seed_degraded_device(&moderator, &user.id).await?;
     seed_tampered_device(&moderator, &user.id).await?;
     seed_unenrolled_device(&moderator, &cosigner, &user.id).await?;
+    seed_unreported_device(&moderator, &user.id).await?;
     let travelling = seed_travelling_device(&moderator, &user.id).await?;
     let missing = seed_missing_device(&moderator, &user.id).await?;
     seed_check_ins(api, &moderator, &user.id).await?;
@@ -125,7 +126,7 @@ async fn enroll_and_beat(
 ) -> Result<Device> {
     let mut device = moderator.enroll(user_id, name, platform, tier).await?;
     device.sync_policy().await?;
-    device.heartbeat(HealthFlags::default(), Vec::new()).await?;
+    device.heartbeat(HealthFlags::healthy(), Vec::new()).await?;
     Ok(device)
 }
 
@@ -143,7 +144,11 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
             event(
                 TamperEventKind::OfflineUnlockUsed,
                 TelemetrySeverity::Warn,
-                json!({ "action": "unlock_temp_15m" }),
+                json!({
+                    "action": OfflineAction::Captive15m.name(),
+                    "action_code": OfflineAction::Captive15m.code(),
+                    "challenge_counter": 1,
+                }),
             ),
         ])
         .await?;
@@ -184,8 +189,8 @@ async fn seed_degraded_device(moderator: &Moderator, user_id: &str) -> Result<()
     let mut device = enroll_and_beat(moderator, user_id, "Family desktop", "windows", tier).await?;
     device.sync_release(&key_holders(false)?).await?;
     let health = HealthFlags {
-        network_filter_active: false,
-        ..HealthFlags::default()
+        network_filter_active: Some(false),
+        ..HealthFlags::healthy()
     };
     let events = vec![
         event(
@@ -225,6 +230,14 @@ async fn seed_unenrolled_device(
     device.accept_release(&holders).await
 }
 
+async fn seed_unreported_device(moderator: &Moderator, user_id: &str) -> Result<()> {
+    let tier = ProtectionTier::Tier2Hardened;
+    moderator
+        .enroll(user_id, "Spare laptop", "linux", tier)
+        .await
+        .map(drop)
+}
+
 async fn seed_travelling_device(moderator: &Moderator, user_id: &str) -> Result<String> {
     let tier = ProtectionTier::Tier2Hardened;
     let device = enroll_and_beat(moderator, user_id, "Travel tablet", "ios", tier).await?;
@@ -242,7 +255,7 @@ async fn seed_missing_device(moderator: &Moderator, user_id: &str) -> Result<Str
     shorten_grace(moderator, user_id, &device, 1, 1).await?;
     device.sync_policy().await?;
     // The server applies a policy's grace window when it receives a heartbeat.
-    device.heartbeat(HealthFlags::default(), Vec::new()).await?;
+    device.heartbeat(HealthFlags::healthy(), Vec::new()).await?;
     Ok(device.id().to_owned())
 }
 
@@ -322,11 +335,11 @@ pub async fn simulated_device(api: &Api, interval_secs: u64, grace_secs: u64) ->
 /// Send one heartbeat, optionally one that reports a switched-off firewall.
 pub async fn beat(device: &mut Device, tamper: bool) -> Result<u64> {
     if !tamper {
-        return device.heartbeat(HealthFlags::default(), Vec::new()).await;
+        return device.heartbeat(HealthFlags::healthy(), Vec::new()).await;
     }
     let health = HealthFlags {
-        network_filter_active: false,
-        ..HealthFlags::default()
+        network_filter_active: Some(false),
+        ..HealthFlags::healthy()
     };
     let events = vec![event(
         TamperEventKind::FirewallRuleTamper,

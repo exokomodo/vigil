@@ -4,6 +4,8 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 
 - `safesearch.toml` — DNS SafeSearch and Restricted Mode rewrite targets (Google, YouTube, Bing, DuckDuckGo, Pixabay).
 - `explicit-terms.toml` — Baseline `CC0-1.0` search-query keyword deny lists (`cc0-explicit-terms-v1`, `cc0-bypass-terms-v1`).
+- `content-categories.toml` — What a finding of on-device content analysis can be about. Every keyword list names one of these categories. They are not categories of apps.
+- `app-categories.toml` — Categories of foreground apps for usage reports. No client reports usage yet.
 - `profiles/` — Built-in daily accountability starter policy templates (`standard.toml`, `strict.toml`, `focus.toml`) aligned with `vigilctl init-policy`.
 - Future curated domain/keyword taxonomies and starter policy templates authored directly by ExoKomodo contributors.
 

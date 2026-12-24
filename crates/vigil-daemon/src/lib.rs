@@ -11,12 +11,14 @@
 //!   agent (`agent`);
 //! - The queue of unacknowledged reports (`outbox`) and the state directory that keeps it, the
 //!   device's identity and its sequence number across restarts (`state`);
+//! - The uses of single-use grants (`grant_ledger`);
 //! - The check whether people on the device can become root (`health`);
 //! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
 
 pub mod agent;
 pub mod dns_proxy;
 pub mod firewall;
+pub mod grant_ledger;
 pub mod health;
 pub mod macos;
 pub mod outbox;
@@ -24,7 +26,9 @@ pub mod state;
 pub mod templates;
 pub mod windows;
 
-pub use agent::{DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, retry_delay};
+pub use agent::{
+    DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, heartbeat_interval, retry_delay,
+};
 pub use dns_proxy::{DnsProxy, DnsProxyError, UdpUpstreamResolver, UpstreamResolver};
 pub use firewall::{
     FirewallBackend, FirewallError, FirewallWatchdog, InMemoryFirewallBackend, NftablesBackend,

@@ -284,8 +284,41 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
         .expect("list ci json");
     assert_eq!(mod_list.len(), 3);
 
+    let send_hb = async |seq: u64, ts: u64| {
+        let payload = HeartbeatPayload {
+            device_id: device_id.clone(),
+            seq,
+            device_unix_ts: ts,
+            monotonic_uptime_sec: 100 + seq,
+            active_policy_version: 0,
+            active_policy_sha256: String::new(),
+            platform: "macos".to_owned(),
+            os_version: "15.0".to_owned(),
+            client_version: "0.1.0".to_owned(),
+            protection_tier: ProtectionTier::Tier1Standard,
+            health_flags: HealthFlags::healthy(),
+            counters_since_last: TelemetryCounters::default(),
+            events: Vec::new(),
+            usage: None,
+        };
+        let signed = sign_heartbeat(payload, &dev_kp).expect("sign hb");
+        let body = serde_json::to_vec(&signed).expect("ser hb");
+        let signature = sign_device_request(&dev_kp, "POST", "/api/v1/heartbeat", ts, &body);
+        http.post(format!("{base_url}/api/v1/heartbeat"))
+            .header("Content-Type", "application/json")
+            .header("X-Device-Id", &device_id)
+            .header("X-Device-Timestamp", ts.to_string())
+            .header("X-Device-Signature", signature)
+            .body(body)
+            .send()
+            .await
+            .expect("post hb")
+            .status()
+    };
+
     // 6. Advance 3 days cleanly -> clean_streak_days == 3, Tier 1 triage present, score == 85.
     let t_day3 = clock.advance(3 * 86_400);
+    assert_eq!(send_hb(9, t_day3).await, StatusCode::OK);
     let mod1_tok_day3 = login_mod(&http, &base_url, "ally1@example.org").await;
     let digest_day3_resp = http
         .get(format!(
@@ -308,52 +341,8 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
     assert!(triage_categories.contains(&"tier"));
 
     // 7. Send heartbeat seq=10 then replay seq=10 (HIGH_TAMPER) -> resets streak to 0.
-    let make_hb = |seq: u64, ts: u64| {
-        let payload = HeartbeatPayload {
-            device_id: device_id.clone(),
-            seq,
-            device_unix_ts: ts,
-            monotonic_uptime_sec: 100 + seq,
-            active_policy_version: 0,
-            active_policy_sha256: String::new(),
-            platform: "macos".to_owned(),
-            os_version: "15.0".to_owned(),
-            client_version: "0.1.0".to_owned(),
-            protection_tier: ProtectionTier::Tier1Standard,
-            health_flags: HealthFlags::default(),
-            counters_since_last: TelemetryCounters::default(),
-            events: Vec::new(),
-        };
-        sign_heartbeat(payload, &dev_kp).expect("sign hb")
-    };
-
-    let hb10 = serde_json::to_vec(&make_hb(10, t_day3)).expect("ser hb10");
-    let sig10 = sign_device_request(&dev_kp, "POST", "/api/v1/heartbeat", t_day3, &hb10);
-    let ok_hb = http
-        .post(format!("{base_url}/api/v1/heartbeat"))
-        .header("Content-Type", "application/json")
-        .header("X-Device-Id", &device_id)
-        .header("X-Device-Timestamp", t_day3.to_string())
-        .header("X-Device-Signature", sig10)
-        .body(hb10)
-        .send()
-        .await
-        .expect("post hb10");
-    assert_eq!(ok_hb.status(), StatusCode::OK);
-
-    let replay = serde_json::to_vec(&make_hb(10, t_day3)).expect("ser replay");
-    let replay_sig = sign_device_request(&dev_kp, "POST", "/api/v1/heartbeat", t_day3, &replay);
-    let replay_resp = http
-        .post(format!("{base_url}/api/v1/heartbeat"))
-        .header("Content-Type", "application/json")
-        .header("X-Device-Id", &device_id)
-        .header("X-Device-Timestamp", t_day3.to_string())
-        .header("X-Device-Signature", replay_sig)
-        .body(replay)
-        .send()
-        .await
-        .expect("post replay");
-    assert_eq!(replay_resp.status(), StatusCode::CONFLICT);
+    assert_eq!(send_hb(10, t_day3).await, StatusCode::OK);
+    assert_eq!(send_hb(10, t_day3).await, StatusCode::CONFLICT);
 
     let digest_reset_resp = http
         .get(format!(

@@ -8,7 +8,7 @@ use crate::policy::{GrantScope, UnlockGrant};
 
 const DAY_SECS: u64 = 86_400;
 
-/// Longest travel window (7 days). It holds off the dead-man's switch, so a longer trip needs another
+/// Longest travel window (7 days). It delays the dead-man's switch, so a longer trip needs another
 /// decision by a moderator.
 pub const MAX_TRAVEL_WINDOW_SECS: u64 = 7 * DAY_SECS;
 

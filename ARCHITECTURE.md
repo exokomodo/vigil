@@ -57,10 +57,10 @@ their own machine.
    administrator rights, so each device reports a tier and the console shows it. The tier is
    reported by the client, not attested. See [platforms.md](./docs/architecture/platforms.md).
 6. **Metadata only, never images.** Wire types carry counters, event kinds and short structured
-   metadata. No wire type or table has a field for screenshots or image data. Automated tests for
-   this guarantee are tracked in #40.
+   metadata. No wire type or table has a field for screenshots or image data, and tests fail when
+   one is added. See [no-image-data.md](./docs/no-image-data.md) for what they cover.
 
-There is no usage or screen-time reporting yet (#20).
+The server can store time spent in apps, but no client reports it yet (#20).
 
 ## Where a change goes
 

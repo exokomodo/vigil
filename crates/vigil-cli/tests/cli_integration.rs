@@ -722,14 +722,22 @@ fn cli_sign_grant_refuses_what_the_server_will_not_relay() {
 }
 
 /// Run `vigilctl` and return its standard output and its standard error.
-fn run_ok(args: &[&str]) -> (String, String) {
+fn run_shown(args: &[&str]) -> (String, String) {
     let output = Command::new(vigilctl_bin())
         .args(args)
         .output()
         .expect("run vigilctl");
     let stderr = String::from_utf8(output.stderr).expect("utf8");
-    assert!(output.status.success(), "{args:?}: {stderr}");
+    assert!(
+        output.status.success(),
+        "vigilctl {} failed: {stderr}",
+        args[0]
+    );
     (String::from_utf8(output.stdout).expect("utf8"), stderr)
+}
+
+fn run_ok(args: &[&str]) -> String {
+    run_shown(args).0
 }
 
 /// Write `count` new keys to `dir`. Returns their paths and public keys.
@@ -753,6 +761,58 @@ fn unix_now() -> u64 {
         .duration_since(std::time::UNIX_EPOCH)
         .expect("clock")
         .as_secs()
+}
+
+#[test]
+fn cli_signs_with_a_key_saved_as_one_line_of_text() {
+    let dir = unique_temp_dir("key-text");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [json_key, text_key, public, policy, envelope] = [
+        "key.json",
+        "key.txt",
+        "key.pub",
+        "policy.toml",
+        "signed.json",
+    ]
+    .map(path);
+
+    run_ok(&["keygen", "--out", &json_key, "--pub-out", &public]);
+    run_ok(&[
+        "init-policy",
+        "--profile",
+        "standard",
+        "--user-id",
+        "usr_key_text",
+        "--out",
+        &policy,
+    ]);
+    let text = run_ok(&["key-text", "--key", &json_key]);
+    assert_eq!(text.lines().count(), 1);
+    assert!(text.starts_with(vigil_core::MODERATOR_KEY_TEXT_PREFIX));
+    fs::write(&text_key, &text).expect("write key");
+    assert_eq!(run_ok(&["key-text", "--key", &text_key]), text);
+
+    let sign = |key: &str| {
+        run_ok(&[
+            "sign-policy",
+            "--policy",
+            &policy,
+            "--key",
+            key,
+            "--out",
+            &envelope,
+        ]);
+        fs::read_to_string(&envelope).expect("envelope")
+    };
+    assert_eq!(sign(&json_key), sign(&text_key));
+    for key in [&public, &json_key, &text_key] {
+        run_ok(&["verify-policy", "--envelope", &envelope, "--pubkey", key]);
+    }
+
+    let new_key = run_ok(&["keygen", "--format", "text"]);
+    vigil_core::parse_moderator_key(&new_key).expect("parse new key");
+
+    let _ = fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -786,12 +846,53 @@ fn cli_two_holders_sign_a_release_one_after_the_other() {
         &["cosign", "--envelope", first, "--key", &keys[0].0],
         "more than once",
     );
-    let (both, shown) = run_ok(&["cosign", "--envelope", first, "--key", &keys[1].0]);
+    let (both, shown) = run_shown(&["cosign", "--envelope", first, "--key", &keys[1].0]);
     for said in ["RELEASE", "dev_01MAC", "sold"] {
         assert!(shown.contains(said), "{shown}");
     }
     let release = verify_release(&read(&both), &holders, "dev_01MAC", now).expect("released");
     assert_eq!(release.reason, "sold");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_says_what_is_wrong_with_a_key_without_showing_it() {
+    let dir = unique_temp_dir("key-text-refused");
+    let key = run_ok(&["keygen", "--format", "text"]);
+    let key = key.trim();
+    let body = key
+        .strip_prefix(vigil_core::MODERATOR_KEY_TEXT_PREFIX)
+        .expect("prefix");
+    let last = if key.ends_with('0') { "4" } else { "0" };
+    let cases = [
+        (body.to_owned(), "not a Vigil key"),
+        (format!("vigil_dev_v1_{body}"), "another kind of Vigil key"),
+        (key[..key.len() - 1].to_owned(), "cut short"),
+        (format!("{}{last}", &key[..key.len() - 1]), "typing mistake"),
+        (format!("{{\"secret_key_b64\": [\"{body}\"]}}"), "not valid"),
+    ];
+    let path = dir.join("key.txt");
+    let path = path.to_str().expect("utf8");
+    let refused = |key_arg: &str, expected: &str| {
+        let output = Command::new(vigilctl_bin())
+            .args(["key-text", "--key", key_arg])
+            .output()
+            .expect("run vigilctl");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(!output.status.success());
+        assert_eq!(output.stdout.len(), 0);
+        assert!(
+            stderr.contains(expected),
+            "{stderr} does not say {expected}"
+        );
+        assert!(!stderr.contains(&body[8..16]), "the error shows the key");
+    };
+    for (content, expected) in cases {
+        fs::write(path, content).expect("write key");
+        refused(path, expected);
+    }
+    refused(key, "not the key itself");
+
     let _ = fs::remove_dir_all(&dir);
 }
 
@@ -824,7 +925,7 @@ fn cli_holders_sign_a_change_of_the_key_holders() {
     let accepted = args(&[&keys[0].0, &added]);
     run_ok(&accepted.iter().map(String::as_str).collect::<Vec<_>>());
 
-    let (both, shown) = run_ok(&["cosign", "--envelope", first, "--key", &keys[1].0]);
+    let (both, shown) = run_shown(&["cosign", "--envelope", first, "--key", &keys[1].0]);
     for said in ["KEY HOLDERS", keys[0].1.key_id(), keys[1].1.key_id()] {
         assert!(shown.contains(said), "{shown}");
     }

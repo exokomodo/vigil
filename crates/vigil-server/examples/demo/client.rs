@@ -510,6 +510,7 @@ impl Device {
                 ..TelemetryCounters::default()
             },
             events,
+            usage: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, &self.keypair)?)?;
         Ok(self.signed(Method::POST, HEARTBEAT_PATH, body))
@@ -528,7 +529,7 @@ impl Device {
 
     /// Send the previous sequence number again, which the server must reject as tampering.
     pub async fn replay_heartbeat(&self) -> Result<()> {
-        let request = self.heartbeat_request(HealthFlags::default(), Vec::new())?;
+        let request = self.heartbeat_request(HealthFlags::healthy(), Vec::new())?;
         match request.send().await?.status() {
             StatusCode::CONFLICT => Ok(()),
             status => Err(format!("a replayed heartbeat answered {status}, expected 409").into()),

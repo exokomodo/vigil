@@ -80,11 +80,12 @@ these matter day to day.
 | `make fix` | Safe clippy fixes, then `cargo fmt` |
 | `make check/spelling` | Spelling in Markdown and the TypeScript sources |
 | `make check/markdown` | Markdown lint (`make fix/markdown` applies the safe fixes) |
-| `make test` | Unit, documentation, browser extension and integration tests |
+| `make test` | Unit, documentation, web console, browser extension and integration tests |
 | `make test/unit/rust` | Workspace unit and documentation tests |
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
-| `make generate` | Recompiles `web/dist/app.js` and `browser-ext/dist/` |
+| `make test/unit/web` | The console's unit tests |
+| `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
 | `make demo/device` | A simulated device sending heartbeats to that server (`TAMPER=1` reports tampering) |
@@ -122,10 +123,10 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` |
-| TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `check/browser-ext/package` |
+| TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple` and `build/shims/apple/ios`, on macOS |
-| Android Shim Build | `build/shims/android` |
+| Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
@@ -143,6 +144,9 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **A real word that the spelling check rejects** goes in `words` in [`cspell.json`](cspell.json). Correct a
   misspelling instead of listing it. British and American spellings both pass.
 - **All checks must be green**, including any that GitHub would let you merge without.
+- **A skipped matrix job reports one check under its unexpanded name**, such as `Rust Tests (${{ matrix.platform }})`.
+  Do not make "Rust Tests" or "Release Build" a required check while the whole job can be skipped: the expanded name
+  never reports and the pull request cannot merge. A skipped job without a matrix keeps its name and counts as passed.
 - **Workflow actions are pinned to a commit**, with the version in a comment. Keep new ones that way.
 
 ### Scope discipline
@@ -165,8 +169,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
   each.
 - **Fix the shared source of truth**, usually `vigil-core`, not one caller of it.
 - **If a symptom persists after a fix, check the environment before the code.** The console is compiled into the
-  server, so an edit to `web/src` does nothing until `make build/web` and a new server build. The server also
-  creates new keys on every start (#44), so devices enrolled before a restart reject its time signatures.
+  server, so an edit to `web/src` does nothing until `make build/web` and a new server build.
 
 ### Say it once
 
@@ -209,7 +212,7 @@ Some build output is committed, because `vigil-server` embeds it and browsers lo
 
 | Files | Produced by |
 | --- | --- |
-| `web/dist/app.js` | `make build/web`, from `web/src/app.ts` |
+| `web/dist/*.js` | `make build/web`, from `web/src/` |
 | `browser-ext/dist/*.js` | `make build/browser-ext`, from `browser-ext/src/` |
 | `Cargo.lock` | Cargo |
 | `package-lock.json`, `web/package-lock.json`, `browser-ext/package-lock.json` | npm |
@@ -217,7 +220,7 @@ Some build output is committed, because `vigil-server` embeds it and browsers lo
 Never edit these by hand. For the compiled scripts, change the source, run `make generate`, and commit the output
 in the same commit. Lock files change through their package manager.
 
-**`web/dist/index.html` and `web/dist/styles.css` are the exception.** They sit beside generated output but are
+**`web/dist/*.html`, `web/dist/styles.css` and `web/dist/favicon.svg` are the exception.** They sit beside generated output but are
 written by hand, and no target recreates them. Edit them directly and never clear out `web/dist/`.
 
 ## Product invariants
@@ -229,11 +232,14 @@ and ask.
 1. **No screenshot or image data is ever stored or transmitted**, not even blurred or reduced. Images of this kind
    would harm the user if they leaked, and holding them is a legal risk for whoever runs the server. A frame lives
    only in `VolatileFrame` (`crates/vigil-ai/src/frame.rs`), which cannot be serialized or cloned and is zeroed on
-   drop. Do not add those abilities. Tests that prove this end to end are planned (#40).
-2. **Content analysis reports labels only.** A finding may say what kind of thing, when, in which app or domain,
-   and how confident. `LocalAiAlert` in `crates/vigil-ai/src/pipeline.rs` is the shape. Never include the text, the
-   image, or an excerpt or hash of either. `TelemetryEvent.metadata` is free-form JSON, so the compiler will not
-   catch a leak there.
+   drop. Do not add those abilities. [`no-image-data.md`](docs/no-image-data.md) lists the tests that hold
+   this and what they do not cover. A new column or serialized field that can hold text fails one of them
+   until it is added to the reviewed list. Add it only after checking that no image can end up in it.
+2. **Content analysis reports labels only.** A finding may say what kind of thing, when, on which kind of surface,
+   at which registrable domain, how confident, and what the device did. `ContentFinding` in
+   `crates/vigil-core/src/content.rs` is the only shape, and the server empties anything else sent as one. Never
+   include the text, the image, or an excerpt or hash of either. The metadata of every other event kind is
+   free-form JSON, so the compiler will not catch a leak there.
 3. **Sensitive apps are never analysed.** Password managers, banking, health, lock screens and secure fields are
    excluded before a frame is captured. Policy can add exclusions but cannot remove these.
 4. **A device obeys only what it has verified itself**: policy and grants signed by the moderator key it pinned at
@@ -243,11 +249,11 @@ and ask.
 5. **Missing data is never "nothing happened".** Silence, a skipped sequence number, a failed read and an absent
    field are findings to record and show. Never default an unknown to healthy, never swallow an error in a
    reporting path, and in the console show "unknown" and not zero. A switched-off client looks exactly like a quiet
-   one otherwise. The full record of silent periods is planned (#24), and some health flags are still constants
+   one otherwise. Silent periods go into the permanent gap ledger, and some health flags are still constants
    (#22).
 6. **A pause may relax blocking, never reporting.** Heartbeats, events and gap detection continue throughout.
-   Otherwise asking for a pause becomes a way to go dark. Travel windows still suspend the dead-man's switch today
-   (#26). Do not add another case like it.
+   Otherwise asking for a pause becomes a way to go dark. A travel window only raises the grace of the dead-man's
+   switch, to a fixed limit. Never let anything suspend it.
 7. **The server operator must not gain read access to user data.** Whoever keeps a church or group server running
    is not thereby someone's moderator. Much of this data is still stored in the clear (#38), and there is no
    separate operator role (#39). Do not add to it: no user content in server logs, no new way to read across users.

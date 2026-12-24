@@ -7,18 +7,24 @@
 pub mod api;
 pub mod bootstrap;
 pub mod clock;
+pub mod content_reports;
 pub mod db;
 pub mod deadman;
 pub mod destination;
 pub mod dns_gateway;
+pub mod gaps;
 pub mod grant_limits;
+pub mod held_passcodes;
+pub mod keys;
 pub mod login;
 pub mod mdm;
 pub mod notify;
+pub mod pauses;
 pub mod rate_limit;
 pub mod refusals;
 pub mod release;
 pub mod reported;
+pub mod usage;
 pub mod web;
 
 use std::net::SocketAddr;
@@ -37,6 +43,7 @@ use crate::login::PasswordChecker;
 use crate::notify::AlertDispatcher;
 use crate::rate_limit::{RateLimiter, SharedCounters};
 use crate::refusals::RefusalLog;
+use crate::usage::DEFAULT_USAGE_RETENTION_DAYS;
 
 /// Shared application state injected into Axum handlers and background schedulers.
 pub struct AppState {
@@ -60,6 +67,8 @@ pub struct AppState {
     pub password_checker: PasswordChecker,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
     pub bootstrap_token: Option<BootstrapToken>,
+    /// Days that reported usage is kept.
+    pub usage_retention_days: u32,
 }
 
 impl AppState {
@@ -77,6 +86,7 @@ impl AppState {
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
+            usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
         }
     }
 
@@ -99,6 +109,7 @@ impl AppState {
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
+            usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
         }
     }
 
@@ -116,6 +127,20 @@ impl AppState {
         self
     }
 
+    /// Sign with `server_keypair` instead of the one [`AppState::new`] generated.
+    #[must_use]
+    pub fn with_server_keypair(mut self, server_keypair: ServerKeypair) -> Self {
+        self.server_keypair = server_keypair;
+        self
+    }
+
+    /// Keep reported usage for `days`.
+    #[must_use]
+    pub fn with_usage_retention_days(mut self, days: u32) -> Self {
+        self.usage_retention_days = days;
+        self
+    }
+
     /// Allow the first moderator to register with `token`.
     #[must_use]
     pub fn with_bootstrap_token(mut self, token: BootstrapToken) -> Self {
@@ -127,9 +152,7 @@ impl AppState {
 /// Generate a fresh 32-byte random master key for encrypting secrets at rest.
 #[must_use]
 pub fn generate_master_key() -> [u8; 32] {
-    let mut key = [0u8; 32];
-    OsRng.fill_bytes(&mut key);
-    key
+    std::array::from_fn(|_| OsRng.next_u32().to_le_bytes()[0])
 }
 
 /// Build the Axum [`Router`] backed by `state`.

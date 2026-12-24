@@ -5,6 +5,22 @@ use axum::response::{Html, IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!("../../../web/dist/index.html");
 const APP_JS: &str = include_str!("../../../web/dist/app.js");
+const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
+const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
+const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
+const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
+const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
+const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
+const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
+const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
+const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
+const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
+const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
+const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
+const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
+const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
+const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
+const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -14,13 +30,82 @@ pub async fn index() -> Html<&'static str> {
 
 /// Serve the compiled TypeScript frontend bundle.
 pub async fn app_js() -> Response {
+    script(APP_JS)
+}
+
+/// Serve the module that creates passcodes in the browser.
+pub async fn passcode_js() -> Response {
+    script(PASSCODE_JS)
+}
+
+/// Serve the module that guides a moderator through holding a passcode.
+pub async fn held_passcodes_js() -> Response {
+    script(HELD_PASSCODES_JS)
+}
+
+/// Serve the module that shows and announces status messages.
+pub async fn status_js() -> Response {
+    script(STATUS_JS)
+}
+
+/// Serve the module that maps keys to tabs.
+pub async fn tabs_js() -> Response {
+    script(TABS_JS)
+}
+
+/// Serve the module that words failed requests.
+pub async fn failure_messages_js() -> Response {
+    script(FAILURE_MESSAGES_JS)
+}
+
+/// Serve the module that sends a moderator's answer to an access request.
+pub async fn answer_request_js() -> Response {
+    script(ANSWER_REQUEST_JS)
+}
+
+/// Serve the module that checks a pasted grant and writes the command that signs one.
+pub async fn grant_text_js() -> Response {
+    script(GRANT_TEXT_JS)
+}
+
+/// Serve the module in which a moderator pastes a signed grant.
+pub async fn approve_panel_js() -> Response {
+    script(APPROVE_PANEL_JS)
+}
+
+/// Serve the module that puts times, IDs and event details into words.
+pub async fn readable_js() -> Response {
+    script(READABLE_JS)
+}
+
+/// Serve the module that shows when a table has more columns than fit.
+pub async fn table_scroll_js() -> Response {
+    script(TABLE_SCROLL_JS)
+}
+
+/// Serve the module that keeps the open tab in the address.
+pub async fn tab_url_js() -> Response {
+    script(TAB_URL_JS)
+}
+
+/// Serve the icon that browsers show for the console.
+pub async fn favicon() -> Response {
+    ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG).into_response()
+}
+
+/// Serve the module that describes pauses and travel windows.
+pub async fn pauses_js() -> Response {
+    script(PAUSES_JS)
+}
+
+fn script(source: &'static str) -> Response {
     (
         StatusCode::OK,
         [(
             header::CONTENT_TYPE,
             "application/javascript; charset=utf-8",
         )],
-        APP_JS,
+        source,
     )
         .into_response()
 }
@@ -33,4 +118,28 @@ pub async fn styles_css() -> Response {
         STYLES_CSS,
     )
         .into_response()
+}
+
+const KEY_SETUP_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Serve the page on which a moderator creates a signing key.
+///
+/// Its content security policy lets the page load its own script and style and send nothing, so the
+/// private key cannot leave the browser in a request or a form.
+pub async fn key_setup() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
+        Html(KEY_SETUP_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the compiled script of the key setup page.
+pub async fn key_setup_js() -> Response {
+    script(KEY_SETUP_JS)
+}
+
+/// Serve the compiled script that reads and writes the text form of a signing key.
+pub async fn key_text_js() -> Response {
+    script(KEY_TEXT_JS)
 }

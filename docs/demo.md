@@ -19,7 +19,7 @@ make serve/server   # Terminal 1: new database in the system's temporary directo
 make demo/seed      # Terminal 2
 ```
 
-`make demo/seed` works once per server, because it registers the first moderator. That needs the server's [bootstrap token](./architecture/trust-and-keys.md#first-moderator), so `make serve/server` creates one in `target/bootstrap-token-<port>`, and the seed reads it from there. The server creates new encryption and signing keys at every start ([#44](https://github.com/exokomodo/vigil/issues/44)), so a seeded database is of no use to a restarted server. Seed again after each restart.
+`make demo/seed` works once per server, because it registers the first moderator. That needs the server's [bootstrap token](./architecture/trust-and-keys.md#first-moderator), so `make serve/server` creates one in `target/bootstrap-token-<port>`, and the seed reads it from there. `make serve/server` uses a new database and new keys each time, so seed again after each restart.
 
 ## What the seed creates
 
@@ -37,12 +37,13 @@ All can sign out in the console. **Sign Out Everywhere** also ends their session
 | Family desktop | `windows` | `degraded` | Reported its network filter as off, and runs at Tier 1. Cannot be released, because it has one key holder |
 | Old MacBook | `macos` | `tamper_suspected` | Replayed a heartbeat |
 | Traded-in phone | `android` | `unenrolled` | Checked a release that both moderators signed |
+| Spare laptop | `linux` | `unknown` | Enrolled, and never sent a heartbeat |
 | Travel tablet | `ios` | `travel` | Has a signed three-day travel window |
 | Pocket phone | `android` | `missing` | Has a signed policy with a one-second grace window, and went silent |
 
 The seed also creates tamper events of every severity, two pending access requests, one approved and one denied, check-ins from both sides, and a signed `standard` policy.
 
-The seeded devices send no further heartbeats. Those still in `healthy`, `degraded` or `tamper_suspected` become `missing` when the policy's four-hour grace window ends.
+The seeded devices send no further heartbeats. Those still in `healthy`, `degraded`, `unknown` or `tamper_suspected` become `missing` when the policy's four-hour grace window ends.
 
 ## Make a device go dark
 
@@ -53,7 +54,7 @@ make demo/device            # A signed heartbeat every 5 seconds
 make demo/device TAMPER=1   # The same, but reporting a switched-off firewall
 ```
 
-It enrolls as "Simulated laptop" with a 20-second grace window. Stop it with Ctrl-C, and within about 25 seconds the console shows it as `missing`, with a `CRITICAL_DEADMAN` event. Press **Refresh Dashboard** to see the change. Run the target again and the same device recovers.
+It enrolls as "Simulated laptop" with a 20-second grace window. Stop it with Ctrl-C, and within about 25 seconds the console shows it as `missing`, with a `CRITICAL_DEADMAN` event. Press **Refresh Dashboard** to see the change. Run the target again and the same device recovers. **Silent Periods** then lists the outage with its length and cause, there and in the user view.
 
 For other timings, run the example directly. The grace window is fixed when the device first enrolls.
 

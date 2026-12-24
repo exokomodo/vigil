@@ -2,5 +2,5 @@ name: Vigil CodeQL config
 
 # Compiled from the TypeScript sources, which are analysed themselves.
 paths-ignore:
-  - web/dist/app.js
+  - web/dist/*.js
   - browser-ext/dist

@@ -1930,10 +1930,15 @@ name = "vigil-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "rusqlite",
  "serde",
  "serde_json",
+ "tempfile",
+ "thiserror",
  "toml",
  "vigil-core",
+ "vigil-server",
+ "zeroize",
 ]
 
 [[package]]
@@ -1950,6 +1955,7 @@ dependencies = [
  "sha2",
  "thiserror",
  "toml",
+ "zeroize",
 ]
 
 [[package]]

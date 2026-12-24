@@ -1,4 +1,4 @@
-//! Only a grant whose parsed scope is `travel_window` suspends the dead-man's switch.
+//! Only a grant whose parsed scope is `travel_window` delays the dead-man's switch.
 
 use std::sync::Arc;
 
@@ -43,6 +43,8 @@ async fn sweep_with_scopes(scopes: &[&str]) -> (String, usize) {
         enrolled_at: T0,
     })
     .expect("device");
+    let changed = db.set_device_deadman_state(DEVICE, "healthy", None);
+    assert!(changed.expect("state"));
     for (index, scope_json) in scopes.iter().enumerate() {
         db.insert_unlock_grant(&UnlockGrantRecord {
             id: format!("grt_{index}"),
@@ -81,7 +83,7 @@ fn scope_json(scope: &GrantScope) -> String {
 }
 
 #[tokio::test]
-async fn travel_window_grant_suspends_the_alert() {
+async fn travel_window_grant_delays_the_alert() {
     let travel = scope_json(&GrantScope::TravelWindow);
     assert_eq!(
         sweep_with_scopes(&[&travel]).await,
@@ -90,7 +92,7 @@ async fn travel_window_grant_suspends_the_alert() {
 }
 
 #[tokio::test]
-async fn other_scope_containing_the_text_does_not_suspend_the_alert() {
+async fn other_scope_containing_the_text_does_not_delay_the_alert() {
     for scope in [
         GrantScope::AllowDomain("travel_window.example".to_owned()),
         GrantScope::AllowApp("org.example.travel_window".to_owned()),
@@ -104,7 +106,7 @@ async fn other_scope_containing_the_text_does_not_suspend_the_alert() {
 }
 
 #[tokio::test]
-async fn unparseable_scope_does_not_suspend_the_alert() {
+async fn unparseable_scope_does_not_delay_the_alert() {
     for stored in [
         "travel_window",
         r#""travel_window""#,

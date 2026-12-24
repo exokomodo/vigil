@@ -205,7 +205,12 @@ impl World {
             policy_version: version,
             ..build_starter_policy(StarterProfileKind::Standard, "pol", USER, None, T0, 10)
         };
-        let envelope = sign_policy(&policy, signer).expect("sign");
+        self.store_policy(&policy, signer);
+    }
+
+    pub fn store_policy(&self, policy: &PolicyBundle, signer: &ModeratorKeypair) {
+        let version = policy.policy_version;
+        let envelope = sign_policy(policy, signer).expect("sign");
         self.state
             .db
             .insert_policy(&PolicyRecord {

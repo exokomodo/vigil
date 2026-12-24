@@ -2,10 +2,11 @@
 
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
-use serde_json::Value;
+use serde_json::{Value, json};
 use vigil_core::{
-    CryptoError, DevicePublicKey, HeartbeatPayload, SignedHeartbeat, TamperEventKind,
-    TelemetryEvent, TelemetrySeverity, verify_heartbeat, verify_heartbeat_json,
+    CryptoError, DevicePublicKey, HeartbeatPayload, RemovedMedia, SignedHeartbeat, TamperEventKind,
+    TelemetryEvent, TelemetrySeverity, contains_binary_data, remove_media, verify_heartbeat,
+    verify_heartbeat_json,
 };
 
 /// Longest name of an unknown event kind that is accepted.
@@ -19,6 +20,26 @@ pub enum ReportedEvent {
     Known(TelemetryEvent),
     /// An event of any other kind.
     Unknown(UnknownEvent),
+}
+
+impl ReportedEvent {
+    /// Take image data out of what the device chose freely, which is the metadata and the event ID. An
+    /// ID that holds image data becomes `new_id`.
+    pub fn remove_media(&mut self, new_id: impl FnOnce() -> String) -> RemovedMedia {
+        let (event_id, metadata) = match self {
+            Self::Known(event) => (&mut event.event_id, &mut event.metadata),
+            Self::Unknown(event) => (&mut event.event_id, &mut event.metadata),
+        };
+        let mut removed = remove_media(metadata);
+        if contains_binary_data(event_id) {
+            removed.add(RemovedMedia {
+                values: 1,
+                bytes: event_id.len(),
+            });
+            *event_id = new_id();
+        }
+        removed
+    }
 }
 
 /// An event whose kind this server does not know.
@@ -67,40 +88,52 @@ pub enum HeartbeatError {
 
 /// Read a heartbeat from the JSON that was received and verify that the owner of `device_pk` signed it.
 ///
-/// Returns the events apart from the payload, whose own list is empty then.
+/// Returns the events and the usage report apart from the payload, which has neither then. The usage is as
+/// received and has not been checked.
 ///
 /// # Errors
 ///
-/// Returns [`HeartbeatError`] if `received` is not a heartbeat or the signature is wrong. An unknown event kind is
-/// not an error, because refusing the heartbeat would make the device look as if it went silent.
+/// Returns [`HeartbeatError`] if `received` is not a heartbeat or the signature is wrong. Neither an unknown event kind nor
+/// a malformed usage report is an error, because refusing the heartbeat would make the device look as if it
+/// went silent.
 pub fn read_heartbeat(
     mut received: Value,
     device_pk: &DevicePublicKey,
-) -> Result<(HeartbeatPayload, Vec<ReportedEvent>), HeartbeatError> {
+) -> Result<(HeartbeatPayload, Vec<ReportedEvent>, Option<Value>), HeartbeatError> {
     let malformed = match serde_json::from_value::<SignedHeartbeat>(received.clone()) {
-        Ok(mut signed) => {
+        Ok(mut signed) if received.get("usage").is_none() => {
             verify_heartbeat(&signed, device_pk)?;
             let events = std::mem::take(&mut signed.payload.events);
             let events = events.into_iter().map(ReportedEvent::Known).collect();
-            return Ok((signed.payload, events));
+            return Ok((signed.payload, events, None));
         }
-        Err(err) => err,
+        Ok(_) => None,
+        Err(err) => Some(err),
     };
 
-    // The typed form cannot hold an unknown kind, so the signature has to be checked over the JSON that
-    // was received.
-    let events = received.get("events").cloned().unwrap_or_default();
-    let Ok(events) = serde_json::from_value::<Vec<ReportedEvent>>(events) else {
-        return Err(malformed.into());
+    // The typed form cannot hold an unknown kind or a malformed usage report, so the signature has to be
+    // checked over the JSON that was received.
+    let events = received.get("events").cloned().unwrap_or(json!([]));
+    let events = match (
+        serde_json::from_value::<Vec<ReportedEvent>>(events),
+        malformed,
+    ) {
+        (Ok(events), Some(malformed))
+            if received.get("usage").is_none()
+                && !events
+                    .iter()
+                    .any(|e| matches!(e, ReportedEvent::Unknown(_))) =>
+        {
+            return Err(malformed.into());
+        }
+        (Ok(events), _) => events,
+        (Err(err), malformed) => return Err(malformed.unwrap_or(err).into()),
     };
-    if !events
-        .iter()
-        .any(|e| matches!(e, ReportedEvent::Unknown(_)))
-    {
-        return Err(malformed.into());
-    }
     verify_heartbeat_json(&received, device_pk)?;
-    received["events"] = Value::Array(Vec::new());
+    let usage = received
+        .as_object_mut()
+        .and_then(|fields| fields.remove("usage"));
+    received["events"] = json!([]);
     let signed: SignedHeartbeat = serde_json::from_value(received)?;
-    Ok((signed.payload, events))
+    Ok((signed.payload, events, usage))
 }
