@@ -416,8 +416,9 @@ One refused event does not affect the others or the heartbeat:
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
 | Metadata or an ID with [image data](../no-image-data.md#what-the-server-does-with-an-image) in it | The same as without it, with the size in place of each value removed from the metadata. An ID is replaced by one from the server, so a repeat of that event is stored again | One `IMAGE_DATA_REMOVED` for each request |
+| A `LOCAL_AI_FLAGGED` event that is not a [content finding](./protocol.md#content-findings) | Its own kind, at `WARN` or above, with only the reason `malformed_content_report` as metadata. An ID that could hold text is replaced by one from the server, so a repeat of that event is stored again | `CONTENT_REPORT_REJECTED`, with nothing from the metadata |
 
-The first four alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
+All but the exact repeat alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
 the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID
 alone are kept as they are, and a repeat of one from the same device is still recognized.
 

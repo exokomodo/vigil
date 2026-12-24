@@ -1,8 +1,10 @@
-//! Strictly metadata-only alert schema, sustained-confidence tracker, and guarded
-//! on-device local AI evaluation pipeline (Design 0001 Section 3.3).
+//! Sustained-confidence tracker and guarded on-device local AI evaluation pipeline
+//! (Design 0001 Section 3.3). What it reports is a [`ContentFinding`].
 
-use serde::{Deserialize, Serialize};
-use vigil_core::{LocalAiConfig, TamperEventKind, TelemetryEvent, TelemetrySeverity};
+use vigil_core::{
+    Confidence, ContentAction, ContentCategory, ContentFinding, ContentPlatform, ContentSurface,
+    LocalAiConfig, RegistrableDomain,
+};
 
 use crate::classifier::{ClassificationScore, VisionClassifier};
 use crate::frame::VolatileFrame;
@@ -11,57 +13,13 @@ use crate::guard::{
     SensitiveAppGuard,
 };
 
-/// Strictly metadata-only accountability alert emitted by `vigil-ai`.
-///
-/// Permanent privacy guarantee: contains **zero raw screenshots** and **zero
-/// blurred or redacted image thumbnails**.
-#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct LocalAiAlert {
-    /// Unix timestamp (seconds) when sustained classification triggered.
-    pub timestamp: u64,
-    /// Foreground application identifier.
-    pub app_id: String,
-    /// Associated domain name, if known from browser/network context.
-    pub domain_if_known: Option<String>,
-    /// Classification label produced by the local model.
-    pub classification_label: String,
-    /// Confidence score (`0.0..=1.0`) of the triggering sample.
-    pub confidence_score: f64,
-    /// Number of consecutive frames meeting or exceeding `confidence_threshold`.
-    pub sustained_frames: u32,
-    /// Local enforcement action taken (e.g., `"friction_shield"`, `"temp_domain_block"`, `"metadata_alert"`).
-    pub action_taken: String,
-}
-
-impl LocalAiAlert {
-    /// Convert this strictly metadata-only alert into a [`TelemetryEvent`] for heartbeat upload.
-    #[must_use]
-    pub fn to_telemetry_event(&self, event_id: impl Into<String>) -> TelemetryEvent {
-        TelemetryEvent {
-            event_id: event_id.into(),
-            ts: self.timestamp,
-            severity: TelemetrySeverity::Warn,
-            kind: TamperEventKind::LocalAiFlagged,
-            metadata: serde_json::json!({
-                "timestamp": self.timestamp,
-                "app_id": self.app_id,
-                "domain_if_known": self.domain_if_known,
-                "classification_label": self.classification_label,
-                "confidence_score": self.confidence_score,
-                "sustained_frames": self.sustained_frames,
-                "action_taken": self.action_taken,
-            }),
-        }
-    }
-}
-
 /// Requires `confidence >= confidence_threshold` (default `0.88`) across `consecutive_frames`
-/// (default `2`) consecutive samples with matching flagged labels before emitting an alert.
+/// (default `2`) consecutive samples of the same category before emitting an alert.
 #[derive(Debug, Clone)]
 pub struct SustainedConfidenceTracker {
     confidence_threshold: f64,
     consecutive_frames: u32,
-    active_label: Option<String>,
+    active_category: Option<ContentCategory>,
     current_streak: u32,
 }
 
@@ -72,7 +30,7 @@ impl SustainedConfidenceTracker {
         Self {
             confidence_threshold: confidence_threshold.clamp(0.0, 1.0),
             consecutive_frames: consecutive_frames.max(1),
-            active_label: None,
+            active_category: None,
             current_streak: 0,
         }
     }
@@ -103,22 +61,22 @@ impl SustainedConfidenceTracker {
 
     /// Reset the consecutive streak (called on app switch, pause, or sensitive-app skip).
     pub fn reset(&mut self) {
-        self.active_label = None;
+        self.active_category = None;
         self.current_streak = 0;
     }
 
     /// Record a new [`ClassificationScore`]. Returns `Some(sustained_frames)` once the
     /// consecutive threshold is met, or `None` otherwise.
     pub fn record(&mut self, score: &ClassificationScore) -> Option<u32> {
-        if !score.flagged || score.confidence < self.confidence_threshold {
+        if score.category.is_none() || score.confidence < self.confidence_threshold {
             self.reset();
             return None;
         }
 
-        if self.active_label.as_deref() == Some(score.label.as_str()) {
+        if self.active_category == score.category {
             self.current_streak = self.current_streak.saturating_add(1);
         } else {
-            self.active_label = Some(score.label.clone());
+            self.active_category = score.category;
             self.current_streak = 1;
         }
 
@@ -139,8 +97,8 @@ pub enum PipelineDecision {
     Paused(AiResourceStatus),
     /// Frame was scored and zeroized in RAM; score did not meet sustained alert criteria.
     BelowThreshold(ClassificationScore),
-    /// Sustained high-confidence classification triggered a strictly metadata-only [`LocalAiAlert`].
-    Alert(LocalAiAlert),
+    /// Sustained high-confidence classification produced a finding to report.
+    Alert(ContentFinding),
 }
 
 /// Complete privacy-enforcing on-device local AI evaluation pipeline.
@@ -149,7 +107,7 @@ pub struct LocalAiPipeline<V: VisionClassifier> {
     resource_guard: ResourceBudgetGuard,
     classifier: V,
     tracker: SustainedConfidenceTracker,
-    action_taken: String,
+    action_taken: ContentAction,
 }
 
 impl<V: VisionClassifier> LocalAiPipeline<V> {
@@ -161,14 +119,14 @@ impl<V: VisionClassifier> LocalAiPipeline<V> {
             resource_guard: ResourceBudgetGuard::from_config(config),
             classifier,
             tracker: SustainedConfidenceTracker::from_config(config),
-            action_taken: "friction_shield".to_owned(),
+            action_taken: ContentAction::None,
         }
     }
 
-    /// Override the default local action string recorded on emitted alerts.
+    /// Set the action that findings name, which the caller takes. The default is [`ContentAction::None`].
     #[must_use]
-    pub fn with_action_taken(mut self, action_taken: impl Into<String>) -> Self {
-        self.action_taken = action_taken.into();
+    pub const fn with_action_taken(mut self, action_taken: ContentAction) -> Self {
+        self.action_taken = action_taken;
         self
     }
 
@@ -208,18 +166,21 @@ impl<V: VisionClassifier> LocalAiPipeline<V> {
         // Immediately drop VolatileFrame to trigger deterministic RAM zeroization.
         drop(frame);
 
-        if let Some(sustained_frames) = self.tracker.record(&score) {
-            PipelineDecision::Alert(LocalAiAlert {
-                timestamp,
-                app_id: ctx.app_id.clone(),
-                domain_if_known: ctx.domain_if_known.clone(),
-                classification_label: score.label,
-                confidence_score: score.confidence,
-                sustained_frames,
-                action_taken: self.action_taken.clone(),
-            })
-        } else {
-            PipelineDecision::BelowThreshold(score)
+        let sustained = self.tracker.record(&score).is_some();
+        match score.category.filter(|_| sustained) {
+            Some(category) => PipelineDecision::Alert(ContentFinding {
+                category,
+                confidence_percent: Confidence::from_score(score.confidence),
+                surface: ContentSurface::Image,
+                platform: ContentPlatform::current(),
+                domain: ctx
+                    .domain_if_known
+                    .as_deref()
+                    .and_then(RegistrableDomain::from_host),
+                found_at: timestamp,
+                action: self.action_taken,
+            }),
+            None => PipelineDecision::BelowThreshold(score),
         }
     }
 

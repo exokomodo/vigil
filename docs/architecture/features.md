@@ -114,7 +114,7 @@ the crate named in the section heading.
 | F-111 | Usage collectors | Planned | #31, #32, #33 |
 | F-112 | Weekly time-use digest | Planned | #35 |
 | F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |
-| F-114 | Label-only reporting contract | Planned | #54 |
+| F-114 | Label-only reporting contract | Partial | `crates/vigil-core/src/content.rs`, enforced by the server. No client sends findings yet. The daemon always reports the state `disabled`, and the state does not reach a gap ledger (#24, #54) |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |
 | F-116 | On-device interrupts | Planned | #56 |
 | F-117 | Tests that no image data is stored or sent | Implemented | [What they cover](../no-image-data.md). `crates/vigil-server/tests/image_data_schema.rs`, `image_data_removal.rs`, `crates/vigil-ai/tests/no_disk_writes.rs` |

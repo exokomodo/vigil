@@ -344,7 +344,7 @@ fn every_serialized_field_that_can_hold_content_is_reviewed() {
     for expected in [
         "TelemetryEvent",
         "HeartbeatPayload",
-        "LocalAiAlert",
+        "ContentFinding",
         "EnrollReq",
     ] {
         assert!(names.contains(expected), "{expected} was not read");

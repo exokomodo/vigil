@@ -197,7 +197,6 @@ field CheckInRecord.id: String
 field CheckInRecord.mood: String
 field CheckInRecord.note: String
 field CheckInRecord.user_id: String
-field ClassificationScore.label: String
 field CompileListsSummary.categories: Vec<String>
 field CompileListsSummary.out: String
 field CompileListsSummary.payload_sha256: String
@@ -296,7 +295,6 @@ field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
 field GrantUses.0: BTreeMap<String, u64>
 field HandOverReq.to_moderator_id: String
-field HealthFlags.local_ai_state: Option<String>
 field HeartbeatPayload.active_policy_sha256: String
 field HeartbeatPayload.client_version: String
 field HeartbeatPayload.device_id: String
@@ -315,10 +313,6 @@ field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
 field KeywordsConfig.search_query_deny_lists: Vec<String>
 field KeywordsConfig.url_path_deny: Vec<String>
-field LocalAiAlert.action_taken: String
-field LocalAiAlert.app_id: String
-field LocalAiAlert.classification_label: String
-field LocalAiAlert.domain_if_known: Option<String>
 field LocalAiConfig.extra_excluded_apps: Vec<String>
 field LocalAiConfig.mode: String
 field LocalAiConfig.monitored_app_categories: Vec<String>
@@ -467,6 +461,8 @@ field RegisterModeratorReq.display_name: String
 field RegisterModeratorReq.email: String
 field RegisterModeratorReq.password: String
 field RegisterModeratorReq.signing_pk_b64: String
+field RegistrableDomain.0: String
+field ReportedAnalysisState.0: String
 field ResolveRequestResp.grant_id: Option<String>
 field ResolveRequestResp.request_id: String
 field ResolveRequestResp.status: String

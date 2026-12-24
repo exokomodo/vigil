@@ -61,7 +61,7 @@ fn run_pipeline() {
     let PipelineDecision::Alert(alert) = run(false, true, hot) else {
         panic!("expected an alert");
     };
-    let event = alert.to_telemetry_event("evt_1");
+    let event = alert.to_telemetry_event();
     serde_json::to_vec(&event).expect("event");
 
     let mut scratch = hot.repeat((SIDE * SIDE) as usize);

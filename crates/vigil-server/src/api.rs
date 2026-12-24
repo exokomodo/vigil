@@ -24,6 +24,7 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
+use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
     AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DevicePinRecord,
@@ -2357,14 +2358,14 @@ async fn device_heartbeat(
     );
 
     let mut removed_from_health = RemovedMedia::default();
-    if let Some(ai_state) = &mut payload.health_flags.local_ai_state
-        && contains_binary_data(ai_state)
-    {
-        removed_from_health.add(RemovedMedia {
-            values: 1,
-            bytes: ai_state.len(),
-        });
-        "removed_image_data".clone_into(ai_state);
+    if let Some(ai_state) = &mut payload.health_flags.local_ai_state {
+        if contains_binary_data(ai_state.as_str()) {
+            removed_from_health.add(RemovedMedia {
+                values: 1,
+                bytes: ai_state.as_str().len(),
+            });
+        }
+        ai_state.discard_unrecognized();
     }
 
     let health_json = serde_json::to_string(&payload.health_flags)
@@ -2862,6 +2863,7 @@ fn ingest_device_event(
     now: u64,
 ) -> Result<Option<AlertMessage>, ApiError> {
     let mut event = reported.clone();
+    let malformed_content = content_reports::discard_malformed(&mut event, new_event_id);
     event.severity = event.severity.max(reported.kind.report_rule().min_severity);
     let release_claim = event.kind == TamperEventKind::CleanUnenroll;
 
@@ -2911,6 +2913,17 @@ fn ingest_device_event(
                 )?;
             }
         }
+    }
+
+    if malformed_content {
+        tx.append_audit_log(
+            "device",
+            &device.id,
+            "CONTENT_REPORT_REJECTED",
+            Some(&device.id),
+            &serde_json::json!({ "event_id": event.event_id }),
+            now,
+        )?;
     }
 
     if let Some(basis) = &release {

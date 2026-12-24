@@ -5,6 +5,7 @@
 pub mod antibypass;
 pub mod blocklist;
 pub mod clock;
+pub mod content;
 pub mod crypto;
 pub mod dns;
 pub mod grant_limits;
@@ -35,6 +36,12 @@ pub use blocklist::{
     reverse_domain_into_buf,
 };
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
+pub use content::{
+    Confidence, ContentAction, ContentAnalysisState, ContentCategory, ContentFinding,
+    ContentPlatform, ContentReport, ContentSurface, DropReason, DroppedFindings,
+    MalformedContentReport, NotRegistrableDomain, RegistrableDomain, ReportedAnalysisState,
+    is_random_event_id,
+};
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,
     PolicyRollbackError, PolicyVersionGuard, SignedEnvelope, VerifiedGrant, VerifiedPolicy,
