@@ -231,11 +231,12 @@
         <div id="user-session" hidden>
           <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
           <div class="actions">
+            <button id="user-refresh-btn" type="button" class="btn">Refresh Summary</button>
             <button id="user-logout-btn" type="button" class="btn">Sign Out</button>
             <button id="user-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
           </div>
         </div>
-        <details class="details-box user-id-box">
+        <details id="user-id-box" class="details-box user-id-box">
           <summary>Load a summary by user ID</summary>
           <p class="muted">You do not need this after signing in with a code. Use it to load your summary again.</p>
           <form id="user-portal-form" method="post" class="form-inline">
