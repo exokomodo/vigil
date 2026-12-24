@@ -6,8 +6,12 @@ import { showStatus } from "./status.js";
 import { tabForKey } from "./tabs.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
-// What to say once the page has been loaded again after signing out.
-const SIGNED_OUT_NOTICE = "vigil_signed_out_notice";
+const VIEWS = ["mod", "user"];
+// What to say in a view once the page has been loaded again after signing out of it.
+const SIGNED_OUT_NOTICES = {
+    mod: "vigil_mod_signed_out_notice",
+    user: "vigil_user_signed_out_notice",
+};
 const UNKNOWN = "Unknown";
 class HttpError extends Error {
     status;
@@ -96,8 +100,14 @@ async function apiFetch(path, init = {}, token = sessionToken) {
     }
     return (await resp.json());
 }
+function setViewStatus(view, msg, isError = false) {
+    showStatus(byId(`${view}-status`), msg, isError);
+}
 function setStatus(msg, isError = false) {
-    showStatus(byId("status-banner"), msg, isError);
+    setViewStatus("mod", msg, isError);
+}
+function setUserStatus(msg, isError = false) {
+    setViewStatus("user", msg, isError);
 }
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 async function loadProfiles() {
@@ -123,7 +133,7 @@ async function loadProfiles() {
         grid.innerHTML = `<p class="muted">Could not load starter profiles (${escapeHtml(String(err))}).</p>`;
     }
 }
-async function loadDashboard(notice) {
+async function loadDashboard() {
     const token = sessionToken;
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
@@ -136,7 +146,7 @@ async function loadDashboard(notice) {
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
         renderGaps("mod", data.digests ?? [], data.devices);
-        setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
+        setStatus(`Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
         renderModeratorUnavailable();
@@ -478,7 +488,7 @@ function renderGaps(view, users, devices) {
             }
             catch (err) {
                 btn.disabled = false;
-                setStatus(`Could not load older silent periods: ${String(err)}`, true);
+                setViewStatus(view, `Could not load older silent periods: ${String(err)}`, true);
             }
         });
     });
@@ -559,7 +569,7 @@ async function handleLogout(view, everywhere) {
     }
     catch (err) {
         if (!(err instanceof HttpError && err.status === 401)) {
-            setStatus(`You are still signed in. Could not sign out: ${String(err)}`, true);
+            setViewStatus(view, `You are still signed in. Could not sign out: ${String(err)}`, true);
             return;
         }
         notice = everywhere
@@ -567,7 +577,7 @@ async function handleLogout(view, everywhere) {
             : "This session had already ended";
     }
     localStorage.removeItem(view === "mod" ? "vigil_mod_token" : "vigil_user_token");
-    sessionStorage.setItem(SIGNED_OUT_NOTICE, notice);
+    sessionStorage.setItem(SIGNED_OUT_NOTICES[view], notice);
     window.location.replace(`/?tab=${view}`);
 }
 async function handleLogin() {
@@ -615,7 +625,7 @@ async function fetchUserSummary(userId) {
     try {
         const summary = await apiFetch(`/api/v1/user/${encodeURIComponent(userId)}/summary`, {}, userToken);
         renderUserSummary(summary);
-        setStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
+        setUserStatus(`Loaded transparent accountability summary for ${summary.display_name}`);
     }
     catch (err) {
         renderUserUnavailable();
@@ -637,7 +647,7 @@ async function handleUserLogin() {
         await fetchUserSummary(res.user_id);
     }
     catch (err) {
-        setStatus(`Sign-in failed: ${String(err)}`, true);
+        setUserStatus(`Sign-in failed: ${String(err)}`, true);
     }
 }
 async function handleCreateLoginCode() {
@@ -661,7 +671,7 @@ async function handleUserSummary() {
         await fetchUserSummary(userId);
     }
     catch (err) {
-        setStatus(`Could not load user summary: ${String(err)}`, true);
+        setUserStatus(`Could not load user summary: ${String(err)}`, true);
     }
 }
 async function handleModCheckIn() {
@@ -693,7 +703,7 @@ async function handleUserCheckIn() {
     const noteEl = byId("user-checkin-note");
     const note = noteEl.value.trim();
     if (!userId) {
-        setStatus("Enter and load your User ID above before posting a daily check-in", true);
+        setUserStatus("Enter and load your User ID above before posting a daily check-in", true);
         return;
     }
     try {
@@ -702,11 +712,11 @@ async function handleUserCheckIn() {
             body: JSON.stringify({ mood, note }),
         }, userToken);
         noteEl.value = "";
-        setStatus("Saved your daily accountability check-in");
+        setUserStatus("Saved your daily accountability check-in");
         await fetchUserSummary(userId);
     }
     catch (err) {
-        setStatus(`Failed to save check-in: ${String(err)}`, true);
+        setUserStatus(`Failed to save check-in: ${String(err)}`, true);
     }
 }
 function activateTab(target) {
@@ -767,19 +777,21 @@ window.addEventListener("DOMContentLoaded", () => {
         void loadModeratorCheckIns(target.value);
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
-    for (const view of ["mod", "user"]) {
+    for (const view of VIEWS) {
         byId(`${view}-logout-btn`).addEventListener("click", () => void handleLogout(view, false));
         byId(`${view}-logout-all-btn`).addEventListener("click", () => void handleLogout(view, true));
     }
     showSessionControls();
-    const notice = sessionStorage.getItem(SIGNED_OUT_NOTICE) ?? undefined;
-    sessionStorage.removeItem(SIGNED_OUT_NOTICE);
-    if (notice) {
-        setStatus(notice);
+    for (const view of VIEWS) {
+        const notice = sessionStorage.getItem(SIGNED_OUT_NOTICES[view]);
+        sessionStorage.removeItem(SIGNED_OUT_NOTICES[view]);
+        if (notice) {
+            setViewStatus(view, notice);
+        }
     }
     void loadProfiles();
     if (sessionToken) {
-        void loadDashboard(notice);
+        void loadDashboard();
     }
     const params = new URLSearchParams(window.location.search);
     const requestedTab = params.get("tab");
@@ -790,7 +802,7 @@ window.addEventListener("DOMContentLoaded", () => {
     if (requestedUser) {
         byId("user-portal-id").value = requestedUser;
         void fetchUserSummary(requestedUser).catch((err) => {
-            setStatus(`Could not load user summary: ${String(err)}`, true);
+            setUserStatus(`Could not load user summary: ${String(err)}`, true);
         });
     }
 });

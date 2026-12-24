@@ -67,7 +67,8 @@ before you add anything, and reuse what is there.
   offered at sign-in. [`held-passcodes.md`](../docs/held-passcodes.md) lists the vendor pages behind its instructions,
   so change both together.
 - **Announce what happened.** Status messages go through `web/src/status.ts`, which has one live region for news and one
-  for errors. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
+  for errors. Each view has its own banner: a message belongs to the view that caused it, whichever one is open, and
+  nothing from a moderator's session goes into the user's. The tabs follow the ARIA tab pattern, so keep the roles and the arrow keys.
 - **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer.
 
 ## Key setup page
