@@ -485,7 +485,7 @@ fn verify_envelope_signature(
     Ok(digest)
 }
 
-fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
+pub(crate) fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
     let digest = Sha256::digest(payload_jcs.as_bytes());
     let mut message = Vec::with_capacity(domain_prefix.len() + digest.len());
     message.extend_from_slice(domain_prefix);
@@ -493,7 +493,7 @@ fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {
     message
 }
 
-fn hex_encode(bytes: &[u8]) -> String {
+pub(crate) fn hex_encode(bytes: &[u8]) -> String {
     let mut out = String::with_capacity(bytes.len() * 2);
     for b in bytes {
         let _ = write!(out, "{b:02x}");

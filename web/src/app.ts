@@ -72,6 +72,12 @@ interface WindowSummary {
   request_count: number;
 }
 
+interface SignedLogCheckpoint {
+  payload_jcs: string;
+  server_pk_b64: string;
+  signature_ed25519: string;
+}
+
 interface AccountabilityDigest {
   user_id: string;
   display_name: string;
@@ -81,6 +87,7 @@ interface AccountabilityDigest {
   window: WindowSummary;
   triage: TriageItem[];
   recent_check_ins: CheckInItem[];
+  log_checkpoint: SignedLogCheckpoint | null;
 }
 
 interface DashboardResponse {
@@ -108,6 +115,7 @@ interface UserPortalSummary {
   window?: WindowSummary;
   triage?: TriageItem[];
   recent_check_ins?: CheckInItem[];
+  log_checkpoint: SignedLogCheckpoint | null;
 }
 
 interface StarterProfileMeta {
@@ -272,6 +280,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderDevices(data.devices);
     renderRequests(data.pending_requests);
     renderEvents(data);
+    renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
   } catch (err) {
     renderModeratorUnavailable();
@@ -424,6 +433,19 @@ function renderCheckIns(container: HTMLDivElement, items: CheckInItem[] | undefi
     .join("");
 }
 
+function renderLogCheckpoint(id: string, checkpoint?: SignedLogCheckpoint | null): void {
+  const box = byId<HTMLParagraphElement>(id);
+  if (!checkpoint) {
+    box.textContent = "The server has not provided a checkpoint.";
+    return;
+  }
+  const link = document.createElement("a");
+  link.href = `data:application/json,${encodeURIComponent(JSON.stringify(checkpoint))}`;
+  link.download = "vigil-log-checkpoint.json";
+  link.textContent = "Save the latest checkpoint";
+  box.replaceChildren(link);
+}
+
 function renderDevices(devices: DeviceSummary[]): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
@@ -529,6 +551,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
 
   renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage, summary.devices);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
+  renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
 
   const devicesBox = byId<HTMLDivElement>("user-devices-list");
   if (summary.devices.length === 0) {

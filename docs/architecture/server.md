@@ -35,6 +35,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
+| `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
@@ -49,7 +50,9 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 ## Data model
 
 The schema is created in `Database::init_connection` in `db.rs` with `CREATE TABLE IF NOT EXISTS`.
-There is no migration framework. The database runs in WAL mode with foreign keys on.
+There is no migration framework. `log_chain::upgrade` in `db/log_chain.rs` adds the chain columns, to old and new
+databases alike. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
+it begins.
 
 | Table | Holds |
 | --- | --- |
@@ -69,6 +72,8 @@ There is no migration framework. The database runs in WAL mode with foreign keys
 | `tamper_events` | Events reported by devices or created by the server |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
 | `audit_log` | Administrative and security actions |
+| `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
+| `log_checkpoint` | One row: the latest signed checkpoint of the chain |
 | `mdm_enrollments` | Apple devices known to the MDM endpoints |
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
 | `mdm_commands` | Queued MDM commands and their results |
@@ -517,6 +522,10 @@ check-ins. Events are counted in the database without a limit. The streak and th
 active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
 request and is not sent on a schedule. It contains no time-use data (#35).
 
+`log_checkpoint` in the digest, and in the user's summary, is the latest [signed checkpoint](#log-chain) of the
+server's log, or null before the first one. The console offers it to moderators and users as a file to save. Nobody
+holds a copy unless they save one.
+
 ## DNS gateway
 
 `dns_gateway.rs` answers RFC 8484 DNS-over-HTTPS queries at `/dns-query`. It runs the same `vigil-core`
@@ -610,8 +619,37 @@ ID, kind, minimum severity and whether it is enabled, and never its destination 
 
 Sign-outs are logged. Successful sign-ins by moderators and check-ins they post are not logged.
 
-The code only ever inserts rows, but the table has no integrity protection. Hash chaining and signed
-checkpoints are planned in #27. `GET /api/v1/mod/audit` returns the latest 200 rows.
+`GET /api/v1/mod/audit` returns the latest 200 rows.
+
+### Log chain
+
+The code only ever inserts rows into `audit_log` and `tamper_events`. Both are linked into
+[one hash chain](./protocol.md#log-chain), so a later change to a row can be found.
+[What that proves](./trust-and-keys.md#what-the-log-chain-proves) depends on somebody keeping a checkpoint.
+
+- **A row and its place in the chain are stored in one transaction.** Where the change that a row describes uses
+  `Database::in_transaction`, it is part of that transaction too. Many moderator routes write their audit entry
+  after the change, in a second transaction.
+- **The server signs the head of the chain** with its Ed25519 key after a sweep, when the chain has grown and the
+  latest checkpoint is an hour old or was signed with another key. The log is flushed to disk first, so a power
+  failure does not leave it shorter than a checkpoint that was given out.
+- **Rows from before the upgrade are not in the chain.** Their chain columns are null. The start of the chain
+  records how many there were, so adding or deleting one is found, but editing one is not.
+- **The server does not start** if the rows are chained and the `log_chain` row is gone. Restore the database.
+- **Do not run an older version on an upgraded database.** The rows it writes are outside the chain, and
+  `verify-log` reports them.
+- `heartbeats`, and every other table, are not in the chain.
+
+To check a database, run this on a machine that can read it. The server may keep running.
+
+```sh
+vigilctl verify-log --db vigil.db --checkpoint vigil-log-checkpoint.json --server-key <server_pk_b64>
+```
+
+It prints how many entries the checkpoint covers, how many came later and how many older rows are not covered, or
+says what is wrong and exits with an error. Copy a database with SQLite's backup command, or copy its `-wal`
+file too. Without that file the latest entries are absent, and the log looks truncated. So does a database
+restored from a backup that is older than the checkpoint.
 
 ### Repeated refusals
 

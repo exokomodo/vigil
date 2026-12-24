@@ -2,6 +2,7 @@
 
 mod key_command;
 mod signing_key;
+mod verify_log;
 
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -22,6 +23,9 @@ use vigil_core::{
 use zeroize::Zeroizing;
 
 use crate::signing_key::{KeySource, create_stored_key, load_key_file, write_key_file};
+
+#[cfg(test)]
+use {tempfile as _, vigil_server as _};
 
 static ID_SEQ: AtomicU64 = AtomicU64::new(1);
 
@@ -273,6 +277,22 @@ enum Commands {
         lookup: Option<String>,
     },
 
+    /// Check the server's audit and event log against a signed checkpoint kept from an earlier digest.
+    VerifyLog {
+        /// Path to the server's `SQLite` database. It is only read, and the server may keep running.
+        #[arg(long)]
+        db: PathBuf,
+
+        /// Path to the checkpoint JSON file, kept where the server's operator cannot change it.
+        #[arg(long)]
+        checkpoint: PathBuf,
+
+        /// Server public key (base64url string, or path to a file holding it), noted when the
+        /// checkpoint was saved.
+        #[arg(long, allow_hyphen_values = true)]
+        server_key: String,
+    },
+
     /// Generate Android Device Owner factory-reset QR provisioning JSON.
     AndroidQr {
         /// HTTPS URL where the Vigil Android APK can be downloaded during setup.
@@ -479,6 +499,11 @@ fn run(cli: Cli) -> Result<(), String> {
             expected_sha256,
             lookup,
         } => cmd_verify_lists(&file, expected_sha256.as_deref(), lookup.as_deref()),
+        Commands::VerifyLog {
+            db,
+            checkpoint,
+            server_key,
+        } => verify_log::run(&db, &checkpoint, &server_key),
         Commands::AndroidQr {
             apk_url,
             apk_checksum,

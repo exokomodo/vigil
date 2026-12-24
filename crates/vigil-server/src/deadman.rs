@@ -156,7 +156,9 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize).
+/// records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
+/// says it is time to.
 #[must_use]
 pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> JoinHandle<()> {
     tokio::spawn(async move {
@@ -169,6 +171,12 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             state
                 .refusals
                 .summarize(&state.db, state.clock.now_unix_ts());
+            if let Err(err) = state
+                .db
+                .sign_log_checkpoint_if_due(&state.server_keypair, state.clock.now_unix_ts())
+            {
+                tracing::error!(error = %err, "signing the log checkpoint failed");
+            }
         }
     })
 }

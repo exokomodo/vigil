@@ -21,6 +21,8 @@ column audit_log.action TEXT
 column audit_log.actor_id TEXT
 column audit_log.actor_type TEXT
 column audit_log.details_json TEXT
+column audit_log.entry_hash TEXT
+column audit_log.prev_hash TEXT
 column audit_log.target_id TEXT
 column check_ins.author_id TEXT
 column check_ins.author_role TEXT
@@ -48,6 +50,11 @@ column heartbeats.counters_json TEXT
 column heartbeats.device_id TEXT
 column heartbeats.health_flags_json TEXT
 column heartbeats.protection_tier TEXT
+column log_chain.chain_id TEXT
+column log_chain.head_hash TEXT
+column log_checkpoint.payload_jcs TEXT
+column log_checkpoint.server_pk_b64 TEXT
+column log_checkpoint.signature_ed25519 TEXT
 column mdm_commands.command_uuid TEXT
 column mdm_commands.payload_plist TEXT
 column mdm_commands.queued_by TEXT
@@ -103,9 +110,11 @@ column quorum_requests.user_id TEXT
 column server_key_identity.master_key_check TEXT
 column server_key_identity.signing_pk_b64 TEXT
 column tamper_events.device_id TEXT
+column tamper_events.entry_hash TEXT
 column tamper_events.id TEXT
 column tamper_events.kind TEXT
 column tamper_events.metadata_json TEXT
+column tamper_events.prev_hash TEXT
 column tamper_events.severity TEXT
 column unlock_grants.device_id TEXT
 column unlock_grants.id TEXT
@@ -170,6 +179,7 @@ field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
 field CategoriesConfig.list_bundle_sha256: Option<String>
+field ChainStart.chain_id: String
 field CheckAntiBypassRequest.dst_host: Option<String>
 field CheckAntiBypassRequest.dst_ip: Option<String>
 field CheckAntiBypassResponse.finding: Option<vigil_core::BypassFinding>
@@ -295,6 +305,18 @@ field LocalAiAlert.domain_if_known: Option<String>
 field LocalAiConfig.extra_excluded_apps: Vec<String>
 field LocalAiConfig.mode: String
 field LocalAiConfig.monitored_app_categories: Vec<String>
+field LogCheckpoint.chain_id: String
+field LogCheckpoint.head_hash: String
+field LogRow::AuditLog.action: &'a str
+field LogRow::AuditLog.actor_id: &'a str
+field LogRow::AuditLog.actor_type: &'a str
+field LogRow::AuditLog.details_json: &'a str
+field LogRow::AuditLog.target_id: Option<&'a str>
+field LogRow::TamperEvents.device_id: &'a str
+field LogRow::TamperEvents.id: &'a str
+field LogRow::TamperEvents.kind: &'a str
+field LogRow::TamperEvents.metadata_json: &'a str
+field LogRow::TamperEvents.severity: &'a str
 field LoginReq.email: String
 field LoginReq.password: String
 field LoginResp.moderator_id: String
@@ -442,6 +464,9 @@ field SignedEnvelope.moderator_key_id: String
 field SignedEnvelope.payload_jcs: String
 field SignedEnvelope.signature_ed25519: String
 field SignedHeartbeat.signature_ed25519: String
+field SignedLogCheckpoint.payload_jcs: String
+field SignedLogCheckpoint.server_pk_b64: String
+field SignedLogCheckpoint.signature_ed25519: String
 field SmtpConfig.from: String
 field SmtpConfig.host: String
 field SmtpConfig.password: Option<String>
@@ -505,6 +530,7 @@ field UserRecord.id: String
 field UserRecord.status: String
 field UserSummaryResp.active_policy_summary: Option<serde_json::Value>
 field UserSummaryResp.display_name: String
+field UserSummaryResp.log_checkpoint: Option<vigil_core::SignedLogCheckpoint>
 field UserSummaryResp.status: String
 field UserSummaryResp.user_id: String
 field ValidateModeratorKeyRequest.moderator_pk_b64: String
@@ -513,6 +539,7 @@ field VerifyListsSummary.categories: Vec<String>
 field VerifyListsSummary.lookup_categories: Option<Vec<String>>
 field VerifyListsSummary.lookup_domain: Option<String>
 field VerifyListsSummary.payload_sha256: String
+field VerifyLogSummary.chain_id: String
 field VerifyOfflineRequest.challenge: String
 field VerifyOfflineRequest.device_id: String
 field VerifyOfflineRequest.device_short_id_hex: String

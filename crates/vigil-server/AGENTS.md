@@ -14,8 +14,8 @@ statements that runs at every start. There is no migration framework and no sche
   queries that use the new column fail on servers already in use. The tests will not show this, because each one
   starts with a new database.
 - **A new column therefore needs an explicit upgrade step** that also runs at start and is safe to repeat: check
-  for the column, then `ALTER TABLE ... ADD COLUMN` with a default. No such step exists yet, so the first one sets
-  the pattern. Raise it before writing it.
+  for the column, then `ALTER TABLE ... ADD COLUMN`, in one transaction. `upgrade` in `src/db/log_chain.rs` is the
+  pattern. Raise a new one before writing it.
 - **Test the upgrade.** Create a database file with the old schema, open it with `Database::open`, and use it.
 - **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
   They are the record that people rely on.
@@ -68,7 +68,10 @@ forgets to check is public**. Every new route needs a decision, made in the hand
   them.
 - **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. The
   audit list is visible to every moderator on the server today.
-- **Rows in `audit_log` and `tamper_events` are only ever inserted.** Do not add an update or delete.
+- **Rows in `audit_log` and `tamper_events` are only ever inserted**, through `append_audit` and `append_event` in
+  `src/db/log_chain.rs`, which link them into the log chain. An `INSERT` anywhere else breaks verification. Do not
+  add an update or delete. A new column of either table is not covered by the chain until `LogRow` in `vigil-core`
+  has it, and that changes the hash format.
 - **A rejected claim is itself an event.** When a device claims a release that no stored grant supports, the server
   stores an `UNINSTALL_ATTEMPT` and keeps the dead-man's switch armed. Follow that: record the refusal, do not only
   return an error.
