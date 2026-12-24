@@ -353,39 +353,49 @@ impl DnsGateway {
         // 4. Forward allowed query to upstream DNS resolver.
         let upstream_resp = upstream.forward(query_packet).await?;
 
-        // 5. CNAME-cloaking defense: inspect every CNAME hop against policy + lists.blk.
-        if let Ok(parsed_resp) = DnsMessage::parse(&upstream_resp) {
-            let cname_targets = extract_cname_targets(&parsed_resp);
-            for target in &cname_targets {
-                let target_cats = profile
-                    .domain_categories
-                    .get(&normalize_domain(target))
-                    .cloned()
-                    .unwrap_or_default();
-                let target_cat_refs: Vec<&str> = target_cats.iter().map(String::as_str).collect();
-                let cname_dec = evaluator.evaluate_domain_with_blocklist_bytes(
-                    target,
-                    &target_cat_refs,
-                    profile.blocklist_bytes.as_deref(),
-                    clock,
-                )?;
-                if cname_dec.is_denied() {
-                    return Ok(DnsGatewayOutcome {
-                        response_packet: build_nxdomain_response(query_packet)?,
-                        domain: question.name,
-                        matched_device_id: profile.device_id,
-                        blocked: true,
-                        safesearch_rewritten: false,
-                        ech_stripped: false,
-                    });
-                }
+        // 5. Fail closed on malformed upstream responses, and inspect every CNAME hop against
+        //    anti-bypass rules, policy, and lists.blk.
+        let parsed_resp = DnsMessage::parse(&upstream_resp)?;
+        let cname_targets = extract_cname_targets(&parsed_resp);
+        for target in &cname_targets {
+            if antibypass.check_domain(target).is_some() {
+                return Ok(DnsGatewayOutcome {
+                    response_packet: build_nxdomain_response(query_packet)?,
+                    domain: question.name,
+                    matched_device_id: profile.device_id,
+                    blocked: true,
+                    safesearch_rewritten: false,
+                    ech_stripped: false,
+                });
+            }
+            let target_cats = profile
+                .domain_categories
+                .get(&normalize_domain(target))
+                .cloned()
+                .unwrap_or_default();
+            let target_cat_refs: Vec<&str> = target_cats.iter().map(String::as_str).collect();
+            let cname_dec = evaluator.evaluate_domain_with_blocklist_bytes(
+                target,
+                &target_cat_refs,
+                profile.blocklist_bytes.as_deref(),
+                clock,
+            )?;
+            if cname_dec.is_denied() {
+                return Ok(DnsGatewayOutcome {
+                    response_packet: build_nxdomain_response(query_packet)?,
+                    domain: question.name,
+                    matched_device_id: profile.device_id,
+                    blocked: true,
+                    safesearch_rewritten: false,
+                    ech_stripped: false,
+                });
             }
         }
 
-        // 6. Strip RFC 9460 ECH parameters from HTTPS/SVCB answers when configured.
-        if profile.policy.enforcement.strip_ech_records
-            && let Ok((rewritten, stripped)) = strip_ech_from_response(&upstream_resp)
-        {
+        // 6. Strip RFC 9460 ECH parameters from HTTPS/SVCB answers when configured, failing
+        //    closed on malformed SVCB/HTTPS records.
+        if profile.policy.enforcement.strip_ech_records {
+            let (rewritten, stripped) = strip_ech_from_response(&upstream_resp)?;
             return Ok(DnsGatewayOutcome {
                 response_packet: rewritten,
                 domain: question.name,
