@@ -162,6 +162,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
         .route("/assets/failure-messages.js", get(web::failure_messages_js))
         .route("/assets/answer-request.js", get(web::answer_request_js))
+        .route("/assets/grant-text.js", get(web::grant_text_js))
+        .route("/assets/approve-panel.js", get(web::approve_panel_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))
@@ -1084,16 +1086,20 @@ async fn mod_resolve_request(
             "approving an access request requires a signed grant_envelope".to_owned(),
         )
     })?;
-    let grant_record =
-        verify_and_store_grant(&state, &moderator, &access_req.device_id, envelope, now)?;
+    let (grant_record, pin_known) =
+        verify_grant_for_device(&state, &moderator, &access_req.device_id, envelope, now)?;
+    if grant_record.expires_at < now {
+        return Err(ApiError::BadRequest(
+            "the grant has already expired".to_owned(),
+        ));
+    }
 
-    state.db.resolve_access_request(
-        &request_id,
-        "approved",
-        &moderator.id,
-        Some(&grant_record.id),
-        now,
-    )?;
+    state
+        .db
+        .approve_access_request(&request_id, &grant_record, now)?;
+    if !pin_known {
+        audit_unknown_pin(&state, &moderator.id, &grant_record, now)?;
+    }
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
@@ -2990,6 +2996,24 @@ fn verify_and_store_grant(
     envelope: SignedEnvelope,
     now: u64,
 ) -> Result<UnlockGrantRecord, ApiError> {
+    let (record, pin_known) =
+        verify_grant_for_device(state, moderator, expected_device_id, envelope, now)?;
+    state.db.insert_unlock_grant(&record)?;
+    if !pin_known {
+        audit_unknown_pin(state, &moderator.id, &record, now)?;
+    }
+    Ok(record)
+}
+
+/// Check a grant without storing it. The flag says whether the server knows the key that the device
+/// pinned. If it does, the grant is signed with that key.
+fn verify_grant_for_device(
+    state: &AppState,
+    moderator: &ModeratorRecord,
+    expected_device_id: &str,
+    envelope: SignedEnvelope,
+    now: u64,
+) -> Result<(UnlockGrantRecord, bool), ApiError> {
     let record = verify_grant_record(moderator, expected_device_id, envelope, now)?;
     let pin = state.db.get_device_pin(expected_device_id)?;
     if let Some(ref pin) = pin
@@ -3000,11 +3024,7 @@ fn verify_and_store_grant(
             pin.moderator_id, pin.moderator_key_id
         )));
     }
-    state.db.insert_unlock_grant(&record)?;
-    if pin.is_none() {
-        audit_unknown_pin(state, &moderator.id, &record, now)?;
-    }
-    Ok(record)
+    Ok((record, pin.is_some()))
 }
 
 /// Record that a grant was stored for a device whose pinned key the server does not know.

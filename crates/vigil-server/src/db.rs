@@ -2543,23 +2543,52 @@ impl Database {
         resolved_at: u64,
     ) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let updated = conn.execute(
-            "UPDATE access_requests
-             SET status = ?1, resolved_by = ?2, grant_id = ?3, resolved_at = ?4
-             WHERE id = ?5 AND status = 'pending'",
-            params![
-                status,
-                moderator_id,
-                grant_id,
-                to_i64(resolved_at),
-                request_id
-            ],
+        resolve_request(
+            &conn,
+            request_id,
+            status,
+            moderator_id,
+            grant_id,
+            resolved_at,
+        )
+    }
+
+    /// Store `grant` and mark a pending access request as approved with it, all or nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the request is not pending or the grant is already stored, or
+    /// [`DbError::Sqlite`] on database errors. Nothing is stored in either case.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn approve_access_request(
+        &self,
+        request_id: &str,
+        grant: &UnlockGrantRecord,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let is_stored: bool = tx.query_row(
+            "SELECT EXISTS(SELECT 1 FROM unlock_grants WHERE id = ?1)",
+            [&grant.id],
+            |r| r.get(0),
         )?;
-        if updated != 1 {
+        if is_stored {
             return Err(DbError::Conflict(format!(
-                "access request {request_id} is not pending or does not exist"
+                "grant {} was already submitted",
+                grant.id
             )));
         }
+        insert_grant(&tx, grant)?;
+        resolve_request(
+            &tx,
+            request_id,
+            "approved",
+            &grant.moderator_id,
+            Some(&grant.id),
+            resolved_at,
+        )?;
+        tx.commit()?;
         Ok(())
     }
 
@@ -4387,6 +4416,34 @@ fn backfill_device_pins(conn: &Connection) -> Result<(), DbError> {
          HAVING COUNT(DISTINCT m.id) = 1",
         [],
     )?;
+    Ok(())
+}
+
+fn resolve_request(
+    conn: &Connection,
+    request_id: &str,
+    status: &str,
+    moderator_id: &str,
+    grant_id: Option<&str>,
+    resolved_at: u64,
+) -> Result<(), DbError> {
+    let updated = conn.execute(
+        "UPDATE access_requests
+         SET status = ?1, resolved_by = ?2, grant_id = ?3, resolved_at = ?4
+         WHERE id = ?5 AND status = 'pending'",
+        params![
+            status,
+            moderator_id,
+            grant_id,
+            to_i64(resolved_at),
+            request_id
+        ],
+    )?;
+    if updated != 1 {
+        return Err(DbError::Conflict(format!(
+            "access request {request_id} is not pending or does not exist"
+        )));
+    }
     Ok(())
 }
 

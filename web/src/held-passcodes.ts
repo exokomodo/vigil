@@ -619,7 +619,7 @@ function find<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-function textEl<K extends keyof HTMLElementTagNameMap>(
+export function textEl<K extends keyof HTMLElementTagNameMap>(
   tag: K,
   text: string,
   className = ""
@@ -636,7 +636,7 @@ function bulletList(items: string[]): HTMLElement {
   return el;
 }
 
-function button(
+export function button(
   label: string,
   action: () => void | Promise<void>,
   isPrimary = false

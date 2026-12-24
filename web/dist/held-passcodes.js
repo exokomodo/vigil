@@ -438,7 +438,7 @@ function find(id) {
     }
     return el;
 }
-function textEl(tag, text, className = "") {
+export function textEl(tag, text, className = "") {
     const el = document.createElement(tag);
     el.textContent = text;
     el.className = className;
@@ -449,7 +449,7 @@ function bulletList(items) {
     el.append(...items.map((item) => textEl("li", item)));
     return el;
 }
-function button(label, action, isPrimary = false) {
+export function button(label, action, isPrimary = false) {
     const el = textEl("button", label, isPrimary ? "btn btn-primary" : "btn");
     el.type = "button";
     el.addEventListener("click", () => {

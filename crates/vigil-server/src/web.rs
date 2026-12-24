@@ -14,6 +14,8 @@ const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
+const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
+const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -54,6 +56,16 @@ pub async fn failure_messages_js() -> Response {
 /// Serve the module that sends a moderator's answer to an access request.
 pub async fn answer_request_js() -> Response {
     script(ANSWER_REQUEST_JS)
+}
+
+/// Serve the module that checks a pasted grant and writes the command that signs one.
+pub async fn grant_text_js() -> Response {
+    script(GRANT_TEXT_JS)
+}
+
+/// Serve the module in which a moderator pastes a signed grant.
+pub async fn approve_panel_js() -> Response {
+    script(APPROVE_PANEL_JS)
 }
 
 fn script(source: &'static str) -> Response {
