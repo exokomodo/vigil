@@ -49,7 +49,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 7);
+    assert_eq!(forms.len(), 6);
     for form in forms {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
     }
