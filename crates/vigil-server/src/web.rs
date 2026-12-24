@@ -17,6 +17,7 @@ const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.j
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
 const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
 const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
+const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -72,6 +73,11 @@ pub async fn approve_panel_js() -> Response {
 /// Serve the module that puts times, IDs and event details into words.
 pub async fn readable_js() -> Response {
     script(READABLE_JS)
+}
+
+/// Serve the module that shows when a table has more columns than fit.
+pub async fn table_scroll_js() -> Response {
+    script(TABLE_SCROLL_JS)
 }
 
 fn script(source: &'static str) -> Response {

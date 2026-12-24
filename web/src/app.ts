@@ -16,6 +16,7 @@ import {
   timeHtml,
 } from "./readable.js";
 import { showStatus } from "./status.js";
+import { setupTableScroll } from "./table-scroll.js";
 import { tabForKey } from "./tabs.js";
 
 interface UserSummaryItem {
@@ -1123,6 +1124,7 @@ function onSubmit(form: HTMLFormElement, handler: () => Promise<void>): void {
 
 window.addEventListener("DOMContentLoaded", () => {
   setupTabs();
+  setupTableScroll();
   onSubmit(loginForm, handleLogin);
   onSubmit(byId<HTMLFormElement>("offline-form"), handleOfflineCalc);
   onSubmit(byId<HTMLFormElement>("user-login-form"), handleUserLogin);

@@ -116,6 +116,7 @@ p { text-wrap: pretty; }
   color: var(--color-text);
   text-transform: uppercase;
   letter-spacing: 0.05em;
+  overflow-wrap: anywhere;
 }
 
 .kpi-value {
@@ -207,6 +208,22 @@ input, select, textarea {
 .btn-primary { background: var(--color-action-solid); color: var(--color-action-text); }
 .btn-danger { background: var(--color-status-bad-bg); border-color: var(--color-status-bad-bg); color: var(--color-status-bad-text); }
 
+.table-box { position: relative; }
+.table-hint { position: relative; z-index: 2; margin: 0; padding-block-end: 0.5rem; background: var(--color-bg-raised); }
+.table-scroll { overflow-x: auto; overscroll-behavior-x: contain; }
+.table-scroll:focus-visible { outline-offset: calc(-1 * var(--rule)); }
+.table-box::before, .table-box::after {
+  position: absolute;
+  inset-block: 0;
+  inline-size: 0.75rem;
+  z-index: 1;
+  pointer-events: none;
+  opacity: 0.45;
+}
+.table-box::before { left: 0; background: linear-gradient(to right, var(--color-rule), transparent); }
+.table-box::after { right: 0; background: linear-gradient(to left, var(--color-rule), transparent); }
+.table-box.more-before::before, .table-box.more-after::after { content: ""; }
+
 .data-table { width: 100%; border-collapse: collapse; font-size: 0.9375rem; }
 .data-table th, .data-table td {
   border-block-end: var(--rule-thin) solid var(--color-rule);
@@ -274,6 +291,7 @@ input, select, textarea {
   padding: 0.75rem 0;
 }
 
+.card-row > * { min-width: 0; overflow-wrap: anywhere; }
 .held-row > :first-child { flex: 1 1 20rem; min-width: 0; }
 .held-row p { margin: 0.35rem 0 0; }
 .held-row .actions { align-items: center; }

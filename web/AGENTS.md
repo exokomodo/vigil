@@ -48,7 +48,9 @@ before you add anything, and reuse what is there.
   background.
 - **Keep it accessible:** a visible `:focus-visible` outline, a label on every input, readable contrast, and no
   motion for people who ask for reduced motion.
-- Check both at a phone width. Wide tables and long IDs are what usually break the layout.
+- Check both at a phone width. Wide tables and long IDs are what usually break the layout. Put a
+  console table in `.table-box` and `.table-scroll`, as the two in `index.html` are, so that
+  `web/src/table-scroll.ts` can show that there are more columns and let the keyboard scroll them.
 
 ## Console code
 
