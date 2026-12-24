@@ -43,6 +43,8 @@ async fn sweep_with_scopes(scopes: &[&str]) -> (String, usize) {
         enrolled_at: T0,
     })
     .expect("device");
+    let changed = db.set_device_deadman_state(DEVICE, "healthy", None);
+    assert!(changed.expect("state"));
     for (index, scope_json) in scopes.iter().enumerate() {
         db.insert_unlock_grant(&UnlockGrantRecord {
             id: format!("grt_{index}"),

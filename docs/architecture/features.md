@@ -50,7 +50,7 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-040 | C ABI for Swift and Kotlin | Implemented | `crates/vigil-ffi/src/lib.rs` |
+| F-040 | C ABI for Swift and Kotlin | Partial | `crates/vigil-ffi/src/lib.rs`. Only the unfinished shims call it. No enrollment, heartbeat or grant functions |
 | F-041 | macOS posture status and hardening bundle | Implemented | `crates/vigil-daemon/src/macos.rs` |
 | F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
 | F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
@@ -69,7 +69,7 @@ the crate named in the section heading.
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
 | F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`) |
 | F-063 | Separate operator role | Planned | #39 |
-| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`). A released device is refused |
+| F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs` |
 | F-066 | Permanent record of silent periods | Planned | #24 |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`. The daemon has no command to send one |
@@ -78,7 +78,7 @@ the crate named in the section heading.
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
 | F-072 | Tamper-evident audit log | Planned | #27 |
-| F-073 | Keys that survive a restart | Planned | #44 |
+| F-073 | Keys that survive a restart | Implemented | `src/keys.rs`. No key rotation |
 | F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs`. Open to anyone who can reach it, with a limit per source address |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
@@ -96,11 +96,12 @@ the crate named in the section heading.
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
 | F-090 | Release checked against a stored grant or a generated offline code | Implemented | `crates/vigil-server/src/api.rs` (`release_basis`). Codes made with `vigilctl` are not recognized |
-| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role |
+| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role. The stored grant must be signed by the key the device pinned |
 | F-092 | Two signatures checked by the device | Planned | #28 |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
 | F-094 | Key generation, and policy and grant signing | Implemented | `crates/vigil-cli/src/main.rs` |
 | F-095 | Keys that suit password managers | Partial | `crates/vigil-core/src/key_text.rs`, `web/src/key-setup.ts`. Moderator signing keys only. Saving was tried only in Chromium. Reading keys from a password manager is planned (#69) |
+| F-122 | Console sign-in that suits password managers | Partial | `web/dist/index.html`, `web/src/app.ts`. No form to register or change a password. Tried only in Chromium (#67) |
 | F-096 | Passkey sign-in | Planned | #68 |
 | F-097 | Key rotation and recovery | Planned | #71 |
 
@@ -115,5 +116,5 @@ the crate named in the section heading.
 | F-114 | Label-only reporting contract | Planned | #54 |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |
 | F-116 | On-device interrupts | Planned | #56 |
-| F-117 | Tests that prove no image data is stored or sent | Planned | #40 |
+| F-117 | Tests that no image data is stored or sent | Implemented | [What they cover](../no-image-data.md). `crates/vigil-server/tests/image_data_schema.rs`, `image_data_removal.rs`, `crates/vigil-ai/tests/no_disk_writes.rs` |
 | F-118 | Cross-checked signals and findings with evidence | Planned | #60, #61 |

@@ -4,8 +4,9 @@ use serde::de::Error as _;
 use serde::{Deserialize, Deserializer};
 use serde_json::Value;
 use vigil_core::{
-    CryptoError, DevicePublicKey, HeartbeatPayload, SignedHeartbeat, TamperEventKind,
-    TelemetryEvent, TelemetrySeverity, verify_heartbeat, verify_heartbeat_json,
+    CryptoError, DevicePublicKey, HeartbeatPayload, RemovedMedia, SignedHeartbeat, TamperEventKind,
+    TelemetryEvent, TelemetrySeverity, contains_binary_data, remove_media, verify_heartbeat,
+    verify_heartbeat_json,
 };
 
 /// Longest name of an unknown event kind that is accepted.
@@ -19,6 +20,26 @@ pub enum ReportedEvent {
     Known(TelemetryEvent),
     /// An event of any other kind.
     Unknown(UnknownEvent),
+}
+
+impl ReportedEvent {
+    /// Take image data out of what the device chose freely, which is the metadata and the event ID. An
+    /// ID that holds image data becomes `new_id`.
+    pub fn remove_media(&mut self, new_id: impl FnOnce() -> String) -> RemovedMedia {
+        let (event_id, metadata) = match self {
+            Self::Known(event) => (&mut event.event_id, &mut event.metadata),
+            Self::Unknown(event) => (&mut event.event_id, &mut event.metadata),
+        };
+        let mut removed = remove_media(metadata);
+        if contains_binary_data(event_id) {
+            removed.add(RemovedMedia {
+                values: 1,
+                bytes: event_id.len(),
+            });
+            *event_id = new_id();
+        }
+        removed
+    }
 }
 
 /// An event whose kind this server does not know.

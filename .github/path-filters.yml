@@ -16,6 +16,7 @@ rust: &rust
   # Embedded with include_str!.
   - data/**
   - web/dist/**
+  - web/src/app.ts
 release:
   - *rust
   - .github/workflows/release.yml

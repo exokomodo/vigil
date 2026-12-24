@@ -935,16 +935,16 @@ impl DaemonAgent {
 
     /// Probe what this device enforces at this moment.
     ///
-    /// The flags are booleans, so there is no value for "unknown". Whatever cannot be measured is false,
-    /// and the server treats the device as degraded.
+    /// Whatever cannot be measured is false, and the server treats the device as degraded. Leaving a flag
+    /// out would say "unknown", but servers up to 0.2.0 refuse such a heartbeat.
     async fn measure_health(&mut self, clock_tamper_detected: bool) -> HealthFlags {
         HealthFlags {
-            dns_proxy_active: self.dns_proxy.answers_queries().await,
-            network_filter_active: self.firewall.is_enforced(),
-            device_owner_or_mdm_active: people_lack_root(),
+            dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
+            network_filter_active: Some(self.firewall.is_enforced()),
+            device_owner_or_mdm_active: Some(people_lack_root()),
             // After a restart, the time is only what the wall clock says until the server confirms it.
-            clock_verified: self.server_time_known && !clock_tamper_detected,
-            local_ai_state: "disabled".to_owned(),
+            clock_verified: Some(self.server_time_known && !clock_tamper_detected),
+            local_ai_state: Some("disabled".to_owned()),
         }
     }
 

@@ -160,7 +160,7 @@ pub struct DeviceRecord {
     pub last_heartbeat_seq: u64,
     /// Dead-man's-switch grace window in seconds.
     pub heartbeat_grace_sec: u64,
-    /// Dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    /// Dead-man's-switch state (`healthy | degraded | unknown | travel | missing | tamper_suspected | unenrolled`).
     pub deadman_state: String,
     /// Highest policy version reported by the device.
     pub active_policy_version: u64,
@@ -373,10 +373,12 @@ pub struct AccountabilityDigest {
     pub display_name: String,
     /// Generation timestamp (Unix seconds).
     pub generated_at: u64,
-    /// Whole days elapsed since the latest severe event (or earliest active enrollment).
-    pub clean_streak_days: u64,
-    /// Overall protection posture score from `0` to `100`.
-    pub protection_score: u8,
+    /// Whole days elapsed since the latest severe event (or earliest active enrollment), or `None` if no
+    /// active device has ever sent a heartbeat.
+    pub clean_streak_days: Option<u64>,
+    /// Overall protection posture score from `0` to `100`, or `None` if no active device has ever sent a
+    /// heartbeat.
+    pub protection_score: Option<u8>,
     /// Trailing lookback window metrics.
     pub window: WindowSummary,
     /// Prioritized plain-English diagnostics for any degraded or unhardened device.
@@ -557,6 +559,15 @@ pub struct QuorumRequestWithApprovals {
     pub approvals: Vec<QuorumApprovalRecord>,
 }
 
+/// The one moderator key a device was given to pin at enrollment (`device_moderator_pins`).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DevicePinRecord {
+    /// Moderator who issued the enrollment token.
+    pub moderator_id: String,
+    /// ID of the key returned to the device.
+    pub moderator_key_id: String,
+}
+
 /// Input parameters for registering a new enrolled device.
 pub struct NewDevice<'a> {
     /// Device ID.
@@ -599,10 +610,32 @@ pub struct NewHeartbeat<'a> {
     pub health_flags_json: &'a str,
     /// Serialized telemetry counters JSON.
     pub counters_json: &'a str,
-    /// Resulting dead-man's-switch state (`healthy | degraded`).
+    /// Resulting dead-man's-switch state (`healthy | degraded | unknown | travel`).
     pub deadman_state: &'a str,
     /// Updated heartbeat grace window from active policy, if any.
     pub heartbeat_grace_sec: Option<u64>,
+}
+
+/// Whether a database belongs to the server keys it was opened with.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ServerKeyStatus {
+    /// It belongs to these keys.
+    Match,
+    /// It belongs to other keys.
+    Mismatch,
+    /// It is in use, but no keys were recorded.
+    Unrecorded,
+    /// It is not in use, and no keys were recorded.
+    Unused,
+}
+
+/// What stopped working when a database was moved to other server keys.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct KeyReplacement {
+    /// Alert channels that get no alerts until their settings are saved again.
+    pub unusable_alert_channels: usize,
+    /// Devices, not yet released, that have to be enrolled again unless they were enrolled with these keys.
+    pub stranded_devices: usize,
 }
 
 /// A generated offline code that releases a device (`offline_release_codes`). The code itself is not
@@ -1031,10 +1064,17 @@ impl Database {
                 last_heartbeat_at       INTEGER,
                 last_heartbeat_seq      INTEGER NOT NULL DEFAULT 0,
                 heartbeat_grace_sec     INTEGER NOT NULL DEFAULT 14400,
-                deadman_state           TEXT NOT NULL DEFAULT 'healthy',
+                deadman_state           TEXT NOT NULL DEFAULT 'unknown',
                 active_policy_version   INTEGER NOT NULL DEFAULT 0,
                 enrolled_at             INTEGER NOT NULL,
                 unenrolled_at           INTEGER
+            );
+
+            CREATE TABLE IF NOT EXISTS device_moderator_pins (
+                device_id        TEXT PRIMARY KEY REFERENCES devices(id),
+                moderator_id     TEXT NOT NULL REFERENCES moderators(id),
+                moderator_key_id TEXT NOT NULL,
+                pinned_at        INTEGER NOT NULL
             );
 
             CREATE TABLE IF NOT EXISTS policies (
@@ -1213,6 +1253,13 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_check_ins_user_created
                 ON check_ins(user_id, created_at DESC);
 
+            CREATE TABLE IF NOT EXISTS server_key_identity (
+                id                INTEGER PRIMARY KEY CHECK (id = 1),
+                master_key_check  TEXT NOT NULL,
+                signing_pk_b64    TEXT NOT NULL,
+                recorded_at       INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS offline_release_codes (
                 id                TEXT PRIMARY KEY,
                 device_id         TEXT NOT NULL REFERENCES devices(id),
@@ -1228,8 +1275,13 @@ impl Database {
             -- Earlier versions let a heartbeat change the state of a released device.
             UPDATE devices SET deadman_state = 'unenrolled'
              WHERE unenrolled_at IS NOT NULL AND deadman_state <> 'unenrolled';
+
+            -- Earlier versions called a device healthy before its first heartbeat.
+            UPDATE devices SET deadman_state = 'unknown'
+             WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
+        backfill_device_pins(&conn)?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1256,6 +1308,117 @@ impl Database {
         let done = work(&tx)?;
         tx.0.commit().map_err(DbError::from)?;
         Ok(done)
+    }
+
+    /// Compare the master key and `signing_pk_b64` with the keys this database belongs to.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn server_key_status(&self, signing_pk_b64: &str) -> Result<ServerKeyStatus, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let recorded = conn
+            .query_row(
+                "SELECT master_key_check, signing_pk_b64 FROM server_key_identity WHERE id = 1",
+                [],
+                |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?)),
+            )
+            .optional()?;
+        if let Some((check, pk)) = recorded {
+            let matches = check == master_key_check(&self.master_key) && pk == signing_pk_b64;
+            return Ok(if matches {
+                ServerKeyStatus::Match
+            } else {
+                ServerKeyStatus::Mismatch
+            });
+        }
+        let in_use: bool = conn.query_row(
+            "SELECT EXISTS (SELECT 1 FROM moderators)
+                 OR EXISTS (SELECT 1 FROM users)
+                 OR EXISTS (SELECT 1 FROM devices)",
+            [],
+            |r| r.get(0),
+        )?;
+        Ok(if in_use {
+            ServerKeyStatus::Unrecorded
+        } else {
+            ServerKeyStatus::Unused
+        })
+    }
+
+    /// Record that this database belongs to its master key and `signing_pk_b64`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] if keys are already recorded, or on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn record_server_keys(&self, signing_pk_b64: &str, now: u64) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO server_key_identity (id, master_key_check, signing_pk_b64, recorded_at)
+             VALUES (1, ?1, ?2, ?3)",
+            params![
+                master_key_check(&self.master_key),
+                signing_pk_b64,
+                to_i64(now)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Move this database to its master key and `signing_pk_b64`, and write to the audit log what
+    /// stops working. Nothing is deleted: a channel that cannot be decrypted is listed as unusable,
+    /// and the dead-man's switch stays armed for every device.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure, in which case nothing has changed.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn replace_server_keys(
+        &self,
+        signing_pk_b64: &str,
+        now: u64,
+    ) -> Result<KeyReplacement, DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let channels = undecryptable_alert_channels(&tx, &self.master_key)?;
+        let devices = tx
+            .prepare("SELECT id FROM devices WHERE unenrolled_at IS NULL")?
+            .query_map([], |r| r.get(0))?
+            .collect::<Result<Vec<String>, _>>()?;
+        tx.execute(
+            "INSERT INTO server_key_identity (id, master_key_check, signing_pk_b64, recorded_at)
+             VALUES (1, ?1, ?2, ?3)
+             ON CONFLICT(id) DO UPDATE SET
+               master_key_check = excluded.master_key_check,
+               signing_pk_b64 = excluded.signing_pk_b64,
+               recorded_at = excluded.recorded_at",
+            params![
+                master_key_check(&self.master_key),
+                signing_pk_b64,
+                to_i64(now)
+            ],
+        )?;
+        let details = serde_json::json!({
+            "signing_pk_b64": signing_pk_b64,
+            "unusable_alert_channel_ids": channels,
+            "stranded_device_ids": devices,
+        });
+        insert_audit(
+            &tx,
+            "operator",
+            "vigil-server",
+            "SERVER_KEYS_REPLACED",
+            None,
+            &details,
+            now,
+        )?;
+        tx.commit()?;
+        Ok(KeyReplacement {
+            unusable_alert_channels: channels.len(),
+            stranded_devices: devices.len(),
+        })
     }
 
     /// Count registered moderators (used to detect bootstrap state).
@@ -1915,7 +2078,7 @@ impl Database {
                 protection_tier, last_heartbeat_at, last_heartbeat_seq,
                 heartbeat_grace_sec, deadman_state, active_policy_version,
                 enrolled_at, unenrolled_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'healthy', 0, ?9, NULL)",
+             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, NULL, 0, ?8, 'unknown', 0, ?9, NULL)",
             params![
                 dev.id,
                 dev.user_id,
@@ -1940,11 +2103,59 @@ impl Database {
             last_heartbeat_at: None,
             last_heartbeat_seq: 0,
             heartbeat_grace_sec: dev.heartbeat_grace_sec,
-            deadman_state: "healthy".to_owned(),
+            deadman_state: "unknown".to_owned(),
             active_policy_version: 0,
             enrolled_at: dev.enrolled_at,
             unenrolled_at: None,
         })
+    }
+
+    /// Record which moderator's key `device_id` was given to pin at enrollment.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure, including when the device already has a pin.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn record_device_pin(
+        &self,
+        device_id: &str,
+        moderator: &ModeratorRecord,
+        pinned_at: u64,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO device_moderator_pins (device_id, moderator_id, moderator_key_id, pinned_at)
+             VALUES (?1, ?2, ?3, ?4)",
+            params![
+                device_id,
+                moderator.id,
+                moderator.signing_key_id,
+                to_i64(pinned_at)
+            ],
+        )?;
+        Ok(())
+    }
+
+    /// Fetch the moderator key `device_id` pinned, or `None` if the server has no record of it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_device_pin(&self, device_id: &str) -> Result<Option<DevicePinRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
+            "SELECT moderator_id, moderator_key_id FROM device_moderator_pins WHERE device_id = ?1",
+            params![device_id],
+            |r| {
+                Ok(DevicePinRecord {
+                    moderator_id: r.get(0)?,
+                    moderator_key_id: r.get(1)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(DbError::from)
     }
 
     /// Decrypt a device's stored `K_offline` secret.
@@ -2038,7 +2249,7 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
-    /// Update a device's dead-man's-switch state (`healthy | degraded | travel | missing | tamper_suspected | unenrolled`).
+    /// Update a device's dead-man's-switch state (`healthy | degraded | unknown | travel | missing | tamper_suspected | unenrolled`).
     /// Nothing changes the state of a device that was released. Returns whether the state was set.
     ///
     /// # Errors
@@ -2053,6 +2264,28 @@ impl Database {
     ) -> Result<bool, DbError> {
         let conn = self.conn.lock().expect("db lock");
         set_deadman_state(&conn, device_id, state, unenrolled_at)
+    }
+
+    /// Change a device's dead-man's-switch state only if it is still `from`.
+    /// Nothing changes the state of a device that was released. Returns whether the state changed.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn replace_device_deadman_state(
+        &self,
+        device_id: &str,
+        from: &str,
+        to: &str,
+    ) -> Result<bool, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let changed = conn.execute(
+            "UPDATE devices SET deadman_state = ?1
+             WHERE id = ?2 AND deadman_state = ?3 AND unenrolled_at IS NULL",
+            params![to, device_id, from],
+        )?;
+        Ok(changed == 1)
     }
 
     /// Publish a verified, Moderator-signed policy version (enforcing strictly monotonic version).
@@ -2155,26 +2388,7 @@ impl Database {
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO unlock_grants (
-                id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
-                payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
-            params![
-                grant.id,
-                grant.device_id,
-                grant.moderator_id,
-                grant.scope_json,
-                grant.reason,
-                to_i64(grant.not_before),
-                to_i64(grant.expires_at),
-                grant.payload_jcs,
-                grant.moderator_key_id,
-                grant.signature_b64,
-                to_i64(grant.created_at),
-            ],
-        )?;
-        Ok(())
+        insert_grant(&conn, grant)
     }
 
     /// List all non-revoked active unlock grants for `device_id` at `now_ts`.
@@ -3228,42 +3442,7 @@ impl Database {
         approval: &QuorumApprovalRecord,
     ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let existing: Option<i64> = conn
-            .query_row(
-                "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
-                params![approval.quorum_id, approval.moderator_id],
-                |r| r.get(0),
-            )
-            .optional()?;
-        if existing.is_some() {
-            return Err(DbError::Conflict(format!(
-                "moderator {} has already approved quorum request {}",
-                approval.moderator_id, approval.quorum_id
-            )));
-        }
-
-        conn.execute(
-            "INSERT INTO quorum_approvals (
-                quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-            params![
-                approval.quorum_id,
-                approval.moderator_id,
-                approval.moderator_key_id,
-                approval.grant_payload_jcs,
-                approval.signature_b64,
-                to_i64(approval.approved_at),
-            ],
-        )?;
-
-        let mut stmt = conn.prepare(
-            "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
-             FROM quorum_approvals
-             WHERE quorum_id = ?1
-             ORDER BY approved_at ASC, moderator_id ASC",
-        )?;
-        let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+        insert_quorum_approval(&conn, approval)
     }
 
     /// List all recorded approvals for `quorum_id`.
@@ -3301,18 +3480,34 @@ impl Database {
         resolved_at: u64,
     ) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let updated = conn.execute(
-            "UPDATE quorum_requests
-             SET status = ?1, grant_id = ?2, resolved_at = ?3
-             WHERE id = ?4 AND status = 'pending'",
-            params![status, grant_id, to_i64(resolved_at), quorum_id],
+        resolve_quorum(&conn, quorum_id, status, grant_id, resolved_at)
+    }
+
+    /// Record the final approval, store the release grant and mark the request approved, all or nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending, or
+    /// [`DbError::Sqlite`] on database errors. Nothing is stored in either case.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn finalize_quorum_request(
+        &self,
+        approval: &QuorumApprovalRecord,
+        grant: &UnlockGrantRecord,
+    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+        let mut conn = self.conn.lock().expect("db lock");
+        let tx = conn.transaction()?;
+        let approvals = insert_quorum_approval(&tx, approval)?;
+        insert_grant(&tx, grant)?;
+        resolve_quorum(
+            &tx,
+            &approval.quorum_id,
+            "approved",
+            Some(&grant.id),
+            approval.approved_at,
         )?;
-        if updated != 1 {
-            return Err(DbError::Conflict(format!(
-                "quorum request {quorum_id} is not pending or does not exist"
-            )));
-        }
-        Ok(())
+        tx.commit()?;
+        Ok(approvals)
     }
 
     /// List all quorum requests (with their approvals) visible to `moderator_id`.
@@ -3515,21 +3710,19 @@ impl Database {
             .filter(|req| req.created_at >= window_start)
             .count();
 
-        let clean_streak_days = if active_devices.is_empty() {
-            0
-        } else {
-            let start_anchor = active_devices
-                .iter()
-                .map(|d| d.enrolled_at)
-                .min()
-                .unwrap_or(user.created_at);
+        let first_enrolled_at = active_devices
+            .iter()
+            .filter(|d| d.last_heartbeat_at.is_some())
+            .map(|d| d.enrolled_at)
+            .min();
+        let clean_streak_days = first_enrolled_at.map(|start_anchor| {
             let streak_since = events
                 .latest_severe_at
                 .map_or(start_anchor, |ts| start_anchor.max(ts));
             now_ts.saturating_sub(streak_since) / 86_400
-        };
-
-        let protection_score = compute_protection_score(&active_devices, high_tamper_count);
+        });
+        let protection_score =
+            first_enrolled_at.map(|_| compute_protection_score(&active_devices, high_tamper_count));
         let triage = build_triage_items(&devices);
         let recent_check_ins = check_ins.into_iter().take(25).collect();
 
@@ -3555,9 +3748,6 @@ impl Database {
 }
 
 fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count: usize) -> u8 {
-    if active_devices.is_empty() {
-        return 0;
-    }
     let mut score: i32 = 100;
     let mut tier_penalty: i32 = 0;
     for dev in active_devices {
@@ -3566,7 +3756,7 @@ fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count:
         }
         match dev.deadman_state.as_str() {
             "missing" | "tamper_suspected" => score -= 35,
-            "degraded" => score -= 15,
+            "degraded" | "unknown" => score -= 15,
             _ => {}
         }
     }
@@ -3627,6 +3817,28 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
                 next_step: "Run `vigil-daemon status` (or open Vigil menu bar) to inspect disabled components."
                     .to_owned(),
             }),
+            "unknown" => {
+                let (headline, next_step) = if dev.last_heartbeat_at.is_none() {
+                    (
+                        format!("{} has not reported since it was enrolled", dev.name),
+                        "Check that Vigil is running on the device and can reach the server.",
+                    )
+                } else {
+                    (
+                        format!("{} did not report whether all of its protection works", dev.name),
+                        "Update Vigil on the device. Until it reports every part, do not count on its protection.",
+                    )
+                };
+                items.push(TriageItem {
+                    device_id: dev.id.clone(),
+                    device_name: dev.name.clone(),
+                    platform: dev.platform.clone(),
+                    category: "deadman".to_owned(),
+                    severity: "warn".to_owned(),
+                    headline,
+                    next_step: next_step.to_owned(),
+                });
+            }
             _ => {}
         }
         if dev.protection_tier != "TIER_2_HARDENED" {
@@ -3680,6 +3892,30 @@ pub fn sha256_hex(data: &[u8]) -> String {
         let _ = write!(out, "{b:02x}");
     }
     out
+}
+
+fn master_key_check(master_key: &[u8; 32]) -> String {
+    let mut mac = HmacSha256::new_from_slice(master_key).expect("HMAC accepts 32-byte key");
+    mac.update(b"exokomodo-vigil:master-key-check-v1");
+    sha256_hex(&mac.finalize().into_bytes())
+}
+
+fn undecryptable_alert_channels(
+    conn: &Connection,
+    master_key: &[u8; 32],
+) -> Result<Vec<String>, DbError> {
+    let mut stmt = conn.prepare("SELECT id, config_enc FROM alert_channels")?;
+    let rows = stmt.query_map([], |r| {
+        Ok((r.get::<_, String>(0)?, r.get::<_, Vec<u8>>(1)?))
+    })?;
+    let mut ids = Vec::new();
+    for row in rows {
+        let (id, blob) = row?;
+        if decrypt_secret(master_key, &blob).is_err() {
+            ids.push(id);
+        }
+    }
+    Ok(ids)
 }
 
 /// Encrypt secret bytes using SHA-256 CTR keystream + HMAC-SHA256 encrypt-then-MAC (`nonce[16] || ct || tag[32]`).
@@ -4112,6 +4348,112 @@ fn check_assignment_change(
             .any(|a| a.moderator_id != target && is_acting_role(&a.role));
     if !someone_can_act {
         return Err(AssignmentRefusal::LastActing);
+    }
+    Ok(())
+}
+
+/// Fill in pins for devices enrolled before `device_moderator_pins` existed.
+///
+/// Enrollment stamps the consumed token and the device with the same time, so the token that enrolled a
+/// device is always among the user's tokens consumed at `enrolled_at`. If those tokens came from more than
+/// one moderator the pin stays unknown.
+fn backfill_device_pins(conn: &Connection) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO device_moderator_pins (device_id, moderator_id, moderator_key_id, pinned_at)
+         SELECT d.id, m.id, m.signing_key_id, d.enrolled_at
+         FROM devices d
+         JOIN enrollment_tokens t ON t.user_id = d.user_id AND t.consumed_at = d.enrolled_at
+         JOIN moderators m ON m.id = t.moderator_id
+         WHERE NOT EXISTS (SELECT 1 FROM device_moderator_pins p WHERE p.device_id = d.id)
+         GROUP BY d.id
+         HAVING COUNT(DISTINCT m.id) = 1",
+        [],
+    )?;
+    Ok(())
+}
+
+fn insert_grant(conn: &Connection, grant: &UnlockGrantRecord) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO unlock_grants (
+            id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
+            payload_jcs, moderator_key_id, signature_b64, revoked_at, created_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, NULL, ?11)",
+        params![
+            grant.id,
+            grant.device_id,
+            grant.moderator_id,
+            grant.scope_json,
+            grant.reason,
+            to_i64(grant.not_before),
+            to_i64(grant.expires_at),
+            grant.payload_jcs,
+            grant.moderator_key_id,
+            grant.signature_b64,
+            to_i64(grant.created_at),
+        ],
+    )?;
+    Ok(())
+}
+
+fn insert_quorum_approval(
+    conn: &Connection,
+    approval: &QuorumApprovalRecord,
+) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+    let existing: Option<i64> = conn
+        .query_row(
+            "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",
+            params![approval.quorum_id, approval.moderator_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if existing.is_some() {
+        return Err(DbError::Conflict(format!(
+            "moderator {} has already approved quorum request {}",
+            approval.moderator_id, approval.quorum_id
+        )));
+    }
+
+    conn.execute(
+        "INSERT INTO quorum_approvals (
+            quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            approval.quorum_id,
+            approval.moderator_id,
+            approval.moderator_key_id,
+            approval.grant_payload_jcs,
+            approval.signature_b64,
+            to_i64(approval.approved_at),
+        ],
+    )?;
+
+    let mut stmt = conn.prepare(
+        "SELECT quorum_id, moderator_id, moderator_key_id, grant_payload_jcs, signature_b64, approved_at
+         FROM quorum_approvals
+         WHERE quorum_id = ?1
+         ORDER BY approved_at ASC, moderator_id ASC",
+    )?;
+    let rows = stmt.query_map(params![approval.quorum_id], map_quorum_approval)?;
+    rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+}
+
+fn resolve_quorum(
+    conn: &Connection,
+    quorum_id: &str,
+    status: &str,
+    grant_id: Option<&str>,
+    resolved_at: u64,
+) -> Result<(), DbError> {
+    let updated = conn.execute(
+        "UPDATE quorum_requests
+         SET status = ?1, grant_id = ?2, resolved_at = ?3
+         WHERE id = ?4 AND status = 'pending'",
+        params![status, grant_id, to_i64(resolved_at), quorum_id],
+    )?;
+    if updated != 1 {
+        return Err(DbError::Conflict(format!(
+            "quorum request {quorum_id} is not pending or does not exist"
+        )));
     }
     Ok(())
 }
