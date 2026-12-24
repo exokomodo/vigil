@@ -163,6 +163,7 @@ p { text-wrap: pretty; }
   margin-block-end: 1.5rem;
   border: var(--rule) solid var(--color-rule);
   font-weight: 600;
+  overflow-wrap: anywhere;
 }
 .banner-info { background: var(--color-bg-raised); }
 .banner-ok { background: var(--color-status-ok-bg); color: var(--color-status-ok-text); }
@@ -223,6 +224,11 @@ input, select, textarea {
 }
 .data-table .cell-wrap { min-width: 14rem; }
 .data-table .cell-wrap code { overflow-wrap: anywhere; }
+
+.fields { margin: 0; display: grid; gap: 0.25rem; }
+.fields dt { display: inline; font-weight: 700; overflow-wrap: anywhere; }
+.fields dt::after { content: ": "; }
+.fields dd { display: inline; margin: 0; overflow-wrap: anywhere; }
 
 .badge {
   display: inline-block;

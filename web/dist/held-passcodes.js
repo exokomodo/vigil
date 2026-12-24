@@ -3,6 +3,7 @@
 // storage, a log or an input: a password manager could offer a saved input value at sign-in.
 import { reportFailure } from "./failure-messages.js";
 import { createPasscode } from "./passcode.js";
+import { isoTime, localDay, timeTitle } from "./readable.js";
 const ADMINISTRATOR_STRENGTH = "This password is long enough that nobody can guess it. It can still be read over your shoulder.";
 const GUIDES = {
     ios: {
@@ -113,7 +114,7 @@ const KIND_LABELS = {
     administrator_password: "Administrator password",
 };
 const LAST_STEP = 4;
-const NON_BREAKING_HYPHEN = "\u2011";
+const NON_BREAKING_SPACE = "\u00a0";
 export function setupHeldPasscodes({ request, setStatus }) {
     const list = find("held-list");
     const flowBox = find("held-flow");
@@ -185,8 +186,10 @@ export function setupHeldPasscodes({ request, setStatus }) {
         const isHolder = held.holder_id === moderatorId;
         const deviceName = device?.name ?? held.device_id;
         const partnerName = (id) => partners.find((partner) => partner.moderator_id === id)?.display_name ?? id;
+        const summary = textEl("div", `${userName(userId)}'s device. Held by ${isHolder ? "you" : held.holder_name} since `, "muted");
+        summary.append(dayEl(held.held_since), ". Last confirmed ", dayEl(held.confirmed_at), ".");
         const about = document.createElement("div");
-        about.append(textEl("strong", `${KIND_LABELS[held.kind] ?? held.kind} on ${deviceName}`), textEl("div", `${userName(userId)}'s device. Held by ${isHolder ? "you" : held.holder_name} since ${day(held.held_since)}. Last confirmed ${day(held.confirmed_at)}.`, "muted"));
+        about.append(textEl("strong", `${KIND_LABELS[held.kind] ?? held.kind} on ${deviceName}`), summary);
         const notes = [];
         if (device?.deadman_state === "unenrolled") {
             notes.push("This device was released. Remove the passcode from it, then remove this record.");
@@ -460,6 +463,9 @@ export function button(label, action, isPrimary = false) {
     });
     return el;
 }
-function day(ts) {
-    return new Date(ts * 1000).toISOString().slice(0, 10).replaceAll("-", NON_BREAKING_HYPHEN);
+function dayEl(ts) {
+    const el = textEl("time", localDay(ts).replaceAll(" ", NON_BREAKING_SPACE));
+    el.dateTime = isoTime(ts);
+    el.title = timeTitle(ts);
+    return el;
 }

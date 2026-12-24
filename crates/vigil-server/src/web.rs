@@ -16,6 +16,7 @@ const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messag
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
 const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
+const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -66,6 +67,11 @@ pub async fn grant_text_js() -> Response {
 /// Serve the module in which a moderator pastes a signed grant.
 pub async fn approve_panel_js() -> Response {
     script(APPROVE_PANEL_JS)
+}
+
+/// Serve the module that puts times, IDs and event details into words.
+pub async fn readable_js() -> Response {
+    script(READABLE_JS)
 }
 
 fn script(source: &'static str) -> Response {

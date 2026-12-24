@@ -2,6 +2,7 @@
 
 import { reportFailure } from "./failure-messages.js";
 import { type GrantProblem, type RequestedAccess, checkGrant } from "./grant-text.js";
+import { localTime } from "./readable.js";
 
 export interface AnswerConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
@@ -67,9 +68,8 @@ export async function approveRequest(
     page.setStatus(reportFailure("approve_request", err), true);
     return "failed";
   }
-  const until = new Date(checked.expiresAt * 1000).toLocaleString();
   await page.reload(
-    `Approved the request for ${asked.requested_scope} until ${until}. The device gets it at its next check-in`
+    `Approved the request for ${asked.requested_scope} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
   );
   return "approved";
 }
