@@ -708,14 +708,15 @@ impl WfpWatchdog {
     ///
     /// # Errors
     ///
-    /// Returns [`WfpError`] if WFP transaction commit fails.
+    /// Returns [`WfpError`] if `cfg` is invalid or the WFP transaction commit fails.
     #[allow(clippy::missing_panics_doc)]
     pub fn apply_policy(
         &self,
         policy: &PolicyBundle,
         cfg: &WfpConfig,
     ) -> Result<WfpRuleset, WfpError> {
-        validate_wfp_config(policy, cfg)?;
+        validate_wfp_config(cfg)?;
+        crate::firewall::warn_about_unusable_endpoints(policy);
         let ruleset = compile_wfp_ruleset(policy, cfg);
         let fp = ruleset.fingerprint();
         self.backend.apply_ruleset(&ruleset)?;
@@ -785,23 +786,16 @@ pub fn render_service_dacl_sddl() -> &'static str {
     "D:(D;;WPDTSDWD;;;WD)(D;;WPDTSDWD;;;BU)(D;;WPDTSDWD;;;BA)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCLCSWRPLO;;;BU)(A;;CCLCSWRPLOCR;;;BA)"
 }
 
-/// Validate [`WfpConfig`] and policy VPN allowlist inputs before compiling WFP filters.
+/// Validate [`WfpConfig`] before compiling WFP filters.
 ///
 /// # Errors
 ///
-/// Returns [`WfpError::InvalidConfig`] if `cfg.service_sid` or any allowed VPN endpoint is invalid.
-pub fn validate_wfp_config(policy: &PolicyBundle, cfg: &WfpConfig) -> Result<(), WfpError> {
+/// Returns [`WfpError::InvalidConfig`] if `cfg.service_sid` is invalid.
+pub fn validate_wfp_config(cfg: &WfpConfig) -> Result<(), WfpError> {
     if cfg.service_sid.trim().is_empty() || cfg.service_sid.chars().any(char::is_control) {
         return Err(WfpError::InvalidConfig(
             "service_sid must be non-empty and contain no control characters".to_owned(),
         ));
-    }
-    for endpoint in &policy.anti_bypass.allowed_vpn_endpoints {
-        if !crate::firewall::is_valid_endpoint_for_firewall(endpoint) {
-            return Err(WfpError::InvalidConfig(format!(
-                "allowed VPN endpoint '{endpoint}' must be <host-or-ip>:<port> or [<ipv6>]:<port> with non-zero port"
-            )));
-        }
     }
     Ok(())
 }

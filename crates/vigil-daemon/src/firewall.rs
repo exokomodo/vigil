@@ -118,6 +118,15 @@ pub(crate) fn is_valid_endpoint_for_firewall(spec: &str) -> bool {
         })
 }
 
+/// Log each allowed VPN endpoint that the firewall rules leave out because it is malformed.
+pub(crate) fn warn_about_unusable_endpoints(policy: &PolicyBundle) {
+    for endpoint in &policy.anti_bypass.allowed_vpn_endpoints {
+        if !is_valid_endpoint_for_firewall(endpoint) {
+            tracing::warn!(%endpoint, "the firewall does not allow this malformed VPN endpoint");
+        }
+    }
+}
+
 /// Validate [`NftablesConfig`] and policy endpoint values before rendering an `nftables` ruleset.
 ///
 /// # Errors
@@ -611,18 +620,23 @@ impl FirewallWatchdog {
 
     /// Render and atomically apply the `inet vigil` ruleset for `policy`.
     ///
-    /// If this fails, the ruleset is still the expected one, and [`Self::verify_and_reconcile`] reports
-    /// that it is not in force and tries again.
+    /// If the backend fails, the ruleset is still the expected one, and [`Self::verify_and_reconcile`]
+    /// reports that it is not in force and tries again.
+    ///
+    /// A VPN endpoint that cannot be used opens nothing and is logged. It is no reason to refuse the
+    /// policy, because the device would then run without any of its firewall rules.
     ///
     /// # Errors
     ///
-    /// Returns [`FirewallError`] if applying the ruleset fails.
+    /// Returns [`FirewallError`] if `cfg` is invalid or applying the ruleset fails.
     pub fn apply_policy(
         &mut self,
         policy: &PolicyBundle,
         cfg: &NftablesConfig,
     ) -> Result<(), FirewallError> {
-        let ruleset = try_render_nftables_ruleset(policy, cfg)?;
+        validate_daemon_user(&cfg.daemon_user)?;
+        warn_about_unusable_endpoints(policy);
+        let ruleset = render_nftables_ruleset(policy, cfg);
         self.expected_fingerprint = None;
         let ruleset = self.expected_ruleset.insert(ruleset);
         self.backend.apply_ruleset(ruleset)
@@ -1223,5 +1237,26 @@ mod tests {
                 Err(FirewallError::InvalidConfig(_))
             ));
         }
+    }
+
+    #[test]
+    fn an_unusable_vpn_endpoint_opens_nothing_and_does_not_keep_the_other_rules_out() {
+        let backend = Arc::new(InMemoryFirewallBackend::new());
+        let mut watchdog = FirewallWatchdog::new(backend.clone());
+        let mut policy = sample_policy();
+        policy.anti_bypass.allowed_vpn_endpoints = Vec::new();
+        let without_vpn = render_nftables_ruleset(&policy, &NftablesConfig::default());
+
+        policy.anti_bypass.allowed_vpn_endpoints =
+            vec!["198.51.100.10".to_owned(), "vpn; accept:443".to_owned()];
+        watchdog
+            .apply_policy(&policy, &NftablesConfig::default())
+            .expect("the ruleset is applied");
+        assert_eq!(backend.apply_count(), 1);
+        assert_eq!(
+            watchdog.expected_ruleset.as_deref(),
+            Some(without_vpn.as_str())
+        );
+        assert!(watchdog.is_enforced());
     }
 }
