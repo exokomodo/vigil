@@ -7,6 +7,7 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { codeHtml, escapeHtml, eventFieldsHtml, formatDuration, localTime, namedHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
+import { setupTableScroll } from "./table-scroll.js";
 import { tabForKey } from "./tabs.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
@@ -832,6 +833,7 @@ function onSubmit(form, handler) {
 }
 window.addEventListener("DOMContentLoaded", () => {
     setupTabs();
+    setupTableScroll();
     onSubmit(loginForm, handleLogin);
     onSubmit(byId("offline-form"), handleOfflineCalc);
     onSubmit(byId("user-login-form"), handleUserLogin);

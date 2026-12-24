@@ -135,21 +135,26 @@
 
       <div class="card">
         <h2>Enrolled Devices</h2>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Device</th>
-              <th>Platform</th>
-              <th>Protection Tier</th>
-              <th>Dead-Man State</th>
-              <th>Policy</th>
-              <th>Last Heartbeat</th>
-            </tr>
-          </thead>
-          <tbody id="devices-tbody">
-            <tr><td colspan="6" class="muted">Sign in to view devices.</td></tr>
-          </tbody>
-        </table>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Enrolled devices">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Device</th>
+                  <th>Platform</th>
+                  <th>Protection Tier</th>
+                  <th>Dead-Man State</th>
+                  <th>Policy</th>
+                  <th>Last Heartbeat</th>
+                </tr>
+              </thead>
+              <tbody id="devices-tbody">
+                <tr><td colspan="6" class="muted">Sign in to view devices.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div class="card">
@@ -180,20 +185,25 @@
 
       <div class="card">
         <h2>Recent Telemetry &amp; Tamper Events</h2>
-        <table class="data-table">
-          <thead>
-            <tr>
-              <th>Received</th>
-              <th>Severity</th>
-              <th>Kind</th>
-              <th>Device</th>
-              <th>Details</th>
-            </tr>
-          </thead>
-          <tbody id="events-tbody">
-            <tr><td colspan="5" class="muted">Sign in to view events.</td></tr>
-          </tbody>
-        </table>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Recent telemetry and tamper events">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Received</th>
+                  <th>Severity</th>
+                  <th>Kind</th>
+                  <th>Device</th>
+                  <th>Details</th>
+                </tr>
+              </thead>
+              <tbody id="events-tbody">
+                <tr><td colspan="5" class="muted">Sign in to view events.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
       </div>
 
       <div class="card">
