@@ -283,9 +283,6 @@ field HeartbeatPayload.os_version: String
 field HeartbeatPayload.platform: String
 field HeartbeatResponse.pending_grant_ids: Vec<String>
 field HeartbeatResponse.server_time_sig_ed25519: String
-field KeypairFile.moderator_key_id: String
-field KeypairFile.public_key_b64: String
-field KeypairFile.secret_key_b64: String
 field KeywordList.description: String
 field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
@@ -367,6 +364,9 @@ field MobileConfigOptions.team_identifier: String
 field ModeratorAssignment.moderator_id: String
 field ModeratorAssignment.role: String
 field ModeratorAssignment.user_id: String
+field ModeratorKeyFile.moderator_key_id: String
+field ModeratorKeyFile.public_key_b64: String
+field ModeratorKeyFile.secret_key_b64: String
 field ModeratorRecord.display_name: String
 field ModeratorRecord.email: String
 field ModeratorRecord.id: String
@@ -403,6 +403,7 @@ field PolicyRecord.payload_sha256: String
 field PolicyRecord.signature_b64: String
 field PolicyRecord.user_id: String
 field PolicyVersionGuard.last_applied_sha256: Option<String>
+field PublicHalf.public_key_b64: String
 field QuicInspectResult::InitialWithSni.sni: String
 field QuicInspectResult::InitialWithoutSni.reason: String
 field QuorumApprovalRecord.grant_payload_jcs: Option<String>

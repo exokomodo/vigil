@@ -1,6 +1,6 @@
-"use strict";
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
+import { looksLikeVigilKey } from "./key-text.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 // What to say once the page has been loaded again after signing out.
@@ -404,7 +404,13 @@ async function handleLogout(view, everywhere) {
 }
 async function handleLogin() {
     const email = byId("login-email").value.trim();
-    const password = byId("login-password").value;
+    const passwordInput = byId("login-password");
+    const password = passwordInput.value;
+    if (looksLikeVigilKey(password)) {
+        passwordInput.value = "";
+        setStatus("That is a signing key, not your password. It was not sent.", true);
+        return;
+    }
     try {
         const res = await apiFetch("/api/v1/mod/login", {
             method: "POST",

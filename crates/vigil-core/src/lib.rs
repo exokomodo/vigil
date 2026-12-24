@@ -10,6 +10,7 @@ pub mod dns;
 pub mod grant_limits;
 pub mod input_check;
 pub mod jcs;
+pub mod key_text;
 pub mod media;
 pub mod mobileconfig;
 pub mod offline;
@@ -54,6 +55,10 @@ pub use input_check::{
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
+};
+pub use key_text::{
+    KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,
+    parse_moderator_key,
 };
 pub use media::{RemovedMedia, contains_binary_data, contains_image, remove_media};
 pub use mobileconfig::{

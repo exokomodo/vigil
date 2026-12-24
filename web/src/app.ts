@@ -1,6 +1,8 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
+import { looksLikeVigilKey } from "./key-text.js";
+
 interface UserSummaryItem {
   id: string;
   display_name: string;
@@ -600,7 +602,13 @@ async function handleLogout(view: "mod" | "user", everywhere: boolean): Promise<
 
 async function handleLogin(): Promise<void> {
   const email = byId<HTMLInputElement>("login-email").value.trim();
-  const password = byId<HTMLInputElement>("login-password").value;
+  const passwordInput = byId<HTMLInputElement>("login-password");
+  const password = passwordInput.value;
+  if (looksLikeVigilKey(password)) {
+    passwordInput.value = "";
+    setStatus("That is a signing key, not your password. It was not sent.", true);
+    return;
+  }
   try {
     const res = await apiFetch<{ token: string; moderator_id: string }>("/api/v1/mod/login", {
       method: "POST",
