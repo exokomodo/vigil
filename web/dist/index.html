@@ -71,10 +71,11 @@
             <label>Challenge <input id="offline-challenge" type="text" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
             <label>Action
               <select id="offline-action">
-                <option value="unlock_temp_15m">Temporary 15m Unlock</option>
-                <option value="unlock_temp_1h">Temporary 1h Unlock</option>
-                <option value="pause_safesearch_1h">Pause SafeSearch 1h</option>
-                <option value="clean_unenroll">Clean Unenrollment</option>
+                <option value="captive_15m">Pause filtering for 15 minutes (Wi-Fi sign-in)</option>
+                <option value="pause_1h">Pause filtering for 1 hour</option>
+                <option value="pause_24h">Pause filtering for 24 hours</option>
+                <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
+                <option value="clean_unenroll">Unenroll and remove protection</option>
               </select>
             </label>
             <button type="submit" class="btn btn-primary">Compute Response Code</button>

@@ -5,7 +5,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::json;
 use vigil_core::{
-    GrantScope, HealthFlags, ProtectionTier, StarterProfileKind, TamperEventKind,
+    GrantScope, HealthFlags, OfflineAction, ProtectionTier, StarterProfileKind, TamperEventKind,
     TelemetrySeverity, build_starter_policy,
 };
 
@@ -139,7 +139,11 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
             event(
                 TamperEventKind::OfflineUnlockUsed,
                 TelemetrySeverity::Warn,
-                json!({ "action": "unlock_temp_15m" }),
+                json!({
+                    "action": OfflineAction::Captive15m.name(),
+                    "action_code": OfflineAction::Captive15m.code(),
+                    "challenge_counter": 1,
+                }),
             ),
         ])
         .await?;
