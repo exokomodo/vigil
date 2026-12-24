@@ -6,7 +6,7 @@ import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
-import { codeHtml, escapeHtml, eventFieldsHtml, formatDuration, localTime, namedHtml, timeHtml, } from "./readable.js";
+import { canModeratorAct, codeHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
@@ -16,6 +16,7 @@ let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 let signedInUserId = null;
 let latestUserLoad = 0;
+let moderatorUsers = [];
 const VIEWS = ["mod", "user"];
 // What to say in a view once the page has been loaded again after signing out of it.
 const SIGNED_OUT_NOTICES = {
@@ -53,34 +54,11 @@ function summarizeKnownHtml(values, summarize) {
     const note = unknown > 0 ? `<br/><span class="kpi-label">${unknown} unknown</span>` : "";
     return `${escapeHtml(summarize(known))}${note}`;
 }
-function tierBadgeClass(tier) {
-    if (tier === "TIER_2_HARDENED")
-        return "badge badge-ok";
-    if (tier === "TIER_1_STANDARD")
-        return "badge badge-warn";
-    return "badge badge-bad";
-}
-function stateBadgeClass(state) {
-    if (state === "healthy")
-        return "badge badge-ok";
-    if (state === "travel" || state === "degraded" || state === "unknown")
-        return "badge badge-warn";
-    return "badge badge-bad";
-}
 function triageBadgeClass(severity) {
     if (severity === "critical" || severity === "high")
         return "badge badge-bad";
     if (severity === "warn")
         return "badge badge-warn";
-    return "badge badge-info";
-}
-function moodBadgeClass(mood) {
-    if (mood === "strong")
-        return "badge badge-ok";
-    if (mood === "tempted")
-        return "badge badge-warn";
-    if (mood === "struggled")
-        return "badge badge-bad";
     return "badge badge-info";
 }
 async function apiFetch(path, init = {}, token = sessionToken) {
@@ -168,19 +146,25 @@ async function loadDashboard(notice) {
     const token = sessionToken;
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
+        const users = data.users ?? [];
+        moderatorUsers = users;
         renderModeratorKpis(data);
         renderTriage(byId("triage-list"), data.triage, data.devices);
-        populateModeratorUsers(data.users, data.digests ?? []);
+        populateModeratorUsers(users, data.digests ?? []);
+        syncOfflineRoleControls(users);
         renderDevices(data.devices);
-        renderRequests(data.pending_requests, data.devices, data.moderator_id);
+        renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
-        void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
-        renderGaps("mod", data.digests ?? [], data.devices);
+        void heldPasscodes.load(data.moderator_id, users, data.devices);
+        renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
+        moderatorUsers = [];
         renderModeratorUnavailable();
+        syncOfflineRoleControls([]);
+        syncSelectedUserRole(undefined);
         heldPasscodes.showUnavailable();
         if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
             sessionToken = null;
@@ -210,26 +194,60 @@ function renderModeratorUnavailable() {
     byId("requests-list").innerHTML = mutedText("Could not load access requests.");
     byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
 }
+function userRoles(users) {
+    return new Map(users.map((u) => [u.id, u.role]));
+}
+function syncOfflineRoleControls(users) {
+    const viewerOnly = users.length > 0 && users.every((u) => !canModeratorAct(u.role));
+    byId("offline-role-note").hidden = !viewerOnly;
+    byId("offline-device-id").disabled = viewerOnly;
+    byId("offline-challenge").disabled = viewerOnly;
+    byId("offline-action").disabled = viewerOnly;
+    byId("offline-submit-btn").disabled = viewerOnly;
+}
+function syncSelectedUserRole(role) {
+    const note = byId("mod-user-role");
+    if (role === undefined) {
+        note.hidden = true;
+        note.innerHTML = "";
+    }
+    else {
+        note.hidden = false;
+        const explanation = canModeratorAct(role)
+            ? "Can post ally notes, create sign-in codes and answer requests for this user."
+            : "Can read check-ins, device health and silent periods, and cannot send notes or create sign-in codes.";
+        note.innerHTML = `${roleBadgeHtml(role)} <span>${escapeHtml(explanation)}</span>`;
+    }
+    const readOnly = role !== undefined && !canModeratorAct(role);
+    byId("mod-checkin-mood").disabled = readOnly;
+    byId("mod-checkin-note").disabled = readOnly;
+    byId("mod-checkin-submit-btn").disabled = readOnly;
+    byId("mod-login-code-btn").disabled = readOnly;
+}
 function populateModeratorUsers(users, digests) {
     const select = byId("mod-checkin-user");
     const previous = select.value;
     if (!users) {
         select.innerHTML = `<option value="">Could not load protected users</option>`;
+        syncSelectedUserRole(undefined);
         renderCheckIns(byId("mod-checkins-list"), undefined);
         return;
     }
     if (users.length === 0) {
         select.innerHTML = `<option value="">No assigned protected users yet</option>`;
+        syncSelectedUserRole(undefined);
         renderCheckIns(byId("mod-checkins-list"), []);
         return;
     }
     select.innerHTML = users
-        .map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.display_name)} (${escapeHtml(u.id)})</option>`)
+        .map((u) => `<option value="${escapeHtml(u.id)}">${escapeHtml(u.display_name)} — ${escapeHtml(roleLabel(u.role))} (${escapeHtml(u.id)})</option>`)
         .join("");
     if (previous && users.some((u) => u.id === previous)) {
         select.value = previous;
     }
     const selectedId = select.value;
+    const selectedUser = users.find((u) => u.id === selectedId);
+    syncSelectedUserRole(selectedUser?.role);
     const selectedDigest = digests.find((d) => d.user_id === selectedId);
     renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins);
 }
@@ -287,7 +305,7 @@ function renderCheckIns(container, items) {
       <div class="checkin-item">
         <div class="checkin-head">
           <span>
-            <span class="${moodBadgeClass(ci.mood)}">${escapeHtml(ci.mood)}</span>
+            ${moodBadgeHtml(ci.mood)}
             <strong>${ci.author_role === "moderator" ? "Ally" : "User"}</strong>
           </span>
           <span class="muted">${timeHtml(ci.created_at)}</span>
@@ -319,8 +337,8 @@ function renderDevices(devices) {
       <tr>
         <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code></td>
         <td>${escapeHtml(d.platform)}</td>
-        <td><span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span></td>
-        <td><span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span></td>
+        <td>${tierBadgeHtml(d.protection_tier)}</td>
+        <td>${stateBadgeHtml(d.deadman_state)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`)
@@ -329,27 +347,37 @@ function renderDevices(devices) {
 function deviceNames(devices) {
     return new Map(devices.map((d) => [d.id, d.name]));
 }
-function renderRequests(requests, devices, moderatorId) {
+function renderRequests(requests, devices, users, moderatorId) {
     const names = deviceNames(devices);
+    const deviceUsers = new Map(devices.map((d) => [d.id, d.user_id]));
+    const roles = userRoles(users);
     const list = byId("requests-list");
     if (requests.length === 0) {
         list.innerHTML = `<p class="muted">No pending access requests.</p>`;
         return;
     }
     list.innerHTML = requests
-        .map((r) => `
+        .map((r) => {
+        const userId = deviceUsers.get(r.device_id);
+        const role = userId === undefined ? undefined : roles.get(userId);
+        const readOnly = role !== undefined && !canModeratorAct(role);
+        const actions = readOnly
+            ? `<span class="muted">Read-only viewer — an acting ally can answer this request.</span>`
+            : `<div class="actions">
+          <button type="button" data-approve-id="${escapeHtml(r.id)}" class="btn" aria-expanded="false">Approve</button>
+          <button type="button" data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger">Deny</button>
+        </div>`;
+        return `
       <div class="card-row">
         <div>
-          <strong>${escapeHtml(r.requested_scope)}</strong>
+          ${scopeHtml(r.requested_scope)}
           <span class="muted">for ${formatDuration(r.requested_ttl_s)} on</span>
           ${namedHtml(names.get(r.device_id), r.device_id)}
           <p>${escapeHtml(r.user_reason)}</p>
         </div>
-        <div class="actions">
-          <button type="button" data-approve-id="${escapeHtml(r.id)}" class="btn" aria-expanded="false">Approve</button>
-          <button data-deny-id="${escapeHtml(r.id)}" class="btn btn-danger">Deny</button>
-        </div>
-      </div>`)
+        ${actions}
+      </div>`;
+    })
         .join("");
     list.querySelectorAll("button[data-approve-id]").forEach((btn) => {
         const asked = requests.find((r) => r.id === btn.dataset.approveId);
@@ -386,8 +414,8 @@ function renderEvents(data) {
         .map((ev) => `
       <tr>
         <td>${timeHtml(ev.received_at)}</td>
-        <td><span class="badge ${ev.severity === "INFO" ? "badge-ok" : "badge-bad"}">${escapeHtml(ev.severity)}</span></td>
-        <td>${escapeHtml(ev.kind)}</td>
+        <td>${severityBadgeHtml(ev.severity)}</td>
+        <td class="cell-wrap">${eventKindHtml(ev.kind)}</td>
         <td class="cell-wrap">${namedHtml(names.get(ev.device_id), ev.device_id)}</td>
         <td class="cell-wrap">${eventFieldsHtml(ev.metadata_json)}</td>
       </tr>`)
@@ -481,7 +509,7 @@ function renderGapsUnknown(view) {
     byId(`${view}-gaps-list`).innerHTML =
         `<p class="muted">Not loaded, so whether devices were silent is unknown.</p>`;
 }
-function renderGaps(view, users, devices) {
+function renderGaps(view, users, devices, roles = new Map()) {
     const container = byId(`${view}-gaps-list`);
     if (users.length === 0) {
         container.innerHTML = `<p class="muted">No assigned protected users yet.</p>`;
@@ -489,16 +517,20 @@ function renderGaps(view, users, devices) {
     }
     const names = deviceNames(devices);
     container.innerHTML = users
-        .map((user, index) => `
-      <h3>${escapeHtml(user.display_name)}</h3>
+        .map((user, index) => {
+        const role = view === "mod" ? roles.get(user.user_id) : undefined;
+        const badge = role === undefined ? "" : ` ${roleBadgeHtml(role)}`;
+        return `
+      <h3>${escapeHtml(user.display_name)}${badge}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
       <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
       ${user.gaps.gaps.length === 0
-        ? `<p class="muted">No silent periods have been recorded.</p>`
-        : user.gaps.gaps.map((gap) => gapCard(gap, names.get(gap.device_id) ?? gap.device_id)).join("")}
+            ? `<p class="muted">No silent periods have been recorded.</p>`
+            : user.gaps.gaps.map((gap) => gapCard(gap, names.get(gap.device_id) ?? gap.device_id)).join("")}
       ${user.gaps.older > 0
-        ? `<button type="button" class="btn" data-older-gaps="${index}">Show Older (${user.gaps.older})</button>`
-        : ""}`)
+            ? `<button type="button" class="btn" data-older-gaps="${index}">Show Older (${user.gaps.older})</button>`
+            : ""}`;
+    })
         .join("");
     container.querySelectorAll("button[data-older-gaps]").forEach((btn) => {
         const user = users[Number(btn.dataset.olderGaps)];
@@ -511,7 +543,7 @@ function renderGaps(view, users, devices) {
                 if (!btn.isConnected)
                     return;
                 user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
-                renderGaps(view, users, devices);
+                renderGaps(view, users, devices, roles);
             }
             catch (err) {
                 btn.disabled = false;
@@ -552,8 +584,8 @@ function renderUserSummary(summary) {
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
           </div>
           <div class="actions">
-            <span class="${tierBadgeClass(d.protection_tier)}">${escapeHtml(d.protection_tier)}</span>
-            <span class="${stateBadgeClass(d.deadman_state)}">${escapeHtml(d.deadman_state)}</span>
+            ${tierBadgeHtml(d.protection_tier)}
+            ${stateBadgeHtml(d.deadman_state)}
           </div>
         </div>`)
             .join("");
@@ -863,6 +895,8 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(byId("user-checkin-form"), handleUserCheckIn);
     byId("mod-checkin-user").addEventListener("change", (e) => {
         const target = e.currentTarget;
+        const selected = moderatorUsers.find((u) => u.id === target.value);
+        syncSelectedUserRole(selected?.role);
         void loadModeratorCheckIns(target.value);
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());

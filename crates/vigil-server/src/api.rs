@@ -26,9 +26,9 @@ use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::content_reports;
 use crate::db::{
-    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
-    AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DevicePinRecord,
-    DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
+    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
+    AssignmentRefusal, AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome,
+    DevicePinRecord, DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat,
     OfflineReleaseCode, PolicyRecord, QuorumApprovalRecord, QuorumRequestRecord,
     QuorumRequestWithApprovals, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
     WindowSummary, WriteTransaction, is_acting_role,
@@ -780,7 +780,7 @@ async fn mod_publish_policy(
 #[derive(Debug, Serialize)]
 struct DashboardResp {
     moderator_id: String,
-    users: Vec<UserRecord>,
+    users: Vec<AssignedUserRecord>,
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
     recent_events: Vec<TamperEventRecord>,

@@ -9,8 +9,25 @@ const LONDON = { locale: "en-GB", timeZone: "Europe/London" };
 const AUCKLAND = { locale: "en-GB", timeZone: "Pacific/Auckland" };
 
 for (const [name, readable] of Object.entries({ dist, source })) {
-  const { codeHtml, eventFields, eventFieldsHtml, formatDuration, localDay, localTime, namedHtml, timeHtml } =
-    readable;
+  const {
+    canModeratorAct,
+    codeHtml,
+    eventFields,
+    eventFieldsHtml,
+    eventKindHtml,
+    formatDuration,
+    localDay,
+    localTime,
+    moodBadgeHtml,
+    namedHtml,
+    roleBadgeHtml,
+    roleLabel,
+    scopeHtml,
+    severityBadgeHtml,
+    stateBadgeHtml,
+    tierBadgeHtml,
+    timeHtml,
+  } = readable;
   const pairs = (value) =>
     eventFields(typeof value === "string" ? value : JSON.stringify(value)).map((field) => [
       field.label,
@@ -133,5 +150,67 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       assert.ok(!html.includes('onerror="'));
       assert.ok(html.includes("&lt;img src=x onerror="));
     }
+  });
+
+  test(`${name}: roles, tiers, states, severities, moods and scopes read in plain words`, () => {
+    assert.equal(canModeratorAct("primary"), true);
+    assert.equal(canModeratorAct("backup"), true);
+    assert.equal(canModeratorAct("quorum_cosigner"), true);
+    assert.equal(canModeratorAct("viewer"), false);
+    assert.equal(canModeratorAct("unknown_role"), false);
+    assert.equal(canModeratorAct(undefined), false);
+
+    assert.equal(roleLabel("viewer"), "Read-only viewer");
+    assert.equal(
+      roleBadgeHtml("viewer"),
+      '<span class="badge badge-warn" title="viewer">Read-only viewer</span>'
+    );
+
+    assert.equal(
+      tierBadgeHtml("TIER_2_HARDENED"),
+      '<span class="badge badge-ok" title="TIER_2_HARDENED">Hardened</span>'
+    );
+    assert.equal(
+      tierBadgeHtml("TIER_FUTURE"),
+      '<span class="badge badge-bad">TIER_FUTURE</span>'
+    );
+
+    assert.equal(
+      stateBadgeHtml("tamper_suspected"),
+      '<span class="badge badge-bad" title="tamper_suspected">Tamper suspected</span>'
+    );
+    assert.equal(
+      stateBadgeHtml("unenrolled"),
+      '<span class="badge badge-info" title="unenrolled">Released</span>'
+    );
+    assert.equal(
+      stateBadgeHtml("future_state"),
+      '<span class="badge badge-bad">future_state</span>'
+    );
+
+    assert.equal(
+      severityBadgeHtml("WARN"),
+      '<span class="badge badge-warn" title="WARN">Warning</span>'
+    );
+    assert.equal(
+      moodBadgeHtml("strong"),
+      '<span class="badge badge-ok">Strong</span>'
+    );
+
+    assert.equal(
+      eventKindHtml("FIREWALL_RULE_TAMPER"),
+      "<strong>Firewall rules changed</strong> <code>FIREWALL_RULE_TAMPER</code>"
+    );
+    assert.equal(eventKindHtml("NEW_KIND"), "<code>NEW_KIND</code>");
+
+    assert.equal(
+      scopeHtml("pause_filtering"),
+      "<strong>Pause filtering</strong> <code>pause_filtering</code>"
+    );
+    assert.equal(
+      scopeHtml("domain:example.org"),
+      "<strong>Allow example.org</strong> <code>domain:example.org</code>"
+    );
+    assert.ok(!tierBadgeHtml('<img src=x>').includes("<img"));
   });
 }

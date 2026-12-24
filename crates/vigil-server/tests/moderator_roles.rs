@@ -428,6 +428,14 @@ async fn viewer_reads_the_data_of_the_assigned_user_only() {
     let users = dashboard["users"].as_array().expect("users");
     assert_eq!(users.len(), 1);
     assert_eq!(users[0]["id"], SAM);
+    assert_eq!(users[0]["role"], "viewer");
+
+    for (acting, expected_role) in ACTING {
+        let dashboard = get_json(&h, acting, "mod/dashboard").await;
+        let users = dashboard["users"].as_array().expect("users");
+        assert_eq!(users.len(), 1);
+        assert_eq!(users[0]["role"], expected_role);
+    }
 }
 
 #[tokio::test]

@@ -19,6 +19,67 @@ const EVENT_LABELS = {
     trusted_now: "Trusted time",
     udid: "UDID",
 };
+const ACTING_ROLES = new Set(["primary", "backup", "quorum_cosigner"]);
+const ROLE_LABELS = {
+    primary: ["Primary ally", "badge-ok"],
+    backup: ["Backup ally", "badge-info"],
+    quorum_cosigner: ["Release co-signer", "badge-info"],
+    viewer: ["Read-only viewer", "badge-warn"],
+};
+const TIER_LABELS = {
+    TIER_2_HARDENED: ["Hardened", "badge-ok"],
+    TIER_1_STANDARD: ["Standard", "badge-warn"],
+    TIER_0_NETWORK_ONLY: ["DNS only", "badge-bad"],
+};
+const STATE_LABELS = {
+    healthy: ["Healthy", "badge-ok"],
+    travel: ["Travel window", "badge-warn"],
+    degraded: ["Degraded", "badge-warn"],
+    unknown: ["Unknown", "badge-warn"],
+    missing: ["Missing", "badge-bad"],
+    tamper_suspected: ["Tamper suspected", "badge-bad"],
+    unenrolled: ["Released", "badge-info"],
+};
+const SEVERITY_LABELS = {
+    INFO: ["Info", "badge-ok"],
+    WARN: ["Warning", "badge-warn"],
+    HIGH_TAMPER: ["High tamper", "badge-bad"],
+    CRITICAL_DEADMAN: ["Device silent", "badge-bad"],
+};
+const MOOD_LABELS = {
+    strong: ["Strong", "badge-ok"],
+    tempted: ["Tempted", "badge-warn"],
+    struggled: ["Struggled", "badge-bad"],
+    note: ["Note", "badge-info"],
+};
+const EVENT_KIND_LABELS = {
+    UNINSTALL_ATTEMPT: "Uninstall or release refused",
+    MDM_PROFILE_REMOVED: "MDM profile removed",
+    VPN_LOCKDOWN_REVOKED: "VPN lockdown turned off",
+    ACCESSIBILITY_REVOKED: "Accessibility guard turned off",
+    FIREWALL_RULE_TAMPER: "Firewall rules changed",
+    DAEMON_KILLED_RESTARTED: "Daemon stopped and restarted",
+    SAFE_MODE_BOOT: "Safe-mode boot",
+    CLOCK_TAMPER: "Device clock changed",
+    POLICY_ROLLBACK_ATTEMPT: "Older policy rejected",
+    BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
+    BYPASS_VPN_ATTEMPT: "Unapproved VPN or Tor blocked",
+    BYPASS_QUIC_ATTEMPT: "QUIC bypass blocked",
+    BYPASS_DNS_ATTEMPT: "Direct DNS bypass blocked",
+    UNAUTHORIZED_BROWSER_LAUNCHED: "Unapproved browser opened",
+    OFFLINE_UNLOCK_USED: "Offline break-glass code used",
+    CLEAN_UNENROLL: "Authorized device release",
+    CRITICAL_DEADMAN: "No heartbeat within grace window",
+    GATEWAY_WITNESS_MISSING: "Silent on DNS gateway",
+    LOCAL_AI_FLAGGED: "On-device content finding",
+};
+const SCOPE_LABELS = {
+    pause_filtering: "Pause filtering",
+    pause_all: "Pause filtering",
+    captive_portal_bypass: "Wi-Fi sign-in pause",
+    travel_window: "Travel window",
+    unenroll: "Release device",
+};
 export function escapeHtml(text) {
     return text
         .replaceAll("&", "&amp;")
@@ -79,6 +140,52 @@ export function formatDuration(totalSecs) {
 export function namedHtml(name, id) {
     const idHtml = `<code>${escapeHtml(id)}</code>`;
     return name ? `<strong>${escapeHtml(name)}</strong> ${idHtml}` : idHtml;
+}
+function badgeHtml(raw, table, fallbackClass, withTitle = true) {
+    const entry = Object.hasOwn(table, raw) ? table[raw] : undefined;
+    if (!entry) {
+        return `<span class="badge ${fallbackClass}">${escapeHtml(raw)}</span>`;
+    }
+    const [label, tone] = entry;
+    const title = withTitle ? ` title="${escapeHtml(raw)}"` : "";
+    return `<span class="badge ${tone}"${title}>${escapeHtml(label)}</span>`;
+}
+export function canModeratorAct(role) {
+    return role !== undefined && ACTING_ROLES.has(role);
+}
+export function roleLabel(role) {
+    return Object.hasOwn(ROLE_LABELS, role) ? ROLE_LABELS[role][0] : role;
+}
+export function roleBadgeHtml(role) {
+    return badgeHtml(role, ROLE_LABELS, "badge-warn");
+}
+export function tierBadgeHtml(tier) {
+    return badgeHtml(tier, TIER_LABELS, "badge-bad");
+}
+export function stateBadgeHtml(state) {
+    return badgeHtml(state, STATE_LABELS, "badge-bad");
+}
+export function severityBadgeHtml(severity) {
+    return badgeHtml(severity, SEVERITY_LABELS, "badge-bad");
+}
+export function moodBadgeHtml(mood) {
+    return badgeHtml(mood, MOOD_LABELS, "badge-info", false);
+}
+export function eventKindHtml(kind) {
+    const label = Object.hasOwn(EVENT_KIND_LABELS, kind) ? EVENT_KIND_LABELS[kind] : undefined;
+    return namedHtml(label, kind);
+}
+export function scopeHtml(scope) {
+    if (Object.hasOwn(SCOPE_LABELS, scope)) {
+        return namedHtml(SCOPE_LABELS[scope], scope);
+    }
+    if (scope.startsWith("domain:") && scope.length > "domain:".length) {
+        return namedHtml(`Allow ${scope.slice("domain:".length)}`, scope);
+    }
+    if (scope.startsWith("app:") && scope.length > "app:".length) {
+        return namedHtml(`Allow app ${scope.slice("app:".length)}`, scope);
+    }
+    return namedHtml(undefined, scope);
 }
 function labelFor(key) {
     if (Object.hasOwn(EVENT_LABELS, key))
