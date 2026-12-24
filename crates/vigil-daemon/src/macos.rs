@@ -655,6 +655,8 @@ pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> Str
 	<false/>
 	<key>BrowserGuestModeEnabled</key>
 	<false/>
+	<key>IncognitoModeAvailability</key>
+	<integer>1</integer>
 {extra}</dict>
 </plist>
 "#
@@ -696,6 +698,8 @@ pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> Stri
 		<key>Locked</key>
 		<true/>
 	</dict>
+	<key>DisablePrivateBrowsing</key>
+	<true/>
 {ext_block}</dict>
 </plist>
 "#
@@ -945,11 +949,13 @@ mod tests {
         assert!(chrome.contains("<key>DnsOverHttpsMode</key>\n\t<string>off</string>"));
         assert!(chrome.contains("<key>BuiltInDnsClientEnabled</key>\n\t<false/>"));
         assert!(chrome.contains("ExtensionInstallForcelist"));
+        assert!(chrome.contains("<key>IncognitoModeAvailability</key>\n\t<integer>1</integer>"));
 
         let firefox = render_macos_firefox_doh_plist(Some("https://example.test/vigil.xpi"));
         assert!(firefox.contains("<key>EnterprisePoliciesEnabled</key>\n\t<true/>"));
         assert!(firefox.contains("<key>DNSOverHTTPS</key>"));
         assert!(firefox.contains("vigil@exokomodo.org"));
+        assert!(firefox.contains("<key>DisablePrivateBrowsing</key>\n\t<true/>"));
 
         let safari = render_macos_safari_restrictions_plist();
         assert!(safari.contains("PrivacyProxyEnabled"));

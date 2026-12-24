@@ -24,7 +24,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, `web-ext lint` | The extension running in a browser |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint` | The extension running in a browser |
 
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
@@ -310,8 +310,13 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 **Enforcement.** `browser-ext/` is a Manifest V3 extension for Chromium browsers and Firefox.
 
-- `background.ts` checks each top-level navigation and redirects blocked ones to `blocked.html`.
-- `content.ts` hides page elements that match a list of CSS selectors.
+- `background.ts` checks each top-level navigation, and each address that a page gives itself without loading
+  (`history.pushState`). It sends blocked ones to `blocked.html`. It judges nothing before the managed settings are
+  read, also after the browser has stopped and restarted it.
+- `content.ts` hides page elements that match a list of CSS selectors. It also hides each document, in a
+  tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
+  otherwise. Right after the browser starts, that can take a few seconds.
+- `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
@@ -322,7 +327,9 @@ This is the one client that does not call Rust. `filter.ts` reimplements the log
 - Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
   signature, contact the server or report events.
 - Without managed settings it falls back to a few built-in path rules and search terms.
-- It reads grants from local storage under `vigil_grants`, but nothing in the repository writes them.
+- It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
+  does not reach it.
+- When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
