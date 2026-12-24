@@ -17,6 +17,7 @@ import {
 } from "./readable.js";
 import { showStatus } from "./status.js";
 import { setupTableScroll } from "./table-scroll.js";
+import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
 
 interface UserSummaryItem {
@@ -299,6 +300,7 @@ function forgetUserSession(token: string): void {
     localStorage.removeItem("vigil_user_token");
   }
   byId<HTMLInputElement>("user-portal-id").value = "";
+  byId<HTMLParagraphElement>("user-checkin-saved").hidden = true;
   renderUserUnavailable();
   showSessionControls();
 }
@@ -994,6 +996,7 @@ async function handleUserLogin(): Promise<void> {
     showSessionControls();
     if (signedInUserId !== null && signedInUserId !== res.user_id) {
       byId<HTMLTextAreaElement>("user-checkin-note").value = "";
+      byId<HTMLParagraphElement>("user-checkin-saved").hidden = true;
     }
     signedInUserId = res.user_id;
     codeEl.value = "";
@@ -1048,9 +1051,8 @@ async function handleModCheckIn(): Promise<void> {
       body: JSON.stringify({ mood, note }),
     });
     noteEl.value = "";
-    setStatus("Sent ally note to shared accountability feed");
     await loadModeratorCheckIns(userId);
-    await loadDashboard();
+    await loadDashboard("Sent ally note to shared accountability feed");
   } catch (err) {
     setStatus(reportFailure("send_ally_note", err), true);
   }
@@ -1062,23 +1064,33 @@ async function handleUserCheckIn(): Promise<void> {
   const noteEl = byId<HTMLTextAreaElement>("user-checkin-note");
   const note = noteEl.value.trim();
   if (!userId) {
-    setUserStatus("Enter and load your User ID above before posting a daily check-in", true);
+    setUserStatus("Sign in and load your summary above before posting a daily check-in", true);
     return;
   }
+  const saved = byId<HTMLParagraphElement>("user-checkin-saved");
+  saved.hidden = true;
+  let checkIn: CheckInItem;
   try {
-    await userFetch<CheckInItem>(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
+    checkIn = await userFetch<CheckInItem>(`/api/v1/user/${encodeURIComponent(userId)}/check-ins`, {
       method: "POST",
       body: JSON.stringify({ mood, note }),
     });
-    noteEl.value = "";
-    setUserStatus("Saved your daily accountability check-in");
-    await handleUserSummary();
   } catch (err) {
     setUserStatus(reportFailure("save_check_in", err), true);
+    return;
+  }
+  noteEl.value = "";
+  saved.innerHTML = `Your check-in was saved, ${timeHtml(checkIn.created_at)}.`;
+  saved.hidden = false;
+  try {
+    await fetchUserSummary(userId, "Saved your daily accountability check-in");
+  } catch (err) {
+    setUserStatus(`Your check-in was saved. ${reportFailure("user_summary", err)}`, true);
   }
 }
 
 function activateTab(target: string): void {
+  recordTab(target);
   const buttons = document.querySelectorAll<HTMLButtonElement>("[data-tab]");
   buttons.forEach((b) => {
     const isSelected = b.dataset.tab === target;
@@ -1110,6 +1122,10 @@ function setupTabs(): void {
   });
 }
 
+function setupTabHistory(): void {
+  window.addEventListener("popstate", () => activateTab(tabFromSearch(window.location.search)));
+}
+
 function onSubmit(form: HTMLFormElement, handler: () => Promise<void>): void {
   let pending = false;
   form.addEventListener("submit", (ev) => {
@@ -1124,6 +1140,7 @@ function onSubmit(form: HTMLFormElement, handler: () => Promise<void>): void {
 
 window.addEventListener("DOMContentLoaded", () => {
   setupTabs();
+  setupTabHistory();
   setupTableScroll();
   onSubmit(loginForm, handleLogin);
   onSubmit(byId<HTMLFormElement>("offline-form"), handleOfflineCalc);

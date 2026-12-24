@@ -220,7 +220,7 @@ Some build output is committed, because `vigil-server` embeds it and browsers lo
 Never edit these by hand. For the compiled scripts, change the source, run `make generate`, and commit the output
 in the same commit. Lock files change through their package manager.
 
-**`web/dist/*.html` and `web/dist/styles.css` are the exception.** They sit beside generated output but are
+**`web/dist/*.html`, `web/dist/styles.css` and `web/dist/favicon.svg` are the exception.** They sit beside generated output but are
 written by hand, and no target recreates them. Edit them directly and never clear out `web/dist/`.
 
 ## Product invariants

@@ -106,7 +106,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/key-setup`, `/assets/*` | None |
+| Console | `/`, `/key-setup`, `/assets/*`, `/favicon.ico` | None |
 | Public | `/api/v1/health`, `/api/v1/profiles` | None |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
@@ -234,6 +234,9 @@ save the password when the form is removed. It returns when the dashboard answer
 Times are in the time zone of the browser, with the UTC timestamp in the title. Devices and users are named where
 the console has the name, with the ID after it. The dashboard's event list shows an event's metadata as labelled
 fields. No key is left out, and metadata that the fields cannot repeat exactly is also shown as it was stored.
+
+The open view is in the address as `?tab=mod` or `?tab=user`, so Back, Forward and bookmarks work. The page never
+adds a user ID, a code or a token to its address, and it drops a `user_id` that was there when the view changes.
 
 #### Sign-in attempts
 

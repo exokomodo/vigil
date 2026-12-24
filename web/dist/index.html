@@ -4,6 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>Vigil Control Plane &amp; Accountability Portal</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
   <link rel="stylesheet" href="/assets/styles.css" />
 </head>
 <body>
@@ -227,10 +228,6 @@
           <label>Sign-in code from your ally <input id="user-login-code" name="login_code" type="text" autocomplete="one-time-code" autocapitalize="none" spellcheck="false" required placeholder="ulc_..." /></label>
           <button type="submit" class="btn btn-primary">Sign In</button>
         </form>
-        <form id="user-portal-form" method="post" class="form-inline">
-          <label>User ID <input id="user-portal-id" name="user_id" type="text" autocomplete="off" required placeholder="usr_..." /></label>
-          <button type="submit" class="btn btn-primary">Load My Summary</button>
-        </form>
         <div id="user-session" hidden>
           <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
           <div class="actions">
@@ -238,6 +235,14 @@
             <button id="user-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
           </div>
         </div>
+        <details class="details-box user-id-box">
+          <summary>Load a summary by user ID</summary>
+          <p class="muted">You do not need this after signing in with a code. Use it to load your summary again.</p>
+          <form id="user-portal-form" method="post" class="form-inline">
+            <label>User ID <input id="user-portal-id" name="user_id" type="text" autocomplete="off" required placeholder="usr_..." /></label>
+            <button type="submit" class="btn">Load My Summary</button>
+          </form>
+        </details>
       </div>
 
       <div id="user-kpi-strip" class="kpi-grid">
@@ -276,11 +281,12 @@
             </label>
             <button type="submit" class="btn btn-primary">Save Daily Check-In</button>
           </form>
+          <p id="user-checkin-saved" class="saved-note" hidden></p>
         </div>
 
         <div class="card">
           <h2>Device Health &amp; Triage</h2>
-          <div id="user-triage-list"><p class="muted">Load your user ID above to see plain-English device posture.</p></div>
+          <div id="user-triage-list"><p class="muted">Sign in above to see plain-English device posture.</p></div>
           <div id="user-devices-list"></div>
         </div>
       </div>
@@ -288,7 +294,7 @@
       <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
-        <div id="user-gaps-list"><p class="muted">Load your user ID above to see silent periods.</p></div>
+        <div id="user-gaps-list"><p class="muted">Sign in above to see silent periods.</p></div>
       </div>
 
       <div class="card">
@@ -305,7 +311,7 @@
       <div class="card">
         <details class="details-box">
           <summary>Raw Accountability &amp; Policy JSON (Advanced)</summary>
-          <pre id="user-portal-output" class="json-box">Enter a User ID above.</pre>
+          <pre id="user-portal-output" class="json-box">Sign in above to see the raw data.</pre>
         </details>
       </div>
     </section>
