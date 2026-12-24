@@ -27,12 +27,18 @@ function signingStep(asked, moderatorId, page) {
     step.append("On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key. The time starts when you sign, and you can change how long it lasts.", commandBox(command, page));
     return step;
 }
-export function approvePanel(asked, moderatorId, page) {
+export function approvePanel(asked, moderatorId, page, onClose) {
     const scope = readScope(asked.requested_scope);
-    if (scope === null)
-        return textEl("p", CANNOT_GRANT, "approve-panel");
-    if (scope.type === "unenroll")
-        return textEl("p", ENDS_PROTECTION, "approve-panel");
+    if (scope === null) {
+        const note = textEl("p", CANNOT_GRANT, "approve-panel");
+        note.tabIndex = -1;
+        return note;
+    }
+    if (scope.type === "unenroll") {
+        const note = textEl("p", ENDS_PROTECTION, "approve-panel");
+        note.tabIndex = -1;
+        return note;
+    }
     const grant = document.createElement("textarea");
     grant.rows = 6;
     grant.autocomplete = "off";
@@ -41,11 +47,26 @@ export function approvePanel(asked, moderatorId, page) {
     label.append(grant);
     const steps = document.createElement("ol");
     steps.append(signingStep(asked, moderatorId, page), textEl("li", "Paste everything it prints below. It is a signed grant, not your key."));
-    const panel = textEl("div", "", "approve-panel form-stack");
-    panel.append(textEl("p", "Only a grant signed with your key can approve this. The key stays with you: never paste it here."), steps, label, button("Approve With This Grant", async () => {
+    const actions = textEl("div", "", "actions");
+    actions.append(button("Approve With This Grant", async () => {
         const result = await approveRequest(asked, grant.value, page);
         if (result === "private_key")
             grant.value = "";
     }, true));
+    if (onClose) {
+        actions.append(button("Cancel", onClose));
+    }
+    const panel = textEl("div", "", "approve-panel form-stack");
+    panel.setAttribute("role", "region");
+    panel.setAttribute("aria-label", `Approve ${asked.requested_scope}`);
+    if (onClose) {
+        panel.addEventListener("keydown", (ev) => {
+            if (ev.key === "Escape") {
+                ev.preventDefault();
+                onClose();
+            }
+        });
+    }
+    panel.append(textEl("p", "Only a grant signed with your key can approve this. The key stays with you: never paste it here."), steps, label, actions);
     return panel;
 }

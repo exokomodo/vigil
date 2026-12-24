@@ -59,8 +59,12 @@ let created: SigningKeyPublicHalf | null = null;
 let keyIsOnClipboard = false;
 
 function setStatus(message: string, tone: "info" | "ok" | "error" = "info"): void {
-  status.textContent = message;
   status.className = `banner banner-${tone}`;
+  const polite = status.querySelector('[role="status"]');
+  const assertive = status.querySelector('[role="alert"]');
+  if (!polite || !assertive) throw new Error("Missing live regions of #key-status");
+  polite.textContent = tone === "error" ? "" : message;
+  assertive.textContent = tone === "error" ? message : "";
 }
 
 function showStep(step: HTMLElement): void {
@@ -79,12 +83,15 @@ function showPasswordAsTyped(shown: boolean): void {
   confirmPassword.type = shown ? "text" : "password";
 }
 
-function startAgain(): void {
+function startAgain(focusHeading = false): void {
   forgetKeyText();
   created = null;
   showPasswordAsTyped(false);
   setStatus("Nothing is created until you press the button.");
   showStep(nameStep);
+  if (focusHeading) {
+    nameStep.querySelector("h2")?.focus();
+  }
 }
 
 function goToStep(step: HTMLElement): void {
@@ -198,13 +205,13 @@ copyKeyButton.addEventListener("click", () =>
 );
 printButton.addEventListener("click", () => window.print());
 confirmShow.addEventListener("change", () => showPasswordAsTyped(confirmShow.checked));
-restartButton.addEventListener("click", startAgain);
+restartButton.addEventListener("click", () => startAgain(true));
 copyPublicButton.addEventListener("click", () =>
   run(async () => {
     await copyText(publicKeyText.textContent ?? "", "Public key copied.");
   })
 );
-window.addEventListener("pagehide", startAgain);
+window.addEventListener("pagehide", () => startAgain(false));
 
 if (window.isSecureContext) {
   startAgain();

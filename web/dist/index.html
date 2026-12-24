@@ -29,7 +29,7 @@
         <div role="alert"></div>
       </div>
 
-      <div id="mod-kpi-strip" class="kpi-grid" aria-label="Moderator accountability overview">
+      <div id="mod-kpi-strip" class="kpi-grid" role="group" aria-label="Moderator accountability overview">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak (Best)</span>
           <strong id="mod-kpi-streak" class="kpi-value">—</strong>
@@ -144,12 +144,12 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Device</th>
-                  <th>Platform</th>
-                  <th>Protection Tier</th>
-                  <th>Dead-Man State</th>
-                  <th>Policy</th>
-                  <th>Last Heartbeat</th>
+                  <th scope="col">Device</th>
+                  <th scope="col">Platform</th>
+                  <th scope="col">Protection Tier</th>
+                  <th scope="col">Dead-Man State</th>
+                  <th scope="col">Policy</th>
+                  <th scope="col">Last Heartbeat</th>
                 </tr>
               </thead>
               <tbody id="devices-tbody">
@@ -194,11 +194,11 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Received</th>
-                  <th>Severity</th>
-                  <th>Kind</th>
-                  <th>Device</th>
-                  <th>Details</th>
+                  <th scope="col">Received</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Device</th>
+                  <th scope="col">Details</th>
                 </tr>
               </thead>
               <tbody id="events-tbody">
@@ -248,7 +248,7 @@
         </details>
       </div>
 
-      <div id="user-kpi-strip" class="kpi-grid">
+      <div id="user-kpi-strip" class="kpi-grid" role="group" aria-label="Your accountability overview">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak</span>
           <strong id="user-streak-days" class="kpi-value">—</strong>

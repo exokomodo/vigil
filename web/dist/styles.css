@@ -80,7 +80,7 @@ body {
 
 :focus-visible { outline: var(--rule) solid var(--color-focus); outline-offset: 2px; }
 
-h2[tabindex="-1"]:focus { outline: none; }
+h2[tabindex="-1"]:focus, h3[tabindex="-1"]:focus { outline: none; }
 
 .topbar { border-block-end: var(--rule) solid var(--color-rule); padding: 1rem 1.25rem; }
 
