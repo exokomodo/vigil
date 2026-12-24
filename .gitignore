@@ -2,6 +2,7 @@
 /target
 
 .env
+*.db.keys
 
 # Devenv
 .devenv*

@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::SignedEnvelope;
+use vigil_core::{GrantUses, SignedEnvelope};
 
 use crate::outbox::Outbox;
 
@@ -72,6 +72,9 @@ pub struct DaemonState {
     pub outbox: Outbox,
     /// Hashes of the grants that were reported as unreadable, so that each is reported once.
     pub unreadable_grants: BTreeSet<String>,
+    /// Uses of single-use grants. Files from before they were recorded do not have it.
+    #[serde(default)]
+    pub grant_uses: GrantUses,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -103,6 +106,7 @@ impl DaemonState {
             policy: None,
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
+            grant_uses: GrantUses::default(),
             released: false,
             stopped_cleanly: false,
             saved_at: 0,
