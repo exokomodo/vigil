@@ -13,6 +13,7 @@ const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
+const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// Serve the single-page Moderator & Transparent User Portal HTML.
@@ -48,6 +49,11 @@ pub async fn tabs_js() -> Response {
 /// Serve the module that words failed requests.
 pub async fn failure_messages_js() -> Response {
     script(FAILURE_MESSAGES_JS)
+}
+
+/// Serve the module that sends a moderator's answer to an access request.
+pub async fn answer_request_js() -> Response {
+    script(ANSWER_REQUEST_JS)
 }
 
 fn script(source: &'static str) -> Response {

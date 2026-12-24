@@ -1,5 +1,6 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
+import { denyRequest } from "./answer-request.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
@@ -132,6 +133,12 @@ function setStatus(msg, isError = false) {
 function setUserStatus(msg, isError = false) {
     setViewStatus("user", msg, isError);
 }
+const answerConsole = {
+    request: apiFetch,
+    confirm: (question) => window.confirm(question),
+    setStatus,
+    reload: loadDashboard,
+};
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 async function loadProfiles() {
     const grid = byId("profiles-grid");
@@ -156,7 +163,7 @@ async function loadProfiles() {
         grid.innerHTML = mutedText(reportFailure("load_profiles", err));
     }
 }
-async function loadDashboard() {
+async function loadDashboard(notice) {
     const token = sessionToken;
     try {
         const data = await apiFetch("/api/v1/mod/dashboard");
@@ -169,7 +176,7 @@ async function loadDashboard() {
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         void heldPasscodes.load(data.moderator_id, data.users ?? [], data.devices);
         renderGaps("mod", data.digests ?? [], data.devices);
-        setStatus(`Connected as moderator ${data.moderator_id}`);
+        setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
         renderModeratorUnavailable();
@@ -178,7 +185,8 @@ async function loadDashboard() {
             sessionToken = null;
             showSessionControls();
         }
-        setStatus(reportFailure("load_dashboard", err), true);
+        const failure = reportFailure("load_dashboard", err);
+        setStatus(notice ? `${notice}. ${failure}` : failure, true);
         renderGapsUnknown("mod");
     }
 }
@@ -338,20 +346,12 @@ function renderRequests(requests) {
         .join("");
     list.querySelectorAll("button[data-deny-id]").forEach((btn) => {
         btn.addEventListener("click", async () => {
-            const id = btn.dataset.denyId;
-            if (!id)
+            const asked = requests.find((r) => r.id === btn.dataset.denyId);
+            if (!asked)
                 return;
-            try {
-                await apiFetch(`/api/v1/mod/requests/${encodeURIComponent(id)}/resolve`, {
-                    method: "POST",
-                    body: JSON.stringify({ approve: false }),
-                });
-                setStatus(`Denied access request ${id}`);
-                await loadDashboard();
-            }
-            catch (err) {
-                setStatus(reportFailure("deny_request", err), true);
-            }
+            btn.disabled = true;
+            await denyRequest(asked, answerConsole);
+            btn.disabled = false;
         });
     });
 }
