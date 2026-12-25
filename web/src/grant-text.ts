@@ -34,8 +34,9 @@ export type GrantProblem =
   | "other_scope"
   | "expired";
 
+// `onlyName` is set when a whole site was asked for, and the grant allows a single name of it.
 export type GrantCheck =
-  | { envelope: GrantEnvelope; expiresAt: number }
+  | { envelope: GrantEnvelope; expiresAt: number; onlyName: string | null }
   | { problem: GrantProblem };
 
 const SCOPE_NAMES: Record<string, GrantScope["type"]> = {
@@ -82,12 +83,22 @@ function reasonForCommand(request: RequestedAccess): string {
   return [...safe].slice(0, LONGEST_REASON).join("").trim() || `Approved ${request.id}`;
 }
 
-export function signGrantCommand(request: RequestedAccess, moderatorId: string): string | null {
+/** The name of the site, when a request is for a site and everything under it. */
+export function wholeSiteName(scope: GrantScope): string | null {
+  return scope.type === "allow_domain" && scope.value?.startsWith("*.") ? scope.value.slice(2) : null;
+}
+
+export function signGrantCommand(
+  request: RequestedAccess,
+  moderatorId: string,
+  onlyName = false
+): string | null {
   const scope = readScope(request.requested_scope);
   if (!scope) return null;
+  const value = (onlyName ? wholeSiteName(scope) : null) ?? scope.value ?? "";
   const plain = [
     ["device-id", request.device_id, /^dev_[A-Za-z0-9_-]+$/],
-    ["scope", COMMAND_SCOPES[scope.type] + (scope.value ?? ""), /^[A-Za-z0-9 ._:/@+-]+$/],
+    ["scope", COMMAND_SCOPES[scope.type] + value, /^(domain:\*\.)?[A-Za-z0-9 ._:/@+-]+$/],
     ["ttl-secs", String(request.requested_ttl_s), /^[0-9]+$/],
     ["issued-by", moderatorId, /^[A-Za-z0-9_-]+$/],
     ["request ID", request.id, /^[A-Za-z0-9_-]+$/],
@@ -143,6 +154,15 @@ function allowsWhatWasAsked(granted: unknown, asked: GrantScope): boolean {
     : value === asked.value;
 }
 
+function singleNameOf(granted: unknown, asked: GrantScope): string | null {
+  const site = wholeSiteName(asked)?.toLowerCase();
+  if (!site || typeof granted !== "object" || granted === null) return null;
+  const { type, value } = granted as { type?: unknown; value?: unknown };
+  if (type !== "allow_domain" || typeof value !== "string") return null;
+  const name = value.toLowerCase();
+  return !name.includes("*") && (name === site || name.endsWith(`.${site}`)) ? name : null;
+}
+
 export function checkGrant(text: string, request: RequestedAccess, nowSecs: number): GrantCheck {
   if (text.trim() === "") return { problem: "empty" };
   if (holdsPrivateKey(text)) return { problem: "private_key" };
@@ -152,7 +172,9 @@ export function checkGrant(text: string, request: RequestedAccess, nowSecs: numb
   if (typeof grant.expires_at !== "number") return { problem: "not_a_grant" };
   if (grant.device_id !== request.device_id) return { problem: "other_device" };
   const asked = readScope(request.requested_scope);
-  if (!asked || !allowsWhatWasAsked(grant.scope, asked)) return { problem: "other_scope" };
+  if (!asked) return { problem: "other_scope" };
+  const onlyName = singleNameOf(grant.scope, asked);
+  if (onlyName === null && !allowsWhatWasAsked(grant.scope, asked)) return { problem: "other_scope" };
   if (grant.expires_at < nowSecs) return { problem: "expired" };
-  return { envelope, expiresAt: grant.expires_at };
+  return { envelope, expiresAt: grant.expires_at, onlyName };
 }

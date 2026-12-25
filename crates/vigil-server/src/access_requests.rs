@@ -9,7 +9,7 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
-use vigil_core::{RegistrableDomain, TelemetrySeverity, normalize_domain};
+use vigil_core::{SiteRequestError, TelemetrySeverity, exact_site, is_shared_domain, whole_site};
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_user, enforce_user_rate_limit, refuse_binary_data};
@@ -69,12 +69,34 @@ impl CreateAccessRequestReq {
                 "requested_ttl_s must be between 1 and {MAX_TTL_SECS}"
             )));
         }
+        if asks_for_shared_domain(&self.requested_scope) {
+            return Err(SiteRequestError::SharedDomain.into());
+        }
         refuse_binary_data("requested_scope", &self.requested_scope)?;
         refuse_binary_data("user_reason", &user_reason)?;
         Ok(Self {
             user_reason,
             ..self
         })
+    }
+}
+
+/// Whether a scope asks for everything under a name where anybody can have a site.
+fn asks_for_shared_domain(scope: &str) -> bool {
+    let scope = scope.trim();
+    scope
+        .strip_prefix("allow_domain:")
+        .or_else(|| scope.strip_prefix("domain:"))
+        .and_then(|domain| domain.trim().strip_prefix("*."))
+        .is_some_and(is_shared_domain)
+}
+
+impl From<SiteRequestError> for ApiError {
+    fn from(err: SiteRequestError) -> Self {
+        match err {
+            SiteRequestError::NotAWebsite => Self::BadRequest(err.to_string()),
+            SiteRequestError::SharedDomain => Self::Unprocessable(err.to_string()),
+        }
     }
 }
 
@@ -149,6 +171,9 @@ pub(crate) async fn submit(
 struct UserAccessRequestReq {
     device_id: String,
     domain: String,
+    /// Ask for the site with everything under it, and not only for the name in `domain`.
+    #[serde(default)]
+    include_subdomains: bool,
     requested_ttl_s: u64,
     user_reason: String,
 }
@@ -175,13 +200,13 @@ async fn user_create_access_request(
         .get_device(&req.device_id)?
         .filter(|device| device.user_id == session_user_id)
         .ok_or_else(|| ApiError::NotFound("you have no device with this ID".to_owned()))?;
-    if RegistrableDomain::from_host(req.domain.trim()).is_none() {
-        return Err(ApiError::BadRequest(
-            "domain must be the domain name of a website".to_owned(),
-        ));
-    }
+    let site = if req.include_subdomains {
+        whole_site(&req.domain)?
+    } else {
+        exact_site(&req.domain)?
+    };
     let asked = CreateAccessRequestReq {
-        requested_scope: format!("domain:{}", normalize_domain(&req.domain)),
+        requested_scope: format!("domain:{site}"),
         requested_ttl_s: req.requested_ttl_s,
         user_reason: req.user_reason,
     };

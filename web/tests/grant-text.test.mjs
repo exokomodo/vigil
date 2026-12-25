@@ -167,6 +167,30 @@ for (const [label, grants] of [
     }
   });
 
+  test(`[${label}] a request for a whole site can be approved as asked, or for one name of it`, () => {
+    const request = asked({ requested_scope: "domain:*.example.com" });
+    assert.match(signGrantCommand(request, MODERATOR), /--scope="domain:\*\.example\.com"/);
+    assert.match(signGrantCommand(request, MODERATOR, true), /--scope="domain:example\.com"/);
+    for (const shell of ["sh", "bash"]) {
+      assert.equal(argumentsSeenBy(shell, signGrantCommand(request, MODERATOR))[2], "--scope=domain:*.example.com");
+    }
+    for (const scope of ["domain:*", "domain:a*.example.com", "domain:*.*.example.com", "app:*.example"]) {
+      assert.equal(signGrantCommand(asked({ requested_scope: scope }), MODERATOR), null, scope);
+    }
+    const check = (value, type = "allow_domain") =>
+      checkGrant(grant({ scope: { type, value } }), request, NOW);
+    assert.equal(check("*.Example.com").onlyName, null);
+    assert.equal(check("*.example.com").expiresAt, NOW + 60);
+    assert.equal(check("example.com").onlyName, "example.com");
+    assert.equal(check("www.example.com").onlyName, "www.example.com");
+    for (const value of ["*.com", "com", "notexample.com", "*.notexample.com", "*.www.example.com", "*"]) {
+      assert.equal(check(value).problem, "other_scope", value);
+    }
+    assert.equal(check("example.com", "allow_app").problem, "other_scope");
+    const exact = checkGrant(grant({ scope: { type: "allow_domain", value: "*.forum.example.com" } }), asked(), NOW);
+    assert.equal(exact.problem, "other_scope");
+  });
+
   test(`[${label}] recognizes a private key in every form that vigilctl and openssl write`, () => {
     const seed = randomBytes(32);
     const body = seed.toString("hex");

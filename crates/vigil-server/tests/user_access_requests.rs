@@ -313,6 +313,51 @@ async fn malformed_and_oversized_requests_are_refused() {
 }
 
 #[tokio::test]
+async fn a_user_asks_for_one_name_or_for_the_whole_site() {
+    let h = harness();
+    for (domain, whole, scope) in [
+        ("www.example.com", false, "domain:www.example.com"),
+        ("www.example.com", true, "domain:*.example.com"),
+        ("bbc.co.uk", false, "domain:bbc.co.uk"),
+        ("www.bbc.co.uk", true, "domain:*.bbc.co.uk"),
+        ("github.io", false, "domain:github.io"),
+        ("sam.github.io", true, "domain:*.sam.github.io"),
+    ] {
+        let mut body = with("domain", domain);
+        body["include_subdomains"] = whole.into();
+        let (status, created) = h.post_as_sam(&body).await;
+        assert_eq!(status, StatusCode::CREATED, "{domain}");
+        assert_eq!(created["requested_scope"], scope);
+    }
+}
+
+#[tokio::test]
+async fn the_sites_of_strangers_cannot_be_asked_for_together() {
+    let h = harness();
+    for (domain, expected) in [
+        ("github.io", StatusCode::UNPROCESSABLE_ENTITY),
+        ("www.co.uk", StatusCode::UNPROCESSABLE_ENTITY),
+        ("co.uk", StatusCode::BAD_REQUEST),
+        ("*.example.com", StatusCode::BAD_REQUEST),
+    ] {
+        let mut body = with("domain", domain);
+        body["include_subdomains"] = true.into();
+        assert_eq!(h.post_as_sam(&body).await.0, expected, "{domain}");
+    }
+    for scope in [
+        "domain:*.github.io",
+        " allow_domain: *.co.uk",
+        "domain:*.com",
+    ] {
+        let body =
+            json!({ "requested_scope": scope, "requested_ttl_s": 60, "user_reason": "work" });
+        let status = h.post_as_device("/api/v1/access-requests", &body).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{scope}");
+    }
+    h.assert_nothing_happened();
+}
+
+#[tokio::test]
 async fn a_device_request_has_the_same_limits() {
     let h = harness();
     let request = |scope: &str, ttl: u64, reason: &str| json!({ "requested_scope": scope, "requested_ttl_s": ttl, "user_reason": reason });

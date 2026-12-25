@@ -69,7 +69,7 @@ export async function approveRequest(
     return "failed";
   }
   await page.reload(
-    `Approved the request for ${asked.requested_scope} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
+    `${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`
   );
   return "approved";
 }

@@ -1,7 +1,7 @@
 // The part of an access request in which a moderator pastes a grant that they signed with vigilctl.
 
 import { type AnswerConsole, approveRequest } from "./answer-request.js";
-import { type RequestedAccess, readScope, signGrantCommand } from "./grant-text.js";
+import { type RequestedAccess, readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
 import { button, textEl } from "./held-passcodes.js";
 
 const CANNOT_GRANT =
@@ -38,6 +38,15 @@ function signingStep(asked: RequestedAccess, moderatorId: string, page: AnswerCo
     "On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key. The time starts when you sign, and you can change how long it lasts.",
     commandBox(command, page)
   );
+  const scope = readScope(asked.requested_scope);
+  const site = scope && wholeSiteName(scope);
+  const narrower = site ? signGrantCommand(asked, moderatorId, true) : null;
+  if (narrower !== null) {
+    step.append(
+      `That allows ${site} and every address under it. To allow only ${site}, run this one instead. You can also write one address under it there, such as www.${site}.`,
+      commandBox(narrower, page)
+    );
+  }
   return step;
 }
 

@@ -278,7 +278,12 @@ working. No route changes a password. Registration is only in the API: the conso
 A grant is signed for one device, so every request names one. A device asks for itself. A user asks from the console
 with `device_id`, `domain`, `requested_ttl_s` and `user_reason`, and the session alone decides who is asking. A device
 of someone else gets the same 404 as one that does not exist, and a released device gets a 409. The domain has to be a
-full host name, and is stored as the scope `domain:<name>`.
+full host name, and is stored as the scope `domain:<name>`. With `include_subdomains` the request is for the whole site:
+a leading `www.` is dropped and the scope is `domain:*.<name>`, which covers the name itself too.
+
+A request for everything under a name where anybody can have a site gets a 422, also when a device sends it, and the
+form then offers the exact name. `is_shared_domain` in `vigil-core` knows country suffixes such as `co.uk` and the
+hosting domains in `data/shared-domains.toml`. That list is not complete, so the ally still has to look at the name.
 
 `submit` in `access_requests.rs` handles both kinds alike: the reason has 1 to 2,000 characters, the scope at most 300,
 the time is at most 30 days, and neither text may hold [binary data](../no-image-data.md). One user may send 10 requests
@@ -297,7 +302,7 @@ approved in one transaction with the audit entry, after checking again that the 
 user, so a request that was already answered stores no grant, and one grant approves one request. A trigger refuses
 any change to an access request once it has been answered.
 **The server does not compare the scope of the grant with the request**, because the request is free text. The console
-does.
+does. When a whole site was asked for, it also accepts a grant for one name of that site.
 
 The console shows the `vigilctl sign-grant` command for a request, and a box for the grant that it prints. It leaves
 characters out of the reason that a shell or a terminal could act on, and shows no command if the scope has any. Before

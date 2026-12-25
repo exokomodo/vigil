@@ -1396,6 +1396,46 @@ mod tests {
     }
 
     #[test]
+    fn a_grant_for_a_whole_site_opens_that_site_and_no_other() {
+        let mut policy = sample_policy();
+        policy.domains.deny = ["*.example.com", "*.notexample.com", "*.com.test"]
+            .map(str::to_owned)
+            .to_vec();
+        let opened_by = |pattern: String, host: &str| {
+            let grant = UnlockGrant {
+                grant_id: "grt_01SITE".to_owned(),
+                device_id: "dev_01TEST".to_owned(),
+                issued_by_moderator_id: "mod_01TEST".to_owned(),
+                scope: GrantScope::AllowDomain(pattern),
+                reason: "Parts list".to_owned(),
+                not_before: 1_797_533_000,
+                expires_at: 1_797_536_600,
+                single_use: false,
+            };
+            let clock = ClockHealth::Verified {
+                trusted_now: 1_797_533_500,
+            };
+            let evaluator = PolicyEvaluator::new(policy.clone()).with_grants(vec![grant]);
+            matches!(
+                evaluator.evaluate_domain(host, &[], clock),
+                Decision::Allow(DecisionReason::ActiveGrant { .. })
+            )
+        };
+        let site = crate::whole_site("www.example.com").expect("site");
+        let name = crate::exact_site("example.com").expect("name");
+        for (host, by_site, by_name) in [
+            ("example.com", true, true),
+            ("www.example.com", true, false),
+            ("img.cdn.example.com", true, false),
+            ("notexample.com", false, false),
+            ("example.com.test", false, false),
+        ] {
+            assert_eq!(opened_by(site.clone(), host), by_site, "{host}");
+            assert_eq!(opened_by(name.clone(), host), by_name, "{host}");
+        }
+    }
+
+    #[test]
     fn clock_tamper_fails_closed_on_grants_and_curfews() {
         let grant = UnlockGrant {
             grant_id: "grt_01ACTIVE".to_owned(),

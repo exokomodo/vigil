@@ -133,6 +133,10 @@ pub enum ApiError {
     #[error("payload too large: {0}")]
     PayloadTooLarge(String),
 
+    /// Well-formed input that asks for something Vigil does not offer.
+    #[error("unprocessable: {0}")]
+    Unprocessable(String),
+
     /// Request budget exhausted for the current window.
     #[error("too many requests: {0}")]
     TooManyRequests(String),
@@ -169,6 +173,7 @@ impl IntoResponse for ApiError {
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::PayloadTooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),
+            Self::Unprocessable(m) => (StatusCode::UNPROCESSABLE_ENTITY, m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => {
                 tracing::error!(error = m, "a request failed");

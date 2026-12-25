@@ -93,8 +93,12 @@ for (const [name, readable] of Object.entries({ dist, source })) {
   });
 
   test(`${name}: a scope is shown in words, and its code only in the details`, () => {
-    assert.equal(scopeWordsHtml("domain:example.org"), "<strong>Allow example.org</strong>");
-    assert.equal(scopeWordsHtml("allow_domain:example.org"), "<strong>Allow example.org</strong>");
+    assert.equal(scopeWordsHtml("domain:example.org"), "<strong>Allow example.org (only this name)</strong>");
+    assert.equal(scopeWordsHtml("allow_domain:example.org"), "<strong>Allow example.org (only this name)</strong>");
+    assert.equal(
+      scopeWordsHtml("domain:*.example.org"),
+      "<strong>Allow example.org and everything under it</strong>"
+    );
     assert.equal(scopeWordsHtml("allow_app:chat"), "<strong>Allow app chat</strong>");
     assert.equal(scopeWordsHtml("domain:"), "<code>domain:</code>");
     assert.equal(scopeWordsHtml("pause_filtering"), "<strong>Pause filtering</strong>");
@@ -239,7 +243,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     );
     assert.equal(
       scopeHtml("domain:example.org"),
-      "<strong>Allow example.org</strong> <code>domain:example.org</code>"
+      "<strong>Allow example.org (only this name)</strong> <code>domain:example.org</code>"
     );
     assert.ok(!tierBadgeHtml('<img src=x>').includes("<img"));
   });

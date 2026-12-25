@@ -1,11 +1,12 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 
-import { reportFailure } from "./failure-messages.js";
+import { HttpError, reportFailure } from "./failure-messages.js";
 import {
   deviceLabels,
   escapeHtml,
   formatDuration,
+  scopeText,
   scopeWordsHtml,
   supportCodesHtml,
   timeHtml,
@@ -45,6 +46,7 @@ export interface AskConsole {
 export interface Ask {
   deviceId: string;
   site: string;
+  wholeSite: boolean;
   seconds: number;
   reason: string;
 }
@@ -52,6 +54,8 @@ export interface Ask {
 export interface AskResult {
   sent: boolean;
   text: string;
+  // Everything under the name was refused, and the exact name can still be asked for.
+  exactOnly?: boolean;
 }
 
 const STATUSES: Record<string, [string, string]> = {
@@ -128,12 +132,14 @@ export async function askForAccess(
     page.setStatus(problem, true);
     return { sent: false, text: problem };
   }
+  let created: OwnRequest;
   try {
-    await page.request(`/api/v1/user/${encodeURIComponent(userId)}/access-requests`, {
+    created = await page.request<OwnRequest>(`/api/v1/user/${encodeURIComponent(userId)}/access-requests`, {
       method: "POST",
       body: JSON.stringify({
         device_id: ask.deviceId,
         domain,
+        include_subdomains: ask.wholeSite,
         requested_ttl_s: ask.seconds,
         user_reason: reason,
       }),
@@ -141,9 +147,10 @@ export async function askForAccess(
   } catch (err) {
     const text = reportFailure("ask_access", err);
     page.setStatus(text, true);
-    return { sent: false, text };
+    return { sent: false, text, exactOnly: err instanceof HttpError && err.status === 422 };
   }
-  return { sent: true, text: `Your request for ${domain} was saved, and your ally can answer it` };
+  const asked = scopeText(created.requested_scope) ?? created.requested_scope;
+  return { sent: true, text: `Your request was saved, and your ally can answer it: ${asked}` };
 }
 
 function find<T extends HTMLElement>(id: string): T {
@@ -155,6 +162,7 @@ function find<T extends HTMLElement>(id: string): T {
 export function setupAskAccess(page: AskConsole) {
   const form = find<HTMLFormElement>("user-ask-form");
   const site = find<HTMLInputElement>("user-ask-site");
+  const reach = find<HTMLSelectElement>("user-ask-reach");
   const device = find<HTMLSelectElement>("user-ask-device");
   const duration = find<HTMLSelectElement>("user-ask-duration");
   const reason = find<HTMLTextAreaElement>("user-ask-reason");
@@ -198,14 +206,17 @@ export function setupAskAccess(page: AskConsole) {
       {
         deviceId: device.value,
         site: site.value,
+        wholeSite: reach.value === "site",
         seconds: Number(duration.value),
         reason: reason.value,
       },
       page
     );
     if (userId !== asker) return;
+    if (answer.exactOnly) reach.value = "name";
     if (answer.sent) {
       site.value = "";
+      reach.value = "site";
       reason.value = "";
       result.textContent = `${answer.text}.`;
       result.hidden = false;

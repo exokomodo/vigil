@@ -1,7 +1,7 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
-import { reportFailure } from "./failure-messages.js";
-import { deviceLabels, escapeHtml, formatDuration, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
+import { HttpError, reportFailure } from "./failure-messages.js";
+import { deviceLabels, escapeHtml, formatDuration, scopeText, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
 const STATUSES = {
     pending: ["Waiting for an answer", "badge-info"],
     approved: ["Approved", "badge-ok"],
@@ -63,12 +63,14 @@ export async function askForAccess(userId, ask, page) {
         page.setStatus(problem, true);
         return { sent: false, text: problem };
     }
+    let created;
     try {
-        await page.request(`/api/v1/user/${encodeURIComponent(userId)}/access-requests`, {
+        created = await page.request(`/api/v1/user/${encodeURIComponent(userId)}/access-requests`, {
             method: "POST",
             body: JSON.stringify({
                 device_id: ask.deviceId,
                 domain,
+                include_subdomains: ask.wholeSite,
                 requested_ttl_s: ask.seconds,
                 user_reason: reason,
             }),
@@ -77,9 +79,10 @@ export async function askForAccess(userId, ask, page) {
     catch (err) {
         const text = reportFailure("ask_access", err);
         page.setStatus(text, true);
-        return { sent: false, text };
+        return { sent: false, text, exactOnly: err instanceof HttpError && err.status === 422 };
     }
-    return { sent: true, text: `Your request for ${domain} was saved, and your ally can answer it` };
+    const asked = scopeText(created.requested_scope) ?? created.requested_scope;
+    return { sent: true, text: `Your request was saved, and your ally can answer it: ${asked}` };
 }
 function find(id) {
     const el = document.getElementById(id);
@@ -90,6 +93,7 @@ function find(id) {
 export function setupAskAccess(page) {
     const form = find("user-ask-form");
     const site = find("user-ask-site");
+    const reach = find("user-ask-reach");
     const device = find("user-ask-device");
     const duration = find("user-ask-duration");
     const reason = find("user-ask-reason");
@@ -128,13 +132,17 @@ export function setupAskAccess(page) {
         const answer = await askForAccess(asker, {
             deviceId: device.value,
             site: site.value,
+            wholeSite: reach.value === "site",
             seconds: Number(duration.value),
             reason: reason.value,
         }, page);
         if (userId !== asker)
             return;
+        if (answer.exactOnly)
+            reach.value = "name";
         if (answer.sent) {
             site.value = "";
+            reach.value = "site";
             reason.value = "";
             result.textContent = `${answer.text}.`;
             result.hidden = false;

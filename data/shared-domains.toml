@@ -1,0 +1,102 @@
+# Domains under which anybody can have a site of their own.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# Written for Vigil, and not complete. A request for everything under one of these names, or under a name
+# above one, is refused, because it would cover the sites of strangers. A site below one can be asked for.
+
+schema_version = 1
+license = "CC0-1.0"
+
+domains = [
+    # Blogs and site builders
+    "altervista.org",
+    "blogspot.com",
+    "carrd.co",
+    "framer.app",
+    "framer.website",
+    "jimdofree.com",
+    "jimdosite.com",
+    "livejournal.com",
+    "medium.com",
+    "myshopify.com",
+    "neocities.org",
+    "notion.site",
+    "sites.google.com",
+    "square.site",
+    "squarespace.com",
+    "strikingly.com",
+    "substack.com",
+    "tumblr.com",
+    "webflow.io",
+    "weebly.com",
+    "wixsite.com",
+    "wordpress.com",
+
+    # Hosting for developers
+    "amplifyapp.com",
+    "appspot.com",
+    "azureedge.net",
+    "azurestaticapps.net",
+    "azurewebsites.net",
+    "cloudapp.azure.com",
+    "codeberg.page",
+    "deno.dev",
+    "elasticbeanstalk.com",
+    "firebaseapp.com",
+    "fly.dev",
+    "github.io",
+    "gitlab.io",
+    "glitch.me",
+    "herokuapp.com",
+    "hf.space",
+    "itch.io",
+    "lovable.app",
+    "netlify.app",
+    "ondigitalocean.app",
+    "onrender.com",
+    "pages.dev",
+    "readthedocs.io",
+    "repl.co",
+    "replit.app",
+    "run.app",
+    "streamlit.app",
+    "surge.sh",
+    "up.railway.app",
+    "vercel.app",
+    "web.app",
+    "workers.dev",
+
+    # File storage and content delivery
+    "b-cdn.net",
+    "blob.core.windows.net",
+    "cloudfront.net",
+    "digitaloceanspaces.com",
+    "googleusercontent.com",
+    "r2.dev",
+    "s3.amazonaws.com",
+    "storage.googleapis.com",
+
+    # Other sites shown under a new name, tunnels and dynamic addresses
+    "ddns.net",
+    "duckdns.org",
+    "hopto.org",
+    "loca.lt",
+    "ngrok-free.app",
+    "ngrok.app",
+    "ngrok.io",
+    "no-ip.org",
+    "nip.io",
+    "sslip.io",
+    "translate.goog",
+    "trycloudflare.com",
+    "ts.net",
+    "zapto.org",
+
+    # Names sold like a top-level domain
+    "co.com",
+    "de.com",
+    "eu.com",
+    "eu.org",
+    "uk.com",
+    "us.com",
+]
