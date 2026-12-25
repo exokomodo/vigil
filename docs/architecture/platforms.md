@@ -142,7 +142,8 @@ do not notice that the wall clock was changed.
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
   `seat0`, and for an X11 session asks `xprop` for the process of the focused window and reads its name from
   `/proc`. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
-  counts for nothing. The X server has to let the `_vigil` user connect, for example after
+  counts for nothing. A session that says it is idle or locked is so only once the X server has had no input for a
+  minute (`x_idle.rs`). If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
   `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown and heartbeats
   carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
   banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
