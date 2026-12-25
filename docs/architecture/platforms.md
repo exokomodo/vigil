@@ -162,6 +162,16 @@ the grant expired is recorded as `UNINSTALL_ATTEMPT`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
+**Status.** `vigil-daemon status`, as text or with `--json` under `operational`, reports the service manager's
+state for the daemon (`systemctl is-active` on Linux, `launchctl print` on macOS, `sc query` on Windows), whether
+the DNS proxy at `--dns-addr` answers one real query, whether the firewall rules were in force at the last
+heartbeat, the policy version in the saved state, and how long ago the server last accepted a heartbeat. That time
+is saved with the state and survives a restart. Anything it cannot tell is shown as unknown. The firewall result
+comes only from the snapshot that `run --status-file` writes. The DNS check depends on the upstream resolver and
+counts as one query. Reading the state directory (`--state-dir`, `/var/lib/vigil` by default) needs the daemon's
+user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped unit, which listens on port 53, pass
+`--dns-addr 127.0.0.1:53`.
+
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
 key and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
 macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported

@@ -41,6 +41,7 @@ use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
+use crate::metrics;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
@@ -180,6 +181,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/key-text.js", get(web::key_text_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
+        .route("/api/v1/health/ready", get(health_ready))
+        .route("/api/v1/metrics", get(metrics))
         .route("/api/v1/profiles", get(list_starter_profiles))
         // Moderator auth & administration
         .route("/api/v1/mod/register", post(mod_register))
@@ -309,12 +312,63 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .with_state(state)
 }
 
+/// Whether the server answers, and what its readiness checks found. Answers 200 whenever the server can
+/// answer at all, for a liveness probe. Public: it holds states only, and the server key that devices
+/// and moderators need.
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "status": "ok",
+    Json(health_body(&state, metrics::readiness(&state)))
+}
+
+/// The same as [`health`], but answers 503 unless every readiness check passes, for a reverse proxy or
+/// an uptime monitor. Public for the same reason.
+async fn health_ready(State(state): State<Arc<AppState>>) -> (StatusCode, Json<serde_json::Value>) {
+    let readiness = metrics::readiness(&state);
+    let status = if readiness.is_ready() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(health_body(&state, readiness)))
+}
+
+fn health_body(state: &AppState, readiness: metrics::Readiness) -> serde_json::Value {
+    serde_json::json!({
+        "status": if readiness.is_ready() { "ok" } else { "degraded" },
+        "checks": readiness,
         "server_unix_ts": state.clock.now_unix_ts(),
         "server_pk_b64": state.server_keypair.public_key().to_base64url(),
-    }))
+    })
+}
+
+/// Operational counts in the Prometheus text format, for the operator. Requires the metrics token the
+/// server was started with, and is off without one. Holds counts and states, never a user's data.
+async fn metrics(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(token) = &state.metrics_token else {
+        return Err(ApiError::NotFound(
+            "metrics are off; start the server with --metrics-token-file".to_owned(),
+        ));
+    };
+    if !extract_bearer_token(&headers).is_some_and(|candidate| token.matches(&candidate)) {
+        let now = state.clock.now_unix_ts();
+        state
+            .refusals
+            .record(&state.db, &Refusal::MetricsToken, now)?;
+        return Err(ApiError::Unauthorized(
+            "missing or invalid metrics token in the Authorization header".to_owned(),
+        ));
+    }
+    let body = metrics::render_metrics(&state)?;
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response())
 }
 
 /// Not `Debug`, so that the secret it carries cannot be printed.
@@ -2548,6 +2602,7 @@ async fn device_heartbeat(
     let Some(alerts) = accepted else {
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
+    state.metrics.record_heartbeat();
     send_alerts(&state, &device.user_id, &alerts).await;
     let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 

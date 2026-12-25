@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -1065,6 +1066,28 @@ struct DeliveryQueue {
     lanes: Mutex<Lanes>,
     /// How many alerts are held in all lanes together.
     held: watch::Sender<usize>,
+    /// Alerts that reached a destination, since the server started.
+    delivered: AtomicU64,
+    /// Alerts that a destination did not take, or that could not be sent, since the server started.
+    failed: AtomicU64,
+    /// Alerts refused because their lane was full, since the server started.
+    dropped: AtomicU64,
+}
+
+/// Counts of alert deliveries since the server started, and the state of the queue now. Holds no alert
+/// and no destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryStats {
+    /// Alerts that reached a destination.
+    pub delivered: u64,
+    /// Alerts that a destination did not take, or that could not be sent.
+    pub failed: u64,
+    /// Alerts refused because too many were waiting for their channel.
+    pub dropped: u64,
+    /// Alerts waiting for a channel or being delivered now.
+    pub waiting: usize,
+    /// Whether the dispatcher was stopped and begins no more deliveries.
+    pub stopped: bool,
 }
 
 /// An alert's place in its lane, given up on drop.
@@ -1098,6 +1121,7 @@ impl DeliveryQueue {
             let mut load = lane.load.lock().expect("lane lock");
             if load.held >= LANE_CAPACITY {
                 load.refused += 1;
+                self.dropped.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
             load.held += 1;
@@ -1110,6 +1134,18 @@ impl DeliveryQueue {
     }
 }
 
+impl DeliveryQueue {
+    /// Count the outcome of one delivery.
+    fn count<T, E>(&self, result: &Result<T, E>) {
+        let counter = if result.is_ok() {
+            &self.delivered
+        } else {
+            &self.failed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 impl Place {
     /// Wait for a slot, then deliver.
     async fn deliver(
@@ -1117,13 +1153,12 @@ impl Place {
         notifier: &dyn Notifier,
         alert: &AlertMessage,
     ) -> Result<(), NotifyError> {
-        let _slot = self
-            .lane
-            .slots
-            .acquire()
-            .await
-            .map_err(|_| NotifyError::Stopped)?;
-        send_in_time(notifier, alert).await
+        let result = match self.lane.slots.acquire().await {
+            Ok(_slot) => send_in_time(notifier, alert).await,
+            Err(_) => Err(NotifyError::Stopped),
+        };
+        self.queue.count(&result);
+        result
     }
 
     /// Alerts refused since the last call. Whoever holds a place has to record them.
@@ -1218,10 +1253,12 @@ impl AlertDispatcher {
         let mut deliveries = Deliveries::default();
         for notifier in targets {
             let alert = alert.clone();
+            let queue = Arc::clone(&self.queue);
             deliveries.running.push((
                 notifier.name().to_owned(),
                 tokio::spawn(async move {
                     let result = send_in_time(notifier.as_ref(), &alert).await;
+                    queue.count(&result);
                     if let Err(err) = &result {
                         tracing::warn!(
                             notifier = notifier.name(),
@@ -1376,6 +1413,7 @@ impl AlertDispatcher {
                 "alert not sent: the channel's settings are unusable"
             );
             let reason = "the channel's settings are unusable";
+            self.queue.failed.fetch_add(1, Ordering::Relaxed);
             let details = undelivered_details(&channel, alert, reason);
             record_undelivered(db, &channel, "ALERT_CHANNEL_UNUSABLE", &details, alert);
             return Err(reason);
@@ -1403,6 +1441,19 @@ impl AlertDispatcher {
             }
             result
         }))
+    }
+
+    /// Counts of deliveries since the server started, and the state of the queue now.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn delivery_stats(&self) -> DeliveryStats {
+        DeliveryStats {
+            delivered: self.queue.delivered.load(Ordering::Relaxed),
+            failed: self.queue.failed.load(Ordering::Relaxed),
+            dropped: self.queue.dropped.load(Ordering::Relaxed),
+            waiting: *self.queue.held.borrow(),
+            stopped: self.queue.lanes.lock().expect("lanes lock").stopped,
+        }
     }
 
     /// Wait until no delivery to a moderator's channel is waiting or under way.
@@ -1541,6 +1592,42 @@ mod tests {
         assert_eq!(ntfy_priority(TelemetrySeverity::HighTamper), "4");
         assert_eq!(ntfy_priority(TelemetrySeverity::Warn), "3");
         assert_eq!(ntfy_priority(TelemetrySeverity::Info), "2");
+    }
+
+    struct Refusing;
+
+    #[async_trait]
+    impl Notifier for Refusing {
+        fn name(&self) -> &'static str {
+            "refusing"
+        }
+
+        async fn send(&self, _alert: &AlertMessage) -> Result<(), NotifyError> {
+            Err(NotifyError::TimedOut)
+        }
+    }
+
+    #[tokio::test]
+    async fn delivery_outcomes_are_counted() {
+        let dispatcher = AlertDispatcher::new();
+        dispatcher.add_notifier(TelemetrySeverity::Info, Arc::new(MemoryNotifier::new()));
+        dispatcher.add_notifier(TelemetrySeverity::Info, Arc::new(Refusing));
+        let alert = AlertMessage::new(
+            TelemetrySeverity::Warn,
+            TamperEventKind::CleanUnenroll,
+            "dev_1",
+            "usr_1",
+            100,
+            &AlertDetails::None,
+        );
+        dispatcher.dispatch(&alert).await;
+        dispatcher.dispatch(&alert).await;
+        let stats = dispatcher.delivery_stats();
+        assert_eq!((stats.delivered, stats.failed, stats.dropped), (2, 2, 0));
+        assert_eq!(stats.waiting, 0);
+        assert!(!stats.stopped);
+        dispatcher.stop().await;
+        assert!(dispatcher.delivery_stats().stopped);
     }
 
     #[tokio::test]

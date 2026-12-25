@@ -374,6 +374,7 @@ field LoginResp.signing_key_id: String
 field LoginResp.token: String
 field MacosStatusReport.issues: Vec<String>
 field MacosStatusReport.next_steps: Vec<String>
+field MacosStatusReport.operational: crate::status::OperationalStatus
 field MacosStatusReport.platform: String
 field MacosStatusReport.portal_url: Option<String>
 field MacosStatusReport.summary: String
@@ -450,6 +451,8 @@ field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
 field OfflineCodeResp.device_id: String
 field OfflineCodeResp.response_code: String
+field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
+field OperationalStatus.service_state: Option<String>
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String

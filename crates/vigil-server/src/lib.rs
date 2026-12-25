@@ -20,6 +20,7 @@ pub mod keys;
 pub mod login;
 pub mod mdm;
 pub mod mdm_signature;
+pub mod metrics;
 pub mod notify;
 pub mod pauses;
 pub mod rate_limit;
@@ -42,6 +43,7 @@ use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
 use crate::login::PasswordChecker;
+use crate::metrics::{MetricsToken, ServerMetrics};
 use crate::notify::AlertDispatcher;
 use crate::rate_limit::{RateLimiter, SharedCounters};
 use crate::refusals::RefusalLog;
@@ -73,26 +75,22 @@ pub struct AppState {
     pub usage_retention_days: u32,
     /// Rules that compare the signals of a device.
     pub cross_check_rules: Arc<CrossCheckRules>,
+    /// Operational counters since the server started.
+    pub metrics: ServerMetrics,
+    /// Token that `GET /api/v1/metrics` requires. Without one, the route is off.
+    pub metrics_token: Option<MetricsToken>,
 }
 
 impl AppState {
     /// Construct a new [`AppState`] using the system clock and fresh server keypair.
     #[must_use]
     pub fn new(db: Database) -> Self {
-        Self {
+        Self::with_components(
             db,
-            server_keypair: ServerKeypair::generate(),
-            clock: Arc::new(SystemServerClock),
-            dispatcher: AlertDispatcher::new(),
-            gateway: Arc::new(DnsGateway::default_gateway()),
-            rate_limiter: RateLimiter::default(),
-            dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
-            refusals: RefusalLog::default(),
-            password_checker: PasswordChecker::default(),
-            bootstrap_token: None,
-            usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
-            cross_check_rules: Arc::new(CrossCheckRules::bundled()),
-        }
+            ServerKeypair::generate(),
+            Arc::new(SystemServerClock),
+            AlertDispatcher::new(),
+        )
     }
 
     /// Construct a new [`AppState`] with custom clock, keypair, and alert dispatcher.
@@ -103,6 +101,7 @@ impl AppState {
         clock: Arc<dyn ServerClock>,
         dispatcher: AlertDispatcher,
     ) -> Self {
+        let metrics = ServerMetrics::new(clock.now_unix_ts());
         Self {
             db,
             server_keypair,
@@ -116,6 +115,8 @@ impl AppState {
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
             cross_check_rules: Arc::new(CrossCheckRules::bundled()),
+            metrics,
+            metrics_token: None,
         }
     }
 
@@ -151,6 +152,13 @@ impl AppState {
     #[must_use]
     pub fn with_cross_check_rules(mut self, rules: CrossCheckRules) -> Self {
         self.cross_check_rules = Arc::new(rules);
+        self
+    }
+
+    /// Serve `GET /api/v1/metrics` to callers that send `token`.
+    #[must_use]
+    pub fn with_metrics_token(mut self, token: MetricsToken) -> Self {
+        self.metrics_token = Some(token);
         self
     }
 

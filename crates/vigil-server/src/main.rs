@@ -16,6 +16,7 @@ use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
 use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
+use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
@@ -44,6 +45,12 @@ struct Args {
     /// Ignored once a moderator exists.
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: Option<PathBuf>,
+
+    /// File holding the token that `GET /api/v1/metrics` requires, sent as `Authorization: Bearer
+    /// TOKEN`. The `VIGIL_METRICS_TOKEN` environment variable can hold it instead. With neither, the
+    /// metrics route is off. The readiness checks at `/api/v1/health/ready` need no token.
+    #[arg(long, value_name = "PATH")]
+    metrics_token_file: Option<PathBuf>,
 
     /// File holding the server's encryption and signing keys, created for a new database. The
     /// `VIGIL_SERVER_KEYS` environment variable can hold its contents instead. With neither, the
@@ -174,6 +181,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         .with_server_keypair(server_keypair)
         .with_dns_queries_per_minute(args.dns_queries_per_minute)
         .with_usage_retention_days(args.usage_retention_days);
+    if let Some(token) = MetricsToken::from_operator(
+        std::env::var_os(METRICS_TOKEN_ENV),
+        args.metrics_token_file.as_deref(),
+    )
+    .map_err(|err| err.to_string())?
+    {
+        state = state.with_metrics_token(token);
+    }
     state.dispatcher = AlertDispatcher::new()
         .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
     let mut generated_token = None;

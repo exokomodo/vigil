@@ -383,3 +383,51 @@ async fn a_release_whose_answer_was_lost_is_not_reported_forever() {
     agent.finish_release(now).await.expect("already reported");
     assert_eq!(world.event_kinds(), ["CLEAN_UNENROLL"]);
 }
+
+#[tokio::test]
+async fn the_last_acknowledged_heartbeat_and_firewall_check_are_known_only_once_measured() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    assert_eq!(agent.last_heartbeat_ack_at(), None);
+    assert_eq!(agent.last_firewall_check(), None);
+
+    // Without a policy there are no rules to check.
+    let acked = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 60, acked)
+        .await
+        .expect("heartbeat");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
+    assert_eq!(agent.last_firewall_check(), None);
+
+    world.publish_policy(1);
+    let acked = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 120, acked)
+        .await
+        .expect("heartbeat");
+    let acked = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 180, acked)
+        .await
+        .expect("heartbeat");
+    assert_eq!(agent.last_firewall_check(), Some(true));
+
+    // A heartbeat that was not acknowledged leaves the time as it was.
+    world.set_link(Link::Down).await;
+    let now = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 240, now)
+        .await
+        .expect_err("server is down");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
+
+    agent.stop();
+    drop(agent);
+    let saved = StateStore::open(tmp.path()).expect("open").load();
+    let saved = saved.expect("load").expect("state");
+    assert_eq!(saved.last_heartbeat_ack_at, Some(acked));
+    let agent = world.restart(tmp.path(), now).await.expect("restart");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
+}
