@@ -315,7 +315,14 @@
             <label>Website
               <input id="user-ask-site" name="site" type="text" inputmode="url" autocomplete="off" autocapitalize="none" spellcheck="false" required placeholder="www.example.com" aria-describedby="user-ask-site-note" />
             </label>
-            <p id="user-ask-site-note" class="muted field-note">Only this exact name is asked for: example.com does not include www.example.com. If you paste a longer address, the rest of it is not sent.</p>
+            <p id="user-ask-site-note" class="muted field-note">If you paste a longer address, only the name of the site is sent.</p>
+            <label>How much of it
+              <select id="user-ask-reach" name="reach" aria-describedby="user-ask-reach-note">
+                <option value="site" selected>The site with everything under it</option>
+                <option value="name">Only this exact name</option>
+              </select>
+            </label>
+            <p id="user-ask-reach-note" class="muted field-note">For most sites, ask for everything under it. Then example.com also works as www.example.com. Your ally sees which one you chose and can allow less.</p>
             <label>Device
               <select id="user-ask-device" name="device" required><option value="">Sign in above first</option></select>
             </label>

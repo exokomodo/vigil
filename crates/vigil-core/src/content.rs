@@ -154,19 +154,11 @@ impl RegistrableDomain {
     /// not a host name in ASCII, and a host under a shared suffix like `co.uk`.
     #[must_use]
     pub fn from_host(host: &str) -> Option<Self> {
-        let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
-        let labels: Vec<&str> = host.split('.').collect();
-        if host.len() > 253 || !labels.iter().all(|label| is_host_label(label)) {
-            return None;
-        }
-        let [.., name, top] = labels[..] else {
-            return None;
-        };
-        let is_top_level = top.len() >= 2
-            && (top.bytes().all(|b| b.is_ascii_alphabetic()) || top.starts_with("xn--"))
-            && !PRIVATE_TOP_LEVELS.contains(&top);
-        let is_shared_suffix = top.len() == 2 && SHARED_SECOND_LEVELS.contains(&name);
-        (is_top_level && !is_shared_suffix).then(|| Self(format!("{name}.{top}")))
+        let host = public_host(host)?;
+        let (rest, top) = host.rsplit_once('.')?;
+        let name = rest.rsplit_once('.').map_or(rest, |(_, name)| name);
+        let domain = format!("{name}.{top}");
+        (!is_shared_country_suffix(&domain)).then_some(Self(domain))
     }
 
     /// The domain as text.
@@ -190,6 +182,23 @@ impl From<RegistrableDomain> for String {
     fn from(domain: RegistrableDomain) -> Self {
         domain.0
     }
+}
+
+/// A host name in lowercase and without a final dot, if it has at least two labels and can be a public one.
+pub(crate) fn public_host(host: &str) -> Option<String> {
+    let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
+    let (_, top) = host.rsplit_once('.')?;
+    let is_top_level = top.len() >= 2
+        && (top.bytes().all(|b| b.is_ascii_alphabetic()) || top.starts_with("xn--"))
+        && !PRIVATE_TOP_LEVELS.contains(&top);
+    (host.len() <= 253 && is_top_level && host.split('.').all(is_host_label)).then_some(host)
+}
+
+/// Whether `domain` is a suffix like `co.uk`.
+pub(crate) fn is_shared_country_suffix(domain: &str) -> bool {
+    domain
+        .split_once('.')
+        .is_some_and(|(name, top)| top.len() == 2 && SHARED_SECOND_LEVELS.contains(&name))
 }
 
 fn is_host_label(label: &str) -> bool {

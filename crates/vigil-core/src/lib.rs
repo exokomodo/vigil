@@ -28,6 +28,7 @@ pub mod quic;
 pub mod release;
 pub mod sensitive_apps;
 pub mod silence_limits;
+pub mod site_request;
 pub mod sni;
 pub mod url_filter;
 pub mod usage;
@@ -142,6 +143,7 @@ pub use release::{
 pub use silence_limits::{
     MAX_HEARTBEAT_GRACE_SECS, MAX_HEARTBEAT_INTERVAL_SECS, SilenceLimitError, check_silence_limits,
 };
+pub use site_request::{SiteRequestError, exact_site, is_shared_domain, whole_site};
 pub use sni::{
     SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,
     extract_handshake_sni, wrap_tls_records,

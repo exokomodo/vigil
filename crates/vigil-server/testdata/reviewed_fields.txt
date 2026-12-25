@@ -566,6 +566,7 @@ field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
 field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
+field SharedDomains.domains: Vec<String>
 field SignalConfig.api_url: String
 field SignalConfig.bearer_token: Option<String>
 field SignalConfig.recipients: Vec<String>

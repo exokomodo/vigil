@@ -15,6 +15,7 @@ const OLD_PHONE = { id: "dev_2", name: "Old phone", platform: "ios", deadman_sta
 const ASK = {
   deviceId: "dev_1",
   site: "https://user:pw@Forum.Example.com:8443/private?q=words#part",
+  wholeSite: false,
   seconds: 3600,
   reason: "  Parts list ",
 };
@@ -36,6 +37,7 @@ function page(failure) {
     request: async (path, init) => {
       calls.push(["request", path, init.method, JSON.parse(init.body)]);
       if (failure) throw failure;
+      return REQUEST;
     },
     setStatus: (message, isError) => calls.push(["status", message, isError]),
     reload: async () => calls.push(["reload"]),
@@ -70,6 +72,7 @@ test("only the host name, device, time and reason are sent, to the user's own ro
       {
         device_id: "dev_1",
         domain: "forum.example.com",
+        include_subdomains: false,
         requested_ttl_s: 3600,
         user_reason: "Parts list",
       },
@@ -105,6 +108,27 @@ test("a failed request is not reported as sent, and one without an answer as unk
     assert.match(result.text, expected);
     assert.deepEqual(failed.calls.slice(1), [["status", result.text, true]]);
   }
+});
+
+test("the choice between a name and the whole site is sent, and the answer says what was asked for", async () => {
+  const sent = page();
+  const wide = { ...REQUEST, requested_scope: "domain:*.forum.example.com" };
+  const request = async (...args) => (await sent.request(...args), wide);
+  const result = await askForAccess("usr_1", { ...ASK, wholeSite: true }, { ...sent, request });
+  assert.equal(sent.calls[0][3].include_subdomains, true);
+  assert.match(result.text, /Allow forum\.example\.com and everything under it$/);
+  const exact = await askForAccess("usr_1", ASK, page());
+  assert.match(exact.text, /Allow forum\.example\.com \(only this name\)$/);
+});
+
+test("when the whole site is refused, the exact name is offered", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const refused = await askForAccess("usr_1", { ...ASK, wholeSite: true }, page(new HttpError(422, "")));
+  assert.equal(refused.sent, false);
+  assert.equal(refused.exactOnly, true);
+  assert.match(refused.text, /not sent.*only this exact name/);
+  const other = await askForAccess("usr_1", ASK, page(new HttpError(400, "")));
+  assert.equal(other.exactOnly, false);
 });
 
 test("a released device cannot be chosen, and one that is missing can", () => {

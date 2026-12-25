@@ -250,11 +250,14 @@ export function eventKindHtml(kind: string): string {
 }
 
 // Devices write `allow_domain:` or `domain:`, and `readScope` in grant-text.ts accepts both.
-function scopeText(scope: string): string | undefined {
+export function scopeText(scope: string): string | undefined {
   if (Object.hasOwn(SCOPE_LABELS, scope)) return SCOPE_LABELS[scope];
   const [, kind, value] = /^(?:allow_)?(domain|app):(.+)$/su.exec(scope) ?? [];
   if (value === undefined) return undefined;
-  return kind === "app" ? `Allow app ${value}` : `Allow ${value}`;
+  if (kind === "app") return `Allow app ${value}`;
+  return value.startsWith("*.")
+    ? `Allow ${value.slice(2)} and everything under it`
+    : `Allow ${value} (only this name)`;
 }
 
 export function scopeHtml(scope: string): string {

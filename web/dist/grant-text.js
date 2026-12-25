@@ -41,13 +41,18 @@ function reasonForCommand(request) {
         .trim();
     return [...safe].slice(0, LONGEST_REASON).join("").trim() || `Approved ${request.id}`;
 }
-export function signGrantCommand(request, moderatorId) {
+/** The name of the site, when a request is for a site and everything under it. */
+export function wholeSiteName(scope) {
+    return scope.type === "allow_domain" && scope.value?.startsWith("*.") ? scope.value.slice(2) : null;
+}
+export function signGrantCommand(request, moderatorId, onlyName = false) {
     const scope = readScope(request.requested_scope);
     if (!scope)
         return null;
+    const value = (onlyName ? wholeSiteName(scope) : null) ?? scope.value ?? "";
     const plain = [
         ["device-id", request.device_id, /^dev_[A-Za-z0-9_-]+$/],
-        ["scope", COMMAND_SCOPES[scope.type] + (scope.value ?? ""), /^[A-Za-z0-9 ._:/@+-]+$/],
+        ["scope", COMMAND_SCOPES[scope.type] + value, /^(domain:\*\.)?[A-Za-z0-9 ._:/@+-]+$/],
         ["ttl-secs", String(request.requested_ttl_s), /^[0-9]+$/],
         ["issued-by", moderatorId, /^[A-Za-z0-9_-]+$/],
         ["request ID", request.id, /^[A-Za-z0-9_-]+$/],
@@ -101,6 +106,16 @@ function allowsWhatWasAsked(granted, asked) {
         ? value.toLowerCase() === asked.value?.toLowerCase()
         : value === asked.value;
 }
+function singleNameOf(granted, asked) {
+    const site = wholeSiteName(asked)?.toLowerCase();
+    if (!site || typeof granted !== "object" || granted === null)
+        return null;
+    const { type, value } = granted;
+    if (type !== "allow_domain" || typeof value !== "string")
+        return null;
+    const name = value.toLowerCase();
+    return !name.includes("*") && (name === site || name.endsWith(`.${site}`)) ? name : null;
+}
 export function checkGrant(text, request, nowSecs) {
     if (text.trim() === "")
         return { problem: "empty" };
@@ -115,9 +130,12 @@ export function checkGrant(text, request, nowSecs) {
     if (grant.device_id !== request.device_id)
         return { problem: "other_device" };
     const asked = readScope(request.requested_scope);
-    if (!asked || !allowsWhatWasAsked(grant.scope, asked))
+    if (!asked)
+        return { problem: "other_scope" };
+    const onlyName = singleNameOf(grant.scope, asked);
+    if (onlyName === null && !allowsWhatWasAsked(grant.scope, asked))
         return { problem: "other_scope" };
     if (grant.expires_at < nowSecs)
         return { problem: "expired" };
-    return { envelope, expiresAt: grant.expires_at };
+    return { envelope, expiresAt: grant.expires_at, onlyName };
 }
