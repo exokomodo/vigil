@@ -38,6 +38,8 @@ pub mod status;
 pub mod templates;
 pub mod usage;
 pub mod windows;
+#[cfg(target_os = "linux")]
+mod x_idle;
 
 pub use agent::{
     DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, heartbeat_interval, retry_delay,

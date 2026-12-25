@@ -3,6 +3,7 @@
 //! Only the process name of the focused window is read, never its title or contents. On Linux this works
 //! for an X11 session at `seat0` whose X server lets the daemon's user connect, for example after
 //! `xhost +si:localuser:_vigil`. Anything else, including a Wayland session, counts as unknown.
+//! Whether the session is idle is checked against the last input that the X server saw.
 
 use std::collections::BTreeMap;
 use std::process::Command;
@@ -13,12 +14,15 @@ use vigil_core::AppId;
 /// How often the foreground is sampled.
 pub const USAGE_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
 
+/// A session counts as idle or locked only if there was no input for this long.
+const MIN_IDLE: Duration = Duration::from_mins(1);
+
 /// What one sample found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundSample {
     /// The app with the input focus, if any has it.
     pub app: Option<AppId>,
-    /// Whether the session is idle or locked, or nobody is signed in at the seat.
+    /// Whether the session is idle or locked and gets no input, or nobody is signed in at the seat.
     pub idle: bool,
     /// Minutes that local time is ahead of UTC.
     pub utc_offset_min: i32,
@@ -59,16 +63,17 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
         ],
     )?);
     let property = |key: &str| properties.get(key).map(String::as_str);
-    if property("Active") == Some("no")
-        || property("IdleHint") == Some("yes")
-        || property("LockedHint") == Some("yes")
-    {
+    if property("Active") == Some("no") {
         return Some(nobody(true));
     }
     if property("Type") != Some("x11") {
         return None;
     }
     let display = property("Display")?;
+    let said_idle = property("IdleHint") == Some("yes") || property("LockedHint") == Some("yes");
+    if said_idle && no_input_for_a_while(time_since_input(display))? {
+        return Some(nobody(true));
+    }
     let xprop = |args: &[&str]| {
         let mut full = vec!["-display", display];
         full.extend_from_slice(args);
@@ -85,6 +90,20 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
         idle: false,
         utc_offset_min,
     })
+}
+
+#[cfg(target_os = "linux")]
+use crate::x_idle::time_since_input;
+
+#[cfg(not(target_os = "linux"))]
+const fn time_since_input(_display: &str) -> Option<Duration> {
+    None
+}
+
+/// Whether a session that says it is idle or locked can be. `None` if the time since the last input is
+/// unknown, because then nobody can tell.
+fn no_input_for_a_while(since_input: Option<Duration>) -> Option<bool> {
+    since_input.map(|since| since >= MIN_IDLE)
 }
 
 /// The standard output of a command that succeeded within a few seconds.
@@ -196,6 +215,20 @@ mod tests {
         assert_eq!(properties.get("Name").map(String::as_str), Some("sam"));
         assert_eq!(properties.get("Display").map(String::as_str), Some(":0"));
         assert_eq!(properties.len(), 4);
+    }
+
+    #[test]
+    fn a_session_is_idle_only_without_input() {
+        for (since_input, idle) in [
+            (Some(0), Some(false)),
+            (Some(59), Some(false)),
+            (Some(60), Some(true)),
+            (Some(3_600), Some(true)),
+            (None, None),
+        ] {
+            let since_input = since_input.map(Duration::from_secs);
+            assert_eq!(no_input_for_a_while(since_input), idle, "{since_input:?}");
+        }
     }
 
     #[test]
