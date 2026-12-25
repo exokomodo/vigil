@@ -80,6 +80,7 @@ the crate named in the section heading.
 | F-071 | Audit log | Implemented | `src/db.rs` |
 | F-072 | Tamper-evident audit log | Implemented | `src/db/log_chain.rs`, `src/deadman.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. The sweep signs the head at most hourly, and every digest and user summary carries the latest one. Audit and event rows only, not heartbeats. Shows changes only against a checkpoint that someone saved: digests are fetched, not pushed |
 | F-073 | Keys that survive a restart | Implemented | `src/keys.rs`. No key rotation |
+| F-128 | Tested restart and restore from backup | Implemented | [Procedure](./server.md#backup-and-restore). `crates/vigil-daemon/tests/restart_survival.rs` restarts the server and the daemon and restores a backup with a device enrolled. Backups are not taken automatically |
 | F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs`. Open to anyone who can reach it, with a limit per source address |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |

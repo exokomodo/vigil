@@ -1089,6 +1089,25 @@ says what is wrong and exits with an error. Copy a database with SQLite's backup
 file too. Without that file the latest entries are absent, and the log looks truncated. So does a database
 restored from a backup that is older than the checkpoint.
 
+### Backup and restore
+
+A backup is the database and its key file (`vigil.db.keys`, or `VIGIL_SERVER_KEYS`), taken together. Neither
+is any use without the other: the server refuses a database without its own keys, and the keys alone hold no data.
+
+1. Copy the database with SQLite's online backup, for example `sqlite3 vigil.db ".backup vigil-backup.db"`, while
+   the server runs. It includes what is still only in the `-wal` file. Copying `vigil.db` on its own does not.
+   `VACUUM INTO` is not a substitute, because it can renumber the rows that events are ordered by.
+2. Copy the key file, and save the `log_checkpoint` from the [digest](#digest) at the same time.
+3. To restore, put both files in a new directory and start `vigil-server` with `--db` pointing at the copy. Check
+   the log with `vigilctl verify-log` against the checkpoint, as above.
+
+Enrolled devices carry on without enrolling again. Their next heartbeat continues the sequence, and the time the
+server was away is recorded in the [gap ledger](#gap-ledger). What happened after the backup is lost.
+
+`crates/vigil-daemon/tests/restart_survival.rs` restarts the server and the daemon, and restores a backup taken
+while a device is enrolled. `a_backup_of_a_running_server_restores_a_log_that_verifies` in
+`crates/vigil-cli/tests/verify_log.rs` runs `verify-log` on a restored copy.
+
 ### Repeated refusals
 
 A caller who is not signed in can repeat a refused request without end, so `RefusalLog` in `refusals.rs`

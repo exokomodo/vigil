@@ -1,6 +1,7 @@
 //! What the daemon reports survives a lost connection, a lost answer and a restart, and none of these
 //! looks like tampering.
 
+#[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
 use std::cell::Cell;
