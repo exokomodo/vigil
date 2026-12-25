@@ -233,8 +233,8 @@ stopped.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
-directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it deletes the saved
-device and exits. The server compares the report with
+directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it writes the empty file
+`released`, deletes the saved device and exits. Enrolling again removes `released`. The server compares the report with
 [releases that are valid when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
 the release expired is recorded as `UNINSTALL_ATTEMPT`.
 
@@ -253,8 +253,11 @@ user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped un
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
 key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
 macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported
-release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
-`WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
+release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. The daemon's
+account cannot disable the unit, so the unit's conditions keep it off at the next boot: it is skipped if the state
+directory has `released` and no `state.json`. If both files are missing, the daemon starts and fails, because a
+state that was lost is not a release. With `WatchdogSec` set, the daemon also tells systemd that it is running, and
+a frozen daemon is killed and restarted.
 
 **Known limits today.**
 

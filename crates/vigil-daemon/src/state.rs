@@ -26,6 +26,11 @@ const STATE_FILE: &str = "state.json";
 const TEMPORARY_FILE: &str = "state.json.tmp";
 const LOCK_FILE: &str = "lock";
 
+/// Left behind when the device is forgotten after its release. The systemd unit does not start the daemon
+/// while this file exists without a [`STATE_FILE`]. Without either, the start fails: nothing says that the
+/// missing device was released.
+const RELEASED_FILE: &str = "released";
+
 /// Errors from [`StateStore`].
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -250,13 +255,31 @@ impl StateStore {
         Journal::open(&self.dir, device_id, public_key, max_bytes)
     }
 
-    /// Forget the device after its release was reported.
+    /// Forget the device after its release was reported, and leave a note that it was released.
     ///
     /// # Errors
     ///
-    /// Returns [`StateError::Io`] if the file cannot be removed.
+    /// Returns [`StateError::Io`] if the note cannot be written or a file cannot be removed.
     pub fn clear(&self) -> Result<(), StateError> {
-        for name in [STATE_FILE, JOURNAL_FILE] {
+        // The note comes first. A crash in between leaves the state, and the next start finishes this.
+        let temporary = format!("{RELEASED_FILE}.tmp");
+        replace_file(&self.dir, RELEASED_FILE, &temporary, b"")
+            .map_err(|e| io_error(&self.dir.join(RELEASED_FILE), e))?;
+        self.remove(&[STATE_FILE, JOURNAL_FILE])
+    }
+
+    /// Remove the note of an earlier release before the device is enrolled again, so that it cannot excuse
+    /// the loss of the new device's state.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the note cannot be removed.
+    pub fn forget_release(&self) -> Result<(), StateError> {
+        self.remove(&[RELEASED_FILE])
+    }
+
+    fn remove(&self, names: &[&str]) -> Result<(), StateError> {
+        for name in names {
             let path = self.dir.join(name);
             match fs::remove_file(&path) {
                 Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
@@ -384,8 +407,39 @@ mod tests {
         let loaded = store.load().expect("load").expect("state");
         assert_eq!(loaded.device_id, "dev_1");
         assert_eq!(loaded.last_seq, 42);
+        assert!(!dir.join(RELEASED_FILE).exists());
         store.clear().expect("clear");
         assert!(store.load().expect("load").is_none());
+        assert!(dir.join(RELEASED_FILE).exists());
+        store.forget_release().expect("forget");
+        assert!(!dir.join(RELEASED_FILE).exists());
+        store.forget_release().expect("nothing left to forget");
+    }
+
+    #[test]
+    fn the_state_is_kept_if_the_release_cannot_be_noted() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        store.save(&state("dev_1")).expect("save");
+        fs::create_dir(tmp.path().join(RELEASED_FILE)).expect("something in the way");
+        store.clear().expect_err("no note");
+        assert!(store.load().expect("load").is_some());
+    }
+
+    #[test]
+    fn the_systemd_unit_stays_off_only_after_a_release_that_left_no_state() {
+        let conditions: Vec<_> = crate::templates::SYSTEMD_UNIT_TEMPLATE
+            .lines()
+            .filter(|line| line.starts_with("Condition"))
+            .collect();
+        // With `|`, one condition that holds is enough to start.
+        assert_eq!(
+            conditions,
+            [
+                format!("ConditionPathExists=|!/var/lib/vigil/{RELEASED_FILE}"),
+                format!("ConditionPathExists=|/var/lib/vigil/{STATE_FILE}"),
+            ]
+        );
     }
 
     #[test]

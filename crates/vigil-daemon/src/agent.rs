@@ -351,6 +351,7 @@ impl DaemonAgent {
                     "no device is enrolled yet, so an enrollment token is needed".to_owned(),
                 ));
             }
+            store.forget_release()?;
             return Self::enroll_with_store(
                 opts,
                 monotonic_now_secs,

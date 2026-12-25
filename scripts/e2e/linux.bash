@@ -14,7 +14,7 @@ set -euo pipefail
 }
 
 if [[ -z ${VIGIL_E2E_ISOLATED:-} ]]; then
-  for tool in curl jq ip nft node setpriv unshare nsenter; do
+  for tool in curl jq ip nft node setpriv systemd-analyze unshare nsenter; do
     command -v "${tool}" >/dev/null || {
       echo "This test needs ${tool}." >&2
       exit 1
@@ -128,7 +128,12 @@ curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
     '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}')" >/dev/null
 token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
   -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
+vigilctl keygen --out cosigner.key --pub-out cosigner.pub >/dev/null
+cosigner=$(api mod/register -d "$(jq -n --arg pk "$(cat cosigner.pub)" --arg pw "${password}" \
+  '{email: "cosigner@example.test", display_name: "Cosigner", password: $pw, signing_pk_b64: $pk}')" | jq -r .moderator.id)
 user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)
+api mod/assignments -d "$(jq -n --arg m "${cosigner}" --arg u "${user}" \
+  '{moderator_id: $m, user_id: $u, role: "quorum_cosigner"}')" >/dev/null
 
 vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
 sed -i '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["denied.test", "*.denied.test"]/' policy.toml
@@ -146,11 +151,20 @@ start_daemon() {
     --inh-caps -all,+net_admin,+net_bind_service --ambient-caps -all,+net_admin,+net_bind_service \
     --bounding-set -all,+net_admin,+net_bind_service \
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
+    --release-holders "$(cat cosigner.pub)" \
     --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" >>daemon.log 2>&1 &
   daemon=$!
 }
 device() { api mod/devices | jq -r ".[0].$1"; }
 event() { api mod/events | jq -e --arg kind "$1" 'any(.[]; .kind == $kind)'; }
+# Whether systemd would start the unit, going by its conditions and what is in the state directory.
+unit_would_start() {
+  local conditions
+  mapfile -t conditions < <(vigil-daemon print-templates --kind systemd |
+    sed -n "s#/var/lib/vigil#${work}/state#; /^Condition/p")
+  ((${#conditions[@]} > 0)) || fail "the unit has no conditions"
+  systemd-analyze condition "${conditions[@]}" >>conditions.log 2>&1
+}
 heartbeat_after() { api mod/devices | jq -e --argjson after "$1" 'any(.[]; .last_heartbeat_seq > $after)'; }
 
 step "Enroll a device"
@@ -206,6 +220,35 @@ status=0
 wait "${daemon}" || status=$?
 ((status == 143)) || fail "it ended with ${status}, so systemd would take the stop for a release"
 direct_dns_is_blocked stopped || fail "stopping the daemon removed the rules"
-ok "it ends with 143 and leaves the rules in place"
+unit_would_start || fail "the unit would not start an enrolled device"
+ok "it ends with 143, leaves the rules in place and starts at the next boot"
+
+step "Release the device"
+start_daemon
+vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
+  --key moderator.key --out release.json >/dev/null
+quorum=$(api "mod/devices/${device_id}/unenroll-quorum" -d "$(jq '{envelope: .}' release.json)" | jq -r .quorum.id)
+vigilctl cosign --envelope release.json --key cosigner.key --out cosigned.json >/dev/null
+moderator_token=${token}
+token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg pw "${password}" '{email: "cosigner@example.test", password: $pw}')" | jq -r .token)
+api "mod/quorum/${quorum}/approve" -d "$(jq '{envelope: .}' cosigned.json)" >/dev/null
+token=${moderator_token}
+daemon_ended() { ! kill -0 "${daemon}"; }
+wait_for "the daemon ends" 30 daemon_ended
+status=0
+wait "${daemon}" || status=$?
+((status == 0)) || fail "it ended with ${status}, so systemd would start it again"
+wait_for "the server has a CLEAN_UNENROLL event" 5 event CLEAN_UNENROLL
+! nft list table inet vigil >/dev/null 2>&1 || fail "the firewall rules are still there"
+! unit_would_start || fail "the unit would start again at the next boot"
+ok "nothing starts at the next boot"
+rm "${work}/state/released"
+unit_would_start || fail "a state that is missing without a release would go unnoticed"
+status=0
+start_daemon
+wait "${daemon}" || status=$?
+((status == 1)) || fail "without a state or a release it ended with ${status}"
+ok "a state that is missing without a release is still a failure"
 
 printf '\nAll end-to-end checks passed.\n'

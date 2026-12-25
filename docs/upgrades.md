@@ -36,7 +36,9 @@ connected.
    still alert for every device.
 3. **Upgrade `vigilctl`** on the moderators' machines.
 4. **Upgrade the daemons** last, with the same `--state-dir`. Stopping the daemon leaves its firewall rules in the
-   kernel. It reports `DAEMON_KILLED_RESTARTED` when it starts again.
+   kernel. It reports `DAEMON_KILLED_RESTARTED` when it starts again. On Linux, also
+   [print the systemd unit again](./linux-hardening.md#3-install-vigil-daemon-systemd-unit-and-polkit-lockdown) and run
+   `systemctl daemon-reload`, because the unit changes with the daemon.
 
 Clients always go after the server, because a server accepts what the previous release sends but not what a newer
 one sends.

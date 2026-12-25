@@ -5,6 +5,10 @@ After=network-online.target nftables.service
 Wants=network-online.target
 # Never give up on a daemon that keeps failing to start
 StartLimitIntervalSec=0
+# The daemon leaves the file "released" when it deletes the state of a released device. Start unless that is
+# all there is. A state that is missing without a release still ends in a failure that shows
+ConditionPathExists=|!/var/lib/vigil/released
+ConditionPathExists=|/var/lib/vigil/state.json
 
 [Service]
 Type=simple
