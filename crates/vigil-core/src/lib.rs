@@ -45,8 +45,8 @@ pub use content::{
 };
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,
-    PolicyRollbackError, PolicyVersionGuard, SignedEnvelope, VerifiedGrant, VerifiedPolicy,
-    sign_grant, sign_policy, verify_grant, verify_policy,
+    PolicyRollbackError, PolicyTarget, PolicyVersionGuard, SignedEnvelope, VerifiedGrant,
+    VerifiedPolicy, sign_grant, sign_policy, verify_grant, verify_policy,
 };
 pub use dns::{
     CLASS_IN, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,

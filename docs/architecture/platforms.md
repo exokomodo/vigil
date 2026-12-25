@@ -66,7 +66,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 
 | Function | Purpose |
 | --- | --- |
-| `vigil_ffi_verify_policy` | Check a signed policy and its version |
+| `vigil_ffi_verify_policy` | Check a signed policy, its version, and the user and device it names |
 | `vigil_ffi_validate_moderator_key` | Check a moderator public key before it is pinned |
 | `vigil_ffi_evaluate_dns_packet` | Decide on a DNS query or response |
 | `vigil_ffi_evaluate_sni` | Decide on a TLS or QUIC connection |

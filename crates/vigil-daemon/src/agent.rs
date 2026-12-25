@@ -13,10 +13,11 @@ use uuid::Uuid;
 use vigil_core::{
     Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, DeviceKeypair,
     GrantScope, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey,
-    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard,
-    ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id,
-    sign_device_request, sign_heartbeat, verify_grant, verify_server_time,
+    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyTarget,
+    PolicyVersionGuard, ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind,
+    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, VerifiedPolicy,
+    device_short_id, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
+    verify_server_time,
 };
 
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -121,7 +122,6 @@ pub struct EnrollOptions {
 #[derive(Debug, Deserialize)]
 struct EnrollApiResponse {
     device_id: String,
-    #[allow(dead_code)]
     user_id: String,
     moderator_pk_b64: String,
     server_pk_b64: String,
@@ -189,6 +189,7 @@ impl From<DaemonError> for SendFailure {
 /// What makes an agent one particular device.
 struct Identity {
     device_id: String,
+    user_id: Option<String>,
     device_keypair: DeviceKeypair,
     offline_secret: OfflineSecret,
     server_pk: ServerPublicKey,
@@ -213,6 +214,9 @@ pub struct DaemonAgent {
     server_url: String,
     http: Client,
     device_id: String,
+    /// The user this device belongs to. A state file from before it was recorded does not name one, and
+    /// the first policy that is applied does.
+    user_id: Option<String>,
     platform: String,
     os_version: String,
     protection_tier: ProtectionTier,
@@ -238,6 +242,8 @@ pub struct DaemonAgent {
     active_grants: Vec<UnlockGrant>,
     /// Hashes of the grants last seen that were reported as unreadable.
     unreadable_grants: BTreeSet<String>,
+    /// Hash of the policy last refused, so that it is reported once.
+    refused_policy: Option<String>,
     /// Highest sequence number the server may have seen.
     heartbeat_seq: u64,
     offline_counter: u32,
@@ -340,6 +346,7 @@ impl DaemonAgent {
             },
             Identity {
                 device_id: state.device_id,
+                user_id: state.user_id,
                 device_keypair: DeviceKeypair::from_secret_base64url(&state.device_key_b64)?,
                 offline_secret: OfflineSecret::parse_encoded(&state.offline_secret_b64)?,
                 server_pk: ServerPublicKey::from_base64url(&state.server_pk_b64)?,
@@ -355,6 +362,7 @@ impl DaemonAgent {
         agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
         agent.pending_events = state.outbox;
         agent.unreadable_grants = state.unreadable_grants;
+        agent.refused_policy = state.refused_policy;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -363,10 +371,15 @@ impl DaemonAgent {
         if let Some(envelope) = policy {
             // Verified again, because the file is only as trustworthy as the disk. A policy whose
             // validity ended stays in force until the next one, as it does without a restart.
-            let verified =
-                agent
-                    .policy_guard
-                    .verify_and_apply(&envelope, &agent.pinned_moderator_pk, None)?;
+            let verified = match agent.check_policy(&envelope, None) {
+                Err(err @ CryptoError::PolicyForAnotherTarget { .. }) => {
+                    agent.report_refused_policy(&envelope, &err, wall_now_unix_ts);
+                    // Any policy is better than none until the right one arrives. The guard does not
+                    // count this one, so that its version does not keep the right one out.
+                    verify_policy(&envelope, &agent.pinned_moderator_pk)?
+                }
+                result => result?,
+            };
             if let Err(err) = agent.adopt_policy(envelope, verified) {
                 // The watchdog reports this with the first heartbeat, and keeps trying.
                 tracing::error!(error = %err, "could not load the firewall rules");
@@ -467,6 +480,7 @@ impl DaemonAgent {
             opts,
             Identity {
                 device_id: enrolled.device_id,
+                user_id: Some(enrolled.user_id),
                 device_keypair,
                 offline_secret: OfflineSecret::parse_encoded(&enrolled.offline_secret_b64)?,
                 server_pk,
@@ -487,11 +501,10 @@ impl DaemonAgent {
         agent.try_save(false)?;
 
         if let Some(env) = enrolled.initial_policy {
-            let verified = agent.policy_guard.verify_and_apply(
-                &env,
-                &agent.pinned_moderator_pk,
-                Some(clock_health.trusted_now()),
-            )?;
+            let now = clock_health.trusted_now();
+            let verified = agent.check_policy(&env, Some(now)).inspect_err(|err| {
+                agent.report_refused_policy(&env, err, now);
+            })?;
             agent.adopt_policy(env, verified)?;
         }
         Ok(agent)
@@ -535,11 +548,13 @@ impl DaemonAgent {
                 upstream_resolver,
             )),
             device_id: identity.device_id,
+            user_id: identity.user_id,
             active_policy: None,
             active_policy_sha256: String::new(),
             policy_envelope: None,
             active_grants: Vec::new(),
             unreadable_grants: BTreeSet::new(),
+            refused_policy: None,
             heartbeat_seq: 0,
             offline_counter: 0,
             pending_events: Outbox::default(),
@@ -548,6 +563,27 @@ impl DaemonAgent {
             unenrolled: false,
             firewall_unreadable: false,
         }
+    }
+
+    /// Verify a policy and check that this device may apply it.
+    fn check_policy(
+        &mut self,
+        envelope: &SignedEnvelope,
+        trusted_now: Option<u64>,
+    ) -> Result<VerifiedPolicy, CryptoError> {
+        let target = PolicyTarget {
+            user_id: self.user_id.as_deref(),
+            device_id: Some(&self.device_id),
+        };
+        let verified = self.policy_guard.verify_and_apply(
+            envelope,
+            &self.pinned_moderator_pk,
+            target,
+            trusted_now,
+        )?;
+        self.user_id
+            .get_or_insert_with(|| verified.policy.user_id.clone());
+        Ok(verified)
     }
 
     /// Enforce `verified` and remember `envelope`, which it was read from.
@@ -621,12 +657,14 @@ impl DaemonAgent {
             self.pinned_moderator_pk.to_base64url(),
             self.server_pk.to_base64url(),
         );
+        state.user_id.clone_from(&self.user_id);
         state.last_seq = self.heartbeat_seq;
         state.offline_counter = self.offline_counter;
         state.clock_high_water = self.clock_guard.high_water_unix_ts();
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
+        state.refused_policy.clone_from(&self.refused_policy);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -807,11 +845,7 @@ impl DaemonAgent {
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
         let trusted_now = self.clock_guard.high_water_unix_ts().max(wall_unix_ts);
-        let verified = match self.policy_guard.verify_and_apply(
-            &envelope,
-            &self.pinned_moderator_pk,
-            Some(trusted_now),
-        ) {
+        let verified = match self.check_policy(&envelope, Some(trusted_now)) {
             Ok(v) => v,
             Err(CryptoError::PolicyRollback(rb)) => {
                 self.pending_events.push(TelemetryEvent {
@@ -826,7 +860,10 @@ impl DaemonAgent {
                 });
                 return Err(DaemonError::Crypto(CryptoError::PolicyRollback(rb)));
             }
-            Err(err) => return Err(DaemonError::Crypto(err)),
+            Err(err) => {
+                self.report_refused_policy(&envelope, &err, trusted_now);
+                return Err(DaemonError::Crypto(err));
+            }
         };
 
         self.adopt_policy(envelope, verified)?;
@@ -1166,6 +1203,43 @@ impl DaemonAgent {
         }
 
         Ok(false)
+    }
+
+    /// Record once that the server handed over a policy that this device does not apply.
+    ///
+    /// One outside its validity window is not reported, because a moderator may publish a policy early.
+    fn report_refused_policy(
+        &mut self,
+        envelope: &SignedEnvelope,
+        error: &CryptoError,
+        now_ts: u64,
+    ) {
+        let reason = match error {
+            CryptoError::PolicyExpiredOrNotYetValid { .. } => return,
+            CryptoError::PolicyForAnotherTarget { .. } => "policy_for_another_device",
+            _ => "policy_not_applied",
+        };
+        let fingerprint = sha256_hex(
+            format!(
+                "{}\n{}\n{}",
+                envelope.moderator_key_id, envelope.signature_ed25519, envelope.payload_jcs
+            )
+            .as_bytes(),
+        );
+        if self.refused_policy.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        self.refused_policy = Some(fingerprint);
+        // The other user's ID stays out of this user's record.
+        tracing::warn!(reason, "refused a policy");
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::PolicyRollbackAttempt,
+            metadata: serde_json::json!({ "reason": reason }),
+        });
+        self.save(false);
     }
 
     /// Record that the server handed over a grant that this device does not apply.
