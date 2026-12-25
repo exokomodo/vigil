@@ -332,6 +332,8 @@ mod tests {
 
     use super::*;
 
+    const NOTHING_STOPPED: Vec<(AppId, Decision)> = Vec::new();
+
     /// Friday 2026-12-25 00:00 UTC.
     const MIDNIGHT: u64 = 1_798_156_800;
     const MIN: u64 = 60;
@@ -422,10 +424,9 @@ mod tests {
             open(&mut tracker, &rules, GAME, MIDNIGHT + 40 * MIN).is_allowed(),
             "one second is left"
         );
-        assert!(
-            tracker
-                .recheck(&rules, |_| None, at(MIDNIGHT + 40 * MIN))
-                .is_empty()
+        assert_eq!(
+            tracker.recheck(&rules, |_| None, at(MIDNIGHT + 40 * MIN)),
+            NOTHING_STOPPED
         );
         let stopped = tracker.recheck(&rules, |_| None, at(MIDNIGHT + 40 * MIN + 1));
         assert_eq!(
@@ -473,10 +474,9 @@ mod tests {
             }),
             "the budget is used up, and the grant lifts it"
         );
-        assert!(
-            tracker
-                .recheck(&granted, |_| None, at(MIDNIGHT + 60 * MIN))
-                .is_empty()
+        assert_eq!(
+            tracker.recheck(&granted, |_| None, at(MIDNIGHT + 60 * MIN)),
+            NOTHING_STOPPED
         );
         let stopped = tracker.recheck(&granted, |_| None, at(MIDNIGHT + 60 * MIN + 1));
         assert_eq!(stopped.len(), 1, "the session ends with the grant");
@@ -531,15 +531,13 @@ mod tests {
         );
         let mut tracker = AppLimitTracker::default();
         open(&mut tracker, &rules, GAME, MIDNIGHT);
-        assert!(
-            tracker
-                .recheck(&rules, |_| None, at(MIDNIGHT + 10 * MIN))
-                .is_empty()
+        assert_eq!(
+            tracker.recheck(&rules, |_| None, at(MIDNIGHT + 10 * MIN)),
+            NOTHING_STOPPED
         );
-        assert!(
-            tracker
-                .recheck(&rules, |_| None, at(MIDNIGHT + 11 * MIN))
-                .is_empty()
+        assert_eq!(
+            tracker.recheck(&rules, |_| None, at(MIDNIGHT + 11 * MIN)),
+            NOTHING_STOPPED
         );
         assert_eq!(
             names(&tracker),
@@ -579,7 +577,10 @@ mod tests {
         let five = MIDNIGHT + 17 * 60 * MIN;
         let mut tracker = AppLimitTracker::default();
         assert!(open(&mut tracker, &rules, GAME, nine - 1).is_allowed());
-        assert!(tracker.recheck(&rules, |_| None, at(nine - 1)).is_empty());
+        assert_eq!(
+            tracker.recheck(&rules, |_| None, at(nine - 1)),
+            NOTHING_STOPPED
+        );
         assert_eq!(tracker.recheck(&rules, |_| None, at(nine)).len(), 1);
         assert_eq!(
             open(&mut tracker, &rules, GAME, five - 1),

@@ -1495,14 +1495,15 @@ mod tests {
                 .collect::<Vec<_>>()
         };
         assert_eq!(ids(ClockHealth::Verified { trusted_now: 150 }), ["app"]);
-        assert!(ids(ClockHealth::Verified { trusted_now: 201 }).is_empty());
-        assert!(
+        let none: [&str; 0] = [];
+        assert_eq!(ids(ClockHealth::Verified { trusted_now: 201 }), none);
+        assert_eq!(
             ids(ClockHealth::Tampered {
                 reason: crate::ClockTamperReason::WallClockMovedBackwards,
                 trusted_now: 150,
                 detected_wall_ts: 0,
-            })
-            .is_empty()
+            }),
+            none
         );
     }
 
