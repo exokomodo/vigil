@@ -322,8 +322,9 @@ fn cli_compile_lists_verify_lists_and_corrupt_rejection() {
 fn cli_android_qr_generates_device_owner_provisioning_json() {
     let dir = unique_temp_dir("android-qr");
     let out_path = dir.join("android-qr.json");
-    let public_key = ModeratorKeypair::generate().public_key().to_base64url();
-    let checksum = "A".repeat(43);
+    // Fixed values that start with `-`, which a parser could take for an option.
+    let public_key = "-OHhEnf3sxselJzGhI9hXRZdXLonvVv5eOW-c63ayWI";
+    let checksum = format!("-{}", "A".repeat(42));
 
     let output = Command::new(vigilctl_bin())
         .args([
@@ -335,9 +336,9 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
             "--server-url",
             "https://vigil.example.test",
             "--enrollment-token",
-            "enr_testtoken123",
+            "-enr_testtoken123",
             "--moderator-pk",
-            &public_key,
+            public_key,
             "--wifi-ssid",
             "HomeNet",
             "--wifi-password",
@@ -366,7 +367,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_moderator_pk_b64"],
-        public_key.as_str()
+        public_key
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
@@ -374,7 +375,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_enrollment_token"],
-        "enr_testtoken123"
+        "-enr_testtoken123"
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_expected_tier"],
