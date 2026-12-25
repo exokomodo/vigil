@@ -690,8 +690,17 @@ impl FirewallWatchdog {
     /// nobody can tell.
     #[must_use]
     pub fn is_enforced(&mut self) -> bool {
-        let expected_rules = self.expected_ruleset.clone();
-        expected_rules.is_some_and(|rules| matches!(self.find_drift(&rules), Ok(None)))
+        self.enforcement() == Some(true)
+    }
+
+    /// Whether the rules of a policy are in force right now: `None` if there is no policy yet or the
+    /// live rules cannot be read, `Some(false)` if they are missing or changed.
+    #[must_use]
+    pub fn enforcement(&mut self) -> Option<bool> {
+        let expected_rules = self.expected_ruleset.clone()?;
+        self.find_drift(&expected_rules)
+            .ok()
+            .map(|drift| drift.is_none())
     }
 
     /// Compare the live rules with `expected_rules`.
@@ -1150,6 +1159,19 @@ mod tests {
         assert!(watchdog.verify_and_reconcile(1).is_err());
         assert!(!watchdog.is_enforced());
         assert_eq!(backend.loads.load(Ordering::Relaxed), 2);
+    }
+
+    #[test]
+    fn enforcement_is_unknown_without_a_policy_or_a_readable_table() {
+        let mut idle = FirewallWatchdog::new(Arc::new(ListingBackend::default()));
+        assert_eq!(idle.enforcement(), None);
+
+        let (backend, mut watchdog) = listing_watchdog();
+        assert_eq!(watchdog.enforcement(), Some(true));
+        *backend.live.lock().expect("live") = None;
+        assert_eq!(watchdog.enforcement(), Some(false));
+        backend.unreadable.store(true, Ordering::Relaxed);
+        assert_eq!(watchdog.enforcement(), None);
     }
 
     #[test]

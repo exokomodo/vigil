@@ -5,7 +5,7 @@
 //! and dispatching `CRITICAL_DEADMAN` alerts.
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use tokio::task::JoinHandle;
 use uuid::Uuid;
@@ -218,7 +218,12 @@ pub fn update_gap_ledger(state: &AppState, interval: Duration) -> Result<(), DbE
 
 /// When a server that sweeps every `interval` counts as stopped if it did not sweep again.
 fn presence_due_at(now: u64, interval: Duration) -> u64 {
-    now.saturating_add(interval.as_secs().saturating_mul(2).max(60))
+    now.saturating_add(sweep_overdue_after_secs(interval))
+}
+
+/// How long after a sweep a server that sweeps every `interval` counts as no longer sweeping.
+pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
+    interval.as_secs().saturating_mul(2).max(60)
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
@@ -237,19 +242,28 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
     {
         tracing::error!(error = %err, "could not record that the server started");
     }
+    state.metrics.scheduler_started(interval);
     tokio::spawn(async move {
         let mut ticker = tokio::time::interval(interval);
         loop {
             ticker.tick().await;
-            if let Err(err) = update_gap_ledger(&state, interval) {
+            let started = Instant::now();
+            let ledger = update_gap_ledger(&state, interval);
+            if let Err(err) = &ledger {
                 tracing::error!(error = %err, "gap ledger update failed");
             }
             if let Err(err) = cross_check::sweep(&state) {
                 tracing::error!(error = %err, "cross-checking signals failed");
             }
-            if let Err(err) = sweep_deadman_switch(&state).await {
+            let swept = sweep_deadman_switch(&state).await;
+            if let Err(err) = &swept {
                 tracing::error!(error = %err, "dead-man's-switch sweep failed");
             }
+            state.metrics.record_sweep(
+                state.clock.now_unix_ts(),
+                started.elapsed(),
+                ledger.is_ok() && swept.is_ok(),
+            );
             if let Err(err) = send_reminders(&state).await {
                 tracing::error!(error = %err, "held passcode reminders failed");
             }

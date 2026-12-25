@@ -119,7 +119,8 @@ All routes are registered in `build_router` in `api.rs`.
 | Group | Routes | Authentication |
 | --- | --- | --- |
 | Console | `/`, `/key-setup`, `/assets/*`, `/favicon.ico` | None |
-| Public | `/api/v1/health`, `/api/v1/profiles` | None |
+| Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
+| Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) unless the route only reads |
@@ -980,6 +981,40 @@ A `CheckOut` stores an `MDM_PROFILE_REMOVED` event, marks the linked device `deg
 The server stores push tokens but does not send Apple push notifications, so a queued command waits
 until the device next connects.
 
+## Health and metrics
+
+`metrics.rs` holds the readiness checks and the counters. Neither holds a user, a device's ID or name, a domain, a
+note or anything else from a user: only states, counts and times.
+
+`GET /api/v1/health` answers 200 whenever the server can answer, for a liveness probe. `GET /api/v1/health/ready`
+returns the same body, and answers 503 unless every check is `ok`, for a reverse proxy, `systemd` or an uptime
+monitor. The body has `status` (`ok` or `degraded`), `checks`, `server_unix_ts` and `server_pk_b64`. Each check is
+`ok`, `failing` or `unknown`, and `unknown` never counts as `ok`:
+
+| Check | `ok` when |
+| --- | --- |
+| `database` | The database answers a query |
+| `server_keys` | The database belongs to the keys the server loaded, or nothing has used it yet |
+| `deadman_sweep` | The last [sweep](#dead-mans-switch) ended within twice the interval (at least 60 seconds) and it and the gap ledger update succeeded. `unknown` without a scheduler, and before the first sweep for that long |
+| `alert_delivery` | The alert dispatcher was not stopped |
+
+`GET /api/v1/metrics` returns counters in the Prometheus text format. It needs the token from
+`--metrics-token-file` or `VIGIL_METRICS_TOKEN`, sent as `Authorization: Bearer TOKEN`, and answers 404 when the
+server was started with neither. A refusal is recorded as [a repeated refusal](#repeated-refusals). Counters live in
+memory and start again at 0 when the server starts.
+
+| Metric | What it counts |
+| --- | --- |
+| `vigil_uptime_seconds` | Seconds since the server started |
+| `vigil_check_ok{check}` | 1 for each readiness check that is `ok`, else 0 |
+| `vigil_devices{deadman_state}` | Devices in each [state](#device-states), every state listed, across all users |
+| `vigil_heartbeats_accepted_total` | Accepted heartbeats |
+| `vigil_deadman_sweeps_total`, `vigil_deadman_sweep_failures_total` | Sweeps, and those that failed |
+| `vigil_deadman_last_sweep_age_seconds`, `vigil_deadman_last_sweep_duration_microseconds` | When the last sweep ended and how long it took. Absent before the first |
+| `vigil_alert_deliveries_total{result}` | Alert deliveries that were `delivered`, `failed`, or `dropped` because too many waited for the channel |
+| `vigil_alert_deliveries_waiting` | Alerts waiting for a channel or being delivered now |
+| `vigil_dns_queries_rate_limited_total` | DNS queries refused by [the query limit](#query-limit) |
+
 ## Audit log
 
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
@@ -1067,6 +1102,7 @@ not yet recorded.
 | An MDM request with a known secret that is not valid for it, or whose `Mdm-Signature` is missing, invalid or from another certificate, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
 | A heartbeat or events from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |
 | A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |
+| A request for `/api/v1/metrics` without the metrics token | Server log |
 
 [Refused sign-ins](#sign-in-attempts) have their own limit. Refused login codes, enrollment tokens, device
-signatures and malformed DNS queries are answered with an error and recorded nowhere, and neither is `/api/v1/health`.
+signatures and malformed DNS queries are answered with an error and recorded nowhere, and neither are the health routes.

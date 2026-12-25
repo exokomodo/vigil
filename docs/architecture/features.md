@@ -45,6 +45,7 @@ the crate named in the section heading.
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Planned | #25 |
 | F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. No test runs them in systemd, Polkit or a browser |
+| F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
 
 ## Other clients
 
@@ -92,6 +93,7 @@ the crate named in the section heading.
 | F-124 | Versioned schema upgrades | Implemented | `src/db.rs` (`SCHEMA_VERSION`, `UPGRADES`). Upgrades a database in place in one transaction, and refuses one from a newer release. Releases before this one do not check. The daemon refuses a `state.json` from a newer daemon. Package upgrades are not tested |
 | F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
 | F-124 | Cross-checks of signals, kept as findings | Partial | `crates/vigil-core/src/cross_check.rs`, `data/cross-check-rules.toml`, `src/cross_check.rs`. Compares usage with DNS lookups and content-analysis state, and usage and the home DNS gateway with silences. Findings attach to the gap they help explain. Battery, lock and unlock, and app-domain-without-usage rules are planned: no client reports those signals. Findings do not alert |
+| F-126 | Readiness checks and operational metrics | Implemented | `src/metrics.rs`, `src/api.rs` (`health`, `health_ready`, `metrics`). Counts and states only. Metrics need the operator's token, and their counters start again at each restart |
 
 ## Release and key handling
 

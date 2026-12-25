@@ -94,6 +94,10 @@ pub struct DaemonState {
     /// Uses of single-use grants. Files from before they were recorded do not have it.
     #[serde(default)]
     pub grant_uses: GrantUses,
+    /// When the server last acknowledged a heartbeat, by the device's wall clock. Files from before it
+    /// was recorded do not have it.
+    #[serde(default)]
+    pub last_heartbeat_ack_at: Option<u64>,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -126,6 +130,7 @@ impl DaemonState {
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
             grant_uses: GrantUses::default(),
+            last_heartbeat_ack_at: None,
             released: false,
             stopped_cleanly: false,
             saved_at: 0,
@@ -177,29 +182,7 @@ impl StateStore {
     /// Returns [`StateError`] if a file exists but cannot be used. It is never treated as absent,
     /// because enrolling again would leave the old device looking as if it went silent.
     pub fn load(&self) -> Result<Option<DaemonState>, StateError> {
-        let path = self.dir.join(STATE_FILE);
-        let raw = match fs::read(&path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(&path, e)),
-        };
-        let unreadable = |reason| StateError::Unreadable {
-            path: path.clone(),
-            reason,
-        };
-        // The parser's message can quote the file, which holds the device key.
-        let invalid = |e: serde_json::Error| unreadable(format!("invalid at line {}", e.line()));
-        let Format { format } = serde_json::from_slice(&raw).map_err(invalid)?;
-        if format > FORMAT {
-            return Err(StateError::NewerFormat {
-                path,
-                found: format,
-            });
-        }
-        if format != FORMAT {
-            return Err(unreadable(format!("unknown format {format}")));
-        }
-        serde_json::from_slice(&raw).map(Some).map_err(invalid)
+        read_saved(&self.dir)
     }
 
     /// Replace the saved state in one step. A crash leaves either the old or the new file.
@@ -247,6 +230,38 @@ impl StateStore {
     }
 }
 
+/// Read the state saved in `dir` without holding the directory, as `vigil-daemon status` does while a
+/// daemon runs. `None` means that no device was enrolled from it.
+///
+/// # Errors
+///
+/// Returns [`StateError`] if a file exists but cannot be used.
+pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
+    let path = dir.join(STATE_FILE);
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(&path, e)),
+    };
+    let unreadable = |reason| StateError::Unreadable {
+        path: path.clone(),
+        reason,
+    };
+    // The parser's message can quote the file, which holds the device key.
+    let invalid = |e: serde_json::Error| unreadable(format!("invalid at line {}", e.line()));
+    let Format { format } = serde_json::from_slice(&raw).map_err(invalid)?;
+    if format > FORMAT {
+        return Err(StateError::NewerFormat {
+            path,
+            found: format,
+        });
+    }
+    if format != FORMAT {
+        return Err(unreadable(format!("unknown format {format}")));
+    }
+    serde_json::from_slice(&raw).map(Some).map_err(invalid)
+}
+
 /// Options for a file that only the current user can read.
 fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
@@ -291,6 +306,44 @@ mod tests {
         assert_eq!(loaded.last_seq, 42);
         store.clear().expect("clear");
         assert!(store.load().expect("load").is_none());
+    }
+
+    #[test]
+    fn the_last_acknowledged_heartbeat_is_kept_and_unknown_in_older_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let mut saved = state("dev_1");
+        assert_eq!(saved.last_heartbeat_ack_at, None);
+        saved.last_heartbeat_ack_at = Some(1_700_000_000);
+        store.save(&saved).expect("save");
+        assert_eq!(
+            read_saved(tmp.path())
+                .expect("read")
+                .expect("state")
+                .last_heartbeat_ack_at,
+            Some(1_700_000_000)
+        );
+
+        let path = tmp.path().join(STATE_FILE);
+        let mut older: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+        older
+            .as_object_mut()
+            .expect("object")
+            .remove("last_heartbeat_ack_at");
+        fs::write(&path, serde_json::to_vec(&older).expect("json")).expect("write");
+        let loaded = store.load().expect("load").expect("state");
+        assert_eq!(loaded.last_heartbeat_ack_at, None);
+    }
+
+    #[test]
+    fn state_can_be_read_while_a_daemon_holds_the_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        assert!(read_saved(tmp.path()).expect("read").is_none());
+        let store = StateStore::open(tmp.path()).expect("open");
+        store.save(&state("dev_1")).expect("save");
+        let read = read_saved(tmp.path()).expect("read").expect("state");
+        assert_eq!(read.device_id, "dev_1");
     }
 
     #[test]

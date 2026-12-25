@@ -13,6 +13,7 @@
 //!   device's identity and its sequence number across restarts (`state`);
 //! - The uses of single-use grants (`grant_ledger`);
 //! - The check whether people on the device can become root (`health`);
+//! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
 
 pub mod agent;
@@ -23,6 +24,7 @@ pub mod health;
 pub mod macos;
 pub mod outbox;
 pub mod state;
+pub mod status;
 pub mod templates;
 pub mod windows;
 

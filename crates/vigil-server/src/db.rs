@@ -1719,6 +1719,27 @@ impl Database {
         Ok(u64::try_from(count).unwrap_or(0))
     }
 
+    /// How many devices are in each dead-man's-switch state, sorted by state. States without a device
+    /// are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn count_devices_by_deadman_state(&self) -> Result<Vec<(String, u64)>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT deadman_state, COUNT(*) FROM devices GROUP BY deadman_state ORDER BY deadman_state",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(DbError::from)
+    }
+
     /// Insert a new moderator account with an Argon2id password hash.
     ///
     /// # Errors

@@ -246,6 +246,10 @@ pub struct DaemonAgent {
     released: bool,
     unenrolled: bool,
     firewall_unreadable: bool,
+    /// When the server last acknowledged a heartbeat, by the device's wall clock.
+    last_heartbeat_ack_at: Option<u64>,
+    /// Whether the firewall rules were in force at the last heartbeat. `None` if nobody could tell.
+    last_firewall_check: Option<bool>,
 }
 
 impl DaemonAgent {
@@ -355,6 +359,7 @@ impl DaemonAgent {
         agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
         agent.pending_events = state.outbox;
         agent.unreadable_grants = state.unreadable_grants;
+        agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -547,6 +552,8 @@ impl DaemonAgent {
             released: false,
             unenrolled: false,
             firewall_unreadable: false,
+            last_heartbeat_ack_at: None,
+            last_firewall_check: None,
         }
     }
 
@@ -627,6 +634,7 @@ impl DaemonAgent {
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
+        state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -704,6 +712,25 @@ impl DaemonAgent {
     #[must_use]
     pub const fn is_unenrolled(&self) -> bool {
         self.unenrolled
+    }
+
+    /// When the server last acknowledged a heartbeat, by the device's wall clock. Kept across restarts.
+    #[must_use]
+    pub const fn last_heartbeat_ack_at(&self) -> Option<u64> {
+        self.last_heartbeat_ack_at
+    }
+
+    /// Whether the firewall rules were in force at the last heartbeat. `None` before the first check,
+    /// without a policy, or when the rules could not be read.
+    #[must_use]
+    pub const fn last_firewall_check(&self) -> Option<bool> {
+        self.last_firewall_check
+    }
+
+    /// Check the firewall rules now and remember the answer for [`Self::last_firewall_check`].
+    fn firewall_enforced(&mut self) -> bool {
+        self.last_firewall_check = self.firewall.enforcement();
+        self.last_firewall_check == Some(true)
     }
 
     /// Current persisted high-water policy version.
@@ -910,6 +937,7 @@ impl DaemonAgent {
         };
         self.pending_events.acknowledge(&batch);
         self.pending_events.acknowledge_counters();
+        self.last_heartbeat_ack_at = Some(wall_unix_ts);
         self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,
@@ -957,7 +985,7 @@ impl DaemonAgent {
     async fn measure_health(&mut self, clock_tamper_detected: bool) -> HealthFlags {
         HealthFlags {
             dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
-            network_filter_active: Some(self.firewall.is_enforced()),
+            network_filter_active: Some(self.firewall_enforced()),
             device_owner_or_mdm_active: Some(people_lack_root()),
             // After a restart, the time is only what the wall clock says until the server confirms it.
             clock_verified: Some(self.server_time_known && !clock_tamper_detected),
