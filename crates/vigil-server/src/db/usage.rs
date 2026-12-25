@@ -228,7 +228,7 @@ pub struct WeeklyTimeUse {
     /// The limits signed for each enrolled device, as they are now and not as they were in the week.
     pub signed_limits: Vec<DeviceLimits>,
     /// Limits that devices reported as reached, or null if none was reported. Null does not mean none:
-    /// no client enforces limits yet (#34).
+    /// only the Linux daemon measures limits (#34).
     pub limits_reached: Option<u64>,
     /// Limits that devices reported as overridden, or null as for `limits_reached`.
     pub limits_overridden: Option<u64>,

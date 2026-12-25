@@ -109,18 +109,13 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Decided for sessions it is told about; nothing tells it yet | No | No |
+| `apps` | Measured and reported in an X11 session, not enforced | No | No |
 
 - The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
   Linux today.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
-  The daemon calls it through `DaemonAgent::open_app`, `close_app` and `recheck_apps`
-  (`crates/vigil-daemon/src/app_limits.rs`). These count each app's foreground time, opens and the end of its
-  last session since local midnight, keep the counts across restarts, honor `allow_app` grants (single-use ones
-  once), and queue `vigil.limit.reached` and `vigil.limit.overridden` [usage events](./protocol.md#usage) for the
-  next heartbeat. The foreground sampler of [usage](#linux) counts focus time for reporting and does not open or
-  close sessions, so nothing in `vigil-daemon run` calls these yet, and it stops no app, so the `focus` profile's curfew and every starter profile's app limit are still not enforced on any
-  device. The Apple and Android shims do not call it.
+  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). The Apple and
+  Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage, not from a signed policy.
 
@@ -149,6 +144,30 @@ do not notice that the wall clock was changed.
   carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
   banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
   they are known. Nothing reports websites yet.
+
+**App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
+`apps.limits` and the curfews. Limits are measured and reported, not enforced.
+
+- A session starts when a sample finds the app in the foreground, and ends when one finds another app, no app, an
+  idle or locked session, or nobody signed in. It then ended when the app was last seen, and the cool-down counts from
+  there. Every return to an app is therefore an open, also after a short look at another window. A visit that falls
+  between two samples is not seen.
+- Time counts as it does for usage: what passed since the last sample goes to the app that this one found, up to 30
+  seconds. Sleep, a stalled daemon and a corrected clock add nothing more.
+- An unknown foreground adds no time and ends no session. If the same app is there afterwards, also after a restart
+  of the daemon, the session goes on and is not another open.
+- A denied app keeps running, so its session goes on too: its time, its open and its end count like any other. The
+  first sample that denies queues `vigil.limit.reached`, once a day for each rule. If the next sample still finds the
+  app in use, `vigil.limit.overridden` follows, once a session. A `soft` limit queues both at once. `allow_app`
+  grants lift a limit, and the use of a single-use one begins when it is first needed.
+- Use of an app in `apps.deny` counts as time and queues no event.
+- The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
+  another category, such as `social` and `video` in the starter profiles, covers no app. One that names the process,
+  such as `steam`, works.
+- Time is trusted time. If the wall clock is more than 5 minutes off at any sample, the next heartbeat reports
+  `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
+  `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
+  blocked hours that passed meanwhile are not reported.
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
 when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`

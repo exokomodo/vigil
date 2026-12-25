@@ -13,18 +13,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    AppId, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, Decision,
-    DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
-    HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
-    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
-    PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
-    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION,
-    UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id,
-    records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
+    AppId, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError,
+    DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason, DeviceKeypair, GrantScope, GrantUses,
+    HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey,
+    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
+    PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
+    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
+    USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy,
+    device_short_id, records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
     verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
+use crate::app_sessions;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
@@ -810,6 +811,35 @@ impl DaemonAgent {
         self.usage_measured = true;
         self.usage_unsaved = true;
         self.usage_unjournaled = true;
+        self.follow_foreground(sample, elapsed, monotonic_secs, wall_unix_ts);
+    }
+
+    /// Tell the app limits what `sample` found after `elapsed_secs`. This only counts and reports: the
+    /// daemon cannot stop an app.
+    fn follow_foreground(
+        &mut self,
+        sample: &ForegroundSample,
+        elapsed_secs: u64,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        if self.released || self.unenrolled {
+            return;
+        }
+        let at = Moment {
+            clock: self.peek_clock(monotonic_secs, wall_unix_ts),
+            utc_offset_min: Some(sample.utc_offset_min),
+        };
+        let (evaluator, single_use) = self.app_evaluators();
+        let ledger = self.dns_proxy.grant_ledger();
+        app_sessions::follow(
+            &mut self.app_limits,
+            &evaluator,
+            |app| first_permitted(&single_use, ledger, app, at),
+            Some(sample),
+            elapsed_secs,
+            at,
+        );
     }
 
     /// Save everything because the daemon was asked to stop.
@@ -929,8 +959,8 @@ impl DaemonAgent {
         self.save(false);
     }
 
-    /// Decide again for every open app session. Returns the apps whose sessions a limit, a schedule or
-    /// a grant running out has ended, for the caller to stop.
+    /// Decide again for every open app session. Returns the apps that a limit, a schedule or a grant
+    /// running out now denies, for the caller to stop. Their sessions count until [`Self::close_app`].
     pub fn recheck_apps(
         &mut self,
         utc_offset_min: Option<i32>,
@@ -978,15 +1008,32 @@ impl DaemonAgent {
         )
     }
 
-    /// Sample [`ClockGuard`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
-    pub fn check_clock(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> ClockHealth {
+    fn clock_reading(&self, monotonic_secs: u64) -> u64 {
         // A reading taken after the server was asked is no regression, even if the anchor lies a moment
         // ahead of it.
-        let reading = if monotonic_secs >= self.anchor_asked_at {
+        if monotonic_secs >= self.anchor_asked_at {
             monotonic_secs.max(self.anchor_placed_at)
         } else {
             monotonic_secs
-        };
+        }
+    }
+
+    /// The health of the clock, without an event for each look. A wall clock that is far off is remembered,
+    /// so that the next heartbeat reports it even if it was set right again by then.
+    fn peek_clock(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> ClockHealth {
+        let mut guard = self.clock_guard.clone();
+        let health = guard.sample(self.clock_reading(monotonic_secs), wall_unix_ts);
+        if health.is_tampered()
+            && wall_unix_ts.abs_diff(health.trusted_now()) > DEFAULT_MAX_WALL_DRIFT_SECS
+        {
+            self.clock_guard = guard;
+        }
+        health
+    }
+
+    /// Sample [`ClockGuard`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
+    pub fn check_clock(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> ClockHealth {
+        let reading = self.clock_reading(monotonic_secs);
         let health = self.clock_guard.sample(reading, wall_unix_ts);
         self.dns_proxy.set_clock_health(health);
         if let ClockHealth::Tampered {

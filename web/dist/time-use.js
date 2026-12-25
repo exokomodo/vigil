@@ -44,7 +44,7 @@ export function timeUseNotesHtml(week, format, escape) {
         parts.push(`<ul>${week.outliers.map((line) => `<li>${escape(line)}</li>`).join("")}</ul>`);
     }
     const count = (n) => (n === null ? "unknown" : String(n));
-    parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. No Vigil client checks app limits yet, so none is reported.</p>`);
+    parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.</p>`);
     parts.push(signedLimitsHtml(week.signed_limits, escape));
     const s = week.silence;
     parts.push(`<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`);

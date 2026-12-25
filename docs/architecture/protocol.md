@@ -86,7 +86,8 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
 without limits is written, hashed and signed exactly as before the field existed. A client older than the
-field ignores it, and no client evaluates it yet ([platforms.md](./platforms.md)).
+field ignores it. The Linux daemon measures and reports limits, and no client enforces them yet
+([platforms.md](./platforms.md#policy-sections-by-client)).
 
 | Field | Content |
 | --- | --- |
@@ -113,9 +114,9 @@ The starter profiles each limit social and video apps: `standard` to 120 minutes
 `strict` to 60 minutes, 20 opens and a 15-minute cool-down, and `focus` to 90 minutes with a 10-minute
 cool-down.
 
-The Linux daemon applies limits to the app sessions it is told about (`crates/vigil-daemon/src/app_limits.rs`).
-Opens and the cool-down are checked when an app opens. The daily budget, blocked hours and grants are checked
-again while it runs, so a session can end. A day starts at local midnight, and a day earlier than the one counted,
+The Linux daemon applies limits to app sessions (`crates/vigil-daemon/src/app_limits.rs`). Opens and the cool-down
+are checked when an app opens. The daily budget, blocked hours and grants are checked again while it runs. A
+session that is denied goes on, and counts, until the app leaves the foreground. A day starts at local midnight, and a day earlier than the one counted,
 as after a change of time zone, keeps the counts. [Platforms](./platforms.md#policy-sections-by-client) says
 what feeds it.
 
@@ -369,9 +370,15 @@ This has effects that are not faults:
 `crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
 Linux daemon sends it, and only from an X11 session ([platforms](./platforms.md#linux)). Android, iOS, macOS,
 Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
-`vigil.limit.reached` and `vigil.limit.overridden` events, but only for the app sessions it is told about, which
-nothing in `vigil-daemon run` does yet ([platforms](./platforms.md#policy-sections-by-client)). A password manager,
-banking or health app is reported as `vigil.sensitive`, with its category and no domain. The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
+two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit:
+
+- `vigil.limit.reached`: a rule of a limit was reached, or the app was in use during blocked hours or a curfew. Sent
+  once a day for each rule.
+- `vigil.limit.overridden`: the app stayed in use after that, whether the limit is `soft` or `strict`. Sent once for
+  each session and limit.
+
+A password manager, banking or health app is reported as `vigil.sensitive`, with its category and no domain. The
+server sums usage up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
 
 ```json
 {

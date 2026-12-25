@@ -202,6 +202,7 @@ field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
 field AppDay.categories: Vec<String>
+field AppDay.denied_by: Option<String>
 field AppDay.overridden: BTreeSet<String>
 field AppId.0: String
 field AppLimit.apps: Vec<String>

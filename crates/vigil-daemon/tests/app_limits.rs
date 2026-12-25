@@ -1,5 +1,6 @@
 //! App limits of a signed policy, enforced by a daemon against a real server: strict blocks, the
-//! moderator's grants, soft overrides reported to the server, and counters that survive a restart.
+//! moderator's grants, soft overrides reported to the server, and counters that survive a restart. The
+//! last tests drive them with samples of the foreground, as `vigil-daemon run` does.
 
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
@@ -195,4 +196,82 @@ async fn a_restart_keeps_the_day_and_the_unsent_events() {
     beat(&world, &mut agent, 2, later + 1).await;
     beat(&world, &mut agent, 3, later + 2).await;
     assert_eq!(stored_events(&world), ["vigil.limit.reached"]);
+}
+
+fn focused() -> ForegroundSample {
+    ForegroundSample {
+        app: Some(game()),
+        idle: false,
+        utc_offset_min: 0,
+    }
+}
+
+/// A budget of one minute for the game by its ID, because the daemon knows no category for it.
+fn sampled_budget() -> AppLimit {
+    AppLimit {
+        apps: vec![GAME.to_owned()],
+        daily_budget_minutes: Some(1),
+        ..limit(LimitMode::Strict)
+    }
+}
+
+#[tokio::test]
+async fn sampled_use_past_a_strict_limit_reaches_the_server_and_survives_a_restart() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = daemon_with(&world, tmp.path(), sampled_budget()).await;
+    for step in 1..=3 {
+        let passed = step * 15;
+        agent.record_usage(Some(&focused()), UPTIME + passed, T0 + passed);
+        agent.checkpoint();
+    }
+    assert!(!agent.has_unsent_events());
+    drop(agent);
+
+    let mut agent = world.restart(tmp.path(), T0 + 60).await.expect("restart");
+    beat(&world, &mut agent, 1, T0 + 61).await;
+    for passed in (15..=150).step_by(15) {
+        agent.record_usage(Some(&focused()), passed, T0 + 60 + passed);
+        agent.checkpoint();
+    }
+    beat(&world, &mut agent, 151, T0 + 211).await;
+    assert_eq!(
+        stored_events(&world),
+        ["vigil.limit.overridden", "vigil.limit.reached"]
+    );
+    let seconds: Vec<u64> = stored(&world)
+        .apps
+        .into_iter()
+        .map(|a| a.foreground_seconds)
+        .collect();
+    assert_eq!(seconds, [45 + 150], "the use after the limit is reported");
+}
+
+#[tokio::test]
+async fn a_wrong_clock_between_heartbeats_is_reported_once_with_the_next() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = daemon_with(&world, tmp.path(), sampled_budget()).await;
+    beat(&world, &mut agent, UPTIME + 5, T0 + 5).await;
+    for passed in [15, 30, 45] {
+        agent.record_usage(Some(&focused()), UPTIME + passed, T0 + passed + 3_600);
+    }
+    agent.record_usage(Some(&focused()), UPTIME + 60, T0 + 60);
+    let tampered = |world: &World| {
+        let kinds = world.event_kinds();
+        kinds.iter().filter(|k| *k == "CLOCK_TAMPER").count()
+    };
+    assert_eq!(tampered(&world), 0);
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    assert_eq!(tampered(&world), 1);
+
+    agent.record_usage(Some(&focused()), UPTIME + 85, T0 + 85);
+    agent.record_usage(Some(&focused()), UPTIME + 100, T0 + 100);
+    beat(&world, &mut agent, UPTIME + 110, T0 + 110).await;
+    assert_eq!(tampered(&world), 1);
+    assert_eq!(
+        stored_events(&world),
+        ["vigil.limit.overridden", "vigil.limit.reached"],
+        "the time under the wrong clock counted"
+    );
 }
