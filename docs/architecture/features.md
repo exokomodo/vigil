@@ -94,6 +94,7 @@ the crate named in the section heading.
 | F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
 | F-124 | Cross-checks of signals, kept as findings | Partial | `crates/vigil-core/src/cross_check.rs`, `data/cross-check-rules.toml`, `src/cross_check.rs`. Compares usage with DNS lookups and content-analysis state, and usage and the home DNS gateway with silences. Findings attach to the gap they help explain. Battery, lock and unlock, and app-domain-without-usage rules are planned: no client reports those signals. Findings do not alert |
 | F-126 | Readiness checks and operational metrics | Implemented | `src/metrics.rs`, `src/api.rs` (`health`, `health_ready`, `metrics`). Counts and states only. Metrics need the operator's token, and their counters start again at each restart |
+| F-125 | Tested upgrade from the previous release | Partial | [Policy and tests](../upgrades.md). `tests/upgrade_from_previous_release.rs` here, in `vigil-cli` and in `vigil-daemon`, on a database that 0.2.0 wrote. From 0.2.0 the server keys must be replaced and every device enrolled again, because 0.2.0 stored neither. Package and service upgrades, the browser extension and the shims are not tested |
 
 ## Release and key handling
 
