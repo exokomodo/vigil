@@ -125,10 +125,11 @@ To change the list, install the new file first and publish the new digest right 
 
 ### Managed Browser Policies
 
-Install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
+Install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi and Firefox:
 
 ```sh
-# Browsers built on Chromium. Each reads its own directory only.
+# Browsers built on Chromium. Each reads its own directory only. Ungoogled Chromium, Helium and
+# Thorium read the one of Chromium.
 while read -r kind dir; do
   sudo install -d -m 0755 "$dir/policies/managed"
   vigil-daemon print-templates --kind "$kind" | sudo tee "$dir/policies/managed/vigil.json"
@@ -139,18 +140,23 @@ brave    /etc/brave
 edge     /etc/opt/edge
 vivaldi  /etc/vivaldi
 opera    /etc/opt/opera
+whale    /etc/opt/whale
 LIST
 
-# Firefox
-sudo install -d -m 0755 /etc/firefox/policies
-vigil-daemon print-templates --kind firefox | sudo tee /etc/firefox/policies/policies.json
+# Firefox and the browsers built on it. The file replaces the policies that came with the browser.
+for kind in firefox librewolf zen waterfox floorp; do
+  sudo install -d -m 0755 "/etc/$kind/policies"
+  vigil-daemon print-templates --kind "$kind" | sudo tee "/etc/$kind/policies/policies.json"
+done
 ```
+
+Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser.
 
 Verify inside browsers:
 
-- Chromium, Chrome, Brave, Vivaldi and Edge: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
+- Chromium, Chrome, Brave, Vivaldi, Edge, Whale, Helium and Thorium: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
 - Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
-- Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`) and `DisablePrivateBrowsing = true`.
+- Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
 
 ---
 

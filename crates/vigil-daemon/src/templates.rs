@@ -25,9 +25,10 @@ pub struct ChromiumBrowser {
     differences: &'static str,
 }
 
-/// The Chromium browsers with a managed policy. To add one, find out which directory it reads and which
-/// of its own features would route around filtering.
-pub const CHROMIUM_BROWSERS: [ChromiumBrowser; 6] = [
+/// The Chromium browsers with a managed policy. Ungoogled Chromium, Helium and Thorium read the one of
+/// Chromium. To add a browser, find out which directory it reads and which of its own features
+/// would route around filtering.
+pub const CHROMIUM_BROWSERS: [ChromiumBrowser; 7] = [
     ChromiumBrowser {
         kind: "chromium",
         path: "/etc/chromium/policies/managed/vigil.json",
@@ -64,6 +65,11 @@ pub const CHROMIUM_BROWSERS: [ChromiumBrowser; 6] = [
         path: "/etc/opt/opera/policies/managed/vigil.json",
         differences: "{}",
     },
+    ChromiumBrowser {
+        kind: "whale",
+        path: "/etc/opt/whale/policies/managed/vigil.json",
+        differences: "{}",
+    },
 ];
 
 impl ChromiumBrowser {
@@ -81,8 +87,44 @@ impl ChromiumBrowser {
     }
 }
 
-/// Managed Firefox policy locking `DoH` off (`/etc/firefox/policies/policies.json`).
-pub const FIREFOX_DOH_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
+/// The managed policy of Firefox and of every browser built on it: `DoH` and the built-in VPN locked off,
+/// and no private windows.
+pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
+
+/// Firefox, or a browser built on it that reads managed policies on Linux.
+#[derive(Debug)]
+pub struct FirefoxBrowser {
+    /// Name of the template on the command line.
+    pub kind: &'static str,
+    /// The file to write [`FIREFOX_POLICY_TEMPLATE`] to. It replaces a policy file that came with the
+    /// browser.
+    pub path: &'static str,
+}
+
+/// The Firefox browsers with a managed policy. Tor Browser and Mullvad Browser are missing because they
+/// ignore policies.
+pub const FIREFOX_BROWSERS: [FirefoxBrowser; 5] = [
+    FirefoxBrowser {
+        kind: "firefox",
+        path: "/etc/firefox/policies/policies.json",
+    },
+    FirefoxBrowser {
+        kind: "librewolf",
+        path: "/etc/librewolf/policies/policies.json",
+    },
+    FirefoxBrowser {
+        kind: "zen",
+        path: "/etc/zen/policies/policies.json",
+    },
+    FirefoxBrowser {
+        kind: "waterfox",
+        path: "/etc/waterfox/policies/policies.json",
+    },
+    FirefoxBrowser {
+        kind: "floorp",
+        path: "/etc/floorp/policies/policies.json",
+    },
+];
 
 #[cfg(test)]
 mod tests {
@@ -125,11 +167,24 @@ mod tests {
     }
 
     #[test]
+    fn firefox_browsers_lose_encrypted_dns_the_vpn_and_private_windows() {
+        let policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE).expect("json");
+        let policies = &policy["policies"];
+        assert_eq!(policies["DNSOverHTTPS"]["Enabled"], false);
+        assert_eq!(policies["DNSOverHTTPS"]["Locked"], true);
+        assert_eq!(policies["IPProtectionAvailable"], false);
+        assert_eq!(policies["DisablePrivateBrowsing"], true);
+    }
+
+    #[test]
     fn no_two_browsers_share_a_name_or_a_file() {
-        for (i, a) in CHROMIUM_BROWSERS.iter().enumerate() {
-            for b in &CHROMIUM_BROWSERS[i + 1..] {
-                assert_ne!(a.kind, b.kind);
-                assert_ne!(a.path, b.path);
+        let chromium = CHROMIUM_BROWSERS.iter().map(|b| (b.kind, b.path));
+        let firefox = FIREFOX_BROWSERS.iter().map(|b| (b.kind, b.path));
+        let all: Vec<_> = chromium.chain(firefox).collect();
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
+                assert_ne!(a.0, b.0);
+                assert_ne!(a.1, b.1);
             }
         }
     }
