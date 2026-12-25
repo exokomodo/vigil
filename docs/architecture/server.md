@@ -1021,12 +1021,15 @@ the secret cannot move. `vigil-server` writes no request URLs to its own log, bu
 
 - **Forward the query string unchanged.** The server reads `device_id` and `secret` from it, and refuses the
   request with `403` without them.
-- **Log the path without the query.** In nginx, `$request` and `$request_uri` contain it and `$uri` does not:
+- **Log the path without the query.** In nginx, `$request` and `$request_uri` contain it and `$uri` does not. The
+  error log always writes the full request, at every level, and its format cannot be changed. So turn it off for
+  these paths. A failure still shows in the access log by its status, such as `502`:
 
   ```nginx
   log_format vigil_mdm '$remote_addr [$time_local] "$request_method $uri" $status';
   location /api/v1/mdm/ {
       access_log /var/log/nginx/vigil-mdm.log vigil_mdm;
+      error_log /dev/null crit;
       proxy_pass http://127.0.0.1:8080;
   }
   ```

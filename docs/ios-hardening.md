@@ -98,7 +98,7 @@ https://vigil.example.test/api/v1/mdm/connect?device_id=<device_id>&secret=<secr
 
 - Treat the file as a password. Delete it once it is installed, and do not send it over a channel others can read.
 - Install the most recent download. Downloading again cancels an earlier profile that was not installed yet.
-- If a reverse proxy sits in front of `vigil-server`, keep query strings for `/api/v1/mdm/` out of its access log.
+- If a reverse proxy sits in front of `vigil-server`, keep query strings for `/api/v1/mdm/` out of its access log and its error log.
 - A device enrolled before profiles carried a secret has to be enrolled again with a new profile. Until then the server refuses its requests, and removal of its MDM profile is not reported.
 
 Install `vigil-mdm-enroll-${DEVICE_ID}.mobileconfig` via Apple Configurator 2 (or Safari + Settings). The device automatically completes:
