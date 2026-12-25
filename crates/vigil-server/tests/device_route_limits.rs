@@ -209,7 +209,7 @@ async fn a_released_device_is_refused_on_every_device_route_and_alias_and_record
         assert_eq!(status, StatusCode::FORBIDDEN, "{path}");
     }
     assert_eq!(h.audited("RELEASED_DEVICE_REFUSED"), [json!({})]);
-    assert!(h.audited("ACCESS_REQUEST_SUBMITTED").is_empty());
+    assert_eq!(h.audited("ACCESS_REQUEST_SUBMITTED"), Vec::<Value>::new());
 
     // Another device of the same user is not affected.
     let status = h
