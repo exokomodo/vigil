@@ -466,7 +466,7 @@ status "development" and may change.
 ## Device journal
 
 A device that cannot reach the server keeps a journal, and sends it once it can. The format is in
-`crates/vigil-core/src/journal.rs`. No client writes one yet.
+`crates/vigil-core/src/journal.rs`. The Linux daemon writes one; [platforms.md](./platforms.md#linux) says how.
 
 | Field | Content |
 | --- | --- |

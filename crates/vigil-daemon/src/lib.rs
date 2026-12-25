@@ -11,6 +11,8 @@
 //!   agent (`agent`);
 //! - The queue of unacknowledged reports (`outbox`) and the state directory that keeps it, the
 //!   device's identity and its sequence number across restarts (`state`);
+//! - The signed, hash-chained journal that proves what happened while the server could not be reached
+//!   (`journal`);
 //! - The uses of single-use grants (`grant_ledger`);
 //! - Today's app sessions under the policy's app limits, and the limit events to report (`app_limits`);
 //! - The check whether people on the device can become root (`health`);
@@ -24,6 +26,7 @@ pub mod dns_proxy;
 pub mod firewall;
 pub mod grant_ledger;
 pub mod health;
+pub mod journal;
 pub mod macos;
 pub mod outbox;
 pub mod state;

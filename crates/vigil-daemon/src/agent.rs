@@ -13,11 +13,11 @@ use uuid::Uuid;
 use vigil_core::{
     AppId, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, Decision,
     DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
-    HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
-    OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyVersionGuard, ProtectionTier,
-    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
-    TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator, UsageReport,
-    VerifiedPolicy, device_short_id, records_use, sign_device_request, sign_heartbeat,
+    HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
+    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyVersionGuard,
+    ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
+    TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator,
+    UsageReport, VerifiedPolicy, device_short_id, records_use, sign_device_request, sign_heartbeat,
     verify_grant, verify_server_time,
 };
 
@@ -26,6 +26,7 @@ use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
+use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
@@ -268,6 +269,11 @@ pub struct DaemonAgent {
     usage_sampled_at: u64,
     /// Whether the server's last answer said that it reads usage.
     server_reads_usage: bool,
+    /// Whether usage changed since it was last written to the journal.
+    usage_unjournaled: bool,
+    /// What happened that the server has not acknowledged, signed and chained. `None` without a state
+    /// directory, or if the journal there could not be opened.
+    journal: Option<Journal>,
 }
 
 impl DaemonAgent {
@@ -580,6 +586,8 @@ impl DaemonAgent {
             usage_unsaved: false,
             usage_sampled_at: monotonic_now_secs,
             server_reads_usage: false,
+            usage_unjournaled: false,
+            journal: None,
         }
     }
 
@@ -632,6 +640,18 @@ impl DaemonAgent {
     }
 
     fn use_store(&mut self, store: Option<StateStore>, uses: GrantUses) {
+        self.journal = store.as_ref().and_then(|store| {
+            let public_key = self.device_keypair.public_key();
+            store
+                .journal(&self.device_id, public_key, MAX_JOURNAL_BYTES)
+                .inspect_err(|err| {
+                    tracing::error!(
+                        error = %err,
+                        "could not open the journal; gaps from now on cannot be explained"
+                    );
+                })
+                .ok()
+        });
         self.store = store.map(Arc::new);
         self.dns_proxy
             .grant_ledger()
@@ -721,6 +741,7 @@ impl DaemonAgent {
         );
         self.usage_measured = true;
         self.usage_unsaved = true;
+        self.usage_unjournaled = true;
     }
 
     /// Save everything because the daemon was asked to stop.
@@ -1055,6 +1076,7 @@ impl DaemonAgent {
         let seq = self.heartbeat_seq.saturating_add(1);
         // Saved before it is used, so that a restart never uses it a second time.
         self.heartbeat_seq = seq;
+        self.write_journal(monotonic_secs, wall_unix_ts);
         self.save(false);
         let records_sent = self.usage_measured;
         let usage = self.usage_to_send(wall_unix_ts);
@@ -1100,6 +1122,9 @@ impl DaemonAgent {
             wall_unix_ts,
         );
         self.save(false);
+        if let Err(err) = self.upload_journal(wall_unix_ts).await {
+            tracing::warn!(error = %err, "could not send the journal; it stays on disk");
+        }
 
         // A policy that cannot be applied must not hold back the grants, so its error waits.
         let policy_updated =
@@ -1173,6 +1198,102 @@ impl DaemonAgent {
             records,
             events: events.to_vec(),
         })
+    }
+
+    /// Append the events queued since the last heartbeat, the usage if it changed, and a heartbeat tick to
+    /// the journal, synced to disk. A failure is logged and the events wait for the next heartbeat.
+    fn write_journal(&mut self, monotonic_secs: u64, wall_unix_ts: u64) {
+        let events = self.pending_events.unjournaled().len();
+        let Some(journal) = &mut self.journal else {
+            self.pending_events.mark_journaled(events);
+            return;
+        };
+        let mut records: Vec<JournalRecord> = self
+            .pending_events
+            .unjournaled()
+            .iter()
+            .map(|event| JournalRecord::TamperEvent {
+                event: event.clone(),
+            })
+            .collect();
+        if self.usage_unjournaled {
+            records.push(JournalRecord::UsageSample {
+                usage: self.usage.report(wall_unix_ts),
+            });
+        }
+        records.push(JournalRecord::HeartbeatTick {
+            monotonic_uptime_sec: monotonic_secs,
+        });
+        match journal.append(records, wall_unix_ts, &self.device_keypair) {
+            Ok(()) => {
+                self.pending_events.mark_journaled(events);
+                self.usage_unjournaled = false;
+            }
+            Err(err) => tracing::error!(error = %err, "could not write the journal"),
+        }
+    }
+
+    /// Send the journal entries the server has not acknowledged, oldest first, to `POST /api/v1/journal`.
+    /// The server forgets nothing it acknowledged, so each acknowledged entry is removed from the disk.
+    /// Returns how many entries were acknowledged.
+    ///
+    /// A server without the route kept none of the journal, so it starts again from its first entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError`] if the server cannot be reached or refuses the entries, or the file cannot
+    /// be written. Entries that were not acknowledged stay on disk.
+    pub async fn upload_journal(&mut self, wall_unix_ts: u64) -> Result<usize, DaemonError> {
+        let mut acknowledged = 0;
+        loop {
+            let Some(journal) = &mut self.journal else {
+                return Ok(acknowledged);
+            };
+            let batch = journal.next_upload();
+            let Some(last_seq) = batch.last().map(|entry| entry.body.seq) else {
+                return Ok(acknowledged);
+            };
+            let body = serde_json::to_vec(&serde_json::json!({ "entries": batch }))?;
+            journal.mark_sent(last_seq)?;
+            let resp = self
+                .signed_post("/api/v1/journal", wall_unix_ts, body)
+                .await
+                .map_err(|e| DaemonError::Http(e.to_string()))?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                tracing::warn!("the server keeps no journal; starting it again");
+                if let Some(journal) = &mut self.journal {
+                    journal.start_over()?;
+                }
+                return Ok(acknowledged);
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(DaemonError::Http(format!(
+                    "POST /api/v1/journal failed ({status}): {text}"
+                )));
+            }
+            let answer: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| DaemonError::Http(e.to_string()))?;
+            let stored = answer
+                .get("last_seq")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    DaemonError::Http("the journal answer has no `last_seq`".to_owned())
+                })?;
+            if let Some(journal) = &mut self.journal {
+                let before = journal.entries().len();
+                journal.acknowledge(stored)?;
+                acknowledged += before - journal.entries().len();
+            }
+            if stored < last_seq {
+                return Err(DaemonError::Http(format!(
+                    "the server stored the journal up to entry {stored} of {last_seq}"
+                )));
+            }
+        }
     }
 
     /// Probe what this device enforces at this moment.
