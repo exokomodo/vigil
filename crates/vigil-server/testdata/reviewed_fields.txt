@@ -165,6 +165,11 @@ field AccessRequestRecord.user_reason: String
 field AccountabilityDigest.display_name: String
 field AccountabilityDigest.user_id: String
 field ActiveGrantsApiResponse.grants: Vec<serde_json::Value>
+field AlertChannelEntry.destination: Option<String>
+field AlertChannelEntry.id: String
+field AlertChannelEntry.kind: String
+field AlertChannelEntry.min_severity: String
+field AlertChannelEntry.moderator_id: String
 field AlertChannelEntry.status: &'static str
 field AlertChannelRecord.config_json: Option<String>
 field AlertChannelRecord.id: String

@@ -507,3 +507,296 @@ async fn failures_name_the_channel_and_host_but_no_secret_part_of_the_address() 
         }
     }
 }
+
+impl Harness {
+    async fn list(&self) -> String {
+        let request = Request::builder()
+            .uri("/api/v1/mod/alerts/channels")
+            .header(header::AUTHORIZATION, format!("Bearer {}", self.session))
+            .body(Body::empty())
+            .expect("request");
+        let response = self.app.clone().oneshot(request).await.expect("response");
+        assert_eq!(response.status(), StatusCode::OK);
+        let bytes = to_bytes(response.into_body(), usize::MAX)
+            .await
+            .expect("body");
+        String::from_utf8(bytes.to_vec()).expect("text")
+    }
+}
+
+/// A web server on loopback that answers 200 and records the path and query of each request.
+async fn recorder() -> (SocketAddr, Arc<Mutex<Vec<String>>>) {
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    let record = Arc::clone(&seen);
+    let router = Router::new().fallback(move |uri: axum::http::Uri| {
+        let target = uri.path_and_query().map(ToString::to_string);
+        record
+            .lock()
+            .expect("seen")
+            .push(target.unwrap_or_default());
+        std::future::ready(StatusCode::OK)
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let addr = listener.local_addr().expect("address");
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (addr, seen)
+}
+
+#[tokio::test]
+async fn listed_channels_show_where_alerts_go_and_no_credential() {
+    let h = harness(&[]);
+    h.resolver.set("public.example.test", PUBLIC);
+    let secrets: Vec<String> = (0..12).map(|_| random()).collect();
+    let [
+        user,
+        pass,
+        path,
+        query,
+        hook,
+        topic,
+        ntfy_token,
+        room,
+        matrix_token,
+        signal_token,
+        smtp_user,
+        smtp_pass,
+    ] = secrets.as_slice()
+    else {
+        unreachable!("twelve secrets")
+    };
+    let base = "https://public.example.test";
+    let channels = [
+        (
+            "webhook",
+            json!({ "url": format!("https://{user}:{pass}@public.example.test/{path}?key={query}"), "secret": hook }),
+        ),
+        (
+            "ntfy",
+            json!({ "base_url": base, "topic": topic, "bearer_token": ntfy_token }),
+        ),
+        (
+            "matrix",
+            json!({ "homeserver_url": base, "room_id": format!("!{room}"), "access_token": matrix_token }),
+        ),
+        (
+            "signal",
+            json!({ "api_url": base, "sender_number": "+15550001111", "recipients": ["+15550002222"], "bearer_token": signal_token }),
+        ),
+        (
+            "smtp",
+            json!({ "host": "public.example.test", "port": 587, "username": smtp_user, "password": smtp_pass, "from": "vigil@example.test", "to": "ally@example.test" }),
+        ),
+    ];
+    let mut answers = Vec::new();
+    for (kind, config) in &channels {
+        let (status, saved) = h.save(kind, config).await;
+        assert_eq!(status, StatusCode::OK);
+        answers.push(saved.to_string());
+    }
+    let listed = h.list().await;
+    for text in answers.iter().chain([&listed]) {
+        for secret in &secrets {
+            assert!(!text.contains(secret.as_str()), "a credential was returned");
+        }
+    }
+
+    let listed: Vec<Value> = serde_json::from_str(&listed).expect("json");
+    assert_eq!(listed.len(), 5);
+    for entry in &listed {
+        assert_eq!(entry["status"], "ready");
+        assert_eq!(entry["config_json"], Value::Null);
+        let expected = if entry["kind"] == "smtp" {
+            "smtps://public.example.test"
+        } else {
+            base
+        };
+        assert_eq!(entry["destination"], expected);
+    }
+}
+
+#[tokio::test]
+async fn unusable_channel_is_listed_without_a_destination() {
+    let h = harness(&[]);
+    h.resolver.set("public.example.test", PUBLIC);
+    let id = h
+        .save_ok("ntfy", &ntfy("https://public.example.test"))
+        .await;
+    let mut channel = h.state.db.list_alert_channels(ALLY).expect("channels");
+    let mut channel = channel.pop().expect("channel");
+    assert_eq!(channel.id, id);
+    // Settings that name no topic.
+    channel.config_json = Some("{}".to_owned());
+    h.state.db.update_alert_channel(&channel).expect("update");
+
+    let listed: Value = serde_json::from_str(&h.list().await).expect("json");
+    assert_eq!(listed[0]["status"], "unusable");
+    assert_eq!(listed[0]["destination"], Value::Null);
+}
+
+#[tokio::test]
+async fn ntfy_and_matrix_settings_that_would_change_the_address_or_a_header_are_refused() {
+    let h = harness(&[]);
+    h.resolver.set("public.example.test", PUBLIC);
+    let base = "https://public.example.test";
+    let topic = "ntfy topic must be";
+    let token = "token must be";
+    let refused = [
+        ("ntfy", json!({ "base_url": base, "topic": "" }), topic),
+        (
+            "ntfy",
+            json!({ "base_url": base, "topic": "a/../b" }),
+            topic,
+        ),
+        ("ntfy", json!({ "base_url": base, "topic": "a?b" }), topic),
+        ("ntfy", json!({ "base_url": base, "topic": "a#b" }), topic),
+        (
+            "ntfy",
+            json!({ "base_url": base, "topic": "x".repeat(65) }),
+            topic,
+        ),
+        (
+            "ntfy",
+            json!({ "base_url": format!("{base}/?up=1"), "topic": "alerts" }),
+            "not a valid address",
+        ),
+        (
+            "ntfy",
+            json!({ "base_url": format!("{base}/#x"), "topic": "alerts" }),
+            "not a valid address",
+        ),
+        (
+            "ntfy",
+            json!({ "base_url": base, "topic": "alerts", "bearer_token": "a\r\nX-Injected: 1" }),
+            token,
+        ),
+        (
+            "matrix",
+            json!({ "homeserver_url": base, "room_id": "#alias:example.test", "access_token": "t" }),
+            "room_id must start with '!'",
+        ),
+        (
+            "matrix",
+            json!({ "homeserver_url": format!("{base}?x=1"), "room_id": "!room", "access_token": "t" }),
+            "not a valid address",
+        ),
+        (
+            "matrix",
+            json!({ "homeserver_url": base, "room_id": "!room", "access_token": "t\nX: 1" }),
+            token,
+        ),
+    ];
+    for (kind, config, reason) in &refused {
+        h.assert_refused(kind, config, reason).await;
+    }
+}
+
+#[tokio::test]
+async fn signal_mail_and_webhook_settings_that_would_change_the_address_or_a_header_are_refused() {
+    let h = harness(&[]);
+    h.resolver.set("public.example.test", PUBLIC);
+    let base = "https://public.example.test";
+    let token = "token must be";
+    let refused = [
+        (
+            "signal",
+            json!({ "api_url": base, "sender_number": "15550001111", "recipients": ["+15550002222"] }),
+            "sender_number must be",
+        ),
+        (
+            "signal",
+            json!({ "api_url": base, "sender_number": "+1555000111a", "recipients": ["+15550002222"] }),
+            "sender_number must be",
+        ),
+        (
+            "signal",
+            json!({ "api_url": base, "sender_number": "+15550001111", "recipients": ["+1555\n0002222"] }),
+            "recipients must be",
+        ),
+        (
+            "signal",
+            json!({ "api_url": base, "sender_number": "+15550001111", "recipients": [" "] }),
+            "recipients must be",
+        ),
+        (
+            "signal",
+            json!({ "api_url": format!("{base}#x"), "sender_number": "+15550001111", "recipients": ["+15550002222"] }),
+            "not a valid address",
+        ),
+        (
+            "signal",
+            json!({ "api_url": base, "sender_number": "+15550001111", "recipients": ["+15550002222"], "bearer_token": "a\rb" }),
+            token,
+        ),
+        (
+            "smtp",
+            json!({ "host": "public.example.test", "port": 587, "from": "vigil@example.test", "to": "ally@example.test\r\nBcc: other@example.test" }),
+            "to address",
+        ),
+        (
+            "smtp",
+            json!({ "host": "public.example.test", "port": 587, "from": "not an address", "to": "ally@example.test" }),
+            "from address",
+        ),
+        (
+            "smtp",
+            json!({ "host": "public.example.test", "port": 0, "from": "vigil@example.test", "to": "ally@example.test" }),
+            "not a valid address",
+        ),
+        (
+            "smtp",
+            json!({ "host": "public.example.test/x", "port": 587, "from": "vigil@example.test", "to": "ally@example.test" }),
+            "not a valid address",
+        ),
+        (
+            "webhook",
+            json!({ "url": "https://public.example.test/hook#part", "secret": "s" }),
+            "not a valid address",
+        ),
+    ];
+    for (kind, config, reason) in &refused {
+        h.assert_refused(kind, config, reason).await;
+    }
+}
+
+#[tokio::test]
+async fn parameters_stay_in_their_own_part_of_the_address() {
+    let (addr, seen) = recorder().await;
+    let base = format!("http://{addr}");
+    let h = harness(&[&base]);
+    let channels = [
+        (
+            "matrix",
+            json!({ "homeserver_url": format!("{base}/prefix/"), "room_id": "!a/b?c#d%e:example.test", "access_token": "t" }),
+        ),
+        (
+            "signal",
+            json!({ "api_url": format!("{base}/signal"), "sender_number": "+15550001111", "recipients": ["group.abc+/="] }),
+        ),
+        (
+            "ntfy",
+            json!({ "base_url": format!("{base}/ntfy/"), "topic": "alerts_1-a" }),
+        ),
+        (
+            "webhook",
+            json!({ "url": format!("{base}/hook/a%2Fb?key=v&x=1"), "secret": "s" }),
+        ),
+    ];
+    for (kind, config) in &channels {
+        h.save_ok(kind, config).await;
+    }
+    assert_eq!(h.alert().await, []);
+
+    let mut seen = seen.lock().expect("seen").clone();
+    seen.sort();
+    assert_eq!(seen.len(), 4);
+    assert_eq!(seen[0], "/hook/a%2Fb?key=v&x=1");
+    assert_eq!(seen[1], "/ntfy/alerts_1-a");
+    let matrix = seen[2]
+        .strip_prefix("/prefix/_matrix/client/v3/rooms/!a%2Fb%3Fc%23d%25e:example.test/send/m.room.message/vigil_")
+        .expect("matrix path");
+    assert!(
+        matrix.bytes().all(|b| b.is_ascii_hexdigit()),
+        "transaction ID"
+    );
+    assert_eq!(seen[3], "/signal/v2/send");
+}

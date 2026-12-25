@@ -13,6 +13,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use hmac::{Hmac, KeyInit, Mac};
+use lettre::message::Mailbox;
 use lettre::message::header::ContentType;
 use lettre::transport::smtp::authentication::Credentials;
 use lettre::transport::smtp::client::{Tls, TlsParameters};
@@ -502,24 +503,19 @@ pub struct NtfyNotifier {
 }
 
 impl NtfyNotifier {
-    /// Create a new `ntfy` notifier targeting `{base_url}/{topic}`.
+    /// Create a new `ntfy` notifier targeting `{base_url}/{topic}`, with the topic percent-encoded.
     ///
     /// # Errors
     ///
-    /// Returns [`DestinationError::Invalid`] if `base_url` is not a web address.
+    /// Returns [`DestinationError::Invalid`] if `base_url` is not a web address without a query.
     pub fn new(
         base_url: &str,
         topic: &str,
         bearer_token: Option<String>,
         policy: Arc<DestinationPolicy>,
     ) -> Result<Self, DestinationError> {
-        let url = format!(
-            "{}/{}",
-            base_url.trim_end_matches('/'),
-            topic.trim_start_matches('/')
-        );
         Ok(Self {
-            endpoint: HttpEndpoint::parse(&url, policy)?,
+            endpoint: HttpEndpoint::under(base_url, &[topic], policy)?,
             bearer_token,
         })
     }
@@ -699,18 +695,23 @@ impl MatrixNotifier {
     ///
     /// # Errors
     ///
-    /// Returns [`DestinationError::Invalid`] if the homeserver URL is not a web address.
+    /// Returns [`DestinationError::Invalid`] if the homeserver URL is not a web address without a
+    /// query.
     pub fn new(
         config: MatrixConfig,
         policy: Arc<DestinationPolicy>,
     ) -> Result<Self, DestinationError> {
-        let url = format!(
-            "{}/_matrix/client/v3/rooms/{}/send/m.room.message/",
-            config.homeserver_url.trim_end_matches('/'),
-            percent_encode_path_segment(&config.room_id)
-        );
+        let path = [
+            "_matrix",
+            "client",
+            "v3",
+            "rooms",
+            &config.room_id,
+            "send",
+            "m.room.message",
+        ];
         Ok(Self {
-            endpoint: HttpEndpoint::parse(&url, policy)?,
+            endpoint: HttpEndpoint::under(&config.homeserver_url, &path, policy)?,
             access_token: config.access_token,
         })
     }
@@ -728,11 +729,10 @@ impl Notifier for MatrixNotifier {
 
     async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
         let txn_id = format!("vigil_{}", Uuid::new_v4().simple());
-        let url = self
-            .endpoint
-            .url
-            .join(&txn_id)
-            .map_err(|_| DestinationError::Invalid)?;
+        let mut url = self.endpoint.url.clone();
+        url.path_segments_mut()
+            .map_err(|()| DestinationError::Invalid)?
+            .push(&txn_id);
         let client = self.endpoint.client().await?;
         deliver(
             client
@@ -770,14 +770,13 @@ impl SignalNotifier {
     ///
     /// # Errors
     ///
-    /// Returns [`DestinationError::Invalid`] if the API URL is not a web address.
+    /// Returns [`DestinationError::Invalid`] if the API URL is not a web address without a query.
     pub fn new(
         config: SignalConfig,
         policy: Arc<DestinationPolicy>,
     ) -> Result<Self, DestinationError> {
-        let url = format!("{}/v2/send", config.api_url.trim_end_matches('/'));
         Ok(Self {
-            endpoint: HttpEndpoint::parse(&url, policy)?,
+            endpoint: HttpEndpoint::under(&config.api_url, &["v2", "send"], policy)?,
             config,
         })
     }
@@ -850,16 +849,21 @@ pub fn build_notifier_from_channel(
                 .get("topic")
                 .and_then(serde_json::Value::as_str)
                 .ok_or_else(|| "ntfy channel requires 'topic'".to_owned())?;
+            if !is_ntfy_topic(topic) {
+                return Err("ntfy topic must be 1 to 64 letters, digits, '-' or '_'".to_owned());
+            }
             let token = cfg
                 .get("bearer_token")
                 .and_then(serde_json::Value::as_str)
                 .map(ToOwned::to_owned);
+            check_token(token.as_deref())?;
             let notifier = NtfyNotifier::new(base_url, topic, token, policy).map_err(invalid)?;
             Ok(Arc::new(notifier))
         }
         "email" | "smtp" => {
             let smtp_cfg: SmtpConfig =
                 serde_json::from_value(cfg).map_err(|e| format!("invalid SMTP config: {e}"))?;
+            check_mailboxes(&smtp_cfg)?;
             Ok(Arc::new(
                 SmtpNotifier::new(smtp_cfg, policy).map_err(invalid)?,
             ))
@@ -876,6 +880,10 @@ pub fn build_notifier_from_channel(
                         .to_owned(),
                 );
             }
+            if !matrix_cfg.room_id.starts_with('!') {
+                return Err("matrix room_id must start with '!'".to_owned());
+            }
+            check_token(Some(&matrix_cfg.access_token))?;
             Ok(Arc::new(
                 MatrixNotifier::new(matrix_cfg, policy).map_err(invalid)?,
             ))
@@ -892,11 +900,64 @@ pub fn build_notifier_from_channel(
                         .to_owned(),
                 );
             }
+            if !is_e164(&signal_cfg.sender_number) {
+                return Err(
+                    "signal sender_number must be in E.164 format, such as +15550001111".to_owned(),
+                );
+            }
+            if !signal_cfg.recipients.iter().all(|r| is_token(r)) {
+                return Err(
+                    "signal recipients must be numbers or group IDs without spaces".to_owned(),
+                );
+            }
+            check_token(signal_cfg.bearer_token.as_deref())?;
             Ok(Arc::new(
                 SignalNotifier::new(signal_cfg, policy).map_err(invalid)?,
             ))
         }
         other => Err(format!("unsupported alert channel kind '{other}'")),
+    }
+}
+
+/// Whether `topic` is a name that `ntfy` accepts.
+fn is_ntfy_topic(topic: &str) -> bool {
+    (1..=64).contains(&topic.len())
+        && topic
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
+}
+
+/// Whether `number` is a phone number in E.164 format.
+fn is_e164(number: &str) -> bool {
+    number.strip_prefix('+').is_some_and(|digits| {
+        (2..=15).contains(&digits.len())
+            && !digits.starts_with('0')
+            && digits.bytes().all(|b| b.is_ascii_digit())
+    })
+}
+
+/// Whether `text` is printable ASCII without spaces, as a credential or identifier sent in a header
+/// must be.
+fn is_token(text: &str) -> bool {
+    !text.is_empty() && text.bytes().all(|b| b.is_ascii_graphic())
+}
+
+/// Refuse sender and recipient addresses that do not parse, before anything is sent.
+fn check_mailboxes(config: &SmtpConfig) -> Result<(), String> {
+    for (name, address) in [("from", &config.from), ("to", &config.to)] {
+        if address.parse::<Mailbox>().is_err() {
+            return Err(format!("invalid {name} address"));
+        }
+    }
+    Ok(())
+}
+
+fn check_token(token: Option<&str>) -> Result<(), String> {
+    match token {
+        Some(token) if !is_token(token) => {
+            Err("the token must be printable ASCII without spaces".to_owned())
+        }
+        _ => Ok(()),
     }
 }
 
@@ -1350,18 +1411,6 @@ fn record_undelivered(
     if let Err(err) = recorded {
         tracing::error!(channel_id = channel.id, error = %err, "failed to record an undelivered alert");
     }
-}
-
-fn percent_encode_path_segment(input: &str) -> String {
-    let mut out = String::with_capacity(input.len() + 8);
-    for b in input.bytes() {
-        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'.' | b'_' | b'~') {
-            out.push(char::from(b));
-        } else {
-            let _ = write!(out, "%{b:02X}");
-        }
-    }
-    out
 }
 
 fn html_escape(input: &str) -> String {

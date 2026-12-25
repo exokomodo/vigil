@@ -1792,11 +1792,18 @@ fn default_warn() -> String {
     "WARN".to_owned()
 }
 
-/// An alert channel as its owner sees it.
+/// An alert channel as its owner sees it. The settings hold credentials, so they are never returned;
+/// the owner replaces them by saving the channel again.
 #[derive(Debug, Serialize)]
 struct AlertChannelEntry {
-    #[serde(flatten)]
-    channel: AlertChannelRecord,
+    id: String,
+    moderator_id: String,
+    kind: String,
+    min_severity: String,
+    enabled: bool,
+    /// The scheme and host that alerts go to, without port, path, query or user name, or `None`
+    /// when the channel is unusable.
+    destination: Option<String>,
     /// `ready`, or `unusable` if the stored settings cannot be read, so that no alert is sent. This
     /// does not say whether the destination answers.
     status: &'static str,
@@ -1804,11 +1811,23 @@ struct AlertChannelEntry {
 
 impl AlertChannelEntry {
     fn new(channel: AlertChannelRecord, policy: &Arc<DestinationPolicy>) -> Self {
-        let status = match build_notifier_from_channel(&channel, policy) {
-            Ok(_) => "ready",
-            Err(_) => "unusable",
-        };
-        Self { channel, status }
+        let notifier = build_notifier_from_channel(&channel, policy).ok();
+        Self {
+            destination: notifier
+                .as_ref()
+                .and_then(|notifier| notifier.destination())
+                .map(ToString::to_string),
+            status: if notifier.is_some() {
+                "ready"
+            } else {
+                "unusable"
+            },
+            id: channel.id,
+            moderator_id: channel.moderator_id,
+            kind: channel.kind,
+            min_severity: channel.min_severity,
+            enabled: channel.enabled,
+        }
     }
 }
 

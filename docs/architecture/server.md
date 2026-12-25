@@ -330,10 +330,22 @@ server chooses its ID. `PUT` with an `id` updates one of the caller's own channe
 whether it is unknown or belongs to another moderator. There is no route that deletes a channel. Set
 `enabled` to false instead.
 
+Neither route returns the settings, because they hold the destination and its credentials. Each entry has
+`id`, `moderator_id`, `kind`, `min_severity`, `enabled`, `destination` and `status`. `destination` is the scheme
+and host that alerts go to, such as `https://ntfy.example.org` or `smtps://mail.example.org`, without the port,
+path, query or user name. To change any setting, save the channel again with its `id` and the whole new `config`.
+
 Each channel has a `status`. `unusable` means that its stored settings cannot be decrypted or read, so it gets
-no alerts. After [lost keys were replaced](./trust-and-keys.md#lost-keys) that is every channel. If they cannot be
-decrypted, `config_json` is null.
-Saving the channel again with its `id` repairs it. `ready` says nothing about whether the destination answers.
+no alerts, and its `destination` is null. After [lost keys were replaced](./trust-and-keys.md#lost-keys) that is
+every channel. Saving the channel again with its `id` repairs it. `ready` says nothing about whether the
+destination answers.
+
+Saving checks the settings as well as the destination. A base URL may not have a query, and no URL a fragment.
+The server adds the ntfy topic, the Matrix room ID and its own path to the base URL as percent-encoded path
+segments, so none of them can change the host, path or query. An ntfy topic is 1 to 64 letters, digits, `-` or
+`_`. A Matrix room ID starts with `!`. The Signal sender is an E.164 number, and each recipient is printable ASCII
+without spaces. Mail addresses have to parse, and the port may not be 0. A bearer or access token is printable
+ASCII without spaces, so it cannot add a header.
 
 ### User sessions
 
