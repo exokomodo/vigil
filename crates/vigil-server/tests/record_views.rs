@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Barrier};
 
+use uuid::Uuid;
 use vigil_server::db::{Database, ModeratorViews, RecordKind};
 use vigil_server::generate_master_key;
 
@@ -21,7 +22,8 @@ fn database() -> Database {
         ("mod_b", &[SAM]),
         ("mod_c", &[]),
     ] {
-        db.create_moderator(id, id, id, "hash", id, id, NOON)
+        let password_hash = Uuid::new_v4().to_string();
+        db.create_moderator(id, id, id, &password_hash, id, id, NOON)
             .expect("moderator");
         for user in users {
             db.assign_moderator(id, user, "viewer", NOON)
