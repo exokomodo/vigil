@@ -290,7 +290,7 @@ export function categoryCoverageHtml(coverage, activePolicyVersion, format = {})
             : report.list === "in_use"
                 ? "The list of sites on this device has none for them. The ally has to add some to the list, or take the category out of the policy."
                 : "";
-        return `<div><span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div></div>`;
+        return `<div>Denied categories <span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div></div>`;
     }
     if (report.list === "in_use")
         return `<div>Denied categories: all have sites in the list, ${when}</div>`;

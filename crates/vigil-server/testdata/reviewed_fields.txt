@@ -242,7 +242,6 @@ field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
 field CategoriesConfig.list_bundle_sha256: Option<String>
 field CategoryCoverage.device_id: String
-field CategoryCoverage.report: Option<CategoryReport>
 field CategoryReport.not_blocked: BTreeSet<String>
 field ChainStart.chain_id: String
 field CheckAntiBypassRequest.dst_host: Option<String>
@@ -280,7 +279,6 @@ field CrossCheckFinding.summary: String
 field CrossCheckFinding.unavailable: Option<Vec<String>>
 field CrossCheckRules.license: Option<String>
 field DaemonState.browsers_reported: Option<BTreeMap<String, BrowserProblem>>
-field DaemonState.categories_reported: Option<CategoryReport>
 field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
 field DaemonState.moderator_pk_b64: String

@@ -139,7 +139,7 @@ async fn a_restart_continues_as_the_same_device() {
         world.event_kinds(),
         [DOH, CATEGORY, DOH, RESTARTED, RESTARTED]
     );
-    assert_eq!(world.events()[3].1["stopped_cleanly"], true);
+    assert_eq!(world.events()[4].1["stopped_cleanly"], true);
 }
 
 #[tokio::test]

@@ -1090,6 +1090,8 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
     assert!(warning.contains("no sites for them: adult\n"), "{warning}");
     let warning = sign(both(), "ab".repeat(32).into(), &["--category-list", &list]);
     assert!(warning.contains("names another category list"));
+    let warning = sign(both(), digest(), &[]);
+    assert!(warning.contains("nobody checked"), "{warning}");
     for (deny, digest) in [
         (serde_json::json!(["gambling"]), digest()),
         (serde_json::json!([]), Value::Null),

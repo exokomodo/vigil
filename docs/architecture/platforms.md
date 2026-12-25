@@ -201,7 +201,7 @@ change of the list, and alerts the ally as `WARN`. It is a notice and does not c
 If all have sites, or the list cannot be used, it sends `CATEGORIES_CHECKED`. Having sites does not mean that a list is
 complete. The console shows the ally and the user the latest report of each device, and "unknown" for a device that sent
 none or whose report is about another version of the policy. `vigilctl sign-policy` warns about the same before the policy
-is signed, and compares it with a list when it gets one with `--category-list`.
+is signed, and compares it with the list that it gets with `--category-list`.
 
 ### Firewall checks and DNS routing
 

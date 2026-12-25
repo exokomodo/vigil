@@ -783,6 +783,12 @@ fn category_warning(
         )));
     }
     let report = CategoryReport::new(policy, list.as_ref());
+    if report.list == CategoryListState::Unusable {
+        return Ok(Some(
+            "nobody checked that the list has sites for every denied category. Pass it with --category-list"
+                .to_owned(),
+        ));
+    }
     if report.not_blocked.is_empty() {
         return Ok(None);
     }
