@@ -77,7 +77,7 @@ the crate named in the section heading.
 | F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
-| F-072 | Tamper-evident audit log | Partial | `src/db/log_chain.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. Audit and event rows only. Shows changes only against a checkpoint that someone saved, and none is sent automatically (#27) |
+| F-072 | Tamper-evident audit log | Implemented | `src/db/log_chain.rs`, `src/deadman.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. The sweep signs the head at most hourly, and every digest and user summary carries the latest one. Audit and event rows only, not heartbeats. Shows changes only against a checkpoint that someone saved: digests are fetched, not pushed |
 | F-073 | Keys that survive a restart | Implemented | `src/keys.rs`. No key rotation |
 | F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs`. Open to anyone who can reach it, with a limit per source address |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
