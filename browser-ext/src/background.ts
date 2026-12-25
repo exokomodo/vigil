@@ -37,13 +37,14 @@ declare const chrome: {
       ): void;
     };
   };
+  management: { getSelf(cb: (self?: { installType: string }) => void): void };
   storage: {
     managed?: { get(keys: null, cb: (items?: Record<string, unknown>) => void): void };
     local: {
       get(key: string): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
     };
-    onChanged: { addListener(cb: () => void): void };
+    onChanged: { addListener(cb: (changes: unknown, area: string) => void): void };
   };
   alarms: {
     get(name: string): Promise<unknown>;
@@ -76,11 +77,11 @@ declare const chrome: {
   };
 };
 
-/** The policy in force, or null when it cannot be read. Null blocks every page. */
-function loadPolicy(): Promise<ExtensionPolicy | null> {
+/** The managed settings, empty when there are none, or null when they cannot be read. */
+function readManagedSettings(): Promise<Record<string, unknown> | null> {
   const managed = chrome.storage.managed;
   if (!managed) {
-    return Promise.resolve({ ...DEFAULT_POLICY });
+    return Promise.resolve({});
   }
   return new Promise((resolve) => {
     managed.get(null, (items) => {
@@ -88,12 +89,39 @@ function loadPolicy(): Promise<ExtensionPolicy | null> {
       if (error) {
         // Firefox answers like this when nobody manages the extension. Chrome returns no settings.
         const isUnmanaged = /managed storage manifest not found/i.test(error.message ?? "");
-        resolve(isUnmanaged ? { ...DEFAULT_POLICY } : null);
+        resolve(isUnmanaged ? {} : null);
         return;
       }
-      resolve(readPolicy(items ?? {}));
+      resolve(items ?? {});
     });
   });
+}
+
+/** Whether a policy installed the extension. An unknown answer counts as yes, because that blocks. */
+function isInstalledByAdministrator(): Promise<boolean> {
+  return new Promise((resolve) => {
+    chrome.management.getSelf((self) => {
+      resolve(chrome.runtime.lastError !== undefined || self?.installType === "admin");
+    });
+  });
+}
+
+const SETTINGS_POLL_MS = 250;
+/** Chromium can take over five seconds after a start to hand over the settings, and says "none" until then. */
+const SETTINGS_WAIT_MS = 10_000;
+
+/** The policy in force, or null when it cannot be read. Null blocks every page. */
+async function loadPolicy(): Promise<ExtensionPolicy | null> {
+  for (let waited = 0; ; waited += SETTINGS_POLL_MS) {
+    const settings = await readManagedSettings();
+    if (!settings) return null;
+    if (Object.keys(settings).length > 0) return readPolicy(settings);
+    // An administrator who installs the extension also sets it up, so its settings are missing. Chromium drops a
+    // setting of the wrong type before the extension can see it, so they may also be damaged.
+    if (!(await isInstalledByAdministrator())) return { ...DEFAULT_POLICY };
+    if (waited >= SETTINGS_WAIT_MS) return null;
+    await new Promise((resolve) => setTimeout(resolve, SETTINGS_POLL_MS));
+  }
 }
 
 // The browser stops an idle worker and starts it again for the next event. Everything that decides
@@ -162,8 +190,8 @@ async function blockRouteChange(details: NavigationDetails): Promise<void> {
   }
 }
 
-chrome.storage.onChanged.addListener(() => {
-  policy = loadPolicy();
+chrome.storage.onChanged.addListener((_changes, area) => {
+  if (area === "managed") policy = loadPolicy();
 });
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details));

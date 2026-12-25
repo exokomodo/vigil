@@ -1,22 +1,42 @@
 // Runs the extension in a real Chromium with managed settings. extension.bash starts this inside a mount
 // namespace where POLICIES is what the browser reads as its machine policies.
 //
-// Every name resolves to the web server in this file, so no page comes from the network.
+// A policy installs the extension from a package, as an administrator would. Every name resolves to the web server
+// in this file, so neither the package nor any page comes from the network.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { execFile, spawn } from "node:child_process";
+import { createHash, createPublicKey } from "node:crypto";
+import { cp, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { promisify } from "node:util";
 
 const { CHROMIUM, EXTENSION, POLICIES, WORK } = process.env;
 const TIMEOUT_MS = 20_000;
 
-// Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
+/** The package that Chromium makes of the extension, and the key it made to sign it. */
+async function pack() {
+  const copy = join(WORK, "extension");
+  for (const name of ["manifest.json", "managed_schema.json", "blocked.html", "dist"]) {
+    await cp(join(EXTENSION, name), join(copy, name), { recursive: true });
+  }
+  await promisify(execFile)(CHROMIUM, [
+    "--headless=new",
+    "--no-sandbox",
+    `--user-data-dir=${join(WORK, "pack")}`,
+    `--pack-extension=${copy}`,
+  ]);
+  return { crx: await readFile(`${copy}.crx`), key: await readFile(`${copy}.pem`) };
+}
+
+const { crx, key } = await pack();
+const { version } = JSON.parse(await readFile(join(EXTENSION, "manifest.json"), "utf8"));
+
+// Chromium derives the ID of a package from its public key, in hexadecimal with the digits a to p.
 const extensionId = createHash("sha256")
-  .update(EXTENSION)
+  .update(createPublicKey(key).export({ type: "spki", format: "der" }))
   .digest("hex")
   .slice(0, 32)
   .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
@@ -38,7 +58,12 @@ class Browser {
   static async start(settings, port) {
     await writeFile(
       join(POLICIES, "vigil.json"),
-      JSON.stringify({ "3rdparty": { extensions: { [extensionId]: settings } } }),
+      JSON.stringify({
+        ExtensionInstallForcelist: [`${extensionId};http://update.test/update.xml`],
+        // By default the browser keeps DevTools away from the pages of an extension that a policy installed.
+        DeveloperToolsAvailability: 1,
+        "3rdparty": { extensions: { [extensionId]: settings } },
+      }),
     );
     const browser = new Browser();
     browser.profile = await mkdtemp(join(WORK, "profile-"));
@@ -51,12 +76,10 @@ class Browser {
         "--no-sandbox",
         "--no-first-run",
         "--disable-gpu",
-        "--disable-background-networking",
         "--disable-features=HttpsUpgrades",
         "--remote-debugging-port=0",
         `--user-data-dir=${browser.profile}`,
         `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
-        `--load-extension=${EXTENSION}`,
         "about:blank",
       ],
       { stdio: ["ignore", "ignore", "pipe"] },
@@ -80,6 +103,7 @@ class Browser {
       if (error) call?.reject(new Error(error.message));
       else call?.resolve(result);
     };
+    await until("the extension is installed", () => browser.worker());
     return browser;
   }
 
@@ -151,6 +175,11 @@ const SETTINGS = {
 };
 
 const CHECKS = {
+  // This one comes first, because the browser hands over the settings only seconds after it starts.
+  async "the first page after the browser starts is judged by the managed settings"(browser) {
+    await (await browser.open("http://denied.test/")).assertBlocked("domain_deny");
+  },
+
   async "a page that no rule names is shown"(browser) {
     await (await browser.open("http://fine.test/")).assertShown("http://fine.test/");
   },
@@ -217,28 +246,65 @@ const CHECKS = {
   },
 };
 
+/** The browser leaves out a setting of the wrong type, and here nothing remains. */
+const MISTYPED_SETTINGS = { domains_deny: "denied.test" };
+
+const MISTYPED_CHECKS = {
+  async "every page is blocked when no setting has the right type, and the block page says why"(browser) {
+    for (const url of ["http://denied.test/", "http://fine.test/"]) {
+      const tab = await browser.open(url);
+      await tab.assertBlocked("policy_unreadable");
+      await until("the block page names the settings", async () =>
+        (await tab.eval("document.body.innerText"))?.includes("missing or damaged"),
+      );
+    }
+  },
+};
+
 /** What each page embeds. Every other path is a page without a frame. */
 const FRAMES = new Map([
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
+const UPDATE_MANIFEST = `<?xml version="1.0" encoding="UTF-8"?>
+<gupdate xmlns="http://www.google.com/update2/response" protocol="2.0">
+  <app appid="${extensionId}">
+    <updatecheck codebase="http://update.test/vigil.crx" version="${version}"/>
+  </app>
+</gupdate>`;
+
 const server = createServer((request, response) => {
+  // The browser adds a query to the address of the update manifest.
+  if (request.headers.host === "update.test") {
+    const isPackage = request.url === "/vigil.crx";
+    response.setHeader("content-type", isPackage ? "application/x-chrome-extension" : "text/xml");
+    response.end(isPackage ? crx : UPDATE_MANIFEST);
+    return;
+  }
   response.setHeader("content-type", "text/html");
   response.end(`<!doctype html><title>page</title><p id="page">page</p>${FRAMES.get(request.url) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-const browser = await Browser.start(SETTINGS, server.address().port);
 try {
-  for (const [name, check] of Object.entries(CHECKS)) {
-    await check(browser).catch((error) => {
-      throw new Error(`NOT OK: ${name}\n${browser.log}`, { cause: error });
-    });
-    console.log(`ok: ${name}`);
+  for (const [settings, checks] of [
+    [SETTINGS, CHECKS],
+    [MISTYPED_SETTINGS, MISTYPED_CHECKS],
+  ]) {
+    const browser = await Browser.start(settings, server.address().port);
+    try {
+      for (const [name, check] of Object.entries(checks)) {
+        await check(browser).catch((error) => {
+          throw new Error(`NOT OK: ${name}\n${browser.log}`, { cause: error });
+        });
+        console.log(`ok: ${name}`);
+      }
+    } finally {
+      await browser.stop();
+    }
   }
 } finally {
-  await browser.stop();
   server.closeAllConnections();
   server.close();
 }

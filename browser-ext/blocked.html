@@ -61,7 +61,7 @@
 <body>
   <main>
     <h1>Page Blocked by Vigil</h1>
-    <p>This navigation matched your Moderator-signed Layer 3 content policy. No page contents or screenshots were captured or uploaded.</p>
+    <p id="rule-matched">This navigation matched your Moderator-signed Layer 3 content policy. No page contents or screenshots were captured or uploaded.</p>
     <dl>
       <dt>Host</dt>
       <dd id="blocked-host">—</dd>
@@ -70,7 +70,8 @@
       <dt>Matched Rule</dt>
       <dd id="blocked-detail">—</dd>
     </dl>
-    <p>If this block is a false positive or needed for work, submit a temporary exception request through your Vigil portal or offline challenge flow.</p>
+    <p id="settings-unreadable" hidden>The Vigil settings of this browser are missing or damaged, so every page is blocked. Ask your ally, or whoever manages this device, to check the managed settings of the Vigil extension. A setting of the wrong type, such as text in place of a list, counts as missing.</p>
+    <p id="rule-exception">If this block is a false positive or needed for work, submit a temporary exception request through your Vigil portal or offline challenge flow.</p>
     <div class="actions">
       <button id="go-back" type="button">Go Back</button>
     </div>
