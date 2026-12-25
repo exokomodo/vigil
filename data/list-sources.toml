@@ -1,0 +1,160 @@
+# Lists of sites that `vigilctl fetch-lists` downloads and compiles.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# This file says where lists are and how to check them. The lists keep their own licences, are downloaded by
+# whoever runs the command, and are never copied into this directory.
+
+schema_version = 1
+license = "CC0-1.0"
+
+# Places to get help. A list never blocks them or their `www.` name, whatever its maintainers put in it.
+help_sites = [
+    # Crisis and abuse
+    "988lifeline.org",
+    "childline.org.uk",
+    "crisistextline.org",
+    "findahelpline.com",
+    "loveisrespect.org",
+    "missingkids.org",
+    "rainn.org",
+    "samaritans.org",
+    "stopitnow.org",
+    "thehotline.org",
+    "thetrevorproject.org",
+    # Compulsive sexual behaviour
+    "covenanteyes.com",
+    "fightthenewdrug.org",
+    "nofap.com",
+    "pornaddictsanonymous.org",
+    "puredesire.org",
+    "s-anon.org",
+    "sa.org",
+    "saa-recovery.org",
+    "slaafws.org",
+    "xxxchurch.com",
+    "yourbrainonporn.com",
+    # Gambling
+    "1800gambler.net",
+    "betblocker.org",
+    "gamban.com",
+    "gambleaware.org",
+    "gamblersanonymous.org",
+    "gamblingtherapy.org",
+    "gamcare.org.uk",
+    "gamstop.co.uk",
+    "ncpgambling.org",
+    # Alcohol, drugs and recovery in general
+    "aa.org",
+    "al-anon.org",
+    "celebraterecovery.com",
+    "na.org",
+    "samhsa.gov",
+    "smartrecovery.org",
+    # Health and sex education
+    "amaze.org",
+    "bedsider.org",
+    "brook.org.uk",
+    "itgetsbetter.org",
+    "kidshealth.org",
+    "nhs.uk",
+    "ourbodiesourselves.org",
+    "plannedparenthood.org",
+    "scarleteen.com",
+    "sexetc.org",
+]
+
+# Sites that none of these lists should have. A list that blocks one is broken and is refused.
+ordinary_sites = [
+    "amazon.com",
+    "apple.com",
+    "bbc.co.uk",
+    "biblegateway.com",
+    "bing.com",
+    "chase.com",
+    "cloudflare.com",
+    "coinbase.com",
+    "debian.org",
+    "discord.com",
+    "duckduckgo.com",
+    "espn.com",
+    "fifa.com",
+    "github.com",
+    "google.com",
+    "microsoft.com",
+    "nba.com",
+    "netflix.com",
+    "nfl.com",
+    "nytimes.com",
+    "paypal.com",
+    "reddit.com",
+    "robinhood.com",
+    "steampowered.com",
+    "wikipedia.org",
+    "yahoo.com",
+    "youtube.com",
+]
+
+# `covers_subdomains` says that an entry `example.com` stands for everything under it too.
+# `must_have` and `min_entries` catch a list that was cut short or replaced by something else.
+
+[[sources]]
+id = "oisd-nsfw"
+categories = ["adult", "explicit-video"]
+url = "https://nsfw.oisd.nl/domainswild2"
+homepage = "https://oisd.nl"
+licence = "GPL-3.0"
+covers_subdomains = true
+min_entries = 200000
+must_have = [
+    "chaturbate.com",
+    "onlyfans.com",
+    "pornhub.com",
+    "redtube.com",
+    "rule34.xxx",
+    "spankbang.com",
+    "xhamster.com",
+    "xnxx.com",
+    "xvideos.com",
+]
+
+[[sources]]
+id = "hagezi-gambling-mini"
+categories = ["gambling"]
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/gambling.mini-onlydomains.txt"
+homepage = "https://github.com/hagezi/dns-blocklists"
+licence = "GPL-3.0"
+covers_subdomains = true
+min_entries = 30000
+must_have = [
+    "bet365.com",
+    "betmgm.com",
+    "chumbacasino.com",
+    "draftkings.com",
+    "espnbet.com",
+    "fanduel.com",
+    "kalshi.com",
+    "pokerstars.com",
+    "polymarket.com",
+    "prizepicks.com",
+    "stake.com",
+    "underdogfantasy.com",
+]
+
+[[sources]]
+id = "hagezi-bypass"
+categories = ["anonymizer", "proxy-bypass"]
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/doh-vpn-proxy-bypass-onlydomains.txt"
+homepage = "https://github.com/hagezi/dns-blocklists"
+licence = "GPL-3.0"
+covers_subdomains = true
+min_entries = 5000
+must_have = [
+    "cloudflare-dns.com",
+    "croxyproxy.com",
+    "dns.google",
+    "mullvad.net",
+    "nordvpn.com",
+    "protonvpn.com",
+    "proxysite.com",
+    "torproject.org",
+]

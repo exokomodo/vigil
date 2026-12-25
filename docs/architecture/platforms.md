@@ -178,8 +178,9 @@ do not notice that the wall clock was changed.
 
 `category_list.rs` reads a compiled list from the path in `--category-list`, `/etc/vigil/lists.blk` by default.
 The daemon uses it only if it is intact and its digest is the `categories.list_bundle_sha256` of the policy in
-force. It checks looked-up names and CNAME targets against the denied categories. Nothing delivers the file. The
-[Linux guide](../linux-hardening.md#content-categories) says how to make and install one.
+force. It checks looked-up names and CNAME targets against the denied categories. `vigilctl fetch-lists` makes one on
+the moderator's machine from the sources in `data/list-sources.toml`, after the checks in `list_sources.rs`. Nothing
+delivers the file to the device. The [Linux guide](../linux-hardening.md#content-categories) says how to install it.
 
 If the policy denies categories and names a list, and the file is missing, unreadable, damaged or another list:
 

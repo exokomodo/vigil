@@ -84,11 +84,11 @@ cargo build --workspace
 
 To keep the key in a password manager instead of a file, see [docs/signing-key-storage.md](./docs/signing-key-storage.md).
 
-### 2. Compile a Compact `lists.blk` Blocklist & Sign a Policy Bundle
+### 2. Get a `lists.blk` Blocklist & Sign a Policy Bundle
 
 ```sh
-./target/debug/vigilctl compile-lists --input domains.txt --category adult --out lists.blk
-./target/debug/vigilctl sign-policy --policy policy.toml --key moderator.key.json --out policy.signed.json
+./target/debug/vigilctl fetch-lists --policy policy.toml --policy-out policy-next.json --out lists.blk
+./target/debug/vigilctl sign-policy --policy policy-next.json --category-list lists.blk --key moderator.key.json --out policy.signed.json
 ./target/debug/vigilctl verify-policy --envelope policy.signed.json --pubkey moderator.pub --min-version 1
 ```
 

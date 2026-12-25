@@ -1,5 +1,6 @@
 //! `vigilctl` — Operator and Moderator CLI for Vigil.
 
+mod fetch_lists;
 mod key_command;
 mod release;
 mod signing_key;
@@ -279,6 +280,9 @@ enum Commands {
         out: PathBuf,
     },
 
+    /// Download the recommended lists of sites, check them and compile them into one `lists.blk`.
+    FetchLists(fetch_lists::FetchLists),
+
     /// Verify a compiled `lists.blk` artifact's magic, SHA-256 payload digest, and optional lookup.
     VerifyLists {
         /// Path to the compiled `lists.blk` file.
@@ -519,6 +523,7 @@ fn run(cli: Cli) -> Result<(), String> {
             category,
             out,
         } => cmd_compile_lists(&inputs, &category, &out),
+        Commands::FetchLists(args) => fetch_lists::run(&args, unix_now_secs()),
         Commands::VerifyLists {
             file,
             expected_sha256,
@@ -796,7 +801,7 @@ fn category_warning(
     Ok(Some(if report.list == CategoryListState::NotNamed {
         format!(
             "nothing will block these denied categories, because the policy names no category list: \
-             {names}. Make one with compile-lists and set categories.list_bundle_sha256"
+             {names}. Get one with fetch-lists and set categories.list_bundle_sha256"
         )
     } else {
         format!(

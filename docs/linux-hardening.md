@@ -149,7 +149,13 @@ sudo chattr +i /etc/resolv.conf
 
 `categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Vigil ships no list. Without a digest in the policy, the denied categories block nothing, and the console names them as "not blocked" to the Moderator and the user.
 
-1. **Compile the list** on the Moderator's machine from a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name. Use the category names that the policy denies:
+1. **Get the list** on the Moderator's machine. This downloads a recommended list for each category that the policy denies, checks them, and compiles them into one. It also writes the next version of the policy with the digest of the list, so step 3 is only reading and signing:
+
+   ```sh
+   vigilctl fetch-lists --policy policy.toml --policy-out policy-next.json --out lists.blk
+   ```
+
+   To block gambling and sports betting, add `gambling` to `categories.deny` first. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
 
    ```sh
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
@@ -163,7 +169,7 @@ sudo chattr +i /etc/resolv.conf
 
    `vigil-daemon run --category-list <path>` reads another path.
 
-3. **Put the digest in the policy**, raise `policy_version`, then sign and publish it. The digest is the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
+3. **Put the digest in the policy**, raise `policy_version`, then sign and publish it. The digest is the `payload_sha256` that `fetch-lists` or `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
 
    ```toml
    [categories]
@@ -176,6 +182,23 @@ sudo chattr +i /etc/resolv.conf
 To change the list, install the new file first and publish the new digest right after. The daemon keeps the old list in memory until the new policy arrives and needs no restart. If it restarts in between, it treats the new file as the wrong one.
 
 **If the daemon has no list with that digest**, it blocks every site that the policy does not allow by name, except the `vigil-server` host, and reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER` with the reason `blocklist_missing`. Time servers and software updates are blocked too. Once the right file is in place, the daemon picks it up within 15 seconds. Add the `vigil-server` host to `domains.allow`, so that an entry in the list cannot cut the daemon off from it. [platforms.md](./architecture/platforms.md#category-lists) has the exact rules.
+
+#### Recommended lists
+
+| Category | List | Sites (December 2026) | Licence |
+| --- | --- | --- | --- |
+| `adult`, `explicit-video` | [OISD NSFW](https://oisd.nl) | about 506,000 | GPL-3.0 |
+| `gambling`, sports betting included | [HaGeZi gambling, mini](https://github.com/hagezi/dns-blocklists) | about 78,000 | GPL-3.0 |
+| `proxy-bypass`, `anonymizer` | [HaGeZi DoH/VPN/Tor/proxy bypass](https://github.com/hagezi/dns-blocklists) | about 15,000 | GPL-3.0 |
+
+Their maintainers change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
+
+- **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page.
+- **Places to get help stay open**: crisis lines, recovery groups and sex education. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them.
+- **`proxy-bypass` blocks VPN services**, some of which people use for work. Allow such a site by name in `domains.allow`.
+- **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else.
+- **Other sources**: copy `data/list-sources.toml`, change it, and pass it with `--sources`. Only `https` addresses are fetched, except on the same machine.
+- Vigil does not contain these lists and does not relicense them. If you pass a compiled list on to others, the licence of each list in it applies.
 
 ### Managed Browser Policies
 
