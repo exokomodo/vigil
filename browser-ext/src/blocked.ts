@@ -17,6 +17,11 @@ if (reasonEl) {
 if (detailEl) {
   detailEl.textContent = params.get("detail") || "blocked";
 }
+if (params.get("reason") === "policy_unreadable") {
+  document.getElementById("rule-matched")?.setAttribute("hidden", "");
+  document.getElementById("rule-exception")?.setAttribute("hidden", "");
+  document.getElementById("settings-unreadable")?.removeAttribute("hidden");
+}
 if (backBtn) {
   backBtn.addEventListener("click", () => {
     window.history.back();

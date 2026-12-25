@@ -24,16 +24,16 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium | The extension running in Firefox, or installed from a package |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension installed by policy in Chromium | The extension running in Firefox |
 
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
   blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
   not root plays the person who tries to get around it.
-- `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium with managed settings: page loads,
-  addresses changed with `history.pushState`, embedded frames, search terms, and the first page after the service
-  worker has stopped. It does not cover managed settings that cannot be read.
+- `make test/e2e/browser-ext` packs `browser-ext/` and has a policy install it in a headless Chromium with managed
+  settings: page loads, addresses changed with `history.pushState`, embedded frames, search terms, the first page
+  after the browser starts or the service worker has stopped, and settings of which none has the right type.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 
@@ -411,7 +411,8 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 - `content.ts` hides page elements that match a list of CSS selectors. It also hides each document, in a
   tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
   otherwise. Right after the browser starts, that can take a few seconds.
-- `policy.ts` reads the managed settings and refuses values of the wrong type.
+- `policy.ts` reads the managed settings and refuses values of the wrong type. Chromium leaves such a value out
+  before the extension can see it.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
@@ -427,10 +428,15 @@ one needs the same change in the other.
 
 - Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
   signature, contact the server or report events. The usage it keeps is therefore never sent (#32).
-- Without managed settings it falls back to a few built-in path rules and search terms.
+- Without managed settings it blocks every page when an administrator installed it (`installType` is `admin`), and
+  the block page says that the settings are missing or damaged. Chromium hands over the settings a few seconds after
+  it starts, so pages stay hidden for up to 10 seconds before that. Installed in any other way, the extension falls
+  back to a few built-in path rules and search terms.
 - It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
   does not reach it.
-- When the managed settings cannot be read or have the wrong type, it blocks every page.
+- When the managed settings cannot be read, or Firefox passes on one of the wrong type, it blocks every page.
+- In Chromium, one setting of the wrong type beside others that are right is ignored, and nothing reports it. The
+  other settings apply. Only when no setting is left does the extension block every page.
 - Content analysis is planned in #55.
 
 ### Managed policies on Linux

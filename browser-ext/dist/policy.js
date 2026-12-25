@@ -1,15 +1,15 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
 // Reads the extension's policy from what the browser's managed storage returned.
-/** What applies when nobody manages the extension, and to each setting that is not managed. */
+/** What applies when no administrator installed the extension, and to each setting that is not managed. */
 export const DEFAULT_POLICY = {
     fail_closed_on_clock_tamper: true,
     url_path_deny: ["/r/nsfw", "/adult/"],
     search_query_deny_lists: ["cc0-explicit-terms-v1"],
 };
 /**
- * The policy in `managed`, or null when a setting has the wrong type. Chrome checks managed settings
- * against `managed_schema.json` itself, and Firefox does not.
+ * The policy in `managed`, or null when a setting has the wrong type. Firefox passes such a setting on. Chromium
+ * checks each one against `managed_schema.json` and leaves it out, so here it looks like one that is not managed.
  */
 export function readPolicy(managed) {
     const policy = { ...DEFAULT_POLICY };
