@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::content::ContentAnalysisState;
-use crate::usage::{AppCategory, MAX_USAGE_AGE_DAYS, USAGE_BUCKET_SECS};
+use crate::usage::{AppCategory, MAX_USAGE_AGE_DAYS, USAGE_BUCKET_SECS, format_duration};
 
 const BUNDLED_RULES_TOML: &str = include_str!("../../../data/cross-check-rules.toml");
 
@@ -46,6 +46,16 @@ impl FindingConfidence {
             Self::Low => "low",
             Self::Medium => "medium",
             Self::High => "high",
+        }
+    }
+
+    /// The words for it, such as "high confidence".
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Low => "low confidence",
+            Self::Medium => "medium confidence",
+            Self::High => "high confidence",
         }
     }
 
@@ -97,6 +107,189 @@ impl FindingRule {
     #[must_use]
     pub fn parse(text: &str) -> Option<Self> {
         Self::ALL.into_iter().find(|rule| rule.as_str() == text)
+    }
+
+    /// What a finding of this rule suggests, in plain words.
+    #[must_use]
+    pub const fn summary(self) -> &'static str {
+        match self {
+            Self::UseWithoutLookups => {
+                "The device was in use for most of an hour, but its filter saw almost no lookups. The filter may have been bypassed."
+            }
+            Self::UseDuringSilence => {
+                "The device reported use for time in which it sent no heartbeats. It was in use while Vigil was not reporting."
+            }
+            Self::GatewaySawSilentDevice => {
+                "The home network filter saw the device while it sent no heartbeats. The Vigil app or its tunnel may have been off."
+            }
+            Self::AnalysisOffDuringBrowsing => {
+                "The device was used for browsing while content analysis was off or failing, although the policy asks for it."
+            }
+        }
+    }
+}
+
+/// A source of information about a device that a finding can be drawn from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SignalKind {
+    /// Heartbeats, and the silences between them.
+    Heartbeats,
+    /// The DNS lookups that heartbeats count.
+    DnsLookups,
+    /// Foreground time by app category.
+    Usage,
+    /// The state of content analysis that heartbeats report.
+    ContentAnalysis,
+    /// Lookups that the home DNS gateway answered for the device.
+    HomeGateway,
+    /// The device's signed policy.
+    Policy,
+    /// Battery level. No client reports it yet.
+    Battery,
+    /// When the screen was locked and unlocked. No client reports it yet.
+    ScreenLock,
+}
+
+impl SignalKind {
+    /// Signals that no client reports yet, so that no finding can draw on them.
+    pub const NEVER_REPORTED: [Self; 2] = [Self::Battery, Self::ScreenLock];
+
+    /// The name of the signal in plain words.
+    #[must_use]
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Heartbeats => "Heartbeats",
+            Self::DnsLookups => "DNS lookups",
+            Self::Usage => "Usage",
+            Self::ContentAnalysis => "Content analysis",
+            Self::HomeGateway => "Home network filter",
+            Self::Policy => "Policy",
+            Self::Battery => "Battery level",
+            Self::ScreenLock => "Screen lock and unlock",
+        }
+    }
+}
+
+/// What one signal said, as a finding was drawn from it. Numbers, times and fixed labels only.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Evidence {
+    /// Foreground time in every app category over the time of the finding.
+    Usage {
+        /// Seconds in the foreground.
+        foreground_secs: u64,
+        /// The least that the rule looks for.
+        min_secs: u32,
+    },
+    /// Foreground time in browsers over the time of the finding.
+    Browsing {
+        /// Seconds in the foreground.
+        foreground_secs: u64,
+        /// The least that the rule looks for.
+        min_secs: u32,
+    },
+    /// DNS lookups counted by the heartbeats of the time of the finding.
+    DnsLookups {
+        /// Heartbeats received.
+        heartbeats: u64,
+        /// Lookups that they report together.
+        lookups: u64,
+        /// The most that the rule allows.
+        max_lookups: u64,
+    },
+    /// Heartbeats that all reported content analysis off or failed.
+    AnalysisOff {
+        /// How many there were.
+        heartbeats: u64,
+    },
+    /// No heartbeat arrived after one was due.
+    Silence {
+        /// When a heartbeat was first overdue.
+        overdue_from: u64,
+        /// When the next one arrived. `None` if none had when the finding was made.
+        ended_at: Option<u64>,
+    },
+    /// The home DNS gateway answered the device.
+    GatewaySighting {
+        /// When it last did.
+        at: u64,
+        /// When a heartbeat was first overdue.
+        overdue_from: u64,
+    },
+    /// The device's policy asks for content analysis.
+    PolicyAsksForAnalysis,
+}
+
+impl Evidence {
+    /// The signal it comes from.
+    #[must_use]
+    pub const fn signal(&self) -> SignalKind {
+        match self {
+            Self::Usage { .. } | Self::Browsing { .. } => SignalKind::Usage,
+            Self::DnsLookups { .. } => SignalKind::DnsLookups,
+            Self::AnalysisOff { .. } => SignalKind::ContentAnalysis,
+            Self::Silence { .. } => SignalKind::Heartbeats,
+            Self::GatewaySighting { .. } => SignalKind::HomeGateway,
+            Self::PolicyAsksForAnalysis => SignalKind::Policy,
+        }
+    }
+
+    /// What the signal said, in plain words.
+    #[must_use]
+    pub fn said(&self) -> String {
+        let heartbeats = |n: u64| {
+            if n == 1 {
+                "1 heartbeat".to_owned()
+            } else {
+                format!("{n} heartbeats")
+            }
+        };
+        match *self {
+            Self::Usage {
+                foreground_secs,
+                min_secs,
+            } => format!(
+                "In use for {}. The rule looks for at least {}.",
+                format_duration(foreground_secs),
+                format_duration(u64::from(min_secs))
+            ),
+            Self::Browsing {
+                foreground_secs,
+                min_secs,
+            } => format!(
+                "Browsers in use for {}. The rule looks for at least {}.",
+                format_duration(foreground_secs),
+                format_duration(u64::from(min_secs))
+            ),
+            Self::DnsLookups {
+                heartbeats: n,
+                lookups,
+                max_lookups,
+            } => format!(
+                "{} counted {lookups} lookups together. The rule allows at most {max_lookups}.",
+                heartbeats(n)
+            ),
+            Self::AnalysisOff { heartbeats: n } => format!(
+                "Every one of {} said content analysis was off or failing.",
+                heartbeats(n)
+            ),
+            Self::Silence {
+                overdue_from,
+                ended_at: Some(ended_at),
+            } => format!(
+                "No heartbeat arrived for {} after one was due.",
+                format_duration(ended_at.saturating_sub(overdue_from))
+            ),
+            Self::Silence { ended_at: None, .. } => {
+                "No heartbeat had arrived since one was due.".to_owned()
+            }
+            Self::GatewaySighting { at, overdue_from } => format!(
+                "Answered a lookup from the device {} after a heartbeat was due.",
+                format_duration(at.saturating_sub(overdue_from))
+            ),
+            Self::PolicyAsksForAnalysis => "Asks for content analysis.".to_owned(),
+        }
     }
 }
 
@@ -274,7 +467,7 @@ pub struct Timeline {
 }
 
 /// A disagreement between signals.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Finding {
     /// The rule that found it.
     pub rule: FindingRule,
@@ -286,6 +479,32 @@ pub struct Finding {
     pub ended_at: u64,
     /// The silent period that it helps explain.
     pub gap_id: Option<u64>,
+    /// What each signal that it was drawn from said.
+    pub evidence: Vec<Evidence>,
+    /// Signals that could have confirmed or contradicted it but that the device did not report.
+    pub unavailable: Vec<SignalKind>,
+}
+
+/// Signals that the device did not report over the whole of `timeline`, and those no client reports.
+fn unavailable(timeline: &Timeline) -> Vec<SignalKind> {
+    [
+        (timeline.usage.is_empty(), SignalKind::Usage),
+        (
+            timeline
+                .heartbeats
+                .iter()
+                .all(|hb| hb.analysis_state.is_none()),
+            SignalKind::ContentAnalysis,
+        ),
+        (
+            timeline.gateway_last_query_at.is_none(),
+            SignalKind::HomeGateway,
+        ),
+    ]
+    .into_iter()
+    .filter_map(|(missing, kind)| missing.then_some(kind))
+    .chain(SignalKind::NEVER_REPORTED)
+    .collect()
 }
 
 #[derive(Default)]
@@ -312,12 +531,14 @@ pub fn evaluate(timeline: &Timeline, rules: &CrossCheckRules) -> Vec<Finding> {
             .iter()
             .filter(move |hb| hb.received_at > start && hb.received_at <= start + BUCKET_SECS)
     };
-    let hour_finding = |rule, confidence, start: u64| Finding {
+    let hour_finding = |rule, confidence, start: u64, evidence| Finding {
         rule,
         confidence,
         started_at: start,
         ended_at: start + BUCKET_SECS,
         gap_id: None,
+        evidence,
+        unavailable: unavailable(timeline),
     };
     let mut findings = Vec::new();
 
@@ -333,6 +554,17 @@ pub fn evaluate(timeline: &Timeline, rules: &CrossCheckRules) -> Vec<Finding> {
                     FindingRule::UseWithoutLookups,
                     rule.confidence,
                     start,
+                    vec![
+                        Evidence::Usage {
+                            foreground_secs: hour.total,
+                            min_secs: rule.min_foreground_secs,
+                        },
+                        Evidence::DnsLookups {
+                            heartbeats: heartbeats.len() as u64,
+                            lookups,
+                            max_lookups: rule.max_lookups,
+                        },
+                    ],
                 ));
             }
         }
@@ -343,19 +575,31 @@ pub fn evaluate(timeline: &Timeline, rules: &CrossCheckRules) -> Vec<Finding> {
         .filter(|_| timeline.analysis_required)
     {
         for (&start, hour) in &hours {
-            let mut heartbeats = heartbeats_in(start).peekable();
-            let any = heartbeats.peek().is_some();
-            let all_off = heartbeats.all(|hb| {
+            let heartbeats: Vec<_> = heartbeats_in(start).collect();
+            let all_off = heartbeats.iter().all(|hb| {
                 matches!(
                     hb.analysis_state,
                     Some(ContentAnalysisState::Disabled | ContentAnalysisState::Failed)
                 )
             });
-            if hour.browsing >= u64::from(rule.min_foreground_secs) && any && all_off {
+            if hour.browsing >= u64::from(rule.min_foreground_secs)
+                && !heartbeats.is_empty()
+                && all_off
+            {
                 findings.push(hour_finding(
                     FindingRule::AnalysisOffDuringBrowsing,
                     rule.confidence,
                     start,
+                    vec![
+                        Evidence::PolicyAsksForAnalysis,
+                        Evidence::Browsing {
+                            foreground_secs: hour.browsing,
+                            min_secs: rule.min_foreground_secs,
+                        },
+                        Evidence::AnalysisOff {
+                            heartbeats: heartbeats.len() as u64,
+                        },
+                    ],
                 ));
             }
         }
@@ -391,6 +635,17 @@ fn silence_findings(
                     started_at: first,
                     ended_at: last + BUCKET_SECS,
                     gap_id: Some(silence.gap_id),
+                    evidence: vec![
+                        Evidence::Silence {
+                            overdue_from: from,
+                            ended_at: Some(to),
+                        },
+                        Evidence::Usage {
+                            foreground_secs: total,
+                            min_secs: rule.min_foreground_secs,
+                        },
+                    ],
+                    unavailable: unavailable(timeline),
                 });
             }
         }
@@ -409,6 +664,17 @@ fn silence_findings(
                     started_at: silence.started_at,
                     ended_at: query_at,
                     gap_id: Some(silence.gap_id),
+                    evidence: vec![
+                        Evidence::Silence {
+                            overdue_from: from,
+                            ended_at: to,
+                        },
+                        Evidence::GatewaySighting {
+                            at: query_at,
+                            overdue_from: from,
+                        },
+                    ],
+                    unavailable: unavailable(timeline),
                 });
             }
         }
@@ -513,6 +779,22 @@ mod tests {
                 started_at: T0,
                 ended_at: T0 + HOUR,
                 gap_id: None,
+                evidence: vec![
+                    Evidence::Usage {
+                        foreground_secs: u64::from(min),
+                        min_secs: min,
+                    },
+                    Evidence::DnsLookups {
+                        heartbeats: 2,
+                        lookups: few * 2,
+                        max_lookups: rule.max_lookups,
+                    },
+                ],
+                unavailable: vec![
+                    SignalKind::HomeGateway,
+                    SignalKind::Battery,
+                    SignalKind::ScreenLock
+                ],
             }]
         );
         for (secs, lookups, beats) in [
@@ -559,6 +841,22 @@ mod tests {
                 started_at: T0 + HOUR,
                 ended_at: T0 + 5 * HOUR,
                 gap_id: Some(7),
+                evidence: vec![
+                    Evidence::Silence {
+                        overdue_from: T0 + 960,
+                        ended_at: Some(T0 + 5 * HOUR),
+                    },
+                    Evidence::Usage {
+                        foreground_secs: 3_300,
+                        min_secs: 300,
+                    },
+                ],
+                unavailable: vec![
+                    SignalKind::ContentAnalysis,
+                    SignalKind::HomeGateway,
+                    SignalKind::Battery,
+                    SignalKind::ScreenLock
+                ],
             }]
         );
         let below = vec![usage(T0 + HOUR, AppCategory::Games, 299)];
@@ -599,6 +897,22 @@ mod tests {
                 started_at: T0,
                 ended_at: T0 + 961,
                 gap_id: Some(3),
+                evidence: vec![
+                    Evidence::Silence {
+                        overdue_from: T0 + 960,
+                        ended_at: None,
+                    },
+                    Evidence::GatewaySighting {
+                        at: T0 + 961,
+                        overdue_from: T0 + 960,
+                    },
+                ],
+                unavailable: vec![
+                    SignalKind::Usage,
+                    SignalKind::ContentAnalysis,
+                    SignalKind::Battery,
+                    SignalKind::ScreenLock
+                ],
             }]
         );
         let closed = Silence {
@@ -642,6 +956,25 @@ mod tests {
         assert_eq!(
             rules_of(&found),
             vec![FindingRule::AnalysisOffDuringBrowsing]
+        );
+        assert_eq!(
+            found[0].evidence,
+            vec![
+                Evidence::PolicyAsksForAnalysis,
+                Evidence::Browsing {
+                    foreground_secs: u64::from(min),
+                    min_secs: min,
+                },
+                Evidence::AnalysisOff { heartbeats: 2 },
+            ]
+        );
+        assert_eq!(
+            found[0].unavailable,
+            vec![
+                SignalKind::HomeGateway,
+                SignalKind::Battery,
+                SignalKind::ScreenLock
+            ]
         );
         for (required, secs, states) in [
             (false, min, vec![off]),
@@ -691,5 +1024,84 @@ mod tests {
             assert_eq!(serde_json::json!(confidence), confidence.as_str());
         }
         assert_eq!(FindingRule::parse("newer"), None);
+    }
+
+    #[test]
+    fn evidence_is_told_in_plain_words_with_numbers_and_no_content() {
+        let cases = [
+            (
+                Evidence::Usage {
+                    foreground_secs: 2_700,
+                    min_secs: 1_800,
+                },
+                SignalKind::Usage,
+                "In use for 45m. The rule looks for at least 30m.",
+            ),
+            (
+                Evidence::Browsing {
+                    foreground_secs: 3_600,
+                    min_secs: 1_800,
+                },
+                SignalKind::Usage,
+                "Browsers in use for 1h 0m. The rule looks for at least 30m.",
+            ),
+            (
+                Evidence::DnsLookups {
+                    heartbeats: 4,
+                    lookups: 2,
+                    max_lookups: 5,
+                },
+                SignalKind::DnsLookups,
+                "4 heartbeats counted 2 lookups together. The rule allows at most 5.",
+            ),
+            (
+                Evidence::AnalysisOff { heartbeats: 1 },
+                SignalKind::ContentAnalysis,
+                "Every one of 1 heartbeat said content analysis was off or failing.",
+            ),
+            (
+                Evidence::Silence {
+                    overdue_from: T0,
+                    ended_at: Some(T0 + 2 * HOUR + 600),
+                },
+                SignalKind::Heartbeats,
+                "No heartbeat arrived for 2h 10m after one was due.",
+            ),
+            (
+                Evidence::Silence {
+                    overdue_from: T0,
+                    ended_at: None,
+                },
+                SignalKind::Heartbeats,
+                "No heartbeat had arrived since one was due.",
+            ),
+            (
+                Evidence::GatewaySighting {
+                    at: T0 + 1_200,
+                    overdue_from: T0,
+                },
+                SignalKind::HomeGateway,
+                "Answered a lookup from the device 20m after a heartbeat was due.",
+            ),
+            (
+                Evidence::PolicyAsksForAnalysis,
+                SignalKind::Policy,
+                "Asks for content analysis.",
+            ),
+        ];
+        for (evidence, signal, said) in cases {
+            assert_eq!(evidence.signal(), signal);
+            assert_eq!(evidence.said(), said);
+            let json = serde_json::to_value(evidence).expect("json");
+            assert_eq!(
+                serde_json::from_value::<Evidence>(json).expect("back"),
+                evidence
+            );
+        }
+        for rule in FindingRule::ALL {
+            assert!(rule.summary().ends_with('.'), "{rule:?}");
+        }
+        assert_eq!(FindingConfidence::High.label(), "high confidence");
+        assert_eq!(SignalKind::ScreenLock.label(), "Screen lock and unlock");
     }
 }

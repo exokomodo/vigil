@@ -6,7 +6,10 @@ use vigil_core::usage::USAGE_BUCKET_SECS;
 use vigil_core::{AppCategory, HealthFlags, TelemetryCounters};
 
 use super::{Database, DbError, from_i64, to_i64};
-use crate::cross_check::{CrossCheckFinding, UNATTACHED_LIMIT};
+use crate::cross_check::{
+    CrossCheckFinding, StoredEvidence, UNATTACHED_LIMIT, confidence_label, read_evidence,
+    rule_summary,
+};
 use crate::gaps::{GapKind, allowed_silence, policy_interval};
 
 /// A finding is kept like the gap ledger: never deleted or changed. Each rule finds a period of a device,
@@ -22,6 +25,7 @@ pub(super) const SCHEMA: &str = "
         started_at     INTEGER NOT NULL,
         ended_at       INTEGER NOT NULL CHECK (ended_at >= started_at),
         detected_at    INTEGER NOT NULL,
+        evidence_json  TEXT,
         UNIQUE (device_id, rule, started_at)
     );
 
@@ -40,7 +44,15 @@ pub(super) const SCHEMA: &str = "
 ";
 
 const FINDING_COLUMNS: &str = "f.id, f.device_id, f.gap_id, f.rule, f.rules_version, f.confidence,
-    f.started_at, f.ended_at, f.detected_at";
+    f.started_at, f.ended_at, f.detected_at, f.evidence_json";
+
+/// Schema version 2: findings keep the evidence they were drawn from. Findings stored before have none.
+pub(super) fn upgrade(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
+    if !tx.column_exists(None, "cross_check_findings", "evidence_json")? {
+        tx.execute_batch("ALTER TABLE cross_check_findings ADD COLUMN evidence_json TEXT;")?;
+    }
+    Ok(())
+}
 
 impl Database {
     /// The signals of a device since `since`.
@@ -118,6 +130,27 @@ impl Database {
         })
     }
 
+    /// The findings of a user's devices about time that starts from `start` and before `until`, oldest
+    /// first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn findings_between(
+        &self,
+        user_id: &str,
+        start: u64,
+        until: u64,
+    ) -> Result<Vec<CrossCheckFinding>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        read_findings(
+            &conn,
+            "f.started_at >= ?2 AND f.started_at < ?3 ORDER BY f.started_at, f.id",
+            params![user_id, to_i64(start), to_i64(until)],
+        )
+    }
+
     /// Store the findings that are new. Returns how many were.
     ///
     /// # Errors
@@ -136,8 +169,8 @@ impl Database {
                 added += tx.0.execute(
                     "INSERT OR IGNORE INTO cross_check_findings
                         (device_id, gap_id, rule, rules_version, confidence, started_at, ended_at,
-                         detected_at)
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                         detected_at, evidence_json)
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)",
                     params![
                         device_id,
                         finding.gap_id.map(to_i64),
@@ -147,6 +180,10 @@ impl Database {
                         to_i64(finding.started_at),
                         to_i64(finding.ended_at),
                         to_i64(now),
+                        serde_json::to_string(&StoredEvidence {
+                            evidence: finding.evidence.clone(),
+                            unavailable: finding.unavailable.clone(),
+                        })?,
                     ],
                 )?;
             }
@@ -193,16 +230,23 @@ fn read_findings(
              WHERE d.user_id = ?1 AND {condition}"
         ))?
         .query_map(values, |r| {
+            let rule: String = r.get(3)?;
+            let confidence: String = r.get(5)?;
+            let (evidence, unavailable) = read_evidence(r.get::<_, Option<String>>(9)?.as_deref());
             Ok(CrossCheckFinding {
                 id: from_i64(r.get(0)?),
                 device_id: r.get(1)?,
                 gap_id: r.get::<_, Option<i64>>(2)?.map(from_i64),
-                rule: r.get(3)?,
+                summary: rule_summary(&rule),
+                confidence_label: confidence_label(&confidence),
+                rule,
                 rules_version: r.get(4)?,
-                confidence: r.get(5)?,
+                confidence,
                 started_at: from_i64(r.get(6)?),
                 ended_at: from_i64(r.get(7)?),
                 detected_at: from_i64(r.get(8)?),
+                evidence,
+                unavailable,
             })
         })?
         .collect::<Result<_, _>>()?;

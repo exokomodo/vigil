@@ -3,7 +3,7 @@
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
-import { findingText } from "./findings.js";
+import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
@@ -543,12 +543,21 @@ function gapCard(gap, deviceName) {
       ${findingList(gap.findings)}
     </div>`;
 }
+/// A finding: the summary first, then what each signal said, then what was not available.
+function findingHtml(finding) {
+    const unavailable = unavailableText(finding);
+    return `
+      <p>${escapeHtml(findingText(finding))}</p>
+      <ul>${evidenceLines(finding)
+        .map((line) => `<li>${escapeHtml(line)}</li>`)
+        .join("")}</ul>
+      ${unavailable === null ? "" : `<p class="muted">${escapeHtml(unavailable)}</p>`}
+      <p class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</p>`;
+}
 function findingList(findings) {
     if (findings.length === 0)
         return "";
-    return `<ul>${findings
-        .map((finding) => `<li>${escapeHtml(findingText(finding))} <span class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</span></li>`)
-        .join("")}</ul>`;
+    return findings.map(findingHtml).join("");
 }
 function unattachedFindings(findings, names) {
     if (findings.length === 0)
@@ -560,8 +569,7 @@ function unattachedFindings(findings, names) {
         <strong>${escapeHtml(names.get(finding.device_id) ?? finding.device_id)}: signals disagree</strong>
         <span class="badge badge-warn">FINDING</span>
       </div>
-      <p>${escapeHtml(findingText(finding))}</p>
-      <p class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</p>
+      ${findingHtml(finding)}
     </div>`)
         .join("");
     return `<p class="muted">Signals that disagree outside any silent period, latest first:</p>${cards}`;

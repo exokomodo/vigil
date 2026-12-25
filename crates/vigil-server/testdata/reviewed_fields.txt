@@ -33,6 +33,7 @@ column check_ins.note TEXT
 column check_ins.user_id TEXT
 column cross_check_findings.confidence TEXT
 column cross_check_findings.device_id TEXT
+column cross_check_findings.evidence_json TEXT
 column cross_check_findings.rule TEXT
 column device_moderator_pins.device_id TEXT
 column device_moderator_pins.moderator_id TEXT
@@ -257,8 +258,11 @@ field CreateUnenrollQuorumReq.reason: String
 field CreateUserReq.display_name: String
 field CreateUserReq.email: Option<String>
 field CrossCheckFinding.confidence: String
+field CrossCheckFinding.confidence_label: String
 field CrossCheckFinding.device_id: String
 field CrossCheckFinding.rule: String
+field CrossCheckFinding.summary: String
+field CrossCheckFinding.unavailable: Option<Vec<String>>
 field CrossCheckRules.license: Option<String>
 field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
@@ -330,6 +334,8 @@ field EvaluateUrlRequest.url: String
 field EvaluateUrlResponse.host: String
 field EvaluateUrlResponse.normalized_path: String
 field EvaluateUrlResponse.reason: String
+field EvidenceLine.said: String
+field EvidenceLine.signal: String
 field FfiErrEnvelope.error: String
 field FfiOkEnvelope.data: T
 field Gap.device_id: String

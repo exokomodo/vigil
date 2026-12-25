@@ -4,7 +4,7 @@
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
-import { type CrossCheckFinding, findingText } from "./findings.js";
+import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
@@ -823,14 +823,21 @@ function gapCard(gap: Gap, deviceName: string): string {
     </div>`;
 }
 
+/// A finding: the summary first, then what each signal said, then what was not available.
+function findingHtml(finding: CrossCheckFinding): string {
+  const unavailable = unavailableText(finding);
+  return `
+      <p>${escapeHtml(findingText(finding))}</p>
+      <ul>${evidenceLines(finding)
+        .map((line) => `<li>${escapeHtml(line)}</li>`)
+        .join("")}</ul>
+      ${unavailable === null ? "" : `<p class="muted">${escapeHtml(unavailable)}</p>`}
+      <p class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</p>`;
+}
+
 function findingList(findings: CrossCheckFinding[]): string {
   if (findings.length === 0) return "";
-  return `<ul>${findings
-    .map(
-      (finding) =>
-        `<li>${escapeHtml(findingText(finding))} <span class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</span></li>`
-    )
-    .join("")}</ul>`;
+  return findings.map(findingHtml).join("");
 }
 
 function unattachedFindings(findings: CrossCheckFinding[], names: Map<string, string>): string {
@@ -843,8 +850,7 @@ function unattachedFindings(findings: CrossCheckFinding[], names: Map<string, st
         <strong>${escapeHtml(names.get(finding.device_id) ?? finding.device_id)}: signals disagree</strong>
         <span class="badge badge-warn">FINDING</span>
       </div>
-      <p>${escapeHtml(findingText(finding))}</p>
-      <p class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</p>
+      ${findingHtml(finding)}
     </div>`
     )
     .join("");

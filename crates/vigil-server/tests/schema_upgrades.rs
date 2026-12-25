@@ -69,6 +69,7 @@ fn old_database(path: &Path, key: [u8; 32]) {
          ALTER TABLE tamper_events DROP COLUMN entry_hash;
          DROP TABLE log_chain;
          DROP TABLE log_checkpoint;
+         ALTER TABLE cross_check_findings DROP COLUMN evidence_json;
          PRAGMA user_version = 0;",
     )
     .expect("old schema");
@@ -150,6 +151,7 @@ fn an_old_database_is_upgraded_in_place_and_keeps_every_row() {
     after[2] -= 1; // the entry appended after the upgrade
     assert_eq!(after, before);
     assert!(has_column(&conn, "audit_log", "chain_number"));
+    assert!(has_column(&conn, "cross_check_findings", "evidence_json"));
     let triggers: Vec<String> = TRIGGERS
         .iter()
         .filter(|name| {
@@ -236,4 +238,37 @@ fn an_upgrade_that_fails_part_way_changes_nothing() {
     assert!(!has_column(&conn, "tamper_events", "chain_number"));
     assert_eq!(counts(&conn), before);
     assert_eq!(schema(&conn), shape);
+}
+
+#[test]
+fn findings_from_version_1_are_kept_and_gain_a_column_for_evidence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let t0 = i64::try_from(T0).expect("time");
+    conn.execute_batch(&format!(
+        "ALTER TABLE cross_check_findings DROP COLUMN evidence_json;
+         INSERT INTO cross_check_findings
+            (device_id, rule, rules_version, confidence, started_at, ended_at, detected_at)
+         VALUES ('{LAPTOP}', 'use_without_lookups', 1, 'medium', {t0}, {t0} + 3600, {t0} + 3600);
+         PRAGMA user_version = 1;"
+    ))
+    .expect("version 1");
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert!(has_column(&conn, "cross_check_findings", "evidence_json"));
+    let (count, evidence): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT COUNT(*), MAX(evidence_json) FROM cross_check_findings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("findings");
+    assert_eq!((count, evidence), (1, None));
 }

@@ -11,6 +11,7 @@ use vigil_core::{
 };
 
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
+use crate::cross_check::CrossCheckFinding;
 use crate::gaps::SilenceSummary;
 use crate::pauses::PauseSummary;
 use crate::time_use::{BASELINE_DAYS, last_full_week_end, outlier_lines, usual_seconds};
@@ -221,6 +222,8 @@ pub struct WeeklyTimeUse {
     pub silence: SilenceSummary,
     /// Time under a pause or a travel window in the week.
     pub pauses: PauseSummary,
+    /// Cross-check findings about time that starts in the week, with their evidence.
+    pub findings: Vec<CrossCheckFinding>,
 }
 
 /// A weekly digest that is due to be sent.
@@ -431,6 +434,7 @@ impl Database {
         let until = day_start(week.0 + 7, week.1.utc_offset_min).min(now);
         week.1.silence = self.summarize_gaps(user_id, start, until)?;
         week.1.pauses = self.summarize_pauses(user_id, start, until)?;
+        week.1.findings = self.findings_between(user_id, start, until)?;
         Ok(Some(week.1))
     }
 
@@ -815,6 +819,7 @@ fn read_week(
             devices: read_devices(conn, user_id, None)?,
             silence: SilenceSummary::default(),
             pauses: PauseSummary::default(),
+            findings: Vec::new(),
         },
     ))
 }

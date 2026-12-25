@@ -239,6 +239,16 @@ async fn a_silence_is_explained_by_the_gateway_and_by_usage_reported_for_it() {
             "started_at": T0 + 60,
             "ended_at": T0 + 2 * HOUR,
             "detected_at": T0 + 2 * HOUR,
+            "summary": "The home network filter saw the device while it sent no heartbeats. The Vigil app or its tunnel may have been off.",
+            "confidence_label": "high confidence",
+            "evidence": [
+                { "signal": "Heartbeats", "said": "No heartbeat had arrived since one was due." },
+                {
+                    "signal": "Home network filter",
+                    "said": "Answered a lookup from the device 1h 43m after a heartbeat was due.",
+                },
+            ],
+            "unavailable": ["Usage", "Content analysis", "Battery level", "Screen lock and unlock"],
         }])
     );
 
@@ -270,6 +280,11 @@ async fn a_silence_is_explained_by_the_gateway_and_by_usage_reported_for_it() {
         ),
         (&json!(T0 + HOUR), &json!(T0 + 3 * HOUR), &json!("high"))
     );
+    assert_eq!(
+        usage["evidence"][1]["said"],
+        "In use for 40m. The rule looks for at least 5m."
+    );
+    assert_eq!(usage["evidence"][0]["signal"], "Heartbeats");
     assert_eq!(page["findings"], json!([]));
     assert_eq!(h.findings(), 2);
 
@@ -305,9 +320,27 @@ async fn heavy_use_without_lookups_is_found_once_and_kept() {
     assert_eq!(finding["gap_id"], Value::Null);
     assert_eq!(finding["confidence"], "medium");
     assert_eq!(
+        finding["evidence"],
+        json!([
+            { "signal": "Usage", "said": "In use for 33m. The rule looks for at least 30m." },
+            {
+                "signal": "DNS lookups",
+                "said": "4 heartbeats counted 0 lookups together. The rule allows at most 5.",
+            },
+        ])
+    );
+    assert_eq!(
         (&finding["started_at"], &finding["ended_at"]),
         (&json!(T0), &json!(T0 + HOUR))
     );
+    for (token, path) in [
+        ("mod_ally", format!("mod/users/{SAM}/time-use")),
+        (SAM, format!("user/{SAM}/time-use")),
+    ] {
+        let (status, week) = h.get(token, &path).await;
+        assert_eq!(status, StatusCode::OK, "{week}");
+        assert_eq!(week["findings"], page["findings"], "{path}");
+    }
     let (_, older) = h
         .get("mod_ally", &format!("mod/users/{SAM}/gaps?before=1"))
         .await;
@@ -325,4 +358,46 @@ async fn heavy_use_without_lookups_is_found_once_and_kept() {
         assert!(err.to_string().contains("permanent"), "{sql}: {err}");
     }
     assert_eq!(h.findings(), 1);
+}
+
+#[tokio::test]
+async fn a_finding_without_stored_evidence_says_so_and_an_unknown_rule_is_named() {
+    let h = harness();
+    let conn = Connection::open(&h.db_path).expect("open");
+    conn.execute_batch(
+        "INSERT INTO cross_check_findings
+            (device_id, rule, rules_version, confidence, started_at, ended_at, detected_at)
+         VALUES ('dev_laptop', 'use_without_lookups', 1, 'medium', 0, 3600, 3600),
+                ('dev_laptop', 'battery_fell_while_idle', 9, 'sure', 0, 3600, 3600);
+         INSERT INTO cross_check_findings
+            (device_id, rule, rules_version, confidence, started_at, ended_at, detected_at,
+             evidence_json)
+         VALUES ('dev_laptop', 'use_during_silence', 1, 'high', 7200, 10800, 10800, 'not json');",
+    )
+    .expect("old findings");
+
+    let page = h.gap_page().await;
+    let findings = page["findings"].as_array().expect("findings");
+    let unreadable = &findings[0];
+    assert_eq!(unreadable["rule"], "use_during_silence");
+    assert_eq!(
+        unreadable["evidence"],
+        json!([{ "signal": "Evidence", "said": "The evidence stored with this finding could not be read." }])
+    );
+    assert_eq!(unreadable["unavailable"], Value::Null);
+    let newer = &findings[1];
+    assert_eq!(
+        newer["summary"],
+        "The signals of the device disagree, by a rule that this server does not know (\"battery_fell_while_idle\")."
+    );
+    assert_eq!(newer["confidence_label"], "unknown confidence");
+    let old = &findings[2];
+    assert_eq!(
+        old["summary"],
+        "The device was in use for most of an hour, but its filter saw almost no lookups. The filter may have been bypassed."
+    );
+    assert_eq!(
+        (&old["evidence"], &old["unavailable"]),
+        (&Value::Null, &Value::Null)
+    );
 }

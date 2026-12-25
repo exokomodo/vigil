@@ -9,6 +9,7 @@ use axum::Json;
 use axum::extract::{Path, State};
 use axum::http::{HeaderMap, Uri};
 use vigil_core::TelemetrySeverity;
+pub use vigil_core::usage::format_duration;
 
 use crate::AppState;
 use crate::api::{
@@ -105,17 +106,6 @@ fn about_times(factor: u64) -> String {
     }
 }
 
-/// A duration as hours and minutes, such as "7h 12m" or "45m".
-#[must_use]
-pub fn format_duration(secs: u64) -> String {
-    let minutes = secs / 60;
-    if minutes < 60 {
-        format!("{minutes}m")
-    } else {
-        format!("{}h {}m", minutes / 60, minutes % 60)
-    }
-}
-
 /// The name of the weekday of a day counted from 1970-01-01.
 #[must_use]
 pub fn weekday_name(day: i64) -> &'static str {
@@ -197,6 +187,27 @@ pub fn digest_text(week: &WeeklyTimeUse) -> String {
         format_duration(week.silence.server_down_sec),
         week.silence.sequence_gap_count
     );
+    if week.findings.is_empty() {
+        text.push_str("Findings: none.\n");
+    } else {
+        text.push_str("Findings:\n");
+        for finding in &week.findings {
+            let _ = writeln!(text, "- {} ({})", finding.summary, finding.confidence_label);
+            match &finding.evidence {
+                Some(evidence) => {
+                    for line in evidence {
+                        let _ = writeln!(text, "  {}: {}", line.signal, line.said);
+                    }
+                }
+                None => text.push_str(
+                    "  The evidence was not recorded: the finding is older than this server version.\n",
+                ),
+            }
+            if let Some(unavailable) = finding.unavailable.as_ref().filter(|u| !u.is_empty()) {
+                let _ = writeln!(text, "  Not reported: {}.", unavailable.join(", "));
+            }
+        }
+    }
     let _ = writeln!(
         text,
         "Pauses: {} under a pause of filtering, {} in a travel window.",
@@ -321,21 +332,13 @@ async fn send_one(state: &AppState, digest: &DueWeeklyDigest, now: u64) -> Resul
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::cross_check::{CrossCheckFinding, EvidenceLine};
 
     /// 2026-12-22, a Tuesday.
     const TUESDAY: i64 = 20_809;
 
     fn day(pairs: &[(&str, u64)]) -> BTreeMap<String, u64> {
         pairs.iter().map(|(c, s)| ((*c).to_owned(), *s)).collect()
-    }
-
-    #[test]
-    fn durations_are_hours_and_minutes() {
-        assert_eq!(format_duration(0), "0m");
-        assert_eq!(format_duration(59), "0m");
-        assert_eq!(format_duration(45 * 60), "45m");
-        assert_eq!(format_duration(3_600), "1h 0m");
-        assert_eq!(format_duration(7 * 3_600 + 12 * 60 + 30), "7h 12m");
     }
 
     #[test]
@@ -448,6 +451,7 @@ mod tests {
                 paused_sec: 1_800,
                 ..Default::default()
             },
+            findings: Vec::new(),
         }
     }
 
@@ -462,6 +466,7 @@ mod tests {
             "Limits reached: unknown. Overrides used: 2.",
             "Gaps: 1 silent periods, 1h 30m silent, 0m while the server was down",
             "Pauses: 30m under a pause of filtering, 0m in a travel window.",
+            "Findings: none.",
         ] {
             assert!(
                 text.contains(expected),
@@ -477,5 +482,52 @@ mod tests {
         assert!(digest_text(&week).contains("Outliers: none."));
         week.outliers = vec!["Monday: 2h 0m social, none in the weeks before".to_owned()];
         assert!(digest_text(&week).contains("Outliers:\n- Monday: 2h 0m social"));
+    }
+
+    #[test]
+    fn the_alert_text_shows_each_finding_with_its_evidence_and_what_was_not_reported() {
+        let mut week = week();
+        let finding = |rule: &str, evidence, unavailable| CrossCheckFinding {
+            id: 1,
+            device_id: "dev_laptop".to_owned(),
+            gap_id: None,
+            rule: rule.to_owned(),
+            rules_version: 1,
+            confidence: "medium".to_owned(),
+            started_at: 0,
+            ended_at: 3_600,
+            detected_at: 3_600,
+            summary: crate::cross_check::rule_summary(rule),
+            confidence_label: "medium confidence".to_owned(),
+            evidence,
+            unavailable,
+        };
+        week.findings = vec![
+            finding(
+                "use_without_lookups",
+                Some(vec![EvidenceLine {
+                    signal: "DNS lookups".to_owned(),
+                    said: "2 heartbeats counted 0 lookups together. The rule allows at most 5."
+                        .to_owned(),
+                }]),
+                Some(vec![
+                    "Battery level".to_owned(),
+                    "Screen lock and unlock".to_owned(),
+                ]),
+            ),
+            finding("use_during_silence", None, None),
+        ];
+        let text = digest_text(&week);
+        let expected = "Findings:\n\
+            - The device was in use for most of an hour, but its filter saw almost no lookups. The filter may have been bypassed. (medium confidence)\n\
+            \x20 DNS lookups: 2 heartbeats counted 0 lookups together. The rule allows at most 5.\n\
+            \x20 Not reported: Battery level, Screen lock and unlock.\n\
+            - The device reported use for time in which it sent no heartbeats. It was in use while Vigil was not reporting. (medium confidence)\n\
+            \x20 The evidence was not recorded: the finding is older than this server version.\n";
+        assert!(
+            text.contains(expected),
+            "{expected:?} missing from:\n{text}"
+        );
+        assert!(!text.contains("dev_laptop"), "{text}");
     }
 }
