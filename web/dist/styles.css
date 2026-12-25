@@ -355,6 +355,8 @@ input, select, textarea {
 }
 
 .details-box summary { cursor: pointer; font-weight: 700; margin-block-end: 0.5rem; }
+.support-codes { color: var(--color-text-secondary); font-size: 0.875rem; }
+.support-codes summary { cursor: pointer; }
 
 .user-id-box { margin-block-start: 1.25rem; padding-block-start: 0.75rem; border-block-start: var(--rule-thin) solid var(--color-rule); }
 .saved-note { margin: 0.75rem 0 0; font-weight: 600; }
@@ -382,7 +384,7 @@ code {
 
 @media (max-width: 47.5rem), (pointer: coarse) {
   .btn, .tab { min-height: max(2.75rem, 44px); }
-  .details-box summary { padding-block: 0.6rem; }
+  .details-box summary, .support-codes summary { padding-block: 0.6rem; }
 }
 
 .recovery-sheet { display: none; }

@@ -123,6 +123,18 @@ test("each request shows its state in words", () => {
   assert.match(requestsHtml([], [LAPTOP]), /not asked for anything yet/);
 });
 
+test("codes appear only in the details of a request", () => {
+  const [before, details] = requestsHtml([REQUEST], [LAPTOP]).split("<details");
+  assert.doesNotMatch(before, /dev_1|domain:/);
+  assert.match(details, /domain:forum\.example\.com[^]*dev_1/);
+  assert.match(requestsHtml([REQUEST], []).split("<details")[0], /<strong>Device 1</);
+});
+
+test("devices with the same name can be told apart in the form", () => {
+  const twin = { ...LAPTOP, id: "dev_2" };
+  assert.match(deviceOptionsHtml([LAPTOP, twin]), /Laptop \(1\) \(linux\)[^]*Laptop \(2\) \(linux\)/);
+});
+
 test("text from a person or a device cannot become markup", () => {
   const markup = `"><img src=x onerror=alert(1)>`;
   const request = {

@@ -200,17 +200,44 @@ export function eventKindHtml(kind) {
     const label = Object.hasOwn(EVENT_KIND_LABELS, kind) ? EVENT_KIND_LABELS[kind] : undefined;
     return namedHtml(label, kind);
 }
+// Devices write `allow_domain:` or `domain:`, and `readScope` in grant-text.ts accepts both.
+function scopeText(scope) {
+    if (Object.hasOwn(SCOPE_LABELS, scope))
+        return SCOPE_LABELS[scope];
+    const [, kind, value] = /^(?:allow_)?(domain|app):(.+)$/su.exec(scope) ?? [];
+    if (value === undefined)
+        return undefined;
+    return kind === "app" ? `Allow app ${value}` : `Allow ${value}`;
+}
 export function scopeHtml(scope) {
-    if (Object.hasOwn(SCOPE_LABELS, scope)) {
-        return namedHtml(SCOPE_LABELS[scope], scope);
-    }
-    if (scope.startsWith("domain:") && scope.length > "domain:".length) {
-        return namedHtml(`Allow ${scope.slice("domain:".length)}`, scope);
-    }
-    if (scope.startsWith("app:") && scope.length > "app:".length) {
-        return namedHtml(`Allow app ${scope.slice("app:".length)}`, scope);
-    }
-    return namedHtml(undefined, scope);
+    return namedHtml(scopeText(scope), scope);
+}
+/** A scope in words only. One that has no words yet is shown as it is. */
+export function scopeWordsHtml(scope) {
+    const text = scopeText(scope);
+    return text === undefined ? `<code>${escapeHtml(scope)}</code>` : `<strong>${escapeHtml(text)}</strong>`;
+}
+/**
+ * Names devices without their full codes. A device gets a short form of its code when it has no name, is
+ * not in the list, or shares its name with another one.
+ */
+export function deviceLabels(devices) {
+    const names = new Map(devices.map((device) => [device.id, device.name.trim()]));
+    const uses = new Map();
+    for (const name of names.values())
+        uses.set(name, (uses.get(name) ?? 0) + 1);
+    return (id) => {
+        const name = names.get(id);
+        const short = id.replace(/^dev_/, "").slice(0, 8);
+        if (!name)
+            return `Device ${short}`;
+        return uses.get(name) === 1 ? name : `${name} (${short})`;
+    };
+}
+/** Keeps codes within reach of someone who asks for help, without showing them to everyone else. */
+export function supportCodesHtml(codes) {
+    const shown = codes.map((code) => `<code>${escapeHtml(code)}</code>`).join("<br/>");
+    return `<details class="support-codes"><summary>${codes.length === 1 ? "Code" : "Codes"} for support</summary>${shown}</details>`;
 }
 /** What a device last reported about its browsers. `howToFix` adds what can be done about each. */
 export function browserCoverageHtml(coverage, howToFix = false, format = {}) {

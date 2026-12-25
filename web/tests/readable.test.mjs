@@ -17,6 +17,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     eventFieldsHtml,
     eventKindHtml,
     formatDuration,
+    deviceLabels,
     localDay,
     localTime,
     moodBadgeHtml,
@@ -24,6 +25,8 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     roleBadgeHtml,
     roleLabel,
     scopeHtml,
+    scopeWordsHtml,
+    supportCodesHtml,
     severityBadgeHtml,
     stateBadgeHtml,
     tierBadgeHtml,
@@ -73,6 +76,32 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       namedHtml("<b>", '"><i>'),
       "<strong>&lt;b&gt;</strong> <code>&quot;&gt;&lt;i&gt;</code>"
     );
+  });
+
+  test(`${name}: devices are named without their full codes, and can be told apart`, () => {
+    const label = deviceLabels([
+      { id: "dev_64aaf40e138d", name: "Laptop" },
+      { id: "dev_1111222233334444", name: "Phone" },
+      { id: "dev_5555666677778888", name: " Phone " },
+      { id: "dev_9999000011112222", name: "  " },
+    ]);
+    assert.equal(label("dev_64aaf40e138d"), "Laptop");
+    assert.equal(label("dev_1111222233334444"), "Phone (11112222)");
+    assert.equal(label("dev_5555666677778888"), "Phone (55556666)");
+    assert.equal(label("dev_9999000011112222"), "Device 99990000");
+    assert.equal(label("dev_abcdef0123456789"), "Device abcdef01");
+  });
+
+  test(`${name}: a scope is shown in words, and its code only in the details`, () => {
+    assert.equal(scopeWordsHtml("domain:example.org"), "<strong>Allow example.org</strong>");
+    assert.equal(scopeWordsHtml("allow_domain:example.org"), "<strong>Allow example.org</strong>");
+    assert.equal(scopeWordsHtml("allow_app:chat"), "<strong>Allow app chat</strong>");
+    assert.equal(scopeWordsHtml("domain:"), "<code>domain:</code>");
+    assert.equal(scopeWordsHtml("pause_filtering"), "<strong>Pause filtering</strong>");
+    assert.equal(scopeWordsHtml("new:<b>"), "<code>new:&lt;b&gt;</code>");
+    const codes = supportCodesHtml(["domain:<i>", "dev_1"]);
+    assert.match(codes, /^<details[^]*Codes for support<[^]*domain:&lt;i&gt;[^]*dev_1/);
+    assert.match(supportCodesHtml(["dev_1"]), />Code for support</);
   });
 
   test(`${name}: text between backticks becomes code, and stays escaped`, () => {

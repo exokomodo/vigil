@@ -15,6 +15,7 @@ import {
   browserCoverageHtml,
   canModeratorAct,
   codeHtml,
+  deviceLabels,
   escapeHtml,
   eventFieldsHtml,
   eventKindHtml,
@@ -25,6 +26,7 @@ import {
   roleBadgeHtml,
   roleLabel,
   scopeHtml,
+  supportCodesHtml,
   severityBadgeHtml,
   stateBadgeHtml,
   tierBadgeHtml,
@@ -596,10 +598,15 @@ function emptyTriageText(devices: DeviceSummary[]): string {
     : "No open action items.";
 }
 
+function triageDeviceHtml(item: TriageItem): string {
+  return `${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code>`;
+}
+
 function renderTriage(
   container: HTMLDivElement,
   items: TriageItem[] | undefined,
-  devices: DeviceSummary[]
+  devices: DeviceSummary[],
+  deviceHtml: (item: TriageItem) => string = triageDeviceHtml
 ): void {
   if (!items) {
     container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
@@ -618,7 +625,7 @@ function renderTriage(
           <span class="${triageBadgeClass(item.severity)}">${escapeHtml(item.severity.toUpperCase())}</span>
         </div>
         <p>${codeHtml(item.next_step)}</p>
-        <p class="muted">${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code></p>
+        <p class="muted">${deviceHtml(item)}</p>
       </div>`
     )
     .join("");
@@ -901,14 +908,14 @@ function findingList(findings: CrossCheckFinding[]): string {
   return findings.map(findingHtml).join("");
 }
 
-function unattachedFindings(findings: CrossCheckFinding[], names: Map<string, string>): string {
+function unattachedFindings(findings: CrossCheckFinding[], label: (id: string) => string): string {
   if (findings.length === 0) return "";
   const cards = findings
     .map(
       (finding) => `
     <div class="triage-card">
       <div class="triage-head">
-        <strong>${escapeHtml(names.get(finding.device_id) ?? finding.device_id)}: signals disagree</strong>
+        <strong>${escapeHtml(label(finding.device_id))}: signals disagree</strong>
         <span class="badge badge-warn">FINDING</span>
       </div>
       ${findingHtml(finding)}
@@ -952,6 +959,7 @@ function renderGaps(
     return;
   }
   const names = deviceNames(devices);
+  const label = view === "user" ? deviceLabels(devices) : (id: string) => names.get(id) ?? id;
   container.innerHTML = users
     .map((user, index) => {
       const role = view === "mod" ? roles.get(user.user_id) : undefined;
@@ -960,11 +968,11 @@ function renderGaps(
       <h3 data-gap-heading="${index}" tabindex="-1">${escapeHtml(user.display_name)}${badge}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
       <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
-      ${unattachedFindings(user.gaps.findings, names)}
+      ${unattachedFindings(user.gaps.findings, label)}
       ${
         user.gaps.gaps.length === 0
           ? `<p class="muted">No silent periods have been recorded.</p>`
-          : user.gaps.gaps.map((gap) => gapCard(gap, names.get(gap.device_id) ?? gap.device_id)).join("")
+          : user.gaps.gaps.map((gap) => gapCard(gap, label(gap.device_id))).join("")
       }
       ${
         user.gaps.older > 0
@@ -1020,6 +1028,7 @@ function renderModeratorViews(views: ModeratorViews[] | undefined): void {
 }
 
 function renderUserSummary(summary: UserPortalSummary): void {
+  const label = deviceLabels(summary.devices);
   const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
 
   byId<HTMLElement>("user-streak-days").textContent = showOrUnknown(
@@ -1037,7 +1046,12 @@ function renderUserSummary(summary: UserPortalSummary): void {
       ? "None"
       : showOrUnknown(summary.active_policy_version, (version) => `v${version}`);
 
-  renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage, summary.devices);
+  renderTriage(
+    byId<HTMLDivElement>("user-triage-list"),
+    summary.triage,
+    summary.devices,
+    (item) => escapeHtml(`${label(item.device_id)} (${item.platform})`)
+  );
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
   askAccess.show(summary);
   renderModeratorViews(summary.moderator_views);
@@ -1052,9 +1066,10 @@ function renderUserSummary(summary: UserPortalSummary): void {
         (d) => `
         <div class="card-row">
           <div>
-            <strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})
+            <strong>${escapeHtml(label(d.id))}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
+            ${supportCodesHtml([d.id])}
           </div>
           <div class="actions">
             ${tierBadgeHtml(d.protection_tier)}
