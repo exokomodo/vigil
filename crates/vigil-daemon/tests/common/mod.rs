@@ -1,7 +1,7 @@
 //! A real server, one moderator with one user, and a connection to the server that can be broken.
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -18,12 +18,18 @@ use vigil_daemon::{
     DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
     NftablesConfig, StateStore, UpstreamResolver,
 };
-use vigil_server::clock::ManualServerClock;
+use vigil_server::clock::{ManualServerClock, ServerClock as _};
 use vigil_server::db::{Database, DeviceRecord, PolicyRecord, UnlockGrantRecord};
+use vigil_server::deadman::{spawn_deadman_scheduler, update_gap_ledger};
+use vigil_server::keys::{KeySource, open_database};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
 pub const T0: u64 = 1_797_600_000;
+
+/// How often the server's scheduler runs. Tests do not run it, so it is long enough that a server
+/// counts as running between its start and [`World::restart_server`].
+const SWEEP: std::time::Duration = std::time::Duration::from_hours(1);
 
 /// Reading of the device's monotonic clock at enrollment.
 pub const UPTIME: u64 = 100;
@@ -115,6 +121,8 @@ pub struct World {
     link_addr: SocketAddr,
     link: watch::Sender<Link>,
     link_task: Option<JoinHandle<()>>,
+    /// The database and key file of a server that can be restarted.
+    files: Option<(PathBuf, PathBuf)>,
 }
 
 impl Drop for World {
@@ -129,6 +137,25 @@ impl Drop for World {
 impl World {
     pub async fn new() -> Self {
         let db = Database::open_in_memory(generate_master_key()).expect("db");
+        Self::with_database(db, ServerKeypair::generate(), None).await
+    }
+
+    /// A server on `db` and its key file `keys`, as `vigil-server` runs, that [`Self::restart_server`]
+    /// can stop and start again.
+    pub async fn on_disk(db: &Path, keys: &Path) -> Self {
+        let (database, keypair) =
+            open_database(db, &KeySource::File(keys.to_owned()), T0).expect("open database");
+        let files = Some((db.to_owned(), keys.to_owned()));
+        let world = Self::with_database(database, keypair, files).await;
+        spawn_deadman_scheduler(Arc::clone(&world.state), SWEEP).abort();
+        world
+    }
+
+    async fn with_database(
+        db: Database,
+        keypair: ServerKeypair,
+        files: Option<(PathBuf, PathBuf)>,
+    ) -> Self {
         let moderator = ModeratorKeypair::generate();
         let public_key = moderator.public_key();
         db.create_moderator(
@@ -146,7 +173,7 @@ impl World {
         let clock = Arc::new(ManualServerClock::new(T0));
         let state = Arc::new(AppState::with_components(
             db,
-            ServerKeypair::generate(),
+            keypair,
             clock.clone(),
             AlertDispatcher::new(),
         ));
@@ -167,9 +194,48 @@ impl World {
             link_addr,
             link,
             link_task: None,
+            files,
         };
         world.link_task = Some(world.serve_link(listener));
         world
+    }
+
+    /// Stop the server for `secs` right after its scheduler ran, then start another one on the same
+    /// database and key file, as after a crash. The daemon reaches it at the same address.
+    pub async fn restart_server(&mut self, secs: u64) {
+        update_gap_ledger(&self.state, SWEEP).expect("ledger");
+        let link = *self.link.borrow();
+        self.set_link(Link::Down).await;
+        self.server_task.abort();
+        let _ = (&mut self.server_task).await;
+        self.clock.advance(secs);
+        self.start_server_on(&self.files.clone().expect("a server on disk"))
+            .await;
+        self.set_link(link).await;
+    }
+
+    /// Start a server on `files`, a database and its key file, in place of the running one.
+    pub async fn start_server_on(&mut self, (db, keys): &(PathBuf, PathBuf)) {
+        self.server_task.abort();
+        let (database, keypair) =
+            open_database(db, &KeySource::File(keys.clone()), self.clock.now_unix_ts())
+                .expect("reopen database");
+        self.state = Arc::new(AppState::with_components(
+            database,
+            keypair,
+            self.clock.clone(),
+            AlertDispatcher::new(),
+        ));
+        spawn_deadman_scheduler(Arc::clone(&self.state), SWEEP).abort();
+        let loopback = "127.0.0.1:0".parse().expect("address");
+        (self.server, self.server_task) = spawn_http_server(Arc::clone(&self.state), loopback)
+            .await
+            .expect("server");
+        self.files = Some((db.clone(), keys.clone()));
+        if self.link_task.is_some() {
+            self.set_link(Link::Down).await;
+            self.set_link(Link::Up).await;
+        }
     }
 
     fn serve_link(&self, listener: TcpListener) -> JoinHandle<()> {
