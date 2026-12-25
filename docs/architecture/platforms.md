@@ -19,13 +19,16 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
-| Linux | Workspace, release binaries | All Rust tests, and the server, daemon and `vigilctl` together with real `nftables` rules | The systemd unit, releasing a device with real rules |
+| Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium | The extension running in Firefox, or installed from a package |
 
+- `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
+  packaged unit, that Polkit refuses to let an ordinary user stop it, and that the firewall table is present or
+  absent when it should be.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
@@ -256,6 +259,9 @@ macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits wi
 release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
 `WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
 
+The [Debian package](../linux-hardening.md#with-the-debian-package) installs this unit with the path
+`/usr/bin/vigil-daemon`. Its maintainer scripts are in `crates/vigil-daemon/deb/`.
+
 **Known limits today.**
 
 - That the DNS proxy answers does not show that the system sends its lookups there.
@@ -438,7 +444,8 @@ one needs the same change in the other.
 `vigil-daemon print-templates` prints a policy for each browser. The Chromium browsers share one base in
 `crates/vigil-daemon/templates/`, and `CHROMIUM_BROWSERS` in `templates.rs` holds what differs. The base turns off
 DNS over HTTPS, the built-in DNS client, and private and guest windows, and turns on SafeSearch for Google and the
-restricted mode of YouTube. Nothing installs the files yet (#263), and they do not install the extension (#202).
+restricted mode of YouTube. The Debian
+package installs the files. They do not install the extension (#202).
 
 These were tried by hand, headless, with the packages for Debian. Each browser read only the directory listed, and
 the extension passed the checks of page loads, changed addresses, frames, searches and a stopped service worker.

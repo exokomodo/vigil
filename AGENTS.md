@@ -87,6 +87,8 @@ these matter day to day.
 | `make test/unit/web` | The console's unit tests |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium with managed settings, in a namespace that leaves your browser's policies alone. Needs Linux, Chromium and Node.js. Not part of `make test` |
+| `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/` |
+| `make test/deb` | Builds that package, then installs, upgrades and removes it in a container. Needs root (`SUDO=sudo`), `debootstrap` and `systemd-nspawn`. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
@@ -131,6 +133,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows |
+| Debian Package | `test/deb` |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
 | npm Audit | `check/vuln/npm` |

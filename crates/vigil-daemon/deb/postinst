@@ -1,0 +1,59 @@
+#!/bin/sh
+set -e
+
+unit=vigil-daemon.service
+state=/var/lib/vigil
+settings=/etc/vigil/daemon.env
+share=/usr/share/vigil-daemon
+firefox=/etc/firefox/policies/policies.json
+
+say() { echo "vigil-daemon: $*" >&2; }
+
+case "$1" in
+configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
+*) exit 0 ;;
+esac
+
+if ! getent passwd _vigil >/dev/null; then
+    useradd --system --user-group --no-create-home --home-dir /nonexistent --shell /usr/sbin/nologin _vigil
+fi
+install -d -m 0700 -o _vigil -g _vigil "$state"
+
+# Not a conffile: dpkg would show the enrollment token in its prompts and leave copies of it behind.
+if [ ! -e "$settings" ]; then
+    install -d -m 0755 /etc/vigil
+    install -m 0600 "$share/daemon.env" "$settings"
+fi
+
+# Firefox reads one file only, which may belong to somebody else, so an existing one stays.
+if [ ! -e "$firefox" ] && [ ! -L "$firefox" ]; then
+    install -d -m 0755 "${firefox%/*}"
+    install -m 0644 "$share/firefox-policies.json" "$firefox"
+elif [ "$(cat "$firefox")" != "$(cat "$share/firefox-policies.json")" ]; then
+    say "$firefox differs from the packaged policies and was left as it is. Unless it already"
+    say "holds those in $share/firefox-policies.json, add them, or Firefox can look names up without the filter."
+fi
+
+if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; then
+    say "/etc/systemd/system/$unit overrides the unit in this package. If it is from an installation by hand,"
+    say "remove it and run: systemctl daemon-reload && systemctl reenable $unit && systemctl restart $unit"
+fi
+
+if [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+    # An enabled unit is started only when a device is saved. Without one it would fail and be restarted for ever.
+    if [ -e "$state/state.json" ] || systemctl --quiet is-active "$unit"; then
+        deb-systemd-invoke restart "$unit" || say "$unit did not start. See: systemctl status $unit"
+    fi
+fi
+
+if [ ! -e "$state/state.json" ]; then
+    say "this device is not enrolled, so nothing is filtered or reported yet. As root:"
+    say "  1. Fill in $settings"
+    say "  2. Run: systemctl enable --now $unit"
+    say "  3. Send the system's DNS lookups to 127.0.0.1, as the guide says:"
+    say "     https://github.com/exokomodo/vigil/blob/main/docs/linux-hardening.md"
+elif [ -d /run/systemd/system ] && ! systemctl --quiet is-active "$unit"; then
+    say "this device is enrolled, but the daemon is not running, so its moderator will be told that it is silent."
+    say "To start it, run: systemctl enable --now $unit"
+fi

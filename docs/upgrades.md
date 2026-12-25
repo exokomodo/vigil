@@ -21,7 +21,7 @@ connected.
 | Component | Upgrade from `N-1` | Notes |
 | --- | --- | --- |
 | `vigil-server` | Supported and tested | Upgrades the database in place at start, in one transaction. A failed upgrade leaves the database as it was, and the server does not start. Keeps the key file |
-| `vigil-daemon` | Supported, tested for `state.json` | Continues as the same device from `state.json`, enforcing the saved policy before it reaches the server. Package and service upgrades are not tested |
+| `vigil-daemon` | Supported, tested for `state.json` | Continues as the same device from `state.json`, enforcing the saved policy before it reaches the server. The [Debian package](./linux-hardening.md#with-the-debian-package) restarts it. `make test/deb` tests that with one build under two versions, not with the previous release |
 | `vigilctl` | Supported | Signs policies and grants. A policy field that an older client does not know is ignored there, as the wire-format guide says |
 | Browser extension | Not versioned against the server | Reads its settings from managed browser storage and never talks to the server |
 | Apple and Android shims | Nothing to upgrade yet | No shim enrolls, sends heartbeats or syncs a policy ([platforms](./architecture/platforms.md)) |

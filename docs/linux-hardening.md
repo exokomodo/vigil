@@ -25,8 +25,58 @@ sudo gpasswd -d <daily_user> docker 2>/dev/null || true
 
 ---
 
-## 2. Create the Dedicated `_vigil` Service Account
+## 2. Install the Daemon
 
+### With the Debian package
+
+On Debian and Ubuntu, a [release](https://github.com/exokomodo/vigil/releases) after 0.2.0 comes with
+`vigil-daemon_<version>_amd64.deb`. For another architecture, or an unreleased version, build one with
+`make build/deb`. The package is not signed, so compare it with the release's `SHA256SUMS`.
+
+```sh
+sudo apt install ./vigil-daemon_<version>_amd64.deb
+sudoedit /etc/vigil/daemon.env
+sudo systemctl enable --now vigil-daemon.service
+```
+
+The second command opens the settings: the server address, the Moderator's public key, the other release key holders
+and the enrollment token. Section 3 shows an example and says whom to name as a key holder. The package does what sections 2 and 3 and the browser part of section 4 describe by hand, so
+continue with the [system resolver](#system-resolver). What it installs:
+
+| Path | Contents |
+| --- | --- |
+| `/usr/bin/vigil-daemon`, `/usr/bin/vigilctl` | The programs |
+| `/usr/lib/systemd/system/vigil-daemon.service` | The unit. It is not enabled or started until you do so |
+| `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
+| `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
+| `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
+| `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi and Opera in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
+| `/etc/firefox/policies/policies.json` | Browser policy, only if there was none. An existing file is left alone and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
+
+**Upgrading** restarts the daemon and keeps the settings and the device. The Moderator sees a
+`DAEMON_KILLED_RESTARTED` event, as after any restart.
+
+**Removing the package is not a release.** `root` can always do it, and Vigil does not try to prevent it. It is not
+quiet either: the daemon stops reporting, so the dead-man's switch tells the Moderator. What happens to an enrolled
+device:
+
+- `apt remove` keeps the device, the settings and the browser policies. The firewall rules stay in the kernel until
+  the computer restarts. Installing the package again continues as the same device, without further steps.
+- `apt purge` keeps the device, its settings and the Firefox policy as well, against the habit of purging
+  everything. They hold the device's identity and reports that the server may not have yet. `dpkg` itself deletes the
+  policies of the Chromium browsers.
+- After a [release that enough key holders signed](./architecture/trust-and-keys.md#release) the daemon has
+  deleted its device. Purging then deletes the settings and the browser policies that Vigil installed.
+- The `_vigil` account always stays. The firewall rules exempt its number, which a later account could otherwise get.
+
+**Moving from an installation by hand.** Delete `/etc/systemd/system/vigil-daemon.service`, which would override the
+packaged unit and start the old binary, along with `/usr/local/bin/vigil-daemon`. Then run
+`sudo systemctl daemon-reload`, `sudo systemctl reenable vigil-daemon.service` and
+`sudo systemctl restart vigil-daemon.service`. The device and `/etc/vigil/daemon.env` carry over.
+
+### By hand
+
+The unit expects the program at `/usr/local/bin/vigil-daemon`. Create the service account and its state directory.
 `vigil-daemon`'s `nftables` table (`inet vigil`) exempts only the `_vigil` UID from direct outbound DNS/DoT blocks so the daemon can forward allowed queries to its configured upstream resolver and send signed heartbeats to `vigil-server`.
 
 ```sh
@@ -36,7 +86,9 @@ sudo install -d -m 0700 -o _vigil -g _vigil /var/lib/vigil
 
 ---
 
-## 3. Install `vigil-daemon`, Systemd Unit, and Polkit Lockdown
+## 3. Install the Systemd Unit and Polkit Lockdown
+
+The package has done this already, except for filling in the settings.
 
 Print the bundled hardening templates directly from the compiled binary:
 
@@ -125,7 +177,7 @@ To change the list, install the new file first and publish the new digest right 
 
 ### Managed Browser Policies
 
-Install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
+The package installs these. By hand, install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
 
 ```sh
 # Browsers built on Chromium. Each reads its own directory only.
