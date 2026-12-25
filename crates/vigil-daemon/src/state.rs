@@ -10,7 +10,8 @@ use vigil_core::{GrantUses, SignedEnvelope};
 
 use crate::outbox::Outbox;
 
-/// Version of the file layout. A daemon refuses a file with any other number.
+/// Version of the file layout. A daemon refuses a file with any other number, and says so apart
+/// when the file is from a newer daemon.
 const FORMAT: u32 = 1;
 
 const STATE_FILE: &str = "state.json";
@@ -41,6 +42,24 @@ pub enum StateError {
         /// Why it was refused.
         reason: String,
     },
+
+    /// A newer vigil-daemon wrote the file. Removing it would enroll this device again as a new one.
+    #[error(
+        "{path} was written by a newer vigil-daemon (format {found}); run that version or later. Do not remove the file: this device would enroll again as a new one"
+    )]
+    NewerFormat {
+        /// The state file.
+        path: PathBuf,
+        /// The format it has.
+        found: u32,
+    },
+}
+
+/// Only the format of a state file, read before the rest so that a newer file is recognized even
+/// when its other fields have changed.
+#[derive(Deserialize)]
+struct Format {
+    format: u32,
 }
 
 /// The identity of an enrolled device and everything it must not forget.
@@ -169,12 +188,18 @@ impl StateStore {
             reason,
         };
         // The parser's message can quote the file, which holds the device key.
-        let state: DaemonState = serde_json::from_slice(&raw)
-            .map_err(|e| unreadable(format!("invalid at line {}", e.line())))?;
-        if state.format != FORMAT {
-            return Err(unreadable(format!("unknown format {}", state.format)));
+        let invalid = |e: serde_json::Error| unreadable(format!("invalid at line {}", e.line()));
+        let Format { format } = serde_json::from_slice(&raw).map_err(invalid)?;
+        if format > FORMAT {
+            return Err(StateError::NewerFormat {
+                path,
+                found: format,
+            });
         }
-        Ok(Some(state))
+        if format != FORMAT {
+            return Err(unreadable(format!("unknown format {format}")));
+        }
+        serde_json::from_slice(&raw).map(Some).map_err(invalid)
     }
 
     /// Replace the saved state in one step. A crash leaves either the old or the new file.
@@ -291,10 +316,62 @@ mod tests {
         fs::write(&path, &whole[..whole.len() / 2]).expect("truncate");
         assert!(matches!(store.load(), Err(StateError::Unreadable { .. })));
 
-        let mut newer = state("dev_1");
-        newer.format = FORMAT + 1;
-        store.save(&newer).expect("save");
+        let mut older = state("dev_1");
+        older.format = 0;
+        store.save(&older).expect("save");
         assert!(matches!(store.load(), Err(StateError::Unreadable { .. })));
+    }
+
+    #[test]
+    fn a_file_from_a_newer_daemon_is_refused_and_left_alone() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let path = tmp.path().join(STATE_FILE);
+        let newer = format!(r#"{{"format": {}, "something_new": true}}"#, FORMAT + 1);
+        fs::write(&path, &newer).expect("write");
+
+        let refused = store.load();
+        assert!(
+            matches!(refused, Err(StateError::NewerFormat { found, .. }) if found == FORMAT + 1),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), newer);
+    }
+
+    /// A file saved by a release from before single-use grants were recorded.
+    const BEFORE_GRANT_USES: &str =
+        include_str!("../tests/fixtures/state-format-1-before-grant-uses.json");
+
+    #[test]
+    fn a_file_from_an_earlier_release_keeps_the_identity_counters_and_unsent_events() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        fs::write(tmp.path().join(STATE_FILE), BEFORE_GRANT_USES).expect("write");
+
+        let loaded = store.load().expect("load").expect("state");
+        assert_eq!(loaded.device_id, "dev_fixture");
+        assert_eq!(loaded.device_key_b64, "fake-device-key");
+        assert_eq!(loaded.offline_secret_b64, "fake-offline-secret");
+        assert_eq!(loaded.moderator_pk_b64, "fake-moderator-key");
+        assert_eq!(
+            (
+                loaded.last_seq,
+                loaded.offline_counter,
+                loaded.clock_high_water
+            ),
+            (41, 3, 1_797_600_000)
+        );
+        let raw: serde_json::Value = serde_json::from_str(BEFORE_GRANT_USES).expect("fixture");
+        let outbox: Outbox = serde_json::from_value(raw["outbox"].clone()).expect("outbox");
+        assert_eq!(loaded.outbox, outbox);
+        assert_eq!(loaded.outbox.next_batch().events.len(), 1);
+        assert_eq!(loaded.grant_uses, GrantUses::default());
+
+        store.save(&loaded).expect("save");
+        let again = store.load().expect("load").expect("state");
+        assert_eq!(again.outbox, outbox);
+        assert_eq!(again.last_seq, 41);
     }
 
     #[cfg(unix)]

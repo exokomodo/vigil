@@ -80,7 +80,29 @@ pub enum DbError {
         "the audit log is chained but its log_chain row is missing; the database was changed outside vigil-server"
     )]
     LogChainLost,
+
+    /// A newer vigil-server upgraded the database to a schema that this version does not know.
+    #[error(
+        "the database has schema version {found}, but this vigil-server reads up to version {supported}; it was upgraded by a newer vigil-server, so run that version or later. Nothing was changed"
+    )]
+    NewerSchema {
+        /// The version recorded in the database.
+        found: u32,
+        /// The newest version this build knows.
+        supported: u32,
+    },
 }
+
+/// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
+/// [`UPGRADES`].
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
+/// also be safe on a new database, which starts at version 0 with the current tables.
+type Upgrade = fn(&Transaction<'_>) -> Result<(), DbError>;
+
+/// The upgrade steps, in order. Version 0 is every database from before the schema version existed.
+const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [log_chain::upgrade];
 
 /// Why a change to a user's moderator assignments was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -1045,13 +1067,24 @@ impl Database {
 
     #[allow(clippy::too_many_lines)]
     fn init_connection(mut conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
-        conn.execute_batch(gaps::SCHEMA)?;
         conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = NORMAL;",
+        )?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        // One transaction, so that a step that fails leaves the database as it was.
+        let tx = conn.transaction()?;
+        let found: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if found > SCHEMA_VERSION {
+            return Err(DbError::NewerSchema {
+                found,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        tx.execute_batch(gaps::SCHEMA)?;
+        tx.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-            PRAGMA synchronous = NORMAL;
-
             CREATE TABLE IF NOT EXISTS moderators (
                 id              TEXT PRIMARY KEY,
                 email           TEXT UNIQUE NOT NULL,
@@ -1345,11 +1378,16 @@ impl Database {
              WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
-        conn.execute_batch(usage::SCHEMA)?;
-        conn.execute_batch(held_passcodes::SCHEMA)?;
-        backfill_device_pins(&conn)?;
-        conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        log_chain::upgrade(&mut conn)?;
+        tx.execute_batch(usage::SCHEMA)?;
+        tx.execute_batch(held_passcodes::SCHEMA)?;
+        backfill_device_pins(&tx)?;
+        for step in &UPGRADES[found as usize..] {
+            step(&tx)?;
+        }
+        log_chain::check(&tx)?;
+        // The version is a constant of this build, so formatting it into the statement is safe.
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        tx.commit()?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
