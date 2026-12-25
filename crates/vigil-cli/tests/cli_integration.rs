@@ -827,3 +827,70 @@ fn cli_says_what_is_wrong_with_a_key_without_showing_it() {
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_sign_policy_refuses_app_limits_outside_the_bounds() {
+    let dir = unique_temp_dir("app-limits");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, policy, envelope] = ["key.json", "policy.toml", "signed.json"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+
+    for profile in ["standard", "strict", "focus"] {
+        run_ok(&[
+            "init-policy",
+            "--profile",
+            profile,
+            "--user-id",
+            "usr_limits",
+            "--out",
+            &policy,
+        ]);
+        let written = fs::read_to_string(&policy).expect("policy");
+        assert!(written.contains("[[apps.limits]]"), "{profile}: {written}");
+        run_ok(&[
+            "sign-policy",
+            "--policy",
+            &policy,
+            "--key",
+            &key,
+            "--out",
+            &envelope,
+        ]);
+    }
+
+    let base = r#"
+policy_id = "pol_limits"
+policy_version = 1
+user_id = "usr_limits"
+issued_at = 1797532800
+not_before = 1797532800
+expires_at = 1800124800
+
+[[apps.limits]]
+id = "games"
+apps = ["category:games"]
+"#;
+    for (rule, expected) in [
+        (
+            "daily_budget_minutes = 0",
+            "daily_budget_minutes must be 1 to 1440",
+        ),
+        (
+            "max_opens_per_day = 5000",
+            "max_opens_per_day must be 1 to 1000",
+        ),
+        (
+            "cool_down_minutes = 2000",
+            "cool_down_minutes must be 1 to 1440",
+        ),
+        ("mode = \"soft\"", "set at least one of"),
+    ] {
+        fs::write(&policy, format!("{base}{rule}\n")).expect("write policy");
+        assert_refused(
+            &["sign-policy", "--policy", &policy, "--key", &key],
+            expected,
+        );
+    }
+
+    let _ = fs::remove_dir_all(&dir);
+}

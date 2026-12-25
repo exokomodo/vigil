@@ -211,6 +211,162 @@ pub struct AppsConfig {
     pub deny: Vec<String>,
     /// Time-bounded curfew schedules.
     pub schedules: Vec<AppSchedule>,
+    /// Time budgets, blocked hours, open limits and cool-downs. Left out when empty, so a policy
+    /// without limits serializes as it did before the field existed. Older clients ignore it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub limits: Vec<AppLimit>,
+}
+
+/// What happens when an [`AppLimit`] is reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum LimitMode {
+    /// The app is blocked until the limit resets or a moderator grants an exception.
+    #[default]
+    Strict,
+    /// The device warns and lets the user carry on. Reporting is the same as for `strict`.
+    Soft,
+}
+
+/// Local hours during which the apps under an [`AppLimit`] are blocked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LimitSchedule {
+    /// Days of the week on which the window starts.
+    pub days: Vec<Weekday>,
+    /// Local start time in `HH:MM` 24-hour format.
+    pub block_start_local: String,
+    /// Local end time in `HH:MM` 24-hour format (may wrap past midnight; equal to the start means
+    /// the whole day).
+    pub block_end_local: String,
+}
+
+/// Limits on how much the listed apps or app categories may be used. Every rule that is set
+/// applies; [`crate::check_policy_limits`] says which values are accepted.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppLimit {
+    /// Unique identifier for this limit (e.g., `social-budget`).
+    pub id: String,
+    /// App identifiers or `category:<name>` tags covered by this limit. Usage of all of them counts
+    /// together.
+    pub apps: Vec<String>,
+    /// Foreground minutes allowed per local day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub daily_budget_minutes: Option<u32>,
+    /// Local hours during which the apps are blocked.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub blocked_schedules: Vec<LimitSchedule>,
+    /// Sessions that may be opened per local day.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_opens_per_day: Option<u32>,
+    /// Minutes that must pass after a session ends before the apps open again.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cool_down_minutes: Option<u32>,
+    /// Whether reaching the limit blocks or only warns.
+    #[serde(default)]
+    pub mode: LimitMode,
+}
+
+impl AppLimit {
+    /// Whether checking this limit needs the usage that [`LimitUsage`] carries.
+    #[must_use]
+    pub const fn needs_usage(&self) -> bool {
+        self.daily_budget_minutes.is_some()
+            || self.max_opens_per_day.is_some()
+            || self.cool_down_minutes.is_some()
+    }
+
+    /// Whether this limit covers `app_id` or one of `app_categories`.
+    #[must_use]
+    pub fn applies_to(&self, app_id: &str, app_categories: &[&str]) -> bool {
+        targets_app(&self.apps, app_id, app_categories)
+    }
+
+    /// The rule of this limit that is reached, if any. `usage` is `None` when the device could not
+    /// count usage, and `local_time` is `None` when it does not know the local time: a rule that
+    /// needs either is then reported as [`LimitKind::Unknown`], never as not reached.
+    #[must_use]
+    pub fn reached(
+        &self,
+        usage: Option<LimitUsage>,
+        trusted_now: u64,
+        local_time: Option<LocalTimeContext>,
+    ) -> Option<LimitKind> {
+        if !self.blocked_schedules.is_empty() {
+            match local_time {
+                None => return Some(LimitKind::Unknown),
+                Some(local) => {
+                    if self.blocked_schedules.iter().any(|s| {
+                        window_is_active(&s.days, &s.block_start_local, &s.block_end_local, local)
+                    }) {
+                        return Some(LimitKind::BlockedSchedule);
+                    }
+                }
+            }
+        }
+        if !self.needs_usage() {
+            return None;
+        }
+        let Some(usage) = usage else {
+            return Some(LimitKind::Unknown);
+        };
+        if let Some(minutes) = self.daily_budget_minutes
+            && usage.foreground_secs_today >= u64::from(minutes) * 60
+        {
+            return Some(LimitKind::DailyBudget);
+        }
+        if let Some(max) = self.max_opens_per_day
+            && usage.opens_today >= max
+        {
+            return Some(LimitKind::MaxOpens);
+        }
+        if let Some(minutes) = self.cool_down_minutes
+            && let Some(ended) = usage.last_session_ended_at
+            && trusted_now < ended.saturating_add(u64::from(minutes) * 60)
+        {
+            return Some(LimitKind::CoolDown);
+        }
+        None
+    }
+}
+
+/// What a device counted today, in local time, for all the apps that one [`AppLimit`] covers.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub struct LimitUsage {
+    /// Foreground seconds since local midnight.
+    pub foreground_secs_today: u64,
+    /// Sessions opened since local midnight.
+    pub opens_today: u32,
+    /// Unix timestamp (seconds) at which the last session ended, if one did today.
+    pub last_session_ended_at: Option<u64>,
+}
+
+/// Which rule of an [`AppLimit`] was reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LimitKind {
+    /// `daily_budget_minutes` is used up.
+    DailyBudget,
+    /// A `blocked_schedules` window is active.
+    BlockedSchedule,
+    /// `max_opens_per_day` sessions were opened.
+    MaxOpens,
+    /// The `cool_down_minutes` after the last session have not passed.
+    CoolDown,
+    /// The usage or local time the limit depends on is unknown, so it cannot be shown to be unmet.
+    Unknown,
+}
+
+impl LimitKind {
+    /// Lowercase label used across the FFI.
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::DailyBudget => "daily_budget",
+            Self::BlockedSchedule => "blocked_schedule",
+            Self::MaxOpens => "max_opens",
+            Self::CoolDown => "cool_down",
+            Self::Unknown => "unknown",
+        }
+    }
 }
 
 /// URL-path and search-query keyword filtering rules.
@@ -503,6 +659,14 @@ pub enum DecisionReason {
         /// Identifier of the active curfew schedule.
         schedule_id: String,
     },
+    /// A limit in `apps.limits` was reached. A `strict` limit denies, a `soft` one allows with this
+    /// reason so the device can warn.
+    LimitReached {
+        /// Identifier of the limit.
+        limit_id: String,
+        /// The rule that was reached.
+        kind: LimitKind,
+    },
     /// Blocked because clock tampering triggered fail-closed enforcement.
     ClockTamperFailClosed,
     /// Blocked because the policy names a compiled blocklist and none was supplied, so the domain
@@ -528,6 +692,7 @@ impl DecisionReason {
             | Self::ExplicitAllow
             | Self::CategoryDeny { .. }
             | Self::ScheduleCurfew { .. }
+            | Self::LimitReached { .. }
             | Self::ClockTamperFailClosed
             | Self::DefaultAllow => None,
         }
@@ -755,7 +920,9 @@ impl PolicyEvaluator {
         Ok(self.evaluate_domain_with_blocklist(domain, domain_categories, parsed.as_ref(), clock))
     }
 
-    /// Evaluate an application launch against active grants, `apps.deny`, and curfew schedules.
+    /// Evaluate an application launch against active grants, `apps.deny`, curfew schedules and
+    /// `apps.limits`, without usage. A limit that needs usage is treated as
+    /// [`LimitKind::Unknown`]; use [`Self::evaluate_app_with_usage`] to pass it.
     #[must_use]
     pub fn evaluate_app(
         &self,
@@ -763,6 +930,26 @@ impl PolicyEvaluator {
         app_categories: &[&str],
         clock: ClockHealth,
         local_time: Option<LocalTimeContext>,
+    ) -> Decision {
+        self.evaluate_app_with_usage(app_id, app_categories, clock, local_time, |_| None)
+    }
+
+    /// Evaluate an application launch against active grants, `apps.deny`, curfew schedules and
+    /// `apps.limits`. `usage` returns what the device counted today for the apps of one limit, or
+    /// `None` when it could not count them.
+    ///
+    /// Precedence: grant, explicit deny, curfew, then limits. A reached `strict` limit denies; a
+    /// reached `soft` one allows with [`DecisionReason::LimitReached`] unless a `strict` one also
+    /// denies. Any limit covering the app denies when the clock is tampered with and
+    /// `fail_closed_on_clock_tamper` is set.
+    #[must_use]
+    pub fn evaluate_app_with_usage(
+        &self,
+        app_id: &str,
+        app_categories: &[&str],
+        clock: ClockHealth,
+        local_time: Option<LocalTimeContext>,
+        usage: impl Fn(&AppLimit) -> Option<LimitUsage>,
     ) -> Decision {
         let trimmed_app = app_id.trim();
         let trusted_now = clock.trusted_now();
@@ -793,7 +980,30 @@ impl PolicyEvaluator {
             }
         }
 
-        Decision::Allow(DecisionReason::DefaultAllow)
+        let mut soft = None;
+        for limit in &self.policy.apps.limits {
+            if !limit.applies_to(trimmed_app, app_categories) {
+                continue;
+            }
+            if fail_closed {
+                return Decision::Deny(DecisionReason::ClockTamperFailClosed);
+            }
+            let Some(kind) = limit.reached(usage(limit), trusted_now, local_time) else {
+                continue;
+            };
+            let reason = DecisionReason::LimitReached {
+                limit_id: limit.id.clone(),
+                kind,
+            };
+            match limit.mode {
+                LimitMode::Strict => return Decision::Deny(reason),
+                LimitMode::Soft => {
+                    soft.get_or_insert(reason);
+                }
+            }
+        }
+
+        Decision::Allow(soft.unwrap_or(DecisionReason::DefaultAllow))
     }
 
     /// The attached grants that allow `domain` at the time of `clock`. There are none when `clock` is
@@ -872,7 +1082,11 @@ fn domain_matches_pattern(domain: &str, pattern: &str) -> bool {
 }
 
 fn schedule_applies_to_app(schedule: &AppSchedule, app_id: &str, app_categories: &[&str]) -> bool {
-    for target in &schedule.apps {
+    targets_app(&schedule.apps, app_id, app_categories)
+}
+
+fn targets_app(targets: &[String], app_id: &str, app_categories: &[&str]) -> bool {
+    for target in targets {
         let trimmed = target.trim();
         if let Some(cat) = trimmed.strip_prefix("category:") {
             let norm_cat = cat.trim().to_ascii_lowercase();
@@ -890,29 +1104,38 @@ fn schedule_applies_to_app(schedule: &AppSchedule, app_id: &str, app_categories:
 }
 
 fn is_schedule_active(schedule: &AppSchedule, local: LocalTimeContext) -> bool {
-    let Some(start) = parse_hh_mm(&schedule.block_start_local) else {
+    window_is_active(
+        &schedule.days,
+        &schedule.block_start_local,
+        &schedule.block_end_local,
+        local,
+    )
+}
+
+fn window_is_active(days: &[Weekday], start: &str, end: &str, local: LocalTimeContext) -> bool {
+    let Some(start) = parse_hh_mm(start) else {
         return false;
     };
-    let Some(end) = parse_hh_mm(&schedule.block_end_local) else {
+    let Some(end) = parse_hh_mm(end) else {
         return false;
     };
     let now = local.minutes_since_midnight();
 
     if start == end {
-        return schedule.days.contains(&local.weekday);
+        return days.contains(&local.weekday);
     }
 
     if start < end {
-        schedule.days.contains(&local.weekday) && now >= start && now < end
+        days.contains(&local.weekday) && now >= start && now < end
     } else {
         // Overnight window (e.g., 22:30 -> 06:30): active after `start` on listed days,
         // or before `end` when the previous day is listed.
-        (schedule.days.contains(&local.weekday) && now >= start)
-            || (schedule.days.contains(&local.weekday.previous()) && now < end)
+        (days.contains(&local.weekday) && now >= start)
+            || (days.contains(&local.weekday.previous()) && now < end)
     }
 }
 
-fn parse_hh_mm(input: &str) -> Option<u16> {
+pub(crate) fn parse_hh_mm(input: &str) -> Option<u16> {
     let (h_str, m_str) = input.trim().split_once(':')?;
     let h: u16 = h_str.parse().ok()?;
     let m: u16 = m_str.parse().ok()?;
@@ -965,6 +1188,7 @@ mod tests {
                     block_end_local: "06:30".to_owned(),
                     timezone: "America/Los_Angeles".to_owned(),
                 }],
+                limits: Vec::new(),
             },
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
@@ -1247,5 +1471,280 @@ mod tests {
                 .allowed_vpn_endpoints
                 .contains(&"vpn.company.example:51820".to_owned())
         );
+    }
+
+    fn limited_policy(mode: LimitMode) -> PolicyBundle {
+        let mut policy = sample_policy();
+        policy.apps.schedules.clear();
+        policy.apps.limits = vec![AppLimit {
+            id: "social-budget".to_owned(),
+            apps: vec!["category:social".to_owned(), "com.example.chat".to_owned()],
+            daily_budget_minutes: Some(60),
+            blocked_schedules: vec![LimitSchedule {
+                days: vec![Weekday::Mon],
+                block_start_local: "09:00".to_owned(),
+                block_end_local: "12:00".to_owned(),
+            }],
+            max_opens_per_day: Some(5),
+            cool_down_minutes: Some(15),
+            mode,
+        }];
+        policy
+    }
+
+    const NOW: u64 = 1_797_600_000;
+    const VERIFIED: ClockHealth = ClockHealth::Verified { trusted_now: NOW };
+    const TUESDAY_NOON: Option<LocalTimeContext> = Some(LocalTimeContext {
+        weekday: Weekday::Tue,
+        hour: 12,
+        minute: 0,
+    });
+
+    fn reached(limit_id: &str, kind: LimitKind) -> DecisionReason {
+        DecisionReason::LimitReached {
+            limit_id: limit_id.to_owned(),
+            kind,
+        }
+    }
+
+    fn evaluate(policy: PolicyBundle, app: &str, cats: &[&str], usage: LimitUsage) -> Decision {
+        PolicyEvaluator::new(policy).evaluate_app_with_usage(
+            app,
+            cats,
+            VERIFIED,
+            TUESDAY_NOON,
+            |_| Some(usage),
+        )
+    }
+
+    #[test]
+    fn a_strict_limit_blocks_when_any_rule_is_reached() {
+        let policy = limited_policy(LimitMode::Strict);
+        let fresh = LimitUsage::default();
+        assert_eq!(
+            evaluate(policy.clone(), "com.example.chat", &[], fresh),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+        assert_eq!(
+            evaluate(policy.clone(), "com.example.other", &["social"], fresh),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+        let cases = [
+            (
+                LimitUsage {
+                    foreground_secs_today: 3_599,
+                    ..fresh
+                },
+                None,
+            ),
+            (
+                LimitUsage {
+                    foreground_secs_today: 3_600,
+                    ..fresh
+                },
+                Some(LimitKind::DailyBudget),
+            ),
+            (
+                LimitUsage {
+                    opens_today: 4,
+                    ..fresh
+                },
+                None,
+            ),
+            (
+                LimitUsage {
+                    opens_today: 5,
+                    ..fresh
+                },
+                Some(LimitKind::MaxOpens),
+            ),
+            (
+                LimitUsage {
+                    last_session_ended_at: Some(NOW - 899),
+                    ..fresh
+                },
+                Some(LimitKind::CoolDown),
+            ),
+            (
+                LimitUsage {
+                    last_session_ended_at: Some(NOW - 900),
+                    ..fresh
+                },
+                None,
+            ),
+        ];
+        for (usage, want) in cases {
+            let decision = evaluate(policy.clone(), "com.example.chat", &[], usage);
+            let expected = want.map_or(Decision::Allow(DecisionReason::DefaultAllow), |kind| {
+                Decision::Deny(reached("social-budget", kind))
+            });
+            assert_eq!(decision, expected, "{usage:?}");
+        }
+        // Another app is not counted against the limit.
+        assert_eq!(
+            evaluate(
+                policy,
+                "com.example.editor",
+                &["productivity"],
+                LimitUsage {
+                    foreground_secs_today: 86_400,
+                    ..fresh
+                }
+            ),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+    }
+
+    #[test]
+    fn a_blocked_schedule_blocks_during_its_hours() {
+        let evaluator = PolicyEvaluator::new(limited_policy(LimitMode::Strict));
+        let at = |weekday, hour| {
+            evaluator.evaluate_app_with_usage(
+                "com.example.chat",
+                &[],
+                VERIFIED,
+                Some(LocalTimeContext {
+                    weekday,
+                    hour,
+                    minute: 0,
+                }),
+                |_| Some(LimitUsage::default()),
+            )
+        };
+        assert_eq!(
+            at(Weekday::Mon, 9),
+            Decision::Deny(reached("social-budget", LimitKind::BlockedSchedule))
+        );
+        assert!(at(Weekday::Mon, 12).is_allowed());
+        assert!(at(Weekday::Tue, 9).is_allowed());
+    }
+
+    #[test]
+    fn a_soft_limit_warns_and_a_strict_one_still_blocks() {
+        let usage = LimitUsage {
+            foreground_secs_today: 7_200,
+            ..LimitUsage::default()
+        };
+        assert_eq!(
+            evaluate(
+                limited_policy(LimitMode::Soft),
+                "com.example.chat",
+                &[],
+                usage
+            ),
+            Decision::Allow(reached("social-budget", LimitKind::DailyBudget))
+        );
+
+        let mut both = limited_policy(LimitMode::Soft);
+        let mut strict = both.apps.limits[0].clone();
+        strict.id = "chat-opens".to_owned();
+        strict.daily_budget_minutes = None;
+        strict.mode = LimitMode::Strict;
+        both.apps.limits.push(strict);
+        let usage = LimitUsage {
+            opens_today: 5,
+            ..usage
+        };
+        assert_eq!(
+            evaluate(both, "com.example.chat", &[], usage),
+            Decision::Deny(reached("chat-opens", LimitKind::MaxOpens))
+        );
+    }
+
+    #[test]
+    fn unknown_usage_or_local_time_is_never_treated_as_under_the_limit() {
+        let evaluator = PolicyEvaluator::new(limited_policy(LimitMode::Strict));
+        assert_eq!(
+            evaluator.evaluate_app("com.example.chat", &[], VERIFIED, TUESDAY_NOON),
+            Decision::Deny(reached("social-budget", LimitKind::Unknown))
+        );
+        assert_eq!(
+            evaluator.evaluate_app_with_usage("com.example.chat", &[], VERIFIED, None, |_| Some(
+                LimitUsage::default()
+            )),
+            Decision::Deny(reached("social-budget", LimitKind::Unknown))
+        );
+        assert_eq!(
+            PolicyEvaluator::new(limited_policy(LimitMode::Soft)).evaluate_app(
+                "com.example.chat",
+                &[],
+                VERIFIED,
+                TUESDAY_NOON
+            ),
+            Decision::Allow(reached("social-budget", LimitKind::Unknown))
+        );
+    }
+
+    #[test]
+    fn grants_and_clock_tamper_take_precedence_over_limits() {
+        let grant = UnlockGrant {
+            grant_id: "grt_chat".to_owned(),
+            device_id: "dev_01TEST".to_owned(),
+            issued_by_moderator_id: "mod_01TEST".to_owned(),
+            scope: GrantScope::AllowApp("com.example.chat".to_owned()),
+            reason: "Family call".to_owned(),
+            not_before: NOW - 60,
+            expires_at: NOW + 60,
+            single_use: false,
+        };
+        let exhausted = LimitUsage {
+            foreground_secs_today: 86_400,
+            ..LimitUsage::default()
+        };
+        let evaluator =
+            PolicyEvaluator::new(limited_policy(LimitMode::Strict)).with_grants(vec![grant]);
+        assert_eq!(
+            evaluator.evaluate_app_with_usage(
+                "com.example.chat",
+                &[],
+                VERIFIED,
+                TUESDAY_NOON,
+                |_| { Some(exhausted) }
+            ),
+            Decision::Allow(DecisionReason::ActiveGrant {
+                grant_id: "grt_chat".to_owned()
+            })
+        );
+
+        let tampered = ClockHealth::Tampered {
+            trusted_now: NOW,
+            reason: crate::clock::ClockTamperReason::WallClockMovedBackwards,
+            detected_wall_ts: NOW - 86_400,
+        };
+        assert_eq!(
+            PolicyEvaluator::new(limited_policy(LimitMode::Soft)).evaluate_app_with_usage(
+                "com.example.chat",
+                &[],
+                tampered,
+                TUESDAY_NOON,
+                |_| Some(LimitUsage::default())
+            ),
+            Decision::Deny(DecisionReason::ClockTamperFailClosed)
+        );
+    }
+
+    #[test]
+    fn limits_round_trip_and_an_empty_list_is_left_out() {
+        let policy = limited_policy(LimitMode::Soft);
+        let json = crate::jcs::to_canonical_string(&policy).expect("canonical");
+        assert!(json.contains(r#""mode":"soft""#), "{json}");
+        let parsed: PolicyBundle = serde_json::from_str(&json).expect("parse");
+        assert_eq!(parsed, policy);
+        let toml_text = toml::to_string_pretty(&policy).expect("toml");
+        assert_eq!(
+            toml::from_str::<PolicyBundle>(&toml_text).expect("toml"),
+            policy
+        );
+
+        let value = serde_json::to_value(sample_policy()).expect("json");
+        let keys: Vec<&String> = value["apps"].as_object().expect("apps").keys().collect();
+        assert_eq!(keys, ["deny", "schedules"]);
+
+        // The mode is optional and defaults to strict.
+        let limit: AppLimit = serde_json::from_str(
+            r#"{"id":"x","apps":["category:games"],"daily_budget_minutes":30}"#,
+        )
+        .expect("limit");
+        assert_eq!(limit.mode, LimitMode::Strict);
     }
 }

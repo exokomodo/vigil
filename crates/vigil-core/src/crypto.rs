@@ -740,4 +740,28 @@ mod tests {
             stored
         );
     }
+
+    #[test]
+    fn a_policy_signed_before_app_limits_existed_still_verifies() {
+        // The payload as a build without `apps.limits` wrote it.
+        let payload_jcs = crate::jcs::canonicalize_json_str(
+            r#"{"apps":{"deny":["com.example.torbrowser"],"schedules":[]},"expires_at":1800124800,
+               "issued_at":1797532800,"not_before":1797532800,"policy_id":"pol_old","policy_version":3,
+               "schema_version":1,"user_id":"usr_old"}"#,
+        )
+        .expect("canonical");
+        let keypair = ModeratorKeypair::generate();
+        let envelope = SignedEnvelope {
+            signature_ed25519: sign_domain_separated(POLICY_DOMAIN_PREFIX, &payload_jcs, &keypair),
+            payload_jcs,
+            moderator_key_id: keypair.key_id().to_owned(),
+        };
+        let verified = verify_policy(&envelope, keypair.public_key()).expect("verify old policy");
+        assert_eq!(verified.policy.apps.limits, []);
+        assert_eq!(verified.policy.apps.deny, ["com.example.torbrowser"]);
+
+        // A policy without limits is written exactly as before, so its hash does not change.
+        let rewritten = to_canonical_string(&verified.policy).expect("canonical");
+        assert!(!rewritten.contains("limits"), "{rewritten}");
+    }
 }

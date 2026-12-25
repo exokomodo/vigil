@@ -195,6 +195,8 @@ field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
 field AppId.0: String
+field AppLimit.apps: Vec<String>
+field AppLimit.id: String
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
@@ -352,6 +354,8 @@ field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
 field KeywordsConfig.search_query_deny_lists: Vec<String>
 field KeywordsConfig.url_path_deny: Vec<String>
+field LimitSchedule.block_end_local: String
+field LimitSchedule.block_start_local: String
 field LocalAiConfig.extra_excluded_apps: Vec<String>
 field LocalAiConfig.mode: String
 field LocalAiConfig.monitored_app_categories: Vec<String>

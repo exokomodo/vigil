@@ -767,6 +767,9 @@ async fn mod_publish_policy(
         }
     }
 
+    vigil_core::check_policy_limits(&verified.policy)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
         id: verified.policy.policy_id.clone(),

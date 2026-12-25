@@ -77,6 +77,37 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 4. A denied category blocks.
 5. Everything else is allowed.
 
+### App limits
+
+`apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
+without limits is written, hashed and signed exactly as before the field existed. A client older than the
+field ignores it, and no client evaluates it yet ([platforms.md](./platforms.md)).
+
+| Field | Content |
+| --- | --- |
+| `id` | Unique within the policy: 1 to 64 letters, digits, `-` or `_` |
+| `apps` | 1 to 64 app IDs (the format of [usage](#usage) reports) or `category:<name>` with a known app category. Their usage counts together |
+| `daily_budget_minutes` | Optional, 1 to 1440 foreground minutes per local day |
+| `blocked_schedules` | Optional, up to 16 windows of `days`, `block_start_local` and `block_end_local` (`HH:MM`, may wrap past midnight) |
+| `max_opens_per_day` | Optional, 1 to 1000 sessions per local day |
+| `cool_down_minutes` | Optional, 1 to 1440 minutes after a session ends before the apps open again |
+| `mode` | `strict` (default) blocks once a rule is reached; `soft` only warns |
+
+A limit sets at least one rule, and a policy holds at most 64 limits. `check_policy_limits` in
+`crates/vigil-core/src/app_limits.rs` holds these bounds. The server refuses a policy outside them with 400,
+and `vigilctl sign-policy` will not sign one.
+
+`PolicyEvaluator::evaluate_app_with_usage` checks limits after grants, `apps.deny` and curfews, with the
+usage the device counted today for each limit. A strict limit that is reached denies with
+`LimitReached`, and a soft one allows with that reason so the device can warn. When the device cannot
+count usage or does not know the local time, a rule that needs it is reported as reached with the kind
+`unknown`, never as unmet. When the clock is tampered with and `fail_closed_on_clock_tamper` is set,
+every limit covering the app denies.
+
+The starter profiles each limit social and video apps: `standard` to 120 minutes a day in soft mode,
+`strict` to 60 minutes, 20 opens and a 15-minute cool-down, and `focus` to 90 minutes with a 10-minute
+cool-down.
+
 ### Anti-rollback
 
 `PolicyVersionGuard::verify_and_apply` in `crates/vigil-core/src/crypto.rs` rejects:

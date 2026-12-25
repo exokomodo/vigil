@@ -45,6 +45,12 @@ days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 block_start_local = "22:00"
 block_end_local = "07:00"
 timezone = "UTC"
+[[apps.limits]]
+id = "social-video-budget"
+apps = ["category:social", "category:video"]
+daily_budget_minutes = 90
+cool_down_minutes = 10
+mode = "strict"
 
 [keywords]
 url_path_deny = []
