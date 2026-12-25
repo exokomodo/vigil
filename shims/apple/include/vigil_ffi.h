@@ -25,7 +25,9 @@ extern "C" {
 
 /**
  * Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback.
- * Request JSON: { envelope, moderator_pk_b64, last_applied_version?, last_applied_sha256?, trusted_now? }
+ * A device that knows its user_id and device_id must pass them. A policy that names another user or device is
+ * refused, and so is one for a single device when device_id is left out.
+ * Request JSON: { envelope, moderator_pk_b64, user_id?, device_id?, last_applied_version?, last_applied_sha256?, trusted_now? }
  */
 char *vigil_ffi_verify_policy(const char *request_json);
 

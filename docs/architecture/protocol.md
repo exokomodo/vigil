@@ -121,9 +121,16 @@ what feeds it.
 
 - a version lower than the last applied one,
 - the same version with a different payload hash,
-- a policy outside its validity window.
+- a policy outside its validity window,
+- a policy that names another user, or another device.
 
-The daemon reports a rollback as a `POLICY_ROLLBACK_ATTEMPT` event. It saves
+A device passes its own IDs as the `PolicyTarget`. The user ID comes from the enrollment response. A state file from
+before the daemon saved it has none, and then the first policy that is applied sets it. If the saved policy itself
+names another device, the daemon reports it and enforces it only until a policy for this device arrives.
+
+The daemon reports a rollback as a `POLICY_ROLLBACK_ATTEMPT` event. Every other policy that it refuses is reported
+once as the same kind, with the reason `policy_for_another_device` or `policy_not_applied`, except one outside its
+validity window. It saves
 the policy in force, so the version floor survives a restart. The other clients hold the guard in memory.
 
 The server also refuses to store a version that is not higher than the latest for the same user and

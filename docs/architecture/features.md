@@ -20,7 +20,7 @@ the crate named in the section heading.
 | F-002 | Moderator-signed policies | Implemented | `src/crypto.rs` |
 | F-003 | Moderator-signed grants with scopes and expiry | Implemented | `src/crypto.rs`, `src/policy.rs` |
 | F-004 | Single-use grants | Partial | `src/grant_use.rs`. [One use](./protocol.md#single-use-grants) of a domain lasts up to an hour. Only the Linux daemon enforces it |
-| F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The Linux daemon saves the last version. The shims do not |
+| F-005 | Policy rollback protection, and refusal of a policy for another user or device | Partial | `src/crypto.rs`. The Linux daemon saves the last version and its IDs. The shims have no IDs to compare yet |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
 | F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
 | F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). The daemon's `open_app` calls it, but nothing in `vigil-daemon run` calls `open_app` yet |

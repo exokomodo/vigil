@@ -77,6 +77,9 @@ pub struct DaemonState {
     format: u32,
     /// Device ID that the server assigned.
     pub device_id: String,
+    /// The user the device belongs to. Files from before it was recorded do not have it.
+    #[serde(default)]
+    pub user_id: Option<String>,
     /// Device private key.
     pub device_key_b64: String,
     /// Secret for offline codes.
@@ -97,6 +100,9 @@ pub struct DaemonState {
     pub outbox: Outbox,
     /// Hashes of the grants that were reported as unreadable, so that each is reported once.
     pub unreadable_grants: BTreeSet<String>,
+    /// Hash of the policy last refused and reported.
+    #[serde(default)]
+    pub refused_policy: Option<String>,
     /// Uses of single-use grants. Files from before they were recorded do not have it.
     #[serde(default)]
     pub grant_uses: GrantUses,
@@ -132,6 +138,7 @@ impl DaemonState {
         Self {
             format: FORMAT,
             device_id,
+            user_id: None,
             device_key_b64,
             offline_secret_b64,
             moderator_pk_b64,
@@ -142,6 +149,7 @@ impl DaemonState {
             policy: None,
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
+            refused_policy: None,
             grant_uses: GrantUses::default(),
             last_heartbeat_ack_at: None,
             app_limits: AppLimitTracker::default(),

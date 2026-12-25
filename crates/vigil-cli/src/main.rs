@@ -14,12 +14,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MobileConfigOptions,
-    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
+    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyTarget,
     PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
     check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
     moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
     validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
-    validate_web_url,
+    validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -781,8 +781,16 @@ fn cmd_verify_policy(
 
     let public_key = load_public_key(pubkey_arg)?;
     let mut guard = PolicyVersionGuard::new(min_version.unwrap_or(0), None);
+    // Whom the policy is for is part of the output, for the reader to judge.
+    let named = verify_policy(&envelope, &public_key)
+        .map_err(|e| format!("policy verification failed: {e}"))?
+        .policy;
+    let target = PolicyTarget {
+        user_id: Some(&named.user_id),
+        device_id: named.device_id.as_deref(),
+    };
     let verified = guard
-        .verify_and_apply(&envelope, &public_key, now)
+        .verify_and_apply(&envelope, &public_key, target, now)
         .map_err(|e| format!("policy verification failed: {e}"))?;
 
     let summary = VerifySummary {

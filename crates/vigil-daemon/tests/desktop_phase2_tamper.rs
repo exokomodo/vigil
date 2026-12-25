@@ -15,11 +15,12 @@ use vigil_core::{
     AntiBypassConfig, AntiBypassDetector, AppsConfig, CLASS_IN, CategoriesConfig, Challenge,
     ClockGuard, DnsHeader, DnsMessage, DnsQuestion, DnsRecord, DomainsConfig, EnforcementConfig,
     GrantScope, KeywordsConfig, LocalAiConfig, ModeratorKeypair, OfflineAction, PolicyBundle,
-    PolicyEvaluator, PolicyVersionGuard, ProtectionTier, RCODE_NOERROR, SVCB_PARAM_ECH,
-    SafeSearchConfig, ServerKeypair, TYPE_A, TYPE_HTTPS, TamperEventKind, TelemetrySeverity,
-    UnlockGrant, UrlFilterEvaluator, build_query, build_test_client_hello_handshake,
-    build_test_quic_initial_packet, compute_response_code, derive_offline_secret,
-    inspect_quic_initial, sign_policy, strip_ech_from_response, wrap_tls_records,
+    PolicyEvaluator, PolicyTarget, PolicyVersionGuard, ProtectionTier, RCODE_NOERROR,
+    SVCB_PARAM_ECH, SafeSearchConfig, ServerKeypair, TYPE_A, TYPE_HTTPS, TamperEventKind,
+    TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_query,
+    build_test_client_hello_handshake, build_test_quic_initial_packet, compute_response_code,
+    derive_offline_secret, inspect_quic_initial, sign_policy, strip_ech_from_response,
+    wrap_tls_records,
 };
 use vigil_daemon::{
     InMemoryMacosBackend, InMemoryWfpBackend, MacosWatchdog, WINDOWS_DEFAULT_SERVICE_SID,
@@ -534,12 +535,16 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
     let env_v2 = sign_policy(&policy_v2, &mod_kp).expect("sign v2");
 
     let mut version_guard = PolicyVersionGuard::default();
+    let target = PolicyTarget {
+        user_id: Some(&policy_v2.user_id),
+        device_id: policy_v2.device_id.as_deref(),
+    };
     version_guard
-        .verify_and_apply(&env_v2, mod_kp.public_key(), Some(t0 + 20))
+        .verify_and_apply(&env_v2, mod_kp.public_key(), target, Some(t0 + 20))
         .expect("apply v2");
     assert!(
         version_guard
-            .verify_and_apply(&env_v1, mod_kp.public_key(), Some(t0 + 25))
+            .verify_and_apply(&env_v1, mod_kp.public_key(), target, Some(t0 + 25))
             .is_err()
     );
     let rollback_finding = AntiBypassDetector::check_policy_rollback(&version_guard, 1)
@@ -554,6 +559,8 @@ async fn phase2_desktop_adversarial_tamper_matrix_macos_windows_server_and_ffi()
         &serde_json::json!({
             "envelope": env_v1,
             "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+            "user_id": policy_v1.user_id,
+            "device_id": policy_v1.device_id,
             "last_applied_version": 2,
             "trusted_now": t0 + 25,
         })
