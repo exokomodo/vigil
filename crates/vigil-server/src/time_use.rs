@@ -14,9 +14,9 @@ pub use vigil_core::usage::format_duration;
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, authenticate_user_access, enforce_user_rate_limit,
-    ensure_moderator_assigned,
+    ensure_moderator_assigned, record_view,
 };
-use crate::db::{DbError, DueWeeklyDigest, WeeklyTimeUse};
+use crate::db::{DbError, DueWeeklyDigest, RecordKind, WeeklyTimeUse};
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind};
 use crate::rate_limit::RateLimit;
 
@@ -231,7 +231,9 @@ pub(crate) async fn mod_user_time_use(
 ) -> Result<Json<WeeklyTimeUse>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
-    show_time_use(&state, "moderator", &moderator.id, &user_id)
+    let week = show_time_use(&state, "moderator", &moderator.id, &user_id)?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::TimeUse)?;
+    Ok(week)
 }
 
 pub(crate) async fn user_time_use(

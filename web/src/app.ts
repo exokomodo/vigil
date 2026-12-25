@@ -8,6 +8,7 @@ import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } f
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
+import { type ModeratorViews, recordViewText } from "./record-views.js";
 import {
   canModeratorAct,
   codeHtml,
@@ -185,6 +186,7 @@ interface UserPortalSummary {
   gaps?: GapPage;
   triage?: TriageItem[];
   recent_check_ins?: CheckInItem[];
+  moderator_views?: ModeratorViews[];
   log_checkpoint: SignedLogCheckpoint | null;
 }
 
@@ -942,6 +944,22 @@ function fetchOlderGaps(view: View, user: UserGaps): Promise<GapPage> {
     : userFetch<GapPage>(`/api/v1/user/${path}`);
 }
 
+function renderModeratorViews(views: ModeratorViews[] | undefined): void {
+  const box = byId<HTMLDivElement>("user-moderator-views");
+  if (!views) {
+    box.innerHTML = `<p class="muted">Unknown. Who opened your record could not be loaded.</p>`;
+    return;
+  }
+  if (views.length === 0) {
+    box.innerHTML = `<p class="muted">Nobody is assigned to you as an ally.</p>`;
+    return;
+  }
+  const now = Date.now() / 1000;
+  box.innerHTML = views
+    .map((v) => `<p><strong>${escapeHtml(v.display_name)}</strong> ${escapeHtml(recordViewText(v, now))}</p>`)
+    .join("");
+}
+
 function renderUserSummary(summary: UserPortalSummary): void {
   const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
 
@@ -962,6 +980,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
 
   renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage, summary.devices);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
+  renderModeratorViews(summary.moderator_views);
   renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
 
   const devicesBox = byId<HTMLDivElement>("user-devices-list");
@@ -999,6 +1018,7 @@ function renderUserUnavailable(): void {
   }
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
+  renderModeratorViews(undefined);
   renderGapsUnknown("user");
   renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
   byId<HTMLDivElement>("user-devices-list").innerHTML = mutedText("Could not load devices.");

@@ -25,11 +25,12 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::api::{
-    ApiError, authenticate_moderator, authenticate_moderator_to_read, ensure_moderator_assigned,
-    ensure_moderator_signing_role, generate_random_token, moderator_may_act, refuse_binary_data,
+    ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
+    generate_random_token, moderator_may_act, record_view, refuse_binary_data,
 };
 use crate::db::{
-    DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
+    DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, RecordKind,
+    TamperEventRecord,
 };
 use crate::mdm_signature::{MDM_SIGNATURE_HEADER, verify_mdm_signature};
 use crate::notify::{AlertDetails, AlertMessage};
@@ -650,12 +651,13 @@ pub async fn mod_get_mdm_device(
     headers: HeaderMap,
     Path(udid): Path<String>,
 ) -> Result<Response, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     let (enrollment, user_id) = find_linked_enrollment(&state, &udid)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
 
     let has_unlock_token = enrollment.unlock_token_b64.is_some();
     let commands = state.db.list_mdm_commands(&udid, 100)?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Devices)?;
     if !moderator_may_act(&state, &moderator.id, &user_id)? {
         return Ok(Json(MdmDeviceSummaryResp {
             enrollment: enrollment.into(),

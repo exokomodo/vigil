@@ -10,10 +10,11 @@ use vigil_core::PolicyBundle;
 
 use crate::AppState;
 use crate::api::{
-    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator_to_read, authenticate_user,
-    enforce_user_rate_limit, ensure_moderator_assigned,
+    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_user,
+    enforce_user_rate_limit, ensure_moderator_assigned, record_view,
 };
 use crate::cross_check::CrossCheckFinding;
+use crate::db::RecordKind;
 
 /// Longest delay of a heartbeat that does not count as silence, in seconds.
 const MAX_LATENESS_SECS: u64 = 60;
@@ -336,15 +337,14 @@ pub(crate) async fn mod_user_gaps(
     Path(user_id): Path<String>,
     Query(query): Query<GapQuery>,
 ) -> Result<Json<GapPage>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let now = state.clock.now_unix_ts();
-    Ok(Json(state.db.list_gaps_for_user(
-        &user_id,
-        query.before,
-        PAGE_SIZE,
-        now,
-    )?))
+    let page = state
+        .db
+        .list_gaps_for_user(&user_id, query.before, PAGE_SIZE, now)?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Gaps)?;
+    Ok(Json(page))
 }
 
 pub(crate) async fn user_gaps(
