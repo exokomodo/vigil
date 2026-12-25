@@ -43,7 +43,7 @@ pub const DOH_CONTENT_TYPE: &str = "application/dns-message";
 pub const DEFAULT_QUERIES_PER_MINUTE: u32 = 3_000;
 
 /// The connection a query came from. Missing only if the router is served without client addresses.
-type Client = Option<Extension<ConnectInfo<SocketAddr>>>;
+pub(crate) type Client = Option<Extension<ConnectInfo<SocketAddr>>>;
 
 /// Counters that allow each source address `per_minute` queries a minute.
 #[must_use]
@@ -56,7 +56,7 @@ pub fn query_limiter(per_minute: u32) -> SharedCounters {
 
 /// The address that queries are counted for. One IPv6 customer usually has a whole /64, so the rest of
 /// the address is ignored.
-fn query_source(client: &Client) -> Option<IpAddr> {
+pub(crate) fn query_source(client: &Client) -> Option<IpAddr> {
     let Extension(ConnectInfo(address)) = client.as_ref()?;
     Some(match address.ip().to_canonical() {
         IpAddr::V6(ip) => Ipv6Addr::from_bits(ip.to_bits() >> 64 << 64).into(),

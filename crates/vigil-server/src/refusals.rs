@@ -33,6 +33,13 @@ pub enum Refusal {
     },
     /// A DNS query above the limit for its source address. Goes to the server log.
     DnsQueryLimit,
+    /// A signed request above the limit for its device. Goes to the audit log.
+    DeviceRequestLimit {
+        /// The device that sent too many.
+        device_id: String,
+    },
+    /// An enrollment attempt above the limit for its source address. Goes to the server log.
+    EnrollmentLimit,
     /// A request for the metrics without the metrics token. Goes to the server log.
     MetricsToken,
 }
@@ -46,7 +53,10 @@ impl Refusal {
             | Self::MdmCredentials
             | Self::MdmRequest { .. }
             | Self::MetricsToken => RECORDED_PER_WINDOW,
-            Self::ReleasedDevice { .. } | Self::DnsQueryLimit => 1,
+            Self::ReleasedDevice { .. }
+            | Self::DnsQueryLimit
+            | Self::DeviceRequestLimit { .. }
+            | Self::EnrollmentLimit => 1,
         }
     }
 
@@ -143,6 +153,13 @@ fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbErr
         Refusal::DnsQueryLimit => {
             tracing::warn!("refused a DNS query: too many from one source address");
         }
+        Refusal::DeviceRequestLimit { device_id } => {
+            let details = serde_json::json!({});
+            audit(db, device_id, "DEVICE_REQUEST_LIMITED", &details, now)?;
+        }
+        Refusal::EnrollmentLimit => {
+            tracing::warn!("refused an enrollment: too many from one source address");
+        }
         Refusal::MetricsToken => {
             tracing::warn!("refused a request for the metrics: missing or invalid metrics token");
         }
@@ -176,6 +193,16 @@ fn write_count(db: &Database, refusal: &Refusal, count: u64, now: u64) -> Result
             tracing::warn!(
                 count,
                 "refused further DNS queries: too many from one source address"
+            );
+        }
+        Refusal::DeviceRequestLimit { device_id } => {
+            let details = serde_json::json!({ "further_refusals": count });
+            audit(db, device_id, "DEVICE_REQUEST_LIMITED", &details, now)?;
+        }
+        Refusal::EnrollmentLimit => {
+            tracing::warn!(
+                count,
+                "refused further enrollments: too many from one source address"
             );
         }
         Refusal::MetricsToken => {
