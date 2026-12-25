@@ -48,6 +48,7 @@ the crate named in the section heading.
 | F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
 | F-130 | Debian package for the Linux daemon and `vigilctl` | Implemented | `deb/`, `scripts/build-deb.bash`, tested by `scripts/test-deb.bash`. [What it installs and keeps](../linux-hardening.md#with-the-debian-package). Not signed. No package for the server and no `.rpm` (#202) |
 | F-131 | Report of browsers that Vigil does not cover | Implemented | `crates/vigil-daemon/src/browsers.rs`. The Linux daemon looks for [a fixed list of browsers](platforms.md#browsers-that-are-not-covered), and the console shows the result to the user and the ally. It does not check the extension, look in home directories or block a browser |
+| F-132 | Report of denied categories that nothing blocks | Implemented | `crates/vigil-core/src/categories.rs`, `crates/vigil-daemon/src/agent.rs` (`report_categories`), `vigilctl sign-policy`. [What the Linux daemon reports](platforms.md#category-lists), shown to the user and the ally. Other devices show as unknown |
 
 ## Other clients
 

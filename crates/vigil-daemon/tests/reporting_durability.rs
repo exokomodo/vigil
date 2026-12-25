@@ -17,6 +17,8 @@ use vigil_core::{
 use vigil_daemon::{DaemonAgent, DaemonError, StateError, StateStore};
 
 const FIREWALL: &str = "FIREWALL_RULE_TAMPER";
+/// The policy of these tests denies categories and names no list.
+const CATEGORY: &str = "CATEGORY_NOT_BLOCKED";
 const DOH: &str = "BYPASS_DOH_ATTEMPT";
 const RESTARTED: &str = "DAEMON_KILLED_RESTARTED";
 const CLOCK: &str = "CLOCK_TAMPER";
@@ -119,8 +121,8 @@ async fn a_restart_continues_as_the_same_device() {
     world.set_link(Link::Up).await;
     let report = agent.send_heartbeat(0, now).await.expect("heartbeat");
     assert_eq!(report.seq, 3);
-    assert_eq!(world.event_kinds(), [DOH, DOH, RESTARTED]);
-    assert_eq!(world.events()[2].1["stopped_cleanly"], false);
+    assert_eq!(world.event_kinds(), [DOH, CATEGORY, DOH, RESTARTED]);
+    assert_eq!(world.events()[3].1["stopped_cleanly"], false);
 
     // A crash after a heartbeat was sent and before it was answered.
     world.set_link(Link::LosesAnswers).await;
@@ -133,8 +135,11 @@ async fn a_restart_continues_as_the_same_device() {
     let mut agent = world.restart(tmp.path(), now).await.expect("restart");
     let report = agent.send_heartbeat(0, now).await.expect("heartbeat");
     assert_eq!(report.seq, 5);
-    assert_eq!(world.event_kinds(), [DOH, DOH, RESTARTED, RESTARTED]);
-    assert_eq!(world.events()[3].1["stopped_cleanly"], true);
+    assert_eq!(
+        world.event_kinds(),
+        [DOH, CATEGORY, DOH, RESTARTED, RESTARTED]
+    );
+    assert_eq!(world.events()[4].1["stopped_cleanly"], true);
 }
 
 #[tokio::test]

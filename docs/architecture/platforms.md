@@ -193,8 +193,15 @@ If the policy denies categories and names a list, and the file is missing, unrea
 
 The daemon looks for the file again every 15 seconds while it has no usable list, and whenever a policy names
 another digest. An accepted list stays in memory until then, so replacing or removing the file changes nothing
-before the next restart or the next digest. A denied category that the list does not have blocks nothing, which
-the daemon only logs.
+before the next restart or the next digest.
+
+A denied category blocks nothing if the policy names no list, or if the list has no sites for it. The daemon reports
+these categories by name, as [`CATEGORY_NOT_BLOCKED`](./protocol.md#denied-categories), once for each policy and each
+change of the list, and alerts the ally as `WARN`. It is a notice and does not count against the streak or the score.
+If all have sites, or the list cannot be used, it sends `CATEGORIES_CHECKED`. Having sites does not mean that a list is
+complete. The console shows the ally and the user the latest report of each device, and "unknown" for a device that sent
+none or whose report is about another version of the policy. `vigilctl sign-policy` warns about the same before the policy
+is signed, and compares it with the list that it gets with `--category-list`.
 
 ### Firewall checks and DNS routing
 

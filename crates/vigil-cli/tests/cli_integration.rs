@@ -1047,3 +1047,62 @@ apps = ["category:games"]
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
+    let dir = unique_temp_dir("category-warning");
+    let path = |name: &str| dir.join(name).to_str().expect("path utf8").to_owned();
+    let run = |args: &[&str]| {
+        let output = Command::new(vigilctl_bin())
+            .args(args)
+            .output()
+            .expect("run vigilctl");
+        let error = String::from_utf8_lossy(&output.stderr).into_owned();
+        assert!(output.status.success(), "{args:?}: {error}");
+        (
+            serde_json::from_slice::<Value>(&output.stdout).unwrap_or_default(),
+            error,
+        )
+    };
+    let (key, list, policy_path) = (path("key.json"), path("lists.blk"), path("policy.json"));
+    run(&["keygen", "--out", &key]);
+    fs::write(path("bets.txt"), "bets.test\n").expect("write");
+    let input = format!("gambling={}", path("bets.txt"));
+    let (compiled, _) = run(&["compile-lists", "--input", &input, "--out", &list]);
+    let (mut policy, _) = run(&["init-policy", "--user-id", "usr_01", "--format", "json"]);
+    let mut sign = |deny: Value, digest: Value, more: &[&str]| {
+        policy["categories"] = serde_json::json!({ "deny": deny });
+        if !digest.is_null() {
+            policy["categories"]["list_bundle_sha256"] = digest;
+        }
+        fs::write(&policy_path, policy.to_string()).expect("write");
+        let args = ["sign-policy", "--policy", &policy_path, "--key", &key];
+        let (envelope, warning) = run(&[&args, more].concat());
+        assert!(envelope["signature_ed25519"].is_string(), "it is signed");
+        warning
+    };
+    let both = || serde_json::json!(["gambling", "adult"]);
+    let digest = || compiled["payload_sha256"].clone();
+
+    let warning = sign(both(), Value::Null, &[]);
+    assert!(warning.contains("names no category list: adult, gambling."));
+    let warning = sign(both(), digest(), &["--category-list", &list]);
+    assert!(warning.contains("no sites for them: adult\n"), "{warning}");
+    let warning = sign(both(), "ab".repeat(32).into(), &["--category-list", &list]);
+    assert!(warning.contains("names another category list"));
+    let warning = sign(both(), digest(), &[]);
+    assert!(warning.contains("nobody checked"), "{warning}");
+    for (deny, digest) in [
+        (serde_json::json!(["gambling"]), digest()),
+        (serde_json::json!([]), Value::Null),
+    ] {
+        assert_eq!(sign(deny, digest, &["--category-list", &list]), "");
+    }
+
+    let args = ["sign-policy", "--policy", &policy_path, "--key", &key];
+    assert_refused(
+        &[&args[..], &["--category-list", &policy_path]].concat(),
+        "invalid category list",
+    );
+    let _ = fs::remove_dir_all(&dir);
+}

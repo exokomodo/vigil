@@ -12,6 +12,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
   const {
     browserCoverageHtml,
     canModeratorAct,
+    categoryCoverageHtml,
     codeHtml,
     eventFields,
     eventFieldsHtml,
@@ -246,6 +247,25 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       "<strong>Allow example.org (only this name)</strong> <code>domain:example.org</code>"
     );
     assert.ok(!tierBadgeHtml('<img src=x>').includes("<img"));
+  });
+
+  test(`${name}: a denied category is never shown as blocked unless the device said so`, () => {
+    const html = (report, version = 2) =>
+      categoryCoverageHtml({ device_id: "dev_1", reported_at: TS, report }, version, LONDON);
+    const report = (list, not_blocked = []) => ({ policy_version: 2, list, not_blocked });
+    assert.match(categoryCoverageHtml(undefined, 2), /not reported by this device.*unknown/);
+    assert.match(html(null), /unknown, because the report could not be read/);
+    assert.match(html(report("in_use")), /all have sites in the list/);
+    assert.match(html(report("in_use"), 3), /unknown for the policy in force.*version 2/);
+    assert.match(html(report("unusable")), /unknown.*blocks every site that no other rule allows/);
+    assert.match(html(report("not_named")), /denies none/);
+    assert.match(html(report("a state of the future")), /Denied categories: unknown/);
+
+    const unnamed = html(report("not_named", ["adult", "gambling"]));
+    assert.match(unnamed, /Not blocked<.*adult<.*gambling<.*names no list/);
+    const uncovered = html(report("in_use", ["<img src=x>"]));
+    assert.match(uncovered, /Not blocked<.*&lt;img.*has none for them/);
+    assert.doesNotMatch(uncovered, /<img/);
   });
 
   test(`${name}: a report about browsers never looks better than it is`, () => {

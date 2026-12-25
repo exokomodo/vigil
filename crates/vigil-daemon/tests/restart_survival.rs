@@ -13,6 +13,8 @@ use vigil_server::clock::ServerClock as _;
 use vigil_server::db::AlertChannelRecord;
 use vigil_server::keys::{KeyError, KeySource, open_database};
 
+/// The policy of this test denies categories and names no list.
+const CATEGORY: &str = "CATEGORY_NOT_BLOCKED";
 const DOH: &str = "BYPASS_DOH_ATTEMPT";
 const RESTARTED: &str = "DAEMON_KILLED_RESTARTED";
 const ALLY: &str = "mod_ally";
@@ -119,8 +121,8 @@ async fn restarting_the_server_and_the_daemon_loses_nothing() {
     assert!(opens(&agent, "example.com").await);
     let report = agent.send_heartbeat(0, now).await.expect("heartbeat");
     assert_eq!(report.seq, 3);
-    assert_eq!(world.event_kinds(), [DOH, DOH, RESTARTED, DOH]);
-    assert_eq!(world.events()[2].1["stopped_cleanly"], false);
+    assert_eq!(world.event_kinds(), [DOH, CATEGORY, DOH, RESTARTED, DOH]);
+    assert_eq!(world.events()[3].1["stopped_cleanly"], false);
     assert_eq!(world.device(&device_id).last_heartbeat_seq, 3);
 
     // The silence is in the gap ledger, with the time the server was down.
@@ -139,7 +141,7 @@ async fn restarting_the_server_and_the_daemon_loses_nothing() {
     let report = agent.send_heartbeat(120, now).await.expect("heartbeat");
     assert_eq!(report.seq, 4);
     assert!(!report.more_to_report);
-    assert_eq!(world.event_kinds(), [DOH, DOH, RESTARTED, DOH]);
+    assert_eq!(world.event_kinds(), [DOH, CATEGORY, DOH, RESTARTED, DOH]);
 }
 
 /// Look up a DNS-over-HTTPS resolver, which is blocked and reported.

@@ -241,6 +241,8 @@ field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
 field CategoriesConfig.list_bundle_sha256: Option<String>
+field CategoryCoverage.device_id: String
+field CategoryReport.not_blocked: BTreeSet<String>
 field ChainStart.chain_id: String
 field CheckAntiBypassRequest.dst_host: Option<String>
 field CheckAntiBypassRequest.dst_ip: Option<String>

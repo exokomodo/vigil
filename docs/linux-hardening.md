@@ -147,7 +147,7 @@ sudo chattr +i /etc/resolv.conf
 
 ### Content Categories
 
-`categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Vigil ships no list. Without a digest in the policy, the denied categories block nothing.
+`categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Vigil ships no list. Without a digest in the policy, the denied categories block nothing, and the console names them as "not blocked" to the Moderator and the user.
 
 1. **Compile the list** on the Moderator's machine from a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name. Use the category names that the policy denies:
 
@@ -170,6 +170,8 @@ sudo chattr +i /etc/resolv.conf
    deny = ["adult", "gambling"]
    list_bundle_sha256 = "<payload_sha256>"
    ```
+
+   Sign it with `--category-list lists.blk`. `vigilctl sign-policy` then warns about every denied category that has no sites in the list, and if the digest is that of another list.
 
 To change the list, install the new file first and publish the new digest right after. The daemon keeps the old list in memory until the new policy arrives and needs no restart. If it restarts in between, it treats the new file as the wrong one.
 

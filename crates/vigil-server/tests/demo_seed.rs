@@ -97,11 +97,15 @@ fn device_states(devices: &Value) -> BTreeMap<&str, &str> {
         .collect()
 }
 
-/// The ally and the user are shown the same report about browsers.
-fn check_browser_coverage(dashboard: &Value, summary: &Value) {
+/// The ally and the user are shown the same release keys, and the same reports about browsers and categories.
+fn check_coverage(dashboard: &Value, summary: &Value) {
+    assert_eq!(summary["release_keys"], dashboard["release_keys"]);
     let coverage = &dashboard["browser_coverage"];
     assert_eq!(coverage[0]["not_covered"]["Opera"], "settings_missing");
     assert_eq!(&summary["browser_coverage"], coverage);
+    let coverage = &dashboard["category_coverage"];
+    assert_eq!(coverage[0]["report"]["not_blocked"][0], "adult");
+    assert_eq!(&summary["category_coverage"], coverage);
 }
 
 fn release_key_counts(dashboard: &Value) -> BTreeMap<&str, usize> {
@@ -187,6 +191,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
         BTreeSet::from([
             "BROWSER_NOT_COVERED",
             "BYPASS_DOH_ATTEMPT",
+            "CATEGORY_NOT_BLOCKED",
             "CLEAN_UNENROLL",
             "CLOCK_TAMPER",
             "CRITICAL_DEADMAN",
@@ -219,8 +224,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
     let path = format!("/api/v1/user/{}/summary", seeded.user_id);
     let summary = server.get(&path, &session).await;
     assert_eq!(summary["active_policy_version"], 1);
-    assert_eq!(summary["release_keys"], dashboard["release_keys"]);
-    check_browser_coverage(&dashboard, &summary);
+    check_coverage(&dashboard, &summary);
     assert_eq!(
         strings(&summary["recent_requests"], "status"),
         BTreeSet::from(["approved", "denied", "pending"])

@@ -1,13 +1,14 @@
 //! Loads the compiled blocklist (`lists.blk`) that the signed policy names for its denied categories.
 
-use std::collections::BTreeSet;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use uuid::Uuid;
-use vigil_core::{Blocklist, BlocklistError, DecisionReason, PolicyBundle, TelemetryEvent};
+use vigil_core::{
+    Blocklist, BlocklistError, CategoryReport, DecisionReason, PolicyBundle, TelemetryEvent,
+};
 
 /// Where `vigil-daemon run` looks for the list unless it is told otherwise.
 pub const DEFAULT_CATEGORY_LIST_PATH: &str = "/etc/vigil/lists.blk";
@@ -103,7 +104,6 @@ impl CategoryListFile {
                     entries = list.view().entry_count(),
                     "loaded the category list"
                 );
-                warn_about_uncovered_categories(policy, &list);
                 let list = Arc::new(list);
                 self.accepted = Some(Arc::clone(&list));
                 self.reported = None;
@@ -111,6 +111,13 @@ impl CategoryListFile {
             }
             Err(err) => (None, self.report(policy, expected, &err, now_ts)),
         }
+    }
+
+    /// Which denied categories of `policy` have no effect with the list that was last accepted for it.
+    #[must_use]
+    pub fn check_categories(&self, policy: &PolicyBundle) -> CategoryReport {
+        let list = self.accepted.as_deref().map(Blocklist::view);
+        CategoryReport::new(policy, list.as_ref())
     }
 
     fn report(
@@ -142,24 +149,6 @@ impl CategoryListFile {
                 "policy_version": policy.policy_version,
             }),
         })
-    }
-}
-
-/// Log the denied categories that `list` has no entries for, because nothing blocks those.
-fn warn_about_uncovered_categories(policy: &PolicyBundle, list: &Blocklist) {
-    let view = list.view();
-    let uncovered: BTreeSet<&str> = policy
-        .categories
-        .deny
-        .iter()
-        .map(|category| category.trim())
-        .filter(|category| view.category_bitmask(category) == 0)
-        .collect();
-    if !uncovered.is_empty() {
-        tracing::warn!(
-            ?uncovered,
-            "the policy denies categories that the list does not have; nothing blocks them"
-        );
     }
 }
 

@@ -12,8 +12,10 @@ import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import {
   type BrowserCoverage,
+  type CategoryCoverage,
   browserCoverageHtml,
   canModeratorAct,
+  categoryCoverageHtml,
   codeHtml,
   deviceLabels,
   escapeHtml,
@@ -180,6 +182,7 @@ interface DashboardResponse {
   devices: DeviceSummary[];
   release_keys?: ReleaseKeys[];
   browser_coverage?: BrowserCoverage[];
+  category_coverage?: CategoryCoverage[];
   pending_requests: AccessRequestSummary[];
   recent_events: EventSummary[];
   events_not_shown: number;
@@ -195,6 +198,7 @@ interface UserPortalSummary {
   devices: DeviceSummary[];
   release_keys?: ReleaseKeys[];
   browser_coverage?: BrowserCoverage[];
+  category_coverage?: CategoryCoverage[];
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AccessRequestSummary[];
@@ -416,7 +420,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
     populateModeratorUsers(users, data.digests ?? []);
     syncOfflineRoleControls(users);
-    renderDevices(data.devices, data.release_keys ?? [], data.browser_coverage ?? []);
+    renderDevices(data.devices, data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? []);
     renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
@@ -679,10 +683,19 @@ function browsersOf(device: DeviceSummary, coverage: BrowserCoverage[], howToFix
   );
 }
 
+function categoriesOf(device: DeviceSummary, coverage: CategoryCoverage[]): string {
+  if (device.deadman_state === "unenrolled") return "";
+  return categoryCoverageHtml(
+    coverage.find((c) => c.device_id === device.id),
+    device.active_policy_version
+  );
+}
+
 function renderDevices(
   devices: DeviceSummary[],
   releaseKeys: ReleaseKeys[],
-  coverage: BrowserCoverage[]
+  coverage: BrowserCoverage[],
+  categories: CategoryCoverage[]
 ): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
@@ -693,7 +706,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${stateBadgeHtml(d.deadman_state)}</td>
@@ -1069,6 +1082,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
             <strong>${escapeHtml(label(d.id))}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
+            ${categoriesOf(d, summary.category_coverage ?? [])}
             ${supportCodesHtml([d.id])}
           </div>
           <div class="actions">

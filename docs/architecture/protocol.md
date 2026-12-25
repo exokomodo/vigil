@@ -240,8 +240,8 @@ applies `TamperEventKind::report_rule` to what it receives:
 
 | Lowest severity | Kinds |
 | --- | --- |
-| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CLEAN_UNENROLL` |
-| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `CLEAN_UNENROLL` |
+| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN` |
 
@@ -273,6 +273,21 @@ fewer or none. The metadata of both is a `BrowserReport` (`crates/vigil-core/src
 
 The server says that it reads these reports with `reads_browser_reports` in every heartbeat response, and the daemon
 sends none before that. An older server would take a journal with an event kind it does not know for a broken one.
+
+### Denied categories
+
+The Linux daemon reports [whether the categories that the policy denies are blocked](./platforms.md#category-lists):
+`CATEGORY_NOT_BLOCKED` if at least one is not, and `CATEGORIES_CHECKED` otherwise. The metadata of both is a
+`CategoryReport` (`crates/vigil-core/src/categories.rs`):
+
+| Field | Values |
+| --- | --- |
+| `policy_version` | The version of the policy that was checked |
+| `list` | `not_named` if the policy names no list, or denies nothing. `in_use` if the device uses the list that the policy names. `unusable` if it cannot |
+| `not_blocked` | The denied categories that nothing blocks, in lowercase. Empty with `unusable`, when nobody knows |
+
+The daemon sends none before a heartbeat response had `reads_category_reports`, for the reason given under
+[Browsers](#browsers).
 
 ### Content findings
 
@@ -557,7 +572,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports` and a server signature over the device ID, time and policy version. The enrollment
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_category_reports` and a server signature over the device ID, time and policy version. The enrollment
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its

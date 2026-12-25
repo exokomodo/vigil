@@ -7,8 +7,8 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BrowserProblem, DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders, SignedEnvelope,
-    UsageAggregator,
+    BrowserProblem, CategoryReport, DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders,
+    SignedEnvelope, UsageAggregator,
 };
 
 use crate::app_limits::AppLimitTracker;
@@ -134,6 +134,9 @@ pub struct DaemonState {
     /// The browsers that were last reported as not covered. `None` before the first report.
     #[serde(default)]
     pub browsers_reported: Option<BTreeMap<String, BrowserProblem>>,
+    /// What was last reported about the denied categories. `None` before the first report.
+    #[serde(default)]
+    pub categories_reported: Option<CategoryReport>,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -175,6 +178,7 @@ impl DaemonState {
             app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
             browsers_reported: None,
+            categories_reported: None,
             released: false,
             stopped_cleanly: false,
             saved_at: 0,

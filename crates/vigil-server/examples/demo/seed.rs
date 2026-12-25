@@ -158,6 +158,15 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
                     "Tor Browser": "not_supported",
                 } }),
             ),
+            event(
+                TamperEventKind::CategoryNotBlocked,
+                TelemetrySeverity::Warn,
+                json!({
+                    "policy_version": 1,
+                    "list": "not_named",
+                    "not_blocked": ["adult", "explicit-video", "proxy-bypass"],
+                }),
+            ),
         ])
         .await?;
 

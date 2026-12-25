@@ -15,15 +15,15 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::usage_collect::identify_app;
 use vigil_core::{
-    AppId, AppsConfig, BrowserProblem, Challenge, ClockGuard, ClockHealth, ContentAnalysisState,
-    CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason, DeviceKeypair, GrantScope,
-    GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey,
-    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
-    PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
-    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy,
-    device_short_id, records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
-    verify_server_time,
+    AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockGuard, ClockHealth,
+    ContentAnalysisState, CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason,
+    DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse,
+    JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret, OfflineVerifier,
+    PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard, ProtectionTier,
+    ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
+    TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator,
+    UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id, records_use, sign_device_request,
+    sign_heartbeat, verify_grant, verify_policy, verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -299,6 +299,10 @@ pub struct DaemonAgent {
     browsers_failed: BTreeSet<&'static str>,
     /// Whether the server's last answer said that it reads reports about browsers.
     server_reads_browsers: bool,
+    /// What was last reported about the denied categories. `None` before the first report.
+    categories_reported: Option<CategoryReport>,
+    /// Whether the server's last answer said that it reads reports about categories.
+    server_reads_categories: bool,
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
@@ -425,6 +429,7 @@ impl DaemonAgent {
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
         agent.browsers_reported = state.browsers_reported;
+        agent.categories_reported = state.categories_reported;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -656,6 +661,8 @@ impl DaemonAgent {
             browsers_reported: None,
             browsers_failed: BTreeSet::new(),
             server_reads_browsers: false,
+            categories_reported: None,
+            server_reads_categories: false,
             journal: None,
         }
     }
@@ -781,6 +788,9 @@ impl DaemonAgent {
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
         state.browsers_reported.clone_from(&self.browsers_reported);
+        state
+            .categories_reported
+            .clone_from(&self.categories_reported);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -819,11 +829,48 @@ impl DaemonAgent {
         queued
     }
 
+    /// Queue a report about the denied categories, once for each policy and state of the list. Returns
+    /// whether that queued an event.
+    ///
+    /// The first report waits until the server says that it reads these reports.
+    fn report_categories(&mut self) -> bool {
+        let too_early = self.categories_reported.is_none() && !self.server_reads_categories;
+        let Some(policy) = &self.active_policy else {
+            return false;
+        };
+        if self.released || self.unenrolled || too_early {
+            return false;
+        }
+        let report = self.category_list.check_categories(policy);
+        if self.categories_reported.as_ref() == Some(&report) {
+            return false;
+        }
+        let kind = if report.not_blocked.is_empty() {
+            TamperEventKind::CategoriesChecked
+        } else {
+            tracing::warn!(
+                categories = ?report.not_blocked,
+                "the policy denies categories that nothing blocks"
+            );
+            TamperEventKind::CategoryNotBlocked
+        };
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: self.clock_guard.high_water_unix_ts(),
+            severity: kind.report_rule().min_severity,
+            kind,
+            metadata: serde_json::json!(report),
+        });
+        self.categories_reported = Some(report);
+        true
+    }
+
     /// Save what happened since the last heartbeat, so that a sudden end loses little of it. A category
     /// list that was missing is looked for again.
     pub fn checkpoint(&mut self) {
         let list_reported = self.recheck_category_list();
-        if self.collect_telemetry() || self.usage_unsaved || list_reported {
+        let categories_reported = self.report_categories();
+        if self.collect_telemetry() || self.usage_unsaved || list_reported || categories_reported {
             self.usage_unsaved = false;
             self.save(false);
         }
@@ -1374,6 +1421,7 @@ impl DaemonAgent {
         now: u64,
     ) {
         self.server_reads_browsers = answer.reads_browser_reports;
+        self.server_reads_categories = answer.reads_category_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
         self.server_reads_usage = answer
