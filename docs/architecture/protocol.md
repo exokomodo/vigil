@@ -302,7 +302,8 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 `failed`. A dark screen, or an app that is not monitored, counts as `running`. No client has content analysis yet,
 so the daemon always reports `disabled`, also when the policy asks for it. The state does not affect whether a device
 is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
-not know a state accepts the heartbeat and stores `unrecognized`.
+not know a state accepts the heartbeat and stores `unrecognized`. Every state but `running`, and a heartbeat without
+the field, goes into the [gap ledger](./server.md#content-analysis).
 
 **The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.

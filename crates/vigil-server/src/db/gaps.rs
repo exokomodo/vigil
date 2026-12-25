@@ -1,13 +1,13 @@
 //! Storage of the gap ledger and of the times at which this server was not running.
 
 use rusqlite::{Connection, OptionalExtension, params};
-use vigil_core::GrantScope;
+use vigil_core::{ContentAnalysisState, GrantScope};
 
 use super::pauses::Relaxations;
 use super::{Database, DbError, NewHeartbeat, WriteTransaction, active_grants, from_i64, to_i64};
 use crate::gaps::{
-    Evidence, Gap, GapCause, GapCover, GapKind, GapPage, Period, SilenceSummary, allowed_silence,
-    classify, covered_secs, policy_interval,
+    AnalysisGap, Evidence, Gap, GapCause, GapCover, GapKind, GapPage, Period, SilenceSummary,
+    allowed_silence, classify, covered_secs, policy_interval,
 };
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::pauses::{cover_of, grants_during};
@@ -75,6 +75,37 @@ pub(super) const SCHEMA: &str = "
         last_seen_at   INTEGER NOT NULL,
         next_due_at    INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS analysis_gaps (
+        id                INTEGER PRIMARY KEY AUTOINCREMENT,
+        device_id         TEXT NOT NULL REFERENCES devices(id),
+        state             TEXT NOT NULL,
+        started_at        INTEGER NOT NULL,
+        ended_at          INTEGER CHECK (ended_at >= started_at),
+        ended_by_release  INTEGER NOT NULL DEFAULT 0
+    );
+
+    CREATE INDEX IF NOT EXISTS idx_analysis_gaps_device ON analysis_gaps (device_id, id);
+    CREATE UNIQUE INDEX IF NOT EXISTS idx_analysis_gaps_one_open ON analysis_gaps (device_id)
+        WHERE ended_at IS NULL;
+
+    CREATE TRIGGER IF NOT EXISTS analysis_gaps_never_deleted BEFORE DELETE ON analysis_gaps
+    BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
+
+    CREATE TRIGGER IF NOT EXISTS analysis_gaps_never_replaced BEFORE INSERT ON analysis_gaps
+    WHEN EXISTS (SELECT 1 FROM analysis_gaps WHERE id = NEW.id)
+      OR (NEW.ended_at IS NULL
+          AND EXISTS (SELECT 1 FROM analysis_gaps WHERE device_id = NEW.device_id AND ended_at IS NULL))
+    BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
+
+    CREATE TRIGGER IF NOT EXISTS analysis_gaps_only_closed_once BEFORE UPDATE ON analysis_gaps
+    WHEN OLD.ended_at IS NOT NULL
+      OR NEW.ended_at IS NULL
+      OR NEW.id IS NOT OLD.id
+      OR NEW.device_id IS NOT OLD.device_id
+      OR NEW.state IS NOT OLD.state
+      OR NEW.started_at IS NOT OLD.started_at
+    BEGIN SELECT RAISE(ABORT, 'the gap ledger is permanent'); END;
 
     CREATE TABLE IF NOT EXISTS heartbeat_schedules (
         device_id     TEXT PRIMARY KEY REFERENCES devices(id),
@@ -188,6 +219,44 @@ impl WriteTransaction<'_> {
              ON CONFLICT(device_id) DO UPDATE SET interval_sec = excluded.interval_sec",
             params![hb.device_id, to_i64(next_interval_sec)],
         )?;
+        Ok(())
+    }
+
+    /// Record a period without content analysis: `state` is the one an accepted heartbeat reported,
+    /// `unrecognized`, or `missing` if it reported none. Any state but `running` opens a period that
+    /// starts at the heartbeat before, unless one with the same state is open. A different state ends it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn record_analysis_gap(&self, hb: &NewHeartbeat<'_>, state: &str) -> Result<(), DbError> {
+        let conn = &self.0;
+        let open: Option<(i64, String)> = conn
+            .query_row(
+                "SELECT id, state FROM analysis_gaps WHERE device_id = ?1 AND ended_at IS NULL",
+                params![hb.device_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?;
+        let started_at = match open {
+            Some((_, ref open_state)) if open_state == state => return Ok(()),
+            Some((id, _)) => {
+                conn.execute(
+                    "UPDATE analysis_gaps SET ended_at = MAX(started_at, ?2) WHERE id = ?1",
+                    params![id, to_i64(hb.received_at)],
+                )?;
+                hb.received_at
+            }
+            None => previous_heartbeat(conn, hb)?
+                .received_at
+                .min(hb.received_at),
+        };
+        if state != ContentAnalysisState::Running.as_str() {
+            conn.execute(
+                "INSERT INTO analysis_gaps (device_id, state, started_at) VALUES (?1, ?2, ?3)",
+                params![hb.device_id, state, to_i64(started_at)],
+            )?;
+        }
         Ok(())
     }
 
@@ -314,6 +383,11 @@ impl Database {
         )?;
         let last = closed.last().map(|gap| gap.id);
         gaps.extend(closed);
+        let analysis = if before.is_none() {
+            select_analysis_gaps(&conn, user_id, limit, now)?
+        } else {
+            Vec::new()
+        };
         let older = match last {
             Some(id) => conn.query_row(
                 "SELECT COUNT(*) FROM gaps g JOIN devices d ON d.id = g.device_id
@@ -325,6 +399,7 @@ impl Database {
         };
         Ok(GapPage {
             gaps,
+            analysis,
             older,
             next_before: last.filter(|_| older > 0),
         })
@@ -489,6 +564,15 @@ fn close_gaps_of_released_devices(conn: &Connection) -> Result<(), DbError> {
             params![id, to_i64(period.1), to_i64(server_down)],
         )?;
     }
+    conn.execute(
+        "UPDATE analysis_gaps
+         SET ended_at = MAX(started_at,
+                 (SELECT unenrolled_at FROM devices d WHERE d.id = analysis_gaps.device_id)),
+             ended_by_release = 1
+         WHERE ended_at IS NULL AND device_id IN
+             (SELECT id FROM devices WHERE unenrolled_at IS NOT NULL)",
+        [],
+    )?;
     Ok(())
 }
 
@@ -602,4 +686,46 @@ fn map_gap(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Gap> {
         uptime_before_sec: optional(10)?,
         uptime_after_sec: optional(11)?,
     })
+}
+
+/// The periods without content analysis of a user's devices: every open one, then up to `limit` ended
+/// ones, latest first.
+fn select_analysis_gaps(
+    conn: &Connection,
+    user_id: &str,
+    limit: usize,
+    now: u64,
+) -> Result<Vec<AnalysisGap>, DbError> {
+    let mut stmt = conn.prepare(
+        "SELECT * FROM (
+             SELECT a.id, a.device_id, a.state, a.started_at, a.ended_at, a.ended_by_release
+             FROM analysis_gaps a JOIN devices d ON d.id = a.device_id
+             WHERE d.user_id = ?1 AND a.ended_at IS NULL
+             UNION ALL
+             SELECT * FROM (
+                 SELECT a.id, a.device_id, a.state, a.started_at, a.ended_at, a.ended_by_release
+                 FROM analysis_gaps a JOIN devices d ON d.id = a.device_id
+                 WHERE d.user_id = ?1 AND a.ended_at IS NOT NULL
+                 ORDER BY a.id DESC LIMIT ?2))
+         ORDER BY ended_at IS NOT NULL, id DESC",
+    )?;
+    let gaps = stmt
+        .query_map(
+            params![user_id, i64::try_from(limit).unwrap_or(i64::MAX)],
+            |r| {
+                let started_at = from_i64(r.get(3)?);
+                let ended_at = r.get::<_, Option<i64>>(4)?.map(from_i64);
+                Ok(AnalysisGap {
+                    id: from_i64(r.get(0)?),
+                    device_id: r.get(1)?,
+                    state: r.get(2)?,
+                    started_at,
+                    ended_at,
+                    duration_sec: ended_at.unwrap_or(now).saturating_sub(started_at),
+                    ended_by_release: r.get(5)?,
+                })
+            },
+        )?
+        .collect::<Result<Vec<_>, _>>()?;
+    Ok(gaps)
 }

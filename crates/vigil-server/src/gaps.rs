@@ -167,11 +167,34 @@ pub struct Gap {
     pub uptime_after_sec: Option<u64>,
 }
 
+/// A period in which a device reported that content analysis did not run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisGap {
+    /// Position in the ledger.
+    pub id: u64,
+    /// The device that reported it.
+    pub device_id: String,
+    /// The reported state, `unrecognized` for one this server does not know, or `missing` when the
+    /// heartbeat had none.
+    pub state: String,
+    /// When the last heartbeat before the state was reported arrived, or when the state before it ended.
+    pub started_at: u64,
+    /// When a heartbeat reported another state, or the device was released. `None` while it lasts.
+    pub ended_at: Option<u64>,
+    /// Seconds from the start to the end, or until now.
+    pub duration_sec: u64,
+    /// Whether it ended with the release of the device and not with a heartbeat.
+    pub ended_by_release: bool,
+}
+
 /// Part of a user's ledger: on the first page every open gap, then closed ones, latest first.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct GapPage {
     /// The gaps.
     pub gaps: Vec<Gap>,
+    /// On the first page, every period without content analysis that has not ended, then the latest
+    /// ended ones. Empty on later pages.
+    pub analysis: Vec<AnalysisGap>,
     /// How many older ones there are.
     pub older: u64,
     /// The `before` value that lists them.

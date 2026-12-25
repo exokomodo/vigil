@@ -23,7 +23,7 @@ use vigil_server::deadman::{
     REMINDER_INTERVAL_SECS, TRAVEL_GRACE_SECS, spawn_deadman_scheduler, sweep_deadman_switch,
     update_gap_ledger,
 };
-use vigil_server::gaps::{Gap, GapCause, GapCover, GapGrant, GapKind, GapPage};
+use vigil_server::gaps::{AnalysisGap, Gap, GapCause, GapCover, GapGrant, GapKind, GapPage};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::pauses::PauseSummary;
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -149,6 +149,27 @@ impl Harness {
     }
 
     async fn heartbeat_with(&self, seq: u64, uptime: u64, events: Vec<TelemetryEvent>) {
+        self.send_heartbeat(seq, uptime, events, HealthFlags::default())
+            .await;
+    }
+
+    /// A heartbeat that reports content analysis as `state`, any text, or leaves it out.
+    async fn heartbeat_analysis(&self, seq: u64, uptime: u64, state: Option<&str>) {
+        let health_flags = HealthFlags {
+            local_ai_state: state.map(|s| serde_json::from_value(json!(s)).expect("state")),
+            ..HealthFlags::default()
+        };
+        self.send_heartbeat(seq, uptime, Vec::new(), health_flags)
+            .await;
+    }
+
+    async fn send_heartbeat(
+        &self,
+        seq: u64,
+        uptime: u64,
+        events: Vec<TelemetryEvent>,
+        health_flags: HealthFlags,
+    ) {
         let now = self.clock.now_unix_ts();
         let payload = HeartbeatPayload {
             device_id: LAPTOP.to_owned(),
@@ -161,7 +182,7 @@ impl Harness {
             os_version: "6.12".to_owned(),
             client_version: "0.2.0".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
-            health_flags: HealthFlags::default(),
+            health_flags,
             counters_since_last: TelemetryCounters::default(),
             events,
             usage: None,
@@ -212,6 +233,12 @@ impl Harness {
         let now = self.clock.now_unix_ts();
         let page = self.state.db.list_gaps_for_user(SAM, None, 100, now);
         page.expect("gaps").gaps
+    }
+
+    fn analysis(&self) -> Vec<AnalysisGap> {
+        let now = self.clock.now_unix_ts();
+        let page = self.state.db.list_gaps_for_user(SAM, None, 100, now);
+        page.expect("gaps").analysis
     }
 
     fn only_gap(&self) -> Gap {
@@ -293,8 +320,15 @@ async fn a_daemon_killed_for_twenty_minutes_leaves_one_closed_gap_with_a_cause()
     };
     assert_eq!(h.only_gap(), expected);
 
+    let missing = h.analysis();
+    assert_eq!(missing.len(), 1, "{missing:?}");
+    assert_eq!(
+        (missing[0].state.as_str(), missing[0].started_at),
+        ("missing", T0)
+    );
     let page = json!(GapPage {
         gaps: vec![expected],
+        analysis: missing,
         older: 0,
         next_before: None,
     });
@@ -651,6 +685,124 @@ async fn older_gaps_are_listed_by_page_and_open_ones_always_come_first() {
     let ids: Vec<_> = page.gaps.iter().map(|g| g.id).collect();
     assert_eq!(ids, [2, 1]);
     assert_eq!((page.older, page.next_before), (0, None));
+}
+
+fn stretch(id: u64, state: &str, started_at: u64, ended_at: Option<u64>, now: u64) -> AnalysisGap {
+    AnalysisGap {
+        id,
+        device_id: LAPTOP.to_owned(),
+        state: state.to_owned(),
+        started_at,
+        ended_at,
+        duration_sec: ended_at.unwrap_or(now) - started_at,
+        ended_by_release: false,
+    }
+}
+
+#[tokio::test]
+async fn content_analysis_that_does_not_run_is_recorded_until_it_runs_again() {
+    let h = harness();
+    h.heartbeat_analysis(1, 0, Some("running")).await;
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(2, INTERVAL, Some("running")).await;
+    assert_eq!(h.analysis(), []);
+
+    let last_running = h.clock.now_unix_ts();
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(3, 2 * INTERVAL, Some("paused_battery"))
+        .await;
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(4, 3 * INTERVAL, Some("paused_battery"))
+        .await;
+    let now = h.clock.now_unix_ts();
+    assert_eq!(
+        h.analysis(),
+        [stretch(1, "paused_battery", last_running, None, now)]
+    );
+
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(5, 4 * INTERVAL, Some("failed")).await;
+    let failed = h.clock.now_unix_ts();
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(6, 5 * INTERVAL, Some("running")).await;
+    let back = h.clock.now_unix_ts();
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(7, 6 * INTERVAL, Some("running")).await;
+    let now = h.clock.now_unix_ts();
+    assert_eq!(
+        h.analysis(),
+        [
+            stretch(2, "failed", failed, Some(back), now),
+            stretch(1, "paused_battery", last_running, Some(failed), now),
+        ]
+    );
+    assert_eq!(h.gaps(), []);
+}
+
+#[tokio::test]
+async fn a_missing_or_unknown_analysis_state_is_recorded_and_not_taken_as_running() {
+    let h = harness();
+    h.heartbeat_analysis(1, 0, None).await;
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(2, INTERVAL, Some("dreaming")).await;
+    let second = h.clock.now_unix_ts();
+    h.run_for(INTERVAL).await;
+    h.heartbeat_analysis(3, 2 * INTERVAL, Some("disabled"))
+        .await;
+    let third = h.clock.now_unix_ts();
+    assert_eq!(
+        h.analysis(),
+        [
+            stretch(3, "disabled", third, None, third),
+            stretch(2, "unrecognized", second, Some(third), third),
+            stretch(1, "missing", T0, Some(second), third),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_release_ends_the_analysis_stretch_and_the_database_keeps_it() {
+    let h = harness();
+    h.heartbeat_analysis(1, 0, Some("disabled")).await;
+    let released_at = h.clock.advance(30);
+    h.state
+        .db
+        .set_device_deadman_state(LAPTOP, "unenrolled", Some(released_at))
+        .expect("release");
+    h.run_for(120).await;
+    let stretches = h.analysis();
+    assert_eq!(
+        stretches,
+        [AnalysisGap {
+            ended_by_release: true,
+            ..stretch(1, "disabled", T0, Some(released_at), released_at)
+        }]
+    );
+    let path = format!("/api/v1/mod/users/{SAM}/gaps");
+    assert_eq!(h.get(&path, ALLY).await["analysis"], json!(stretches));
+
+    let insert = "INTO analysis_gaps (id, device_id, state, started_at, ended_at)";
+    let db = h.sqlite();
+    for statement in [
+        "DELETE FROM analysis_gaps".to_owned(),
+        "UPDATE analysis_gaps SET ended_at = NULL WHERE id = 1".to_owned(),
+        "UPDATE analysis_gaps SET ended_at = ended_at + 1 WHERE id = 1".to_owned(),
+        "UPDATE analysis_gaps SET state = 'running' WHERE id = 1".to_owned(),
+        format!("INSERT OR REPLACE {insert} VALUES (1, '{LAPTOP}', 'running', 1, 1)"),
+    ] {
+        let refused = db.execute(&statement, []).expect_err(&statement);
+        assert!(
+            refused.sqlite_error_code() == Some(rusqlite::ErrorCode::ConstraintViolation),
+            "{statement}: {refused}"
+        );
+    }
+    let open = format!("INSERT {insert} VALUES (NULL, '{LAPTOP}', 'failed', 1, NULL)");
+    db.execute(&open, []).expect("the first open stretch");
+    let refused = db.execute(&open, []).expect_err("a second open stretch");
+    assert_eq!(
+        refused.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::ConstraintViolation)
+    );
 }
 
 #[tokio::test]
