@@ -53,8 +53,8 @@ pub use content::{
     is_random_event_id,
 };
 pub use cross_check::{
-    CrossCheckRules, Finding, FindingConfidence, FindingRule, HeartbeatSignal, LookupRule,
-    PlainRule, RulesError, Silence, Timeline, UsageRule, UsageSignal,
+    CrossCheckRules, Evidence, Finding, FindingConfidence, FindingRule, HeartbeatSignal,
+    LookupRule, PlainRule, RulesError, SignalKind, Silence, Timeline, UsageRule, UsageSignal,
 };
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,

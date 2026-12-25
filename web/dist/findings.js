@@ -1,18 +1,22 @@
-// Describes what a disagreement between the signals of a device suggests.
-const FINDING_RULES = {
-    use_without_lookups: "The device was in use for most of an hour, but its filter saw almost no lookups. The filter may have been bypassed",
-    use_during_silence: "The device reported use for time in which it sent no heartbeats. It was in use while Vigil was not reporting",
-    gateway_saw_silent_device: "The home network filter saw the device while it sent no heartbeats. The Vigil app or its tunnel may have been off",
-    analysis_off_during_browsing: "The device was used for browsing while content analysis was off or failing, although the policy asks for it",
-};
-const CONFIDENCES = {
-    low: "low confidence",
-    medium: "medium confidence",
-    high: "high confidence",
-};
-/// A sentence about the finding. A rule or confidence from a newer server is named, not hidden.
+// Describes what a disagreement between the signals of a device suggests, and the evidence for it. The
+// server writes the words. It takes no imports, so that its tests can load the source as well as the
+// compiled file.
+/// The plain-language summary of the finding, with its confidence.
 export function findingText(finding) {
-    const what = FINDING_RULES[finding.rule] ?? `Signals of the device disagree (rule "${finding.rule}")`;
-    const confidence = CONFIDENCES[finding.confidence] ?? "unknown confidence";
-    return `${what} (${confidence}, rules version ${finding.rules_version}).`;
+    return `${finding.summary} (${finding.confidence_label}, rules version ${finding.rules_version})`;
+}
+/// One line for each signal the finding was drawn from, saying what it said.
+export function evidenceLines(finding) {
+    if (finding.evidence === null) {
+        return ["The evidence for this finding was not recorded, because it was found before Vigil kept evidence."];
+    }
+    return finding.evidence.map((line) => `${line.signal}: ${line.said}`);
+}
+/// The signals that could have confirmed or contradicted the finding but were not reported, if any.
+export function unavailableText(finding) {
+    if (finding.unavailable === null)
+        return "Which signals were not available is unknown.";
+    if (finding.unavailable.length === 0)
+        return null;
+    return `Not available on this device: ${finding.unavailable.join(", ")}.`;
 }

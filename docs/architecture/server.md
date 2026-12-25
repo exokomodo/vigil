@@ -64,7 +64,8 @@ one version to the next. At each start the server runs the `CREATE` statements a
 needs, then sets the version, all in one transaction: an upgrade that fails leaves the database as it was, and the
 server does not start. A database with a newer version than the binary knows is refused and not changed. Releases
 from before the schema version do not check it. Step 1 is `log_chain::upgrade` in `db/log_chain.rs`, which adds
-the chain columns. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
+the chain columns. Step 2 is `cross_check::upgrade` in `db/cross_check.rs`, which adds `evidence_json` to
+`cross_check_findings`. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
 it begins.
 
 | Table | Holds |
@@ -86,7 +87,7 @@ it begins.
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
 | `heartbeat_schedules` | How often each device was last told to send heartbeats |
-| `cross_check_findings` | [Disagreements between signals](#cross-checks) of a device: the rule, its version, a confidence, a period and the gap it helps explain |
+| `cross_check_findings` | [Disagreements between signals](#cross-checks) of a device: the rule, its version, a confidence, a period, the gap it helps explain and its evidence |
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
 | `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
@@ -724,7 +725,16 @@ Each sweep reads the last 48 hours of signals, or the number of hours that the r
 
 - **A finding adds to a gap, it does not change its cause.** A gap without one keeps the cause the evidence
   supports, usually `unknown`.
-- **Findings are labels and times**: rule, rules version, confidence, start, end and the gap. Never content.
+- **Findings are labels, numbers and times**: rule, rules version, confidence, start, end, the gap and the evidence.
+  Never content.
+- **Each finding shows its evidence.** `evidence_json` keeps what each signal said when the finding was made, as
+  `vigil_core::Evidence`: foreground seconds, heartbeat and lookup counts, how many heartbeats said content analysis
+  was off, when a heartbeat was overdue and when the gateway answered, each with the threshold it was compared
+  against. It also keeps the signals the device did not report in the sweep's window, and those no client reports yet
+  (battery level, and screen lock and unlock). The routes return the words for these, written in
+  `vigil_core::cross_check`: `summary`, `confidence_label`, `evidence` as `{signal, said}` pairs and `unavailable`
+  as signal names. A finding stored before schema version 2 has `null` for both, and evidence that cannot be read is
+  one line that says so. A rule or confidence this server does not know is named in the summary, or called unknown.
 - **Each is stored once.** A rule finds a period of a device, and a gap, at most once, so a later sweep or a change of
   rules does not repeat it. Triggers refuse to delete, change or replace a finding, as for the gap ledger.
 - **`findings` in a gap** lists those attached to it. **`findings` in the page** lists, on the first page only, the
@@ -857,6 +867,8 @@ by the UTC offset of their latest usage.
 - **Limits.** `limits_reached` and `limits_overridden` count the stored `vigil.limit.*` events of the week, or are
   `null` if there are none, because no client enforces limits yet (#34).
 - **Gaps and pauses.** `silence` and `pauses` for the same week, as in the digest.
+- **Findings.** `findings` holds the [cross-check findings](#cross-checks) about time that starts in the week, with
+  their evidence, oldest first.
 
 `GET /api/v1/mod/users/{user_id}/time-use` needs an assignment in any role and the session in a header.
 `GET /api/v1/user/{user_id}/time-use` is for the user and their own devices, with 30 requests a minute. Both show the
@@ -865,8 +877,9 @@ seven days up to today, take no query and write `USER_TIME_USE_VIEWED` with the 
 **The weekly alert.** After each sweep, `send_weekly_digests` adds a row to `weekly_digests` for the last full week,
 Monday to Sunday, of every user who had an enrolled device in it. A server that was not running at the end of a week
 adds up to three weeks it missed. It then sends each row that is due as a `WEEKLY_TIME_USE_DIGEST` alert at `INFO`,
-whose body is the week in plain text: categories with durations per day, outliers, limits, gaps and pauses. It names
-no app, website or device. Users have no alert channel, so only moderators get it.
+whose body is the week in plain text: categories with durations per day, outliers, limits, gaps, findings and
+pauses. Each finding gives its summary and confidence, then what each signal said, then the signals that were not
+reported, or says that its evidence was not recorded. It names no app, website or device. Users have no alert channel, so only moderators get it.
 
 - The row records which channels have the alert, so a restart neither sends it again nor skips it.
 - A delivery that fails is recorded as for any alert, and the row as `WEEKLY_DIGEST_DELIVERY_FAILED`. An hour later

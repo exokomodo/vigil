@@ -347,6 +347,17 @@ impl UsagePeriod {
     }
 }
 
+/// A duration as hours and minutes, such as "7h 12m" or "45m".
+#[must_use]
+pub fn format_duration(secs: u64) -> String {
+    let minutes = secs / 60;
+    if minutes < 60 {
+        format!("{minutes}m")
+    } else {
+        format!("{}h {}m", minutes / 60, minutes % 60)
+    }
+}
+
 /// The calendar day at `ts` where local time is `utc_offset_min` ahead of UTC, in days since 1970-01-01.
 #[must_use]
 pub fn local_day(ts: u64, utc_offset_min: i32) -> i64 {
@@ -458,6 +469,15 @@ mod tests {
     const HOUR: u64 = 3_600;
     /// 2026-12-20 08:00 UTC.
     const T0: u64 = 1_797_753_600;
+
+    #[test]
+    fn durations_are_hours_and_minutes() {
+        assert_eq!(format_duration(0), "0m");
+        assert_eq!(format_duration(59), "0m");
+        assert_eq!(format_duration(45 * 60), "45m");
+        assert_eq!(format_duration(3_600), "1h 0m");
+        assert_eq!(format_duration(7 * 3_600 + 12 * 60 + 30), "7h 12m");
+    }
 
     fn period() -> UsagePeriod {
         UsagePeriod::until(T0, 90)
