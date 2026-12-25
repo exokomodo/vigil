@@ -232,6 +232,11 @@ field AuditLogRecord.actor_type: String
 field AuditLogRecord.details_json: String
 field AuditLogRecord.target_id: Option<String>
 field BackfillResp.intact_gap_ids: Vec<u64>
+field BrowserCoverage.device_id: String
+field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
+field BrowserCoverage.resolved: BTreeMap<String, BrowserResolution>
+field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
+field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
 field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
@@ -271,6 +276,7 @@ field CrossCheckFinding.rule: String
 field CrossCheckFinding.summary: String
 field CrossCheckFinding.unavailable: Option<Vec<String>>
 field CrossCheckRules.license: Option<String>
+field DaemonState.browsers_reported: Option<BTreeMap<String, BrowserProblem>>
 field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
 field DaemonState.moderator_pk_b64: String

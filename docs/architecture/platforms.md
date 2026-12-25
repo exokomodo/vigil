@@ -481,7 +481,29 @@ These cannot be covered by a policy:
 
 The Chromium and Chrome policies were not tried this way. Neither were Snap and Flatpak packages, time per website,
 and whether the VPN and Tor features are really gone: the browsers accepted those policies, which is all that was
-checked. A browser that Vigil does not manage is not reported.
+checked. [Which browsers a device reports](#browsers-that-are-not-covered) is below.
+
+### Browsers that are not covered
+
+`crates/vigil-daemon/src/browsers.rs` looks for the browsers in `KNOWN_BROWSERS` every 15 seconds and compares the
+settings that each one reads with the templates. A setting has to be right in every file of a Chromium browser that has
+it. Added settings and the strict form of YouTube's restricted mode are fine.
+
+- **What is reported:** the names of the known browsers that are not covered, and why, and of those that no longer are a
+  problem. Once when that changes, and once
+  at the start, so that "no problem" differs from "never looked". A problem alerts the ally as `WARN`. It is a notice:
+  it does not count against the streak or the score, and nothing is blocked (#262).
+- **What is not:** any other program, a browser that was covered all along, websites, or how a browser is used.
+- **Where it looks:** `/usr/bin`, `/usr/local/bin`, and the Snap and Flatpak packages installed for everyone. It does not
+  look in home directories, and it does not know a browser that is not in the list, such as a beta build of any but
+  Chrome.
+- **Snap and Flatpak packages** are reported as `unverified_package`, because nobody tried whether they read the settings.
+- **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
+  browser in the list.
+- **What "covered" does not mean:** the extension is not checked (#202).
+
+The user and the ally see the same latest report in the console, and the user also sees how to fix each problem. The
+ally's list of events has the earlier reports too.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:

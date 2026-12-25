@@ -329,6 +329,10 @@ pub enum TamperEventKind {
     BypassDnsAttempt,
     /// Attempted launch of an unauthorized browser.
     UnauthorizedBrowserLaunched,
+    /// A known browser on the device is not confirmed to have Vigil's settings.
+    BrowserNotCovered,
+    /// Every known browser has Vigil's settings, or fewer lack them than in the last report.
+    BrowsersCovered,
     /// Moderator-authorized offline break-glass unlock redeemed.
     OfflineUnlockUsed,
     /// Moderator-authorized clean device unenrollment completed.
@@ -362,6 +366,8 @@ impl TamperEventKind {
             Self::BypassQuicAttempt => "BYPASS_QUIC_ATTEMPT",
             Self::BypassDnsAttempt => "BYPASS_DNS_ATTEMPT",
             Self::UnauthorizedBrowserLaunched => "UNAUTHORIZED_BROWSER_LAUNCHED",
+            Self::BrowserNotCovered => "BROWSER_NOT_COVERED",
+            Self::BrowsersCovered => "BROWSERS_COVERED",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
@@ -376,11 +382,14 @@ impl TamperEventKind {
     pub const fn report_rule(self) -> EventReportRule {
         let (device_may_report, min_severity) = match self {
             // Browsers try QUIC on their own, and a clean release is what a moderator asked for.
-            Self::BypassQuicAttempt | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
+            Self::BypassQuicAttempt | Self::BrowsersCovered | Self::CleanUnenroll => {
+                (true, TelemetrySeverity::Info)
+            }
             // `BypassDohAttempt` covers iCloud Private Relay lookups, which Apple devices make
             // without anyone asking.
             Self::BypassDohAttempt
             | Self::UnauthorizedBrowserLaunched
+            | Self::BrowserNotCovered
             | Self::OfflineUnlockUsed
             | Self::LocalAiFlagged => (true, TelemetrySeverity::Warn),
             Self::UninstallAttempt

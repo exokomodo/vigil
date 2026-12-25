@@ -150,6 +150,14 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
                     "challenge_counter": 1,
                 }),
             ),
+            event(
+                TamperEventKind::BrowserNotCovered,
+                TelemetrySeverity::Warn,
+                json!({ "not_covered": {
+                    "Opera": "settings_missing",
+                    "Tor Browser": "not_supported",
+                } }),
+            ),
         ])
         .await?;
 

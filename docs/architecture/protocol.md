@@ -240,8 +240,8 @@ applies `TamperEventKind::report_rule` to what it receives:
 
 | Lowest severity | Kinds |
 | --- | --- |
-| `INFO` | `BYPASS_QUIC_ATTEMPT`, `CLEAN_UNENROLL` |
-| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CLEAN_UNENROLL` |
+| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN` |
 
@@ -259,6 +259,20 @@ the whole heartbeat, so that the device ends up as `missing`:
 - a server from before this rule, for any unknown kind,
 - an unknown severity,
 - an unknown field in a heartbeat whose event kinds are all known and that has no `usage`.
+
+### Browsers
+
+The Linux daemon reports [the browsers without Vigil's settings](./platforms.md#browsers-that-are-not-covered)
+with `BROWSER_NOT_COVERED` when there is a new or different problem, and with `BROWSERS_COVERED` when there are only
+fewer or none. The metadata of both is a `BrowserReport` (`crates/vigil-core/src/browsers.rs`):
+
+| Field | Values |
+| --- | --- |
+| `not_covered` | Every browser that is not covered now, with `settings_missing`, `settings_changed`, `not_supported`, `unverified_package` or `unknown` |
+| `resolved` | Those that the last report had and this one does not, with `settings_in_place` or `removed`. Left out if there are none. A browser that was `unknown` and is not there now is not listed |
+
+The server says that it reads these reports with `reads_browser_reports` in every heartbeat response, and the daemon
+sends none before that. An older server would take a journal with an event kind it does not know for a broken one.
 
 ### Content findings
 
@@ -543,7 +557,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version` and a server signature over the device ID, time and policy version. The enrollment
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports` and a server signature over the device ID, time and policy version. The enrollment
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its

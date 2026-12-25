@@ -28,10 +28,10 @@ use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
-    AssignmentRefusal, AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome,
-    DeviceRecord, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat,
-    PolicyRecord, RecordKind, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
-    WindowSummary, WriteTransaction, is_acting_role,
+    AssignmentRefusal, AuditLogRecord, BrowserCoverage, CheckInRecord, Database, DbError,
+    DeviceEventOutcome, DeviceRecord, ModeratorAssignment, ModeratorRecord, ModeratorViews,
+    NewDevice, NewHeartbeat, PolicyRecord, RecordKind, TamperEventRecord, TriageItem,
+    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
@@ -925,6 +925,8 @@ struct DashboardResp {
     digests: Vec<AccountabilityDigest>,
     /// Who can release each device that is still enrolled.
     release_keys: Vec<ReleaseKeyStatus>,
+    /// What each device last reported about its browsers.
+    browser_coverage: Vec<BrowserCoverage>,
 }
 
 async fn mod_dashboard(
@@ -951,6 +953,7 @@ async fn mod_dashboard(
     }
 
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
+    let browser_coverage = state.db.browser_coverage(&devices)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -964,6 +967,7 @@ async fn mod_dashboard(
         triage,
         digests,
         release_keys,
+        browser_coverage,
     }))
 }
 
@@ -1583,6 +1587,8 @@ struct UserSummaryResp {
     devices: Vec<DeviceRecord>,
     /// Who can release each device that is still enrolled.
     release_keys: Vec<ReleaseKeyStatus>,
+    /// What each device last reported about its browsers.
+    browser_coverage: Vec<BrowserCoverage>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
@@ -1861,6 +1867,7 @@ async fn user_summary(
         display_name: user.display_name,
         status: user.status,
         release_keys: release_keys_of_enrolled(&state, &devices)?,
+        browser_coverage: state.db.browser_coverage(&devices)?,
         devices,
         active_policy_version,
         active_policy_summary,
@@ -2206,6 +2213,7 @@ async fn device_heartbeat(
         pending_grant_ids,
         server_time_sig_ed25519: server_time_sig,
         usage_schema_version,
+        reads_browser_reports: true,
     }))
 }
 

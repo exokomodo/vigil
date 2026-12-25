@@ -174,6 +174,11 @@ ok "it refuses denied names and does not pass them on"
 direct_dns_is_blocked first || fail "an ordinary user can go around the proxy"
 ok "nobody else can ask the outside resolver"
 
+step "Report the browsers without Vigil's settings"
+browsers() { api mod/dashboard | jq -ec '.browser_coverage[0].not_covered | objects'; }
+wait_for "the device says which browsers are not covered" 40 browsers
+printf '   on this machine: %s\n' "$(browsers)"
+
 step "Notice and repair removed firewall rules"
 nft delete table inet vigil
 wait_for "the server has a FIREWALL_RULE_TAMPER event" 15 event FIREWALL_RULE_TAMPER

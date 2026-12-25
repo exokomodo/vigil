@@ -10,6 +10,7 @@ const AUCKLAND = { locale: "en-GB", timeZone: "Pacific/Auckland" };
 
 for (const [name, readable] of Object.entries({ dist, source })) {
   const {
+    browserCoverageHtml,
     canModeratorAct,
     codeHtml,
     eventFields,
@@ -212,5 +213,25 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       "<strong>Allow example.org</strong> <code>domain:example.org</code>"
     );
     assert.ok(!tierBadgeHtml('<img src=x>').includes("<img"));
+  });
+
+  test(`${name}: a report about browsers never looks better than it is`, () => {
+    const report = (not_covered) => ({ device_id: "dev_1", reported_at: TS, not_covered });
+    const html = (not_covered, howToFix) => browserCoverageHtml(report(not_covered), howToFix, LONDON);
+    assert.match(browserCoverageHtml(undefined), /not reported by this device/);
+    assert.match(html(null), /unknown/);
+    assert.match(html({}), /no problem found/);
+
+    const missing = html({ Opera: "settings_missing" });
+    assert.match(missing, /<strong>Opera:<\/strong> Vigil's settings are not installed for it\./);
+    assert.doesNotMatch(missing, /hardening guide/);
+    assert.match(html({ Opera: "settings_missing" }, true), /hardening guide/);
+
+    const fixed = browserCoverageHtml({ ...report({}), resolved: { Opera: "removed" } });
+    assert.match(fixed, /no problem found.*No longer a problem: Opera, no longer installed/);
+
+    const odd = html({ "<img src=x>": "<b>", toString: "constructor" }, true);
+    assert.ok(!odd.includes("<img") && !odd.includes("<b>"));
+    assert.match(odd, /<strong>toString:<\/strong> constructor\./);
   });
 }

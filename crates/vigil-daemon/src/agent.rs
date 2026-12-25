@@ -4,7 +4,7 @@
 
 mod release;
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,9 +15,9 @@ use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::usage_collect::identify_app;
 use vigil_core::{
-    AppId, AppsConfig, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError,
-    DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason, DeviceKeypair, GrantScope, GrantUses,
-    HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey,
+    AppId, AppsConfig, BrowserProblem, Challenge, ClockGuard, ClockHealth, ContentAnalysisState,
+    CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason, DeviceKeypair, GrantScope,
+    GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey,
     OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
     PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
     SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
@@ -28,6 +28,7 @@ use vigil_core::{
 
 use crate::app_limits::{AppLimitTracker, Moment};
 use crate::app_sessions;
+use crate::browsers::{BrowserSurvey, browser_report, wait_for_second_failure};
 use crate::category_list::CategoryListFile;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
@@ -292,6 +293,12 @@ pub struct DaemonAgent {
     server_reads_usage: bool,
     /// Whether usage changed since it was last written to the journal.
     usage_unjournaled: bool,
+    /// The browsers that were last reported as not covered. `None` before the first report.
+    browsers_reported: Option<BTreeMap<String, BrowserProblem>>,
+    /// The browsers that could not be checked the last time.
+    browsers_failed: BTreeSet<&'static str>,
+    /// Whether the server's last answer said that it reads reports about browsers.
+    server_reads_browsers: bool,
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
@@ -417,6 +424,7 @@ impl DaemonAgent {
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
+        agent.browsers_reported = state.browsers_reported;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -645,6 +653,9 @@ impl DaemonAgent {
             usage_sampled_at: monotonic_now_secs,
             server_reads_usage: false,
             usage_unjournaled: false,
+            browsers_reported: None,
+            browsers_failed: BTreeSet::new(),
+            server_reads_browsers: false,
             journal: None,
         }
     }
@@ -769,6 +780,7 @@ impl DaemonAgent {
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
+        state.browsers_reported.clone_from(&self.browsers_reported);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -885,6 +897,38 @@ impl DaemonAgent {
             elapsed_secs,
             at,
         );
+    }
+
+    /// Queue a report if the browsers that are not covered differ from the ones last reported.
+    ///
+    /// The first report waits until the server says that it reads these reports.
+    pub fn report_browsers(&mut self, mut survey: BrowserSurvey) {
+        let too_early = self.browsers_reported.is_none() && !self.server_reads_browsers;
+        if self.released || self.unenrolled || too_early {
+            return;
+        }
+        if let Some(reported) = &self.browsers_reported {
+            wait_for_second_failure(&mut survey, reported, &mut self.browsers_failed);
+        }
+        let Some((kind, report)) = browser_report(self.browsers_reported.as_ref(), &survey) else {
+            return;
+        };
+        let metadata = match serde_json::to_value(&report) {
+            Ok(metadata) => metadata,
+            Err(err) => {
+                tracing::error!(error = %err, "could not write the report about browsers");
+                return;
+            }
+        };
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: self.clock_guard.high_water_unix_ts(),
+            severity: kind.report_rule().min_severity,
+            kind,
+            metadata,
+        });
+        self.browsers_reported = Some(report.not_covered);
+        self.save(false);
     }
 
     /// Save everything because the daemon was asked to stop.
@@ -1320,7 +1364,7 @@ impl DaemonAgent {
         })
     }
 
-    /// Forget the usage in `sent` if `answer` confirms that the server stored it. `records_sent` says
+    /// Note what the server reads, and forget the usage in `sent` if `answer` confirms that it stored it. `records_sent` says
     /// whether `sent` carried the foreground time.
     fn acknowledge_usage(
         &mut self,
@@ -1329,6 +1373,7 @@ impl DaemonAgent {
         records_sent: bool,
         now: u64,
     ) {
+        self.server_reads_browsers = answer.reads_browser_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
         self.server_reads_usage = answer

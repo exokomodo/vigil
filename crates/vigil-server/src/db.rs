@@ -4,6 +4,7 @@ mod cross_check;
 mod gaps;
 mod release;
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -15,8 +16,8 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{
-    GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope,
-    SignedLogCheckpoint,
+    BrowserProblem, BrowserReport, BrowserResolution, GrantScope, LogChainError,
+    MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -387,6 +388,19 @@ pub enum DeviceEventOutcome {
     /// The device used the ID before for a different event. Nothing was stored, so the caller has to
     /// record this event under an ID of its own.
     Conflict,
+}
+
+/// What a device last reported about the browsers on it.
+#[derive(Debug, Clone, Serialize)]
+pub struct BrowserCoverage {
+    /// The device.
+    pub device_id: String,
+    /// When the server received the report.
+    pub reported_at: u64,
+    /// The browsers not confirmed to have Vigil's settings. `None` if the report could not be read.
+    pub not_covered: Option<BTreeMap<String, BrowserProblem>>,
+    /// The browsers that this report says are no longer a problem.
+    pub resolved: BTreeMap<String, BrowserResolution>,
 }
 
 /// Stored tamper / telemetry event row (`tamper_events`).
@@ -3957,6 +3971,53 @@ impl Database {
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// The latest report about browsers from each of `devices`. A device that never sent one is left out.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn browser_coverage(
+        &self,
+        devices: &[DeviceRecord],
+    ) -> Result<Vec<BrowserCoverage>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT received_at, metadata_json
+             FROM tamper_events
+             WHERE device_id = ?1 AND kind IN (?2, ?3)
+             ORDER BY rowid DESC
+             LIMIT 1",
+        )?;
+        let not_covered = TamperEventKind::BrowserNotCovered.as_str();
+        let covered = TamperEventKind::BrowsersCovered.as_str();
+        let mut coverage = Vec::new();
+        for device in devices {
+            let latest = stmt
+                .query_row(params![device.id, not_covered, covered], |r| {
+                    Ok((from_i64(r.get(0)?), r.get::<_, String>(1)?))
+                })
+                .optional()?;
+            if let Some((reported_at, metadata)) = latest {
+                let (not_covered, resolved) = match serde_json::from_str(&metadata) {
+                    Ok(BrowserReport {
+                        not_covered,
+                        resolved,
+                    }) => (Some(not_covered), resolved),
+                    Err(_) => (None, BTreeMap::new()),
+                };
+                coverage.push(BrowserCoverage {
+                    device_id: device.id.clone(),
+                    reported_at,
+                    not_covered,
+                    resolved,
+                });
+            }
+        }
+        Ok(coverage)
     }
 
     /// Compute a protected user's accountability digest (streak, posture score, triage, check-ins).

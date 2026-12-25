@@ -22,6 +22,7 @@ const EVENT_LABELS: Record<string, string> = {
   last_heartbeat_at: "Last heartbeat",
   last_heartbeat_seq: "Last heartbeat number",
   last_ts: "Last",
+  not_covered: "Not covered",
   reapplied: "Rules put back",
   reapply_error: "Error putting rules back",
   reported_metadata: "Reported details",
@@ -31,6 +32,36 @@ const EVENT_LABELS: Record<string, string> = {
   trusted_now: "Trusted time",
   udid: "UDID",
 };
+
+/** What each reported problem with a browser means, and what can be done about it. */
+const BROWSER_PROBLEMS: Record<string, [string, string]> = {
+  settings_missing: [
+    "Vigil's settings are not installed for it",
+    "Install them as the hardening guide describes, or remove the browser.",
+  ],
+  settings_changed: [
+    "Vigil's settings for it were changed",
+    "Install them again as the hardening guide describes.",
+  ],
+  not_supported: ["Vigil has no settings for it", "Remove it and use a browser that Vigil covers."],
+  unverified_package: [
+    "It is a Snap or Flatpak package, and nobody checked that it follows Vigil's settings",
+    "Install the package of your distribution or of the browser's maker instead.",
+  ],
+  unknown: ["The device could not check it", "Check that the settings files for it can be read and are valid JSON."],
+};
+
+const BROWSER_RESOLUTIONS: Record<string, string> = {
+  settings_in_place: "Vigil's settings are in place",
+  removed: "no longer installed",
+};
+
+export interface BrowserCoverage {
+  device_id: string;
+  reported_at: number;
+  not_covered: Record<string, string> | null;
+  resolved?: Record<string, string>;
+}
 
 const ACTING_ROLES = new Set(["primary", "backup", "quorum_cosigner"]);
 
@@ -81,6 +112,8 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   SAFE_MODE_BOOT: "Safe-mode boot",
   CLOCK_TAMPER: "Device clock changed",
   POLICY_ROLLBACK_ATTEMPT: "Older policy rejected",
+  BROWSER_NOT_COVERED: "Browser not covered or not checked",
+  BROWSERS_COVERED: "Browsers covered, or fewer problems with them",
   BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
   BYPASS_VPN_ATTEMPT: "Unapproved VPN or Tor blocked",
   BYPASS_QUIC_ATTEMPT: "QUIC bypass blocked",
@@ -227,6 +260,33 @@ export function scopeHtml(scope: string): string {
     return namedHtml(`Allow app ${scope.slice("app:".length)}`, scope);
   }
   return namedHtml(undefined, scope);
+}
+
+/** What a device last reported about its browsers. `howToFix` adds what can be done about each. */
+export function browserCoverageHtml(
+  coverage: BrowserCoverage | undefined,
+  howToFix = false,
+  format: TimeFormat = {}
+): string {
+  if (!coverage) return `<div class="muted">Browsers: not reported by this device</div>`;
+  const when = `<span class="muted">reported ${timeHtml(coverage.reported_at, format)}</span>`;
+  if (!coverage.not_covered) {
+    return `<div>Browsers: unknown, because the report could not be read, ${when}</div>`;
+  }
+  const problems = Object.entries(coverage.not_covered);
+  const resolved = Object.entries(coverage.resolved ?? {})
+    .map(([name, raw]) => {
+      const text = Object.hasOwn(BROWSER_RESOLUTIONS, raw) ? BROWSER_RESOLUTIONS[raw] : raw;
+      return `<div class="muted">No longer a problem: ${escapeHtml(name)}, ${escapeHtml(text)}</div>`;
+    })
+    .join("");
+  if (problems.length === 0) return `<div>Browsers: no problem found, ${when}${resolved}</div>`;
+  const items = problems.map(([name, raw]) => {
+    const [problem, fix] = Object.hasOwn(BROWSER_PROBLEMS, raw) ? BROWSER_PROBLEMS[raw] : [raw, ""];
+    const advice = howToFix && fix ? ` ${escapeHtml(fix)}` : "";
+    return `<li><strong>${escapeHtml(name)}:</strong> ${escapeHtml(problem)}.${advice}</li>`;
+  });
+  return `<div>Browsers not covered or not checked, ${when}<ul>${items.join("")}</ul>${resolved}</div>`;
 }
 
 function labelFor(key: string): string {

@@ -329,6 +329,10 @@ pub struct HeartbeatResponse {
     /// heartbeat was handled, so the device may forget it. An older server leaves it out.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage_schema_version: Option<u32>,
+    /// Whether the server knows `BROWSER_NOT_COVERED` and `BROWSERS_COVERED`. An older server leaves it
+    /// out, and would take a journal with one of them for a broken one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_browser_reports: bool,
 }
 
 /// Sign a [`HeartbeatPayload`] using the device's Ed25519 identity keypair.

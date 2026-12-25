@@ -97,6 +97,9 @@ impl AlertKind {
                 "Home device silent on the DNS gateway"
             }
             Self::Event(TamperEventKind::MdmProfileRemoved) => "MDM profile removed",
+            Self::Event(TamperEventKind::BrowserNotCovered) => {
+                "A browser is not confirmed to have Vigil's settings"
+            }
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
             Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
