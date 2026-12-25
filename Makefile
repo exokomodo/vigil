@@ -110,6 +110,11 @@ build/shims/android: ## Build the Android shim (needs JDK 17 and an Android SDK)
 .PHONY: generate
 generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
 
+.PHONY: generate/upgrade-fixtures
+generate/upgrade-fixtures: ## Write the upgrade fixtures of a release with its own code (RELEASE=v0.2.0)
+	@test -n "$(RELEASE)" || { echo 'Name the release: make generate/upgrade-fixtures RELEASE=v0.2.0' >&2; exit 2; }
+	scripts/generate-upgrade-fixtures.bash $(RELEASE)
+
 node_modules/.package-lock.json: package.json package-lock.json
 	npm ci --no-audit --no-fund
 	touch $@
