@@ -9,7 +9,7 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
-import { browserCoverageHtml, canModeratorAct, codeHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, codeHtml, deviceLabels, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
@@ -337,7 +337,10 @@ function emptyTriageText(devices) {
         ? "All enrolled devices look healthy with zero open action items."
         : "No open action items.";
 }
-function renderTriage(container, items, devices) {
+function triageDeviceHtml(item) {
+    return `${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code>`;
+}
+function renderTriage(container, items, devices, deviceHtml = triageDeviceHtml) {
     if (!items) {
         container.innerHTML = mutedText("Device health is unknown, because it could not be loaded.");
         return;
@@ -354,7 +357,7 @@ function renderTriage(container, items, devices) {
           <span class="${triageBadgeClass(item.severity)}">${escapeHtml(item.severity.toUpperCase())}</span>
         </div>
         <p>${codeHtml(item.next_step)}</p>
-        <p class="muted">${escapeHtml(item.device_name)} (${escapeHtml(item.platform)}) · <code>${escapeHtml(item.device_id)}</code></p>
+        <p class="muted">${deviceHtml(item)}</p>
       </div>`)
         .join("");
 }
@@ -596,14 +599,14 @@ function findingList(findings) {
         return "";
     return findings.map(findingHtml).join("");
 }
-function unattachedFindings(findings, names) {
+function unattachedFindings(findings, label) {
     if (findings.length === 0)
         return "";
     const cards = findings
         .map((finding) => `
     <div class="triage-card">
       <div class="triage-head">
-        <strong>${escapeHtml(names.get(finding.device_id) ?? finding.device_id)}: signals disagree</strong>
+        <strong>${escapeHtml(label(finding.device_id))}: signals disagree</strong>
         <span class="badge badge-warn">FINDING</span>
       </div>
       ${findingHtml(finding)}
@@ -639,6 +642,7 @@ function renderGaps(view, users, devices, roles = new Map()) {
         return;
     }
     const names = deviceNames(devices);
+    const label = view === "user" ? deviceLabels(devices) : (id) => names.get(id) ?? id;
     container.innerHTML = users
         .map((user, index) => {
         const role = view === "mod" ? roles.get(user.user_id) : undefined;
@@ -647,10 +651,10 @@ function renderGaps(view, users, devices, roles = new Map()) {
       <h3 data-gap-heading="${index}" tabindex="-1">${escapeHtml(user.display_name)}${badge}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
       <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
-      ${unattachedFindings(user.gaps.findings, names)}
+      ${unattachedFindings(user.gaps.findings, label)}
       ${user.gaps.gaps.length === 0
             ? `<p class="muted">No silent periods have been recorded.</p>`
-            : user.gaps.gaps.map((gap) => gapCard(gap, names.get(gap.device_id) ?? gap.device_id)).join("")}
+            : user.gaps.gaps.map((gap) => gapCard(gap, label(gap.device_id))).join("")}
       ${user.gaps.older > 0
             ? `<button type="button" class="btn" data-older-gaps="${index}" aria-label="Show older silent periods for ${escapeHtml(user.display_name)} (${user.gaps.older})">Show Older (${user.gaps.older})</button>`
             : ""}`;
@@ -702,6 +706,7 @@ function renderModeratorViews(views) {
         .join("");
 }
 function renderUserSummary(summary) {
+    const label = deviceLabels(summary.devices);
     const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
     byId("user-streak-days").textContent = showOrUnknown(summary.clean_streak_days, (days) => `${days}d`);
     byId("user-protection-score").textContent = showOrUnknown(summary.protection_score, (score) => `${score} / 100`);
@@ -711,7 +716,7 @@ function renderUserSummary(summary) {
         summary.active_policy_version === null
             ? "None"
             : showOrUnknown(summary.active_policy_version, (version) => `v${version}`);
-    renderTriage(byId("user-triage-list"), summary.triage, summary.devices);
+    renderTriage(byId("user-triage-list"), summary.triage, summary.devices, (item) => escapeHtml(`${label(item.device_id)} (${item.platform})`));
     renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
     askAccess.show(summary);
     renderModeratorViews(summary.moderator_views);
@@ -725,9 +730,10 @@ function renderUserSummary(summary) {
             .map((d) => `
         <div class="card-row">
           <div>
-            <strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})
+            <strong>${escapeHtml(label(d.id))}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
+            ${supportCodesHtml([d.id])}
           </div>
           <div class="actions">
             ${tierBadgeHtml(d.protection_tier)}

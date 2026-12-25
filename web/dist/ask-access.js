@@ -1,7 +1,7 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 import { reportFailure } from "./failure-messages.js";
-import { escapeHtml, formatDuration, namedHtml, scopeHtml, timeHtml } from "./readable.js";
+import { deviceLabels, escapeHtml, formatDuration, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
 const STATUSES = {
     pending: ["Waiting for an answer", "badge-info"],
     approved: ["Approved", "badge-ok"],
@@ -24,8 +24,9 @@ export function usableDevices(devices) {
     return devices.filter((device) => device.deadman_state !== "unenrolled");
 }
 export function deviceOptionsHtml(devices) {
+    const label = deviceLabels(devices);
     return devices
-        .map((device) => `<option value="${escapeHtml(device.id)}">${escapeHtml(device.name)} (${escapeHtml(device.platform)})</option>`)
+        .map((device) => `<option value="${escapeHtml(device.id)}">${escapeHtml(label(device.id))} (${escapeHtml(device.platform)})</option>`)
         .join("");
 }
 function statusBadgeHtml(status) {
@@ -35,18 +36,19 @@ function statusBadgeHtml(status) {
 export function requestsHtml(requests, devices) {
     if (requests.length === 0)
         return `<p class="muted">You have not asked for anything yet.</p>`;
-    const names = new Map(devices.map((device) => [device.id, device.name]));
+    const label = deviceLabels(devices);
     return requests
         .map((request) => {
         const answered = request.resolved_at === null ? "" : ` · Answered ${timeHtml(request.resolved_at)}`;
         return `
       <div class="card-row">
         <div>
-          ${scopeHtml(request.requested_scope)}
+          ${scopeWordsHtml(request.requested_scope)}
           <span class="muted">for ${formatDuration(request.requested_ttl_s)} on</span>
-          ${namedHtml(names.get(request.device_id), request.device_id)}
+          <strong>${escapeHtml(label(request.device_id))}</strong>
           <p>${escapeHtml(request.user_reason)}</p>
           <p class="muted">Asked ${timeHtml(request.created_at)}${answered}</p>
+          ${supportCodesHtml([request.requested_scope, request.device_id])}
         </div>
         ${statusBadgeHtml(request.status)}
       </div>`;
