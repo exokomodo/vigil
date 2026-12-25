@@ -15,6 +15,7 @@
 //! - Today's app sessions under the policy's app limits, and the limit events to report (`app_limits`);
 //! - The check whether people on the device can become root (`health`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
+//! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
 
 pub mod agent;
@@ -28,6 +29,7 @@ pub mod outbox;
 pub mod state;
 pub mod status;
 pub mod templates;
+pub mod usage;
 pub mod windows;
 
 pub use agent::{

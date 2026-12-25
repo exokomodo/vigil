@@ -16,8 +16,9 @@ use vigil_core::{
     HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
     OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyVersionGuard, ProtectionTier,
     ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
-    TelemetrySeverity, UnlockGrant, UsageReport, VerifiedPolicy, device_short_id, records_use,
-    sign_device_request, sign_heartbeat, verify_grant, verify_server_time,
+    TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator, UsageReport,
+    VerifiedPolicy, device_short_id, records_use, sign_device_request, sign_heartbeat,
+    verify_grant, verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -27,6 +28,7 @@ use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
+use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 
 /// Longest wait for a connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -255,9 +257,17 @@ pub struct DaemonAgent {
     last_firewall_check: Option<bool>,
     /// Today's app sessions, and the limit events the server has not stored.
     app_limits: AppLimitTracker,
-    /// Whether the server's last answer said that it stores usage. Until it does, usage is not sent,
-    /// because an older server refuses the whole heartbeat.
-    server_takes_usage: bool,
+    /// Foreground time not yet acknowledged.
+    usage: UsageAggregator,
+    /// Whether a sample of the foreground worked since usage was last acknowledged. Without one, no report
+    /// is sent, because an empty one would say that nothing happened.
+    usage_measured: bool,
+    /// Whether usage changed since the state was last saved.
+    usage_unsaved: bool,
+    /// Reading of the monotonic clock at the last sample of the foreground.
+    usage_sampled_at: u64,
+    /// Whether the server's last answer said that it reads usage.
+    server_reads_usage: bool,
 }
 
 impl DaemonAgent {
@@ -369,6 +379,7 @@ impl DaemonAgent {
         agent.unreadable_grants = state.unreadable_grants;
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
+        agent.usage = state.usage;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -564,7 +575,11 @@ impl DaemonAgent {
             last_heartbeat_ack_at: None,
             last_firewall_check: None,
             app_limits: AppLimitTracker::default(),
-            server_takes_usage: false,
+            usage: UsageAggregator::default(),
+            usage_measured: false,
+            usage_unsaved: false,
+            usage_sampled_at: monotonic_now_secs,
+            server_reads_usage: false,
         }
     }
 
@@ -647,6 +662,7 @@ impl DaemonAgent {
         state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.app_limits.clone_from(&self.app_limits);
+        state.usage.clone_from(&self.usage);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -673,9 +689,38 @@ impl DaemonAgent {
 
     /// Save what happened since the last heartbeat, so that a sudden end loses little of it.
     pub fn checkpoint(&mut self) {
-        if self.collect_telemetry() {
+        if self.collect_telemetry() || self.usage_unsaved {
+            self.usage_unsaved = false;
             self.save(false);
         }
+    }
+
+    /// Count the time since the last sample, by the monotonic clock at `monotonic_secs`, for what
+    /// `sample` found, or nothing if the foreground could not be read. More than twice
+    /// [`USAGE_SAMPLE_INTERVAL`] is not counted, because a longer wait means the device was asleep or the
+    /// daemon stalled.
+    pub fn record_usage(
+        &mut self,
+        sample: Option<&ForegroundSample>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        let elapsed = monotonic_secs
+            .saturating_sub(self.usage_sampled_at)
+            .min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
+        self.usage_sampled_at = monotonic_secs;
+        let Some(sample) = sample else {
+            return;
+        };
+        self.usage.record(
+            wall_unix_ts,
+            sample.utc_offset_min,
+            u32::try_from(elapsed).unwrap_or(u32::MAX),
+            sample.app.as_ref(),
+            sample.idle,
+        );
+        self.usage_measured = true;
+        self.usage_unsaved = true;
     }
 
     /// Save everything because the daemon was asked to stop.
@@ -694,7 +739,7 @@ impl DaemonAgent {
     #[must_use]
     pub fn has_unsent_events(&self) -> bool {
         !self.pending_events.is_empty()
-            || (self.server_takes_usage && !self.app_limits.pending_events().is_empty())
+            || (self.server_reads_usage && !self.app_limits.pending_events().is_empty())
     }
 
     /// Enrolled device identifier (`dev_...`).
@@ -1007,12 +1052,12 @@ impl DaemonAgent {
 
         self.collect_telemetry();
         let batch = self.pending_events.next_batch();
-        let usage = self.usage_to_send();
-        let usage_sent = usage.as_ref().map_or(0, |report| report.events.len());
         let seq = self.heartbeat_seq.saturating_add(1);
         // Saved before it is used, so that a restart never uses it a second time.
         self.heartbeat_seq = seq;
         self.save(false);
+        let records_sent = self.usage_measured;
+        let usage = self.usage_to_send(wall_unix_ts);
 
         let payload = HeartbeatPayload {
             device_id: self.device_id.clone(),
@@ -1028,13 +1073,15 @@ impl DaemonAgent {
             health_flags,
             counters_since_last: self.pending_events.counters().clone(),
             events: batch.events.clone(),
-            usage,
+            usage: usage.clone(),
         };
 
         let asked = Instant::now();
         let hb_resp = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
+                // The server may have been replaced by one that refuses usage.
+                self.server_reads_usage = false;
                 if !failure.maybe_recorded {
                     self.heartbeat_seq = seq - 1;
                     self.save(false);
@@ -1044,12 +1091,8 @@ impl DaemonAgent {
         };
         self.pending_events.acknowledge(&batch);
         self.pending_events.acknowledge_counters();
-        // Without the version, the server did not store the usage, and it is sent again.
-        self.server_takes_usage = hb_resp.usage_schema_version.is_some();
-        if self.server_takes_usage {
-            self.app_limits.acknowledge(usage_sent);
-        }
         self.last_heartbeat_ack_at = Some(wall_unix_ts);
+        self.acknowledge_usage(&hb_resp, usage.as_ref(), records_sent, wall_unix_ts);
         self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,
@@ -1090,13 +1133,44 @@ impl DaemonAgent {
         })
     }
 
-    /// The limit events for the next heartbeat, if the server stores usage and there are any. Never an
-    /// empty report, which would say that the device measured usage and nothing was used, and no
-    /// records, because this daemon does not count time for reporting.
-    fn usage_to_send(&self) -> Option<UsageReport> {
+    /// Forget the usage in `sent` if `answer` confirms that the server stored it. `records_sent` says
+    /// whether `sent` carried the foreground time.
+    fn acknowledge_usage(
+        &mut self,
+        answer: &HeartbeatResponse,
+        sent: Option<&UsageReport>,
+        records_sent: bool,
+        now: u64,
+    ) {
+        // The version in the answer also confirms that the usage in the heartbeat was stored. Without
+        // it, the usage is sent again.
+        self.server_reads_usage = answer
+            .usage_schema_version
+            .is_some_and(|version| version >= USAGE_SCHEMA_VERSION);
+        if let (Some(sent), true) = (sent, self.server_reads_usage) {
+            if records_sent {
+                self.usage.acknowledge(sent, now);
+                self.usage_measured = false;
+            }
+            self.app_limits.acknowledge(sent.events.len());
+        }
+    }
+
+    /// The usage for the next heartbeat, if the server reads it: the foreground time if a sample worked
+    /// since the last report, and the limit events waiting. Nothing when neither is there, because an
+    /// empty report would say that the device measured usage and nothing was used.
+    fn usage_to_send(&self, now: u64) -> Option<UsageReport> {
         let events = self.app_limits.pending_events();
-        (self.server_takes_usage && !events.is_empty()).then(|| UsageReport {
-            records: Vec::new(),
+        if !self.server_reads_usage || (!self.usage_measured && events.is_empty()) {
+            return None;
+        }
+        let records = if self.usage_measured {
+            self.usage.report(now).records
+        } else {
+            Vec::new()
+        };
+        Some(UsageReport {
+            records,
             events: events.to_vec(),
         })
     }

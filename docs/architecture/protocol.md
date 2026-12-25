@@ -217,7 +217,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `health_flags` | DNS proxy, network filter, owner/MDM, clock, and local AI state |
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
-| `usage` | Optional: [time spent in apps](#usage). The Linux daemon sends limit events only |
+| `usage` | Optional: [time spent in apps](#usage), and limit events. Only the Linux daemon sends it |
 
 ### Events
 
@@ -354,9 +354,12 @@ This has effects that are not faults:
 ### Usage
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
-`crates/vigil-core/src/usage.rs` defines and checks it. **No client collects or sends time yet** (#31, #32, #33).
-The Linux daemon sends `vigil.limit.reached` and `vigil.limit.overridden` events, with no records, once the server's
-last answer had `usage_schema_version`, and only for app sessions it is told about, which nothing does yet (#32). The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
+`crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
+Linux daemon sends it, and only from an X11 session ([platforms](./platforms.md#linux)). Android, iOS, macOS,
+Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
+`vigil.limit.reached` and `vigil.limit.overridden` events, but only for the app sessions it is told about, which
+nothing in `vigil-daemon run` does yet ([platforms](./platforms.md#policy-sections-by-client)). A password manager,
+banking or health app is reported as `vigil.sensitive`, with its category and no domain. The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
 
 ```json
 {

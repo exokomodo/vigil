@@ -12,6 +12,7 @@ use vigil_core::{
     StarterProfileKind, build_starter_policy,
 };
 use vigil_daemon::DaemonAgent;
+use vigil_daemon::usage::ForegroundSample;
 use vigil_server::clock::ServerClock as _;
 use vigil_server::db::UsageQuery;
 
@@ -58,15 +59,18 @@ async fn beat(world: &World, agent: &mut DaemonAgent, uptime: u64, now: u64) {
     agent.send_heartbeat(uptime, now).await.expect("heartbeat");
 }
 
-/// Names of the usage events the server stored, in alphabetical order.
-fn stored_events(world: &World) -> Vec<String> {
-    let summary = world
+fn stored(world: &World) -> vigil_server::db::UsageSummary {
+    world
         .state
         .db
         .read_usage("usr_sam", &UsageQuery::default(), world.clock.now_unix_ts())
         .expect("usage")
-        .expect("user");
-    let mut names: Vec<String> = summary.events.into_iter().map(|e| e.name).collect();
+        .expect("user")
+}
+
+/// Names of the usage events the server stored, in alphabetical order.
+fn stored_events(world: &World) -> Vec<String> {
+    let mut names: Vec<String> = stored(world).events.into_iter().map(|e| e.name).collect();
     names.sort();
     names
 }
@@ -141,11 +145,20 @@ async fn a_soft_override_reaches_the_server() {
         "not sent before the server said that it stores usage"
     );
     assert!(agent.has_unsent_events());
+    // The foreground sampler's time goes in the same report as the events.
+    let focused = ForegroundSample {
+        app: Some(game()),
+        idle: false,
+        utc_offset_min: 0,
+    };
+    agent.record_usage(Some(&focused), UPTIME + 5 * MIN - 1, T0 + 5 * MIN - 1);
     beat(&world, &mut agent, UPTIME + 5 * MIN, T0 + 5 * MIN).await;
     assert_eq!(
         stored_events(&world),
         ["vigil.limit.overridden", "vigil.limit.reached"]
     );
+    let apps: Vec<String> = stored(&world).apps.into_iter().map(|a| a.app_id).collect();
+    assert_eq!(apps, [GAME]);
     assert!(!agent.has_unsent_events());
     beat(&world, &mut agent, UPTIME + 6 * MIN, T0 + 6 * MIN).await;
     assert_eq!(stored_events(&world).len(), 2, "sent once");

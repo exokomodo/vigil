@@ -1,0 +1,25 @@
+{
+  "device": {
+    "id": "dev_5b9a784a75a14d51be8a8c3c0c0ab132",
+    "secret_b64": "REREREREREREREREREREREREREREREREREREREREREQ"
+  },
+  "last_heartbeat_at": 1797602700,
+  "moderator": {
+    "email": "ally@example.test",
+    "id": "mod_e74197e91a3c4198aa20e8966c906c74",
+    "password": "correct-horse-battery-staple",
+    "secret_b64": "TU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU1NTU0"
+  },
+  "next_heartbeat": {
+    "body": "{\"device_id\":\"dev_5b9a784a75a14d51be8a8c3c0c0ab132\",\"seq\":4,\"device_unix_ts\":1797603600,\"monotonic_uptime_sec\":3700,\"active_policy_version\":1,\"active_policy_sha256\":\"\",\"platform\":\"linux\",\"os_version\":\"6.12\",\"client_version\":\"0.2.0\",\"protection_tier\":\"TIER_2_HARDENED\",\"health_flags\":{\"dns_proxy_active\":true,\"network_filter_active\":true,\"device_owner_or_mdm_active\":true,\"clock_verified\":true,\"local_ai_state\":\"disabled\"},\"counters_since_last\":{\"dns_queries_total\":160,\"dns_blocked\":4,\"sni_blocked\":0,\"bypass_attempts_blocked\":0},\"events\":[],\"signature_ed25519\":\"eT_fCWllAEGXb2Fb3vGScFQufIjYoMFJqRMvDSQYhUqfqRTsJX15afG9IKTFY98kLGbZJhxTjKwaM0Nk4dGdCw\"}",
+    "path": "/api/v1/heartbeat",
+    "signature": "QdgCKq2RWkUORdTfALlvH3wHoombPzd0f5gpodGGI1W_PGAHIcPcRhlvqIQTRnZhwNy4Czue_IHHVKCvtPfvCw",
+    "timestamp": 1797603600
+  },
+  "policy": {
+    "id": "pol_upgrade",
+    "version": 1
+  },
+  "release": "0.2.0",
+  "user_id": "usr_136599d5846d4dd2bdb000925d52909b"
+}
