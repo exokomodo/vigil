@@ -8,6 +8,7 @@ pub mod api;
 pub mod bootstrap;
 pub mod clock;
 pub mod content_reports;
+pub mod cross_check;
 pub mod db;
 pub mod deadman;
 pub mod destination;
@@ -34,7 +35,7 @@ use std::sync::Arc;
 use axum::Router;
 use rand_core::{OsRng, RngCore};
 use tokio::net::TcpListener;
-use vigil_core::ServerKeypair;
+use vigil_core::{CrossCheckRules, ServerKeypair};
 
 use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
@@ -70,6 +71,8 @@ pub struct AppState {
     pub bootstrap_token: Option<BootstrapToken>,
     /// Days that reported usage is kept.
     pub usage_retention_days: u32,
+    /// Rules that compare the signals of a device.
+    pub cross_check_rules: Arc<CrossCheckRules>,
 }
 
 impl AppState {
@@ -88,6 +91,7 @@ impl AppState {
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
+            cross_check_rules: Arc::new(CrossCheckRules::bundled()),
         }
     }
 
@@ -111,6 +115,7 @@ impl AppState {
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
+            cross_check_rules: Arc::new(CrossCheckRules::bundled()),
         }
     }
 
@@ -139,6 +144,13 @@ impl AppState {
     #[must_use]
     pub fn with_usage_retention_days(mut self, days: u32) -> Self {
         self.usage_retention_days = days;
+        self
+    }
+
+    /// Compare the signals of devices by `rules` instead of the bundled ones.
+    #[must_use]
+    pub fn with_cross_check_rules(mut self, rules: CrossCheckRules) -> Self {
+        self.cross_check_rules = Arc::new(rules);
         self
     }
 

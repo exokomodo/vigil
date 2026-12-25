@@ -6,6 +6,7 @@ pub mod antibypass;
 pub mod blocklist;
 pub mod clock;
 pub mod content;
+pub mod cross_check;
 pub mod crypto;
 pub mod dns;
 pub mod grant_limits;
@@ -42,6 +43,10 @@ pub use content::{
     ContentPlatform, ContentReport, ContentSurface, DropReason, DroppedFindings,
     MalformedContentReport, NotRegistrableDomain, RegistrableDomain, ReportedAnalysisState,
     is_random_event_id,
+};
+pub use cross_check::{
+    CrossCheckRules, Finding, FindingConfidence, FindingRule, HeartbeatSignal, LookupRule,
+    PlainRule, RulesError, Silence, Timeline, UsageRule, UsageSignal,
 };
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,

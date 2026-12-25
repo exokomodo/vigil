@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
+use vigil_core::CrossCheckRules;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::deadman::spawn_deadman_scheduler;
@@ -70,6 +71,11 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..=3650)
     )]
     usage_retention_days: u32,
+
+    /// File of rules that compare the signals of a device, in the shape of
+    /// `data/cross-check-rules.toml`. Without it, the rules built into the server apply.
+    #[arg(long, value_name = "PATH")]
+    cross_check_rules: Option<PathBuf>,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -160,9 +166,11 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_command(command, &args.db, &key_source, now).map_err(|err| err.to_string())?;
         return Ok(());
     }
+    let rules = load_cross_check_rules(args.cross_check_rules.as_deref())?;
     let (db, server_keypair) =
         open_database(&args.db, &key_source, now).map_err(|err| err.to_string())?;
     let mut state = AppState::new(db)
+        .with_cross_check_rules(rules)
         .with_server_keypair(server_keypair)
         .with_dns_queries_per_minute(args.dns_queries_per_minute)
         .with_usage_retention_days(args.usage_retention_days);
@@ -236,4 +244,25 @@ async fn stop_requested() {
         }
     }
     interrupt.await;
+}
+
+/// The rules in `path`, or the bundled ones without it.
+fn load_cross_check_rules(path: Option<&Path>) -> Result<CrossCheckRules, String> {
+    let Some(path) = path else {
+        return Ok(CrossCheckRules::bundled());
+    };
+    let text = std::fs::read_to_string(path).map_err(|err| {
+        format!(
+            "could not read the cross-check rules in {}: {err}. Fix the path given to \
+             --cross-check-rules, or leave the option out to use the built-in rules.",
+            path.display()
+        )
+    })?;
+    CrossCheckRules::from_toml(&text).map_err(|err| {
+        format!(
+            "the cross-check rules in {} were refused: {err}. Compare the file with \
+             data/cross-check-rules.toml.",
+            path.display()
+        )
+    })
 }

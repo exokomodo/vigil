@@ -31,6 +31,9 @@ column check_ins.id TEXT
 column check_ins.mood TEXT
 column check_ins.note TEXT
 column check_ins.user_id TEXT
+column cross_check_findings.confidence TEXT
+column cross_check_findings.device_id TEXT
+column cross_check_findings.rule TEXT
 column device_moderator_pins.device_id TEXT
 column device_moderator_pins.moderator_id TEXT
 column device_moderator_pins.moderator_key_id TEXT
@@ -246,6 +249,10 @@ field CreateEnrollmentTokenResp.user_id: String
 field CreateUnenrollQuorumReq.reason: String
 field CreateUserReq.display_name: String
 field CreateUserReq.email: Option<String>
+field CrossCheckFinding.confidence: String
+field CrossCheckFinding.device_id: String
+field CrossCheckFinding.rule: String
+field CrossCheckRules.license: Option<String>
 field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
 field DaemonState.moderator_pk_b64: String

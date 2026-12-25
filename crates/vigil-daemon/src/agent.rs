@@ -43,7 +43,7 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Longest wait between attempts to send a heartbeat. The shortest grace window of the starter profiles
 /// is 30 minutes.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(300);
+const MAX_RETRY_DELAY: Duration = Duration::from_mins(5);
 
 /// How long to wait before the next heartbeat after `failures` in a row, for a device that normally
 /// sends one every `interval`.

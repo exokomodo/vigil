@@ -4,6 +4,7 @@
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
+import { type CrossCheckFinding, findingText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
@@ -138,12 +139,14 @@ interface Gap {
   skipped_heartbeats: number | null;
   uptime_before_sec: number | null;
   uptime_after_sec: number | null;
+  findings: CrossCheckFinding[];
 }
 
 interface GapPage {
   gaps: Gap[];
   older: number;
   next_before: number | null;
+  findings: CrossCheckFinding[];
 }
 
 interface SilenceSummary {
@@ -811,7 +814,36 @@ function gapCard(gap: Gap, deviceName: string): string {
       <p>${escapeHtml(gapCauseText(gap))}.</p>
       <p class="muted">${timeHtml(gap.started_at)} until ${until}</p>
       <p class="muted">${escapeHtml(gapNotes(gap).join(" "))}</p>
+      ${findingList(gap.findings)}
     </div>`;
+}
+
+function findingList(findings: CrossCheckFinding[]): string {
+  if (findings.length === 0) return "";
+  return `<ul>${findings
+    .map(
+      (finding) =>
+        `<li>${escapeHtml(findingText(finding))} <span class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</span></li>`
+    )
+    .join("")}</ul>`;
+}
+
+function unattachedFindings(findings: CrossCheckFinding[], names: Map<string, string>): string {
+  if (findings.length === 0) return "";
+  const cards = findings
+    .map(
+      (finding) => `
+    <div class="triage-card">
+      <div class="triage-head">
+        <strong>${escapeHtml(names.get(finding.device_id) ?? finding.device_id)}: signals disagree</strong>
+        <span class="badge badge-warn">FINDING</span>
+      </div>
+      <p>${escapeHtml(findingText(finding))}</p>
+      <p class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</p>
+    </div>`
+    )
+    .join("");
+  return `<p class="muted">Signals that disagree outside any silent period, latest first:</p>${cards}`;
 }
 
 function silenceText({ silence, window }: UserGaps): string {
@@ -856,6 +888,7 @@ function renderGaps(
       <h3 data-gap-heading="${index}" tabindex="-1">${escapeHtml(user.display_name)}${badge}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
       <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
+      ${unattachedFindings(user.gaps.findings, names)}
       ${
         user.gaps.gaps.length === 0
           ? `<p class="muted">No silent periods have been recorded.</p>`
@@ -877,7 +910,7 @@ function renderGaps(
       try {
         const page = await fetchOlderGaps(view, user);
         if (!btn.isConnected) return;
-        user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
+        user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps], findings: user.gaps.findings };
         renderGaps(view, users, devices, roles);
         const nextFocus =
           container.querySelector<HTMLElement>(`button[data-older-gaps="${index}"]`) ??
