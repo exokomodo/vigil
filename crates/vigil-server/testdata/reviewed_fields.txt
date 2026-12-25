@@ -645,6 +645,9 @@ field UsageSummary.user_id: String
 field UsageTotal.app_category: String
 field UsageTotal.day: String
 field UsageTotal.device_id: String
+field UserAccessRequestReq.device_id: String
+field UserAccessRequestReq.domain: String
+field UserAccessRequestReq.user_reason: String
 field UserLoginCodeResp.login_code: String
 field UserLoginCodeResp.user_id: String
 field UserLoginReq.login_code: String

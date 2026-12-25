@@ -486,6 +486,25 @@ async fn text_that_a_person_writes_is_refused_when_it_holds_an_image() {
         assert_eq!(status, StatusCode::CREATED, "{path}: {answer}");
     }
 
+    let user_session = random();
+    h.state
+        .db
+        .create_user_session(&user_session, SAM, T0, T0 + 86_400)
+        .expect("session");
+    let asked = json!({
+        "device_id": LAPTOP,
+        "domain": "a.example",
+        "requested_ttl_s": 60,
+        "user_reason": base64,
+    });
+    let request = Request::post(format!("/api/v1/user/{SAM}/access-requests"))
+        .header(header::AUTHORIZATION, format!("Bearer {user_session}"))
+        .body(Body::from(asked.to_string()))
+        .expect("request");
+    let (status, answer) = h.send(request).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(!holds_piece_of(&answer, &picture));
+
     let request = Request::post(format!("/api/v1/mod/users/{SAM}/check-ins"))
         .header(header::AUTHORIZATION, format!("Bearer {}", h.session))
         .header(header::CONTENT_TYPE, "application/json")

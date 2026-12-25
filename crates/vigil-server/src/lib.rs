@@ -4,6 +4,7 @@
 //! dead-man's-switch scheduling, pluggable alert dispatchers (Webhook, `ntfy`, SMTP, Memory),
 //! and an embedded Moderator + Transparent User web portal.
 
+pub mod access_requests;
 pub mod api;
 pub mod bootstrap;
 pub mod clock;

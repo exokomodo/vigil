@@ -141,7 +141,7 @@ reverse proxy that logs full URLs therefore logs the secret.
 | Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, get an offline code or login code, or read signed grants and MDM command contents |
 | Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy, a grant or a release |
 | Device | Report its own state | Change policy, or mark itself released without a release that enough key holders signed |
-| User | See their summary, post check-ins, request exceptions through a device | Approve their own request |
+| User | See their summary, post check-ins, request exceptions for their own devices | Approve their own request |
 
 ### Assignment rules
 

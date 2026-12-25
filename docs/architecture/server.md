@@ -33,6 +33,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | --- | --- |
 | `main.rs`, `lib.rs` | Startup and shared state |
 | `api.rs` | Router, handlers and authentication |
+| `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
@@ -82,7 +83,7 @@ it begins.
 | `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
 | `policies` | Every published signed policy version |
 | `unlock_grants` | Signed grants |
-| `access_requests` | Exceptions requested from a device, and their outcome |
+| `access_requests` | Exceptions requested for a device, by the device or by its user, and their outcome |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
@@ -138,6 +139,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body |
 | Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests` | Signed device request |
@@ -255,6 +257,21 @@ A password chosen at registration needs at least 15 characters, the minimum that
 where a password is the only factor. It must not be the account's email address. There are no other rules.
 Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
 working. No route changes a password. Registration is only in the API: the console has no form for it.
+
+#### Asking for access
+
+A grant is signed for one device, so every request names one. A device asks for itself. A user asks from the console
+with `device_id`, `domain`, `requested_ttl_s` and `user_reason`, and the session alone decides who is asking. A device
+of someone else gets the same 404 as one that does not exist, and a released device gets a 409. The domain has to be a
+full host name, and is stored as the scope `domain:<name>`.
+
+`submit` in `access_requests.rs` handles both kinds alike: the reason has 1 to 2,000 characters, the scope at most 300,
+the time is at most 30 days, and neither text may hold [binary data](../no-image-data.md). One user may send 10 requests
+an hour, counted together over the console and all their devices. Each one alerts the moderators and writes
+`ACCESS_REQUEST_SUBMITTED` with the user as the actor. The entry has the device and the length of time, not the scope or
+the reason.
+
+The user reads the state of their latest 25 requests in the summary. There is no other route for it.
 
 #### Answering an access request
 
@@ -416,7 +433,7 @@ The summary and check-in routes accept either that session or a signed request f
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
 limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
 log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
-too.
+too. The [access request](#asking-for-access) route accepts only the session as well.
 
 A separate operator role is planned in #39.
 
