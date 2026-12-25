@@ -956,7 +956,7 @@ function renderModeratorViews(views: ModeratorViews[] | undefined): void {
   }
   const now = Date.now() / 1000;
   box.innerHTML = views
-    .map((v) => `<p><strong>${escapeHtml(v.display_name)}</strong> ${escapeHtml(recordViewText(v, now))}</p>`)
+    .map((v) => `<p><strong>${escapeHtml(v.display_name)}:</strong> ${escapeHtml(recordViewText(v, now))}</p>`)
     .join("");
 }
 
