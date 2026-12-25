@@ -43,8 +43,8 @@ pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 mod usage;
 
 pub use usage::{
-    DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
-    WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
+    DueWeeklyDigest, MAX_UNCATEGORIZED_APPS, TimeUseDay, UncategorizedApp, UsageDevice, UsageQuery,
+    UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS, WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
 };
 
 type HmacSha256 = Hmac<Sha256>;

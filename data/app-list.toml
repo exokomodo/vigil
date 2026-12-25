@@ -1,0 +1,88 @@
+# Vigil App List
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# Common Linux apps, sorted into the categories of app-categories.toml. Each name is the process name, the
+# Snap name or the Flatpak ID of an app, in lowercase. The whole name has to match. Linux cuts process names
+# to 15 bytes, and the lookup in crates/vigil-core/src/app_list.rs allows for that, so write names in full.
+#
+# Only apps whose main purpose is the category belong here. Chat apps are `messaging` and are not listed, and
+# websites in a browser are not apps. Never list a browser, or an app for passwords, banking or health.
+
+schema_version = 1
+license = "CC0-1.0"
+
+[categories]
+social = [
+    # Fediverse
+    "tuba",
+    "dev.geopjr.tuba",
+    "tokodon",
+    "org.kde.tokodon",
+    "whalebird",
+    "social.whalebird.whalebirddesktop",
+    "tootle",
+    "com.github.bleakgrey.tootle",
+    # Lemmy and Reddit
+    "lemoa",
+    "io.github.lemmygtk.lemoa",
+    "headlines",
+    "io.gitlab.caveman250.headlines",
+    # X, formerly Twitter
+    "cawbird",
+    "corebird",
+]
+video = [
+    # Players
+    "vlc",
+    "org.videolan.vlc",
+    "mpv",
+    "io.mpv.mpv",
+    "mplayer",
+    "smplayer",
+    "info.smplayer.smplayer",
+    "totem",
+    "org.gnome.totem",
+    "showtime",
+    "org.gnome.showtime",
+    "celluloid",
+    "io.github.celluloid_player.celluloid",
+    "clapper",
+    "com.github.rafostar.clapper",
+    "haruna",
+    "org.kde.haruna",
+    "dragon",
+    "dragonplayer",
+    "org.kde.dragonplayer",
+    "parole",
+    "xplayer",
+    # YouTube
+    "freetube",
+    "io.freetubeapp.freetube",
+    "minitube",
+    "org.tordini.flavio.minitube",
+    "smtube",
+    "de.schmidhuberj.tubefeeder",
+    "grayjay",
+    "app.grayjay.grayjay",
+    # Films, series and television
+    "stremio",
+    "com.stremio.stremio",
+    "kodi",
+    "kodi.bin",
+    "kodi-x11",
+    "kodi-wayland",
+    "kodi-gbm",
+    "tv.kodi.kodi",
+    "plex",
+    "plex-desktop",
+    "plexmediaplayer",
+    "tv.plex.plexdesktop",
+    "tv.plex.plexhtpc",
+    "jellyfinmediaplayer",
+    "jellyfin-media-player",
+    "com.github.iwalton3.jellyfin-media-player",
+    "org.jellyfin.jellyfindesktop",
+    "delfin",
+    "cafe.avery.delfin",
+    "hypnotix",
+]

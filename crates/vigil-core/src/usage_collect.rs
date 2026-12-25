@@ -3,6 +3,7 @@
 
 use serde::{Deserialize, Serialize};
 
+use crate::app_list::listed_category;
 use crate::content::RegistrableDomain;
 use crate::sensitive_apps::{
     BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
@@ -35,7 +36,8 @@ const BROWSERS: &[&str] = &[
     "com.brave.browser",
 ];
 
-/// The category of an app, and whether it is sensitive and so reported by category only.
+/// The category of an app, and whether it is sensitive and so reported by category only. The sensitive
+/// lists come first, so nothing else can take an app out of them.
 #[must_use]
 pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
     let app = app.as_str().to_ascii_lowercase();
@@ -50,7 +52,8 @@ pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
     } else if matches_any_pattern(&app, BROWSERS) {
         (AppCategory::Browsers, false)
     } else {
-        (AppCategory::Uncategorized, false)
+        let listed = listed_category(&app).unwrap_or(AppCategory::Uncategorized);
+        (listed, false)
     }
 }
 

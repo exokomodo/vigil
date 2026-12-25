@@ -4,6 +4,7 @@
 
 pub mod antibypass;
 pub mod app_limits;
+mod app_list;
 pub mod blocklist;
 pub mod clock;
 pub mod content;

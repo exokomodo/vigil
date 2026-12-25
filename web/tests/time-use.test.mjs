@@ -21,6 +21,8 @@ function week(overrides = {}) {
     baseline_days: 3,
     usual: null,
     outliers: [],
+    uncategorized_apps: [],
+    uncategorized_apps_not_shown: 0,
     signed_limits: [],
     limits_reached: null,
     limits_overridden: null,
@@ -60,6 +62,19 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
     assert.match(html, /Limits reached: unknown\. Overrides used: unknown\./);
     assert.match(html, /1 silent periods, 90s silent, 0s while the server was down/);
     assert.match(html, /60s under a pause of filtering, 0s in a travel window/);
+  });
+
+  test(`${name}: apps without a category are listed and escaped, and unknown is not shown as none`, () => {
+    const uncategorized_apps = [
+      { app_id: "org.example.<b>", foreground_seconds: 90 },
+      { app_id: "code", foreground_seconds: 5 },
+    ];
+    const html = timeUseNotesHtml(week({ uncategorized_apps, uncategorized_apps_not_shown: 3 }), seconds, escape);
+    assert.match(html, /<li>org\.example\.&lt;b>: 90s<\/li><li>code: 5s<\/li>/);
+    assert.match(html, /3 more with less time are not shown/);
+    assert.match(timeUseNotesHtml(week(), seconds, escape), /Category<\/h3><p>None in the time that was reported/);
+    const days = week().days.map((day) => ({ ...day, categories: null }));
+    assert.match(timeUseNotesHtml(week({ days }), seconds, escape), /Category<\/h3><p>Unknown, because no device/);
   });
 
   test(`${name}: outliers are listed and escaped`, () => {

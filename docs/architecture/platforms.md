@@ -138,7 +138,7 @@ do not notice that the wall clock was changed.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
   `seat0`, and for an X11 session asks `xprop` for the process of the focused window and reads its name from
-  `/proc`. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
+  `/proc`. For a [Flatpak app](#apps-the-daemon-recognises) it takes the app's ID. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
   counts for nothing. The X server has to let the `_vigil` user connect, for example after
   `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown and heartbeats
   carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
@@ -161,13 +161,35 @@ do not notice that the wall clock was changed.
   app in use, `vigil.limit.overridden` follows, once a session. A `soft` limit queues both at once. `allow_app`
   grants lift a limit, and the use of a single-use one begins when it is first needed.
 - Use of an app in `apps.deny` counts as time and queues no event.
-- The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
-  another category, such as `social` and `video` in the starter profiles, covers no app. One that names the process,
-  such as `steam`, works.
+- A limit or curfew on a category covers the [apps that the daemon recognises](#apps-the-daemon-recognises) as
+  part of it. One that names the process, such as `steam`, works for any app.
 - Time is trusted time. If the wall clock is more than 5 minutes off at any sample, the next heartbeat reports
   `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
   blocked hours that passed meanwhile are not reported.
+
+### Apps the daemon recognises
+
+`categorize_app` in `usage_collect.rs` sorts an app by its process name or Flatpak ID. The first match counts:
+
+1. Password managers, banking, health and lock screens, from the fixed lists in `sensitive_apps.rs`. They are
+   reported by category only, and nothing can move an app out of them.
+2. Browsers, from a fixed list.
+3. `social` and `video`, from [`data/app-list.toml`](../../data/app-list.toml). The whole name has to match.
+4. Anything else is `uncategorized`. The [weekly time use](./server.md#weekly-time-use-digest) in the console names
+   these apps to the user and their moderators.
+
+What this does not cover:
+
+- **Social and video sites in a browser.** That time counts as `browsers`, and no limit on `social` or `video`
+  covers it. Browser time by site is #32.
+- **Chat apps**, such as Discord and Telegram. Their category is `messaging`, which has no list yet, so they are
+  `uncategorized`.
+
+A Flatpak app has process IDs of its own and puts one of those on its windows. Outside, that ID usually belongs to a
+kernel thread. The daemon then looks for the process in the `app-flatpak-<ID>-<number>.scope` control groups, and
+uses the window class only to tell apart several Flatpak apps with the same process ID. If it still cannot tell, the
+foreground is unknown. If the ID belongs to another program outside, that program gets the time.
 
 ### Category lists
 

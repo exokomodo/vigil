@@ -14,11 +14,11 @@ use vigil_core::{
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{
-    Database, NewDevice, NewHeartbeat, PolicyRecord, WEEKLY_DIGEST_GIVE_UP_SECS,
-    WEEKLY_DIGEST_RETRY_SECS,
+    Database, MAX_UNCATEGORIZED_APPS, NewDevice, NewHeartbeat, PolicyRecord,
+    WEEKLY_DIGEST_GIVE_UP_SECS, WEEKLY_DIGEST_RETRY_SECS,
 };
 use vigil_server::notify::{AlertDispatcher, AlertMessage, MemoryNotifier, Notifier, NotifyError};
-use vigil_server::time_use::send_weekly_digests;
+use vigil_server::time_use::{digest_text, send_weekly_digests};
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
 const HOUR: u64 = 3_600;
@@ -430,6 +430,54 @@ async fn the_week_names_the_signed_limits_and_says_unknown_for_a_policy_it_canno
         signed().await,
         ((json!(1), limits), (json!(2), Value::Null))
     );
+}
+
+#[tokio::test]
+async fn the_week_names_apps_without_a_category_to_the_ally_but_not_in_the_alert() {
+    let h = harness(0).await;
+    h.seed_usage();
+    let store = |device_id: &str, bucket_start: u64, app: &str, category: &str, secs: u64| {
+        let report = serde_json::from_value(json!({ "records": [{
+            "start_unix_ts": bucket_start,
+            "utc_offset_min": 0,
+            "foreground_seconds": secs,
+            "attributes": { "vigil.app.id": app, "vigil.app.category": category },
+        }], "events": [] }))
+        .expect("report");
+        h.state
+            .db
+            .in_transaction(|tx| tx.store_usage(device_id, &report, 0, MONDAY))
+            .expect("usage");
+    };
+    let evening = WEEK_START + 20 * HOUR;
+    store(LAPTOP, evening, "org.example.Feed", "uncategorized", 600);
+    store(
+        PHONE,
+        evening + DAY,
+        "org.example.Feed",
+        "uncategorized",
+        300,
+    );
+    store(LAPTOP, evening + DAY, "vlc", "video", 900);
+    store(LAPTOP, evening - 7 * DAY, "last-week", "uncategorized", 900);
+    for n in 0..MAX_UNCATEGORIZED_APPS {
+        let app = format!("app{n}");
+        store(LAPTOP, evening + 2 * DAY, &app, "uncategorized", 60);
+    }
+
+    let week = h
+        .state
+        .db
+        .weekly_time_use(SAM, Some(20_807), MONDAY + HOUR)
+        .expect("week")
+        .expect("user");
+    assert_eq!(week.uncategorized_apps.len(), MAX_UNCATEGORIZED_APPS);
+    assert_eq!(week.uncategorized_apps_not_shown, 1);
+    assert_eq!(week.uncategorized_apps[0].app_id, "org.example.Feed");
+    assert_eq!(week.uncategorized_apps[0].foreground_seconds, 900);
+    let named = |id: &str| week.uncategorized_apps.iter().any(|app| app.app_id == id);
+    assert!(!named("vlc") && !named("last-week"));
+    assert!(!digest_text(&week).contains("org.example"));
 }
 
 #[tokio::test]
