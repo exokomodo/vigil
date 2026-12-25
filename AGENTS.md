@@ -86,6 +86,7 @@ these matter day to day.
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
+| `make test/e2e/browser-ext` | The extension in a real Chromium with managed settings, in a namespace that leaves your browser's policies alone. Needs Linux, Chromium and Node.js. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
@@ -124,7 +125,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | --- | --- |
 | Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
-| Browser WebExtension Tests | `test/unit/browser-ext` |
+| Browser WebExtension Tests | `test/unit/browser-ext` and `test/e2e/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
@@ -138,7 +139,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **Only CI covers** the Windows build and tests, CodeQL, the check that generated files are committed, and, unless
   you are on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not
   a pass. It never compiles the Kotlin, for which you need `make build/shims/android` or CI.
-- **Nothing runs** the shims or the packaged extension. CI proves that they build, and tests a few Swift helpers.
+- **Nothing runs** the shims, or the extension in Firefox. CI proves that they build, and tests a few Swift helpers.
   [`platforms.md`](docs/architecture/platforms.md#what-ci-covers) lists the gaps for each platform.
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that

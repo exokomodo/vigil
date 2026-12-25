@@ -24,6 +24,7 @@ EXE ?= ./target/$(PROFILE)/vigilctl
 
 SITE_PORT ?= 8000
 UNAME_S := $(shell uname -s)
+CHROMIUM ?= chromium
 CHROME ?= google-chrome
 
 ##@ Setup
@@ -177,6 +178,11 @@ test/integration: ## Run workspace integration tests
 test/e2e/linux: ## Run server, daemon and vigilctl with real nftables in a namespace (Linux only, SUDO=sudo to run as root)
 	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
 	$(SUDO) scripts/e2e/linux.bash "$${CARGO_TARGET_DIR:-target}/debug"
+
+# SUDO=sudo is for machines that do not let an ordinary account create a user namespace.
+.PHONY: test/e2e/browser-ext
+test/e2e/browser-ext: ## Run the extension in a real Chromium with managed settings (Linux only, CHROMIUM=path, SUDO=sudo)
+	$(SUDO) scripts/e2e/extension.bash "$(CHROMIUM)" browser-ext
 
 ##@ Dependencies
 
