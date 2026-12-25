@@ -333,6 +333,9 @@ pub struct HeartbeatResponse {
     /// out, and would take a journal with one of them for a broken one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_browser_reports: bool,
+    /// The same for `CATEGORY_NOT_BLOCKED` and `CATEGORIES_CHECKED`.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_category_reports: bool,
 }
 
 /// Sign a [`HeartbeatPayload`] using the device's Ed25519 identity keypair.

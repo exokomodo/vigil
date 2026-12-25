@@ -678,3 +678,39 @@ async fn a_browser_report_alerts_only_about_a_problem_and_the_latest_one_counts(
     assert_eq!(coverage().len(), 1);
     assert_eq!(coverage()[0].not_covered, None, "unknown, not covered");
 }
+
+#[tokio::test]
+async fn a_category_report_alerts_only_about_a_problem_and_the_latest_one_counts() {
+    let h = harness();
+    let devices = h
+        .state
+        .db
+        .list_devices_for_user("usr_sam")
+        .expect("devices");
+    let coverage = || json!(h.state.db.category_coverage(&devices).expect("coverage"));
+    assert_eq!(coverage(), json!([]));
+
+    let missing = json!({ "policy_version": 1, "list": "not_named", "not_blocked": ["gambling"] });
+    let kind = TamperEventKind::CategoryNotBlocked;
+    let report = event("evt_1", kind, TelemetrySeverity::Info, missing.clone());
+    h.heartbeat(1, &[report]).await;
+    assert_eq!(h.stored_kinds(), [pair("CATEGORY_NOT_BLOCKED", "WARN")]);
+    let alerts = [("CATEGORY_NOT_BLOCKED", TelemetrySeverity::Warn)];
+    assert_eq!(h.alerted(), alerts);
+    assert_eq!(
+        coverage(),
+        json!([{ "device_id": LAPTOP, "reported_at": T0, "report": missing }])
+    );
+
+    let fixed = json!({ "policy_version": 2, "list": "in_use", "not_blocked": [] });
+    let kind = TamperEventKind::CategoriesChecked;
+    let report = event("evt_2", kind, TelemetrySeverity::Info, fixed.clone());
+    h.heartbeat(2, &[report]).await;
+    assert_eq!(h.alerted(), alerts);
+    assert_eq!(coverage()[0]["report"], fixed);
+
+    let unreadable = json!({ "policy_version": 3, "list": "a state of the future" });
+    let report = event("evt_3", kind, TelemetrySeverity::Info, unreadable);
+    h.heartbeat(3, &[report]).await;
+    assert_eq!(coverage()[0]["report"], json!(null), "unknown, not blocked");
+}

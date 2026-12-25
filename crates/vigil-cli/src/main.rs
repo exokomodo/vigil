@@ -14,13 +14,13 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MobileConfigOptions,
-    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyTarget,
-    PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
-    check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
-    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
-    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
-    validate_web_url, verify_policy,
+    BlocklistBuilder, BlocklistRef, CategoryListState, CategoryReport, Challenge, GrantScope,
+    KeyTextError, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
+    OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
+    StarterProfileKind, UnlockGrant, build_starter_policy, check_grant_limits, check_policy_limits,
+    compute_response_code, moderator_key_json, moderator_key_text, parse_moderator_key,
+    render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum, validate_device_id,
+    validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -184,6 +184,11 @@ enum Commands {
 
         #[command(flatten)]
         key: KeySource,
+
+        /// The compiled list that the policy names. Denied categories without sites in it are named in a
+        /// warning.
+        #[arg(long)]
+        category_list: Option<PathBuf>,
 
         /// Write the signed envelope JSON to this path instead of stdout.
         #[arg(long)]
@@ -469,7 +474,12 @@ fn run(cli: Cli) -> Result<(), String> {
         Commands::SignRelease(args) => release::sign_release(&args),
         Commands::SignKeyHolders(args) => release::sign_key_holders(&args),
         Commands::Cosign(args) => release::cosign(&args),
-        Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
+        Commands::SignPolicy {
+            policy,
+            key,
+            category_list,
+            out,
+        } => cmd_sign_policy(&policy, &key, category_list.as_deref(), out.as_deref()),
         Commands::VerifyPolicy {
             envelope,
             pubkey,
@@ -750,7 +760,52 @@ fn cmd_key_text(key_path: &Path) -> Result<(), String> {
     Ok(())
 }
 
-fn cmd_sign_policy(policy_path: &Path, key: &KeySource, out: Option<&Path>) -> Result<(), String> {
+/// What the moderator should know about the denied categories before the policy is in force.
+fn category_warning(
+    policy: &PolicyBundle,
+    list_path: Option<&Path>,
+) -> Result<Option<String>, String> {
+    let bytes = list_path
+        .map(|path| fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display())))
+        .transpose()?;
+    let list = bytes
+        .as_deref()
+        .map(BlocklistRef::parse)
+        .transpose()
+        .map_err(|e| format!("invalid category list: {e}"))?;
+    if let (Some(expected), Some(list)) = (policy.categories.required_list(), &list)
+        && list.verify_expected_sha256(expected).is_err()
+    {
+        return Ok(Some(format!(
+            "the policy names another category list than the one given, whose payload_sha256 is {}. A \
+             device without the list that the policy names blocks every site that no other rule allows",
+            list.payload_sha256_hex()
+        )));
+    }
+    let report = CategoryReport::new(policy, list.as_ref());
+    if report.not_blocked.is_empty() {
+        return Ok(None);
+    }
+    let names = Vec::from_iter(report.not_blocked).join(", ");
+    Ok(Some(if report.list == CategoryListState::NotNamed {
+        format!(
+            "nothing will block these denied categories, because the policy names no category list: \
+             {names}. Make one with compile-lists and set categories.list_bundle_sha256"
+        )
+    } else {
+        format!(
+            "nothing will block these denied categories, because the category list has no sites for \
+             them: {names}"
+        )
+    }))
+}
+
+fn cmd_sign_policy(
+    policy_path: &Path,
+    key: &KeySource,
+    category_list: Option<&Path>,
+    out: Option<&Path>,
+) -> Result<(), String> {
     let policy_raw = fs::read_to_string(policy_path)
         .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
     let policy = parse_policy_file(policy_path, &policy_raw)?;
@@ -764,6 +819,9 @@ fn cmd_sign_policy(policy_path: &Path, key: &KeySource, out: Option<&Path>) -> R
     check_policy_limits(&policy).map_err(|e| {
         format!("the server will not accept this policy: {e}. Fix the limit and sign again")
     })?;
+    if let Some(warning) = category_warning(&policy, category_list)? {
+        eprintln!("warning: {warning}");
+    }
 
     let keypair = key.load()?;
 

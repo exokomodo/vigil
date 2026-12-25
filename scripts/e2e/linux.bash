@@ -179,6 +179,10 @@ browsers() { api mod/dashboard | jq -ec '.browser_coverage[0].not_covered | obje
 wait_for "the device says which browsers are not covered" 40 browsers
 printf '   on this machine: %s\n' "$(browsers)"
 
+step "Report the denied categories that nothing blocks"
+categories() { api mod/dashboard | jq -e '.category_coverage[0].report | .list == "not_named" and (.not_blocked | index("adult"))'; }
+wait_for "the device says that no list blocks them" 40 categories
+
 step "Notice and repair removed firewall rules"
 nft delete table inet vigil
 wait_for "the server has a FIREWALL_RULE_TAMPER event" 15 event FIREWALL_RULE_TAMPER

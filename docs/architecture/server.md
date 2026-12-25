@@ -337,7 +337,8 @@ labelled fields. No key is left out, and metadata that the fields cannot repeat 
 
 `browser_coverage` on `/api/v1/mod/dashboard` and in a user's summary is the latest
 [report about browsers](./protocol.md#browsers) of each device, read from `tamper_events`. A device that never sent one is
-left out, and `not_covered` is `null` when the report cannot be read.
+left out, and `not_covered` is `null` when the report cannot be read. `category_coverage` is the same for the
+[report about denied categories](./protocol.md#denied-categories), with a `report` that is `null` when it cannot be read.
 
 Each entry in `users` on `/api/v1/mod/dashboard` carries the caller's assignment `role`. When that role is `viewer`,
 the console shows the read-only badge and disables ally check-in, sign-in code, request-resolution and offline-code

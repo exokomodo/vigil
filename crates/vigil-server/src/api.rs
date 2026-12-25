@@ -28,10 +28,10 @@ use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
-    AssignmentRefusal, AuditLogRecord, BrowserCoverage, CheckInRecord, Database, DbError,
-    DeviceEventOutcome, DeviceRecord, ModeratorAssignment, ModeratorRecord, ModeratorViews,
-    NewDevice, NewHeartbeat, PolicyRecord, RecordKind, TamperEventRecord, TriageItem,
-    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
+    AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage, CheckInRecord, Database,
+    DbError, DeviceEventOutcome, DeviceRecord, ModeratorAssignment, ModeratorRecord,
+    ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord, RecordKind, TamperEventRecord,
+    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
@@ -932,6 +932,8 @@ struct DashboardResp {
     release_keys: Vec<ReleaseKeyStatus>,
     /// What each device last reported about its browsers.
     browser_coverage: Vec<BrowserCoverage>,
+    /// What each device last reported about the denied categories.
+    category_coverage: Vec<CategoryCoverage>,
 }
 
 async fn mod_dashboard(
@@ -959,6 +961,7 @@ async fn mod_dashboard(
 
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
     let browser_coverage = state.db.browser_coverage(&devices)?;
+    let category_coverage = state.db.category_coverage(&devices)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -973,6 +976,7 @@ async fn mod_dashboard(
         digests,
         release_keys,
         browser_coverage,
+        category_coverage,
     }))
 }
 
@@ -1594,6 +1598,8 @@ struct UserSummaryResp {
     release_keys: Vec<ReleaseKeyStatus>,
     /// What each device last reported about its browsers.
     browser_coverage: Vec<BrowserCoverage>,
+    /// What each device last reported about the denied categories.
+    category_coverage: Vec<CategoryCoverage>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
@@ -1873,6 +1879,7 @@ async fn user_summary(
         status: user.status,
         release_keys: release_keys_of_enrolled(&state, &devices)?,
         browser_coverage: state.db.browser_coverage(&devices)?,
+        category_coverage: state.db.category_coverage(&devices)?,
         devices,
         active_policy_version,
         active_policy_summary,
@@ -2219,6 +2226,7 @@ async fn device_heartbeat(
         server_time_sig_ed25519: server_time_sig,
         usage_schema_version,
         reads_browser_reports: true,
+        reads_category_reports: true,
     }))
 }
 

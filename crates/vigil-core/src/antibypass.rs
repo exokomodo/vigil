@@ -333,6 +333,10 @@ pub enum TamperEventKind {
     BrowserNotCovered,
     /// Every known browser has Vigil's settings, or fewer lack them than in the last report.
     BrowsersCovered,
+    /// The policy denies a category that nothing on the device blocks.
+    CategoryNotBlocked,
+    /// The denied categories were checked, and none is known to be without effect.
+    CategoriesChecked,
     /// Moderator-authorized offline break-glass unlock redeemed.
     OfflineUnlockUsed,
     /// Moderator-authorized clean device unenrollment completed.
@@ -368,6 +372,8 @@ impl TamperEventKind {
             Self::UnauthorizedBrowserLaunched => "UNAUTHORIZED_BROWSER_LAUNCHED",
             Self::BrowserNotCovered => "BROWSER_NOT_COVERED",
             Self::BrowsersCovered => "BROWSERS_COVERED",
+            Self::CategoryNotBlocked => "CATEGORY_NOT_BLOCKED",
+            Self::CategoriesChecked => "CATEGORIES_CHECKED",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
@@ -382,14 +388,16 @@ impl TamperEventKind {
     pub const fn report_rule(self) -> EventReportRule {
         let (device_may_report, min_severity) = match self {
             // Browsers try QUIC on their own, and a clean release is what a moderator asked for.
-            Self::BypassQuicAttempt | Self::BrowsersCovered | Self::CleanUnenroll => {
-                (true, TelemetrySeverity::Info)
-            }
+            Self::BypassQuicAttempt
+            | Self::BrowsersCovered
+            | Self::CategoriesChecked
+            | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
             // `BypassDohAttempt` covers iCloud Private Relay lookups, which Apple devices make
             // without anyone asking.
             Self::BypassDohAttempt
             | Self::UnauthorizedBrowserLaunched
             | Self::BrowserNotCovered
+            | Self::CategoryNotBlocked
             | Self::OfflineUnlockUsed
             | Self::LocalAiFlagged => (true, TelemetrySeverity::Warn),
             Self::UninstallAttempt

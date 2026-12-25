@@ -16,7 +16,7 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{
-    BrowserProblem, BrowserReport, BrowserResolution, GrantScope, LogChainError,
+    BrowserProblem, BrowserReport, BrowserResolution, CategoryReport, GrantScope, LogChainError,
     MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
 };
 
@@ -401,6 +401,24 @@ pub struct BrowserCoverage {
     pub not_covered: Option<BTreeMap<String, BrowserProblem>>,
     /// The browsers that this report says are no longer a problem.
     pub resolved: BTreeMap<String, BrowserResolution>,
+}
+
+/// What a device last reported about the categories that its policy denies.
+#[derive(Debug, Clone, Serialize)]
+pub struct CategoryCoverage {
+    /// The device.
+    pub device_id: String,
+    /// When the server received the report.
+    pub reported_at: u64,
+    /// What it said. `None` if the report could not be read.
+    pub report: Option<CategoryReport>,
+}
+
+/// The latest event of some kinds from one device.
+struct LatestReport {
+    device_id: String,
+    received_at: u64,
+    metadata_json: String,
 }
 
 /// Stored tamper / telemetry event row (`tamper_events`).
@@ -3973,6 +3991,37 @@ impl Database {
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
+    /// The latest event of either of `kinds` from each of `devices`. A device without one is left out.
+    fn latest_reports(
+        &self,
+        devices: &[DeviceRecord],
+        kinds: [TamperEventKind; 2],
+    ) -> Result<Vec<LatestReport>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT device_id, received_at, metadata_json
+             FROM tamper_events
+             WHERE device_id = ?1 AND kind IN (?2, ?3)
+             ORDER BY rowid DESC
+             LIMIT 1",
+        )?;
+        let [first, second] = kinds.map(TamperEventKind::as_str);
+        let mut reports = Vec::new();
+        for device in devices {
+            let latest = stmt
+                .query_row(params![device.id, first, second], |r| {
+                    Ok(LatestReport {
+                        device_id: r.get(0)?,
+                        received_at: from_i64(r.get(1)?),
+                        metadata_json: r.get(2)?,
+                    })
+                })
+                .optional()?;
+            reports.extend(latest);
+        }
+        Ok(reports)
+    }
+
     /// The latest report about browsers from each of `devices`. A device that never sent one is left out.
     ///
     /// # Errors
@@ -3984,40 +4033,54 @@ impl Database {
         &self,
         devices: &[DeviceRecord],
     ) -> Result<Vec<BrowserCoverage>, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
-            "SELECT received_at, metadata_json
-             FROM tamper_events
-             WHERE device_id = ?1 AND kind IN (?2, ?3)
-             ORDER BY rowid DESC
-             LIMIT 1",
-        )?;
-        let not_covered = TamperEventKind::BrowserNotCovered.as_str();
-        let covered = TamperEventKind::BrowsersCovered.as_str();
-        let mut coverage = Vec::new();
-        for device in devices {
-            let latest = stmt
-                .query_row(params![device.id, not_covered, covered], |r| {
-                    Ok((from_i64(r.get(0)?), r.get::<_, String>(1)?))
-                })
-                .optional()?;
-            if let Some((reported_at, metadata)) = latest {
-                let (not_covered, resolved) = match serde_json::from_str(&metadata) {
+        let kinds = [
+            TamperEventKind::BrowserNotCovered,
+            TamperEventKind::BrowsersCovered,
+        ];
+        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        Ok(reports
+            .map(|latest| {
+                let (not_covered, resolved) = match serde_json::from_str(&latest.metadata_json) {
                     Ok(BrowserReport {
                         not_covered,
                         resolved,
                     }) => (Some(not_covered), resolved),
                     Err(_) => (None, BTreeMap::new()),
                 };
-                coverage.push(BrowserCoverage {
-                    device_id: device.id.clone(),
-                    reported_at,
+                BrowserCoverage {
+                    device_id: latest.device_id,
+                    reported_at: latest.received_at,
                     not_covered,
                     resolved,
-                });
-            }
-        }
-        Ok(coverage)
+                }
+            })
+            .collect())
+    }
+
+    /// The latest report about denied categories from each of `devices`. A device that never sent one is
+    /// left out.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn category_coverage(
+        &self,
+        devices: &[DeviceRecord],
+    ) -> Result<Vec<CategoryCoverage>, DbError> {
+        let kinds = [
+            TamperEventKind::CategoryNotBlocked,
+            TamperEventKind::CategoriesChecked,
+        ];
+        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        Ok(reports
+            .map(|latest| CategoryCoverage {
+                device_id: latest.device_id,
+                reported_at: latest.received_at,
+                report: serde_json::from_str(&latest.metadata_json).ok(),
+            })
+            .collect())
     }
 
     /// Compute a protected user's accountability digest (streak, posture score, triage, check-ins).

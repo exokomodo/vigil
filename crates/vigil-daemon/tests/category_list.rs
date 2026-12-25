@@ -9,6 +9,7 @@ use std::net::SocketAddr;
 use std::path::Path;
 
 use common::{T0, UPTIME, World};
+use serde_json::json;
 use tokio::net::UdpSocket;
 use vigil_core::{
     Blocklist, BlocklistBuilder, DnsMessage, GrantScope, RCODE_NOERROR, RCODE_NXDOMAIN,
@@ -159,4 +160,67 @@ async fn a_list_that_is_gone_or_damaged_after_a_restart_blocks_and_is_reported()
     assert!(blocked(dns, "undecided.test").await);
     heartbeat(&world, &mut agent, 0).await;
     assert!(!blocked(dns, "undecided.test").await);
+}
+
+/// What the server was told about the denied categories, oldest first.
+fn category_reports(world: &World) -> Vec<(String, serde_json::Value)> {
+    let events = world.events().into_iter();
+    events
+        .filter(|(kind, _)| kind == "CATEGORY_NOT_BLOCKED" || kind == "CATEGORIES_CHECKED")
+        .collect()
+}
+
+#[tokio::test]
+async fn a_denied_category_without_effect_is_reported_once_for_each_policy_and_list() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = tmp.path().join("state");
+    let world = world_with_list(tmp.path()).await;
+    let mut other = BlocklistBuilder::new();
+    other.add_rule("bets.test", "gambling").expect("rule");
+    let without_adult = other.build().expect("build");
+    let its_digest = Blocklist::parse(without_adult.clone())
+        .expect("parse")
+        .view()
+        .payload_sha256_hex();
+    let (with_adult, good_digest) = compile("adult.test");
+    let report = |kind: &str, version: u64, list: &str, not_blocked: &[&str]| {
+        let metadata =
+            json!({ "policy_version": version, "list": list, "not_blocked": not_blocked });
+        (kind.to_owned(), metadata)
+    };
+
+    publish(&world, 1, None);
+    let mut agent = world.enroll(&state).await;
+    // Until the server's first answer, it could be one that does not know these reports.
+    agent.checkpoint();
+    heartbeat(&world, &mut agent, UPTIME + 60).await;
+    assert_eq!(category_reports(&world), []);
+    agent.checkpoint();
+    heartbeat(&world, &mut agent, UPTIME + 120).await;
+    let mut expected = vec![report("CATEGORY_NOT_BLOCKED", 1, "not_named", &["adult"])];
+    assert_eq!(category_reports(&world), expected);
+
+    drop(agent);
+    let mut agent = world.restart(&state, T0 + 180).await.expect("restart");
+    agent.checkpoint();
+    heartbeat(&world, &mut agent, 60).await;
+    assert_eq!(category_reports(&world), expected);
+
+    fs::write(&world.category_list, without_adult).expect("write");
+    publish(&world, 2, Some(&its_digest));
+    heartbeat(&world, &mut agent, 120).await;
+    agent.checkpoint();
+    publish(&world, 3, Some(&good_digest));
+    heartbeat(&world, &mut agent, 180).await;
+    agent.checkpoint();
+    fs::write(&world.category_list, with_adult).expect("write");
+    agent.checkpoint();
+    agent.checkpoint();
+    heartbeat(&world, &mut agent, 240).await;
+    expected.extend([
+        report("CATEGORY_NOT_BLOCKED", 2, "in_use", &["adult"]),
+        report("CATEGORIES_CHECKED", 3, "unusable", &[]),
+        report("CATEGORIES_CHECKED", 3, "in_use", &[]),
+    ]);
+    assert_eq!(category_reports(&world), expected);
 }

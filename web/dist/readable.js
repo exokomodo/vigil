@@ -10,6 +10,7 @@ const EVENT_LABELS = {
     last_heartbeat_at: "Last heartbeat",
     last_heartbeat_seq: "Last heartbeat number",
     last_ts: "Last",
+    not_blocked: "Not blocked",
     not_covered: "Not covered",
     reapplied: "Rules put back",
     reapply_error: "Error putting rules back",
@@ -86,6 +87,8 @@ const EVENT_KIND_LABELS = {
     POLICY_ROLLBACK_ATTEMPT: "Older policy rejected",
     BROWSER_NOT_COVERED: "Browser not covered or not checked",
     BROWSERS_COVERED: "Browsers covered, or fewer problems with them",
+    CATEGORY_NOT_BLOCKED: "Denied category not blocked",
+    CATEGORIES_CHECKED: "Denied categories checked",
     BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
     BYPASS_VPN_ATTEMPT: "Unapproved VPN or Tor blocked",
     BYPASS_QUIC_ATTEMPT: "QUIC bypass blocked",
@@ -266,6 +269,37 @@ export function browserCoverageHtml(coverage, howToFix = false, format = {}) {
         return `<li><strong>${escapeHtml(name)}:</strong> ${escapeHtml(problem)}.${advice}</li>`;
     });
     return `<div>Browsers not covered or not checked, ${when}<ul>${items.join("")}</ul>${resolved}</div>`;
+}
+/** Whether the categories that the policy denies are really blocked, as the device last reported it. */
+export function categoryCoverageHtml(coverage, activePolicyVersion, format = {}) {
+    if (!coverage) {
+        return `<div class="muted">Denied categories: not reported by this device, so it is unknown whether they are blocked</div>`;
+    }
+    const { report } = coverage;
+    const when = `<span class="muted">reported ${timeHtml(coverage.reported_at, format)}</span>`;
+    if (!report) {
+        return `<div>Denied categories: unknown, because the report could not be read, ${when}</div>`;
+    }
+    if (report.policy_version !== activePolicyVersion) {
+        return `<div>Denied categories: unknown for the policy in force, because the last report was about version ${report.policy_version}, ${when}</div>`;
+    }
+    if (report.not_blocked.length > 0) {
+        const names = report.not_blocked.map((name) => `<strong>${escapeHtml(name)}</strong>`).join(", ");
+        const advice = report.list === "not_named"
+            ? "The policy names no list of sites for its categories. The ally has to make a list, name it in the policy and sign that."
+            : report.list === "in_use"
+                ? "The list of sites on this device has none for them. The ally has to add some to the list, or take the category out of the policy."
+                : "";
+        return `<div><span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div></div>`;
+    }
+    if (report.list === "in_use")
+        return `<div>Denied categories: all have sites in the list, ${when}</div>`;
+    if (report.list === "not_named")
+        return `<div>Denied categories: the policy denies none, ${when}</div>`;
+    if (report.list === "unusable") {
+        return `<div>Denied categories: unknown, because the device cannot use the list that the policy names. Until it can, it blocks every site that no other rule allows, ${when}</div>`;
+    }
+    return `<div>Denied categories: unknown, ${when}</div>`;
 }
 function labelFor(key) {
     if (Object.hasOwn(EVENT_LABELS, key))
