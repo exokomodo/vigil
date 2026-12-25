@@ -1,0 +1,16 @@
+Package: vigil-daemon
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: ExoKomodo <https://github.com/exokomodo/vigil/issues>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6 (>= @GLIBC@), libgcc-s1, nftables, passwd, systemd
+Recommends: polkitd
+Section: admin
+Priority: optional
+Homepage: https://github.com/exokomodo/vigil
+Description: accountability and content filtering for a consenting user
+ The Vigil device agent filters DNS, blocks ways around the filter with
+ nftables, and reports to a server run by or for somebody the user trusts.
+ .
+ This package holds vigil-daemon, its systemd unit, a Polkit rule, managed
+ policies for browsers built on Firefox and Chromium, and the vigilctl command.

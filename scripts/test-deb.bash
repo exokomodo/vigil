@@ -1,0 +1,306 @@
+#!/usr/bin/env bash
+# Installs, upgrades, removes and purges the .deb on a small system of its own, with systemd, Polkit, nftables
+# and a real server.
+#
+#   scripts/test-deb.bash <package> <directory with vigil-server>
+#
+# The system is a container without a network, in a temporary directory: this machine gets no package, account
+# or firewall rule. Needs root, debootstrap, systemd-nspawn, and a mirror of the distribution this runs on.
+set -euo pipefail
+
+step() { printf '\n== %s\n' "$1"; }
+ok() { printf '   ok: %s\n' "$1"; }
+fail() {
+  printf '   NOT OK: %s\n' "$1" >&2
+  exit 1
+}
+
+# --- On this machine: build the system, start it, and wait for its verdict ---
+
+outside() {
+  local work root next version suite status=0 options=()
+  for tool in debootstrap systemd-nspawn dpkg-deb; do
+    command -v "${tool}" >/dev/null || fail "this test needs ${tool}"
+  done
+  ((EUID == 0)) || fail "this test needs root"
+
+  # Neither /tmp, which may be mounted without devices, nor a directory that cargo looks after.
+  work=$(mktemp -d /var/tmp/vigil-deb.XXXXXX)
+  # shellcheck disable=SC2064
+  trap "rm -rf --one-file-system '${work}'" EXIT
+  root="${work}/root"
+
+  step "Build a system to test on"
+  suite=$(. /etc/os-release && echo "${VERSION_CODENAME}")
+  debootstrap --variant=minbase \
+    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,curl,jq "${suite}" "${root}" \
+    >"${work}/debootstrap.log" 2>&1 || {
+    tail -n 25 "${work}/debootstrap.log" >&2
+    fail "debootstrap could not build ${suite}"
+  }
+  ok "${suite} is ready"
+
+  mkdir "${root}/test"
+  cp "$1" "${root}/test/first.deb"
+  cp "$2/vigil-server" "${root}/test/"
+  cp "${BASH_SOURCE[0]}" "${root}/test/test-deb.bash"
+
+  # The same files under a higher version stand in for the next release.
+  next="${work}/next"
+  dpkg-deb --raw-extract "$1" "${next}"
+  version=$(dpkg-deb --field "$1" Version)
+  sed -i "s/^Version: .*/Version: ${version}+next/" "${next}/DEBIAN/control"
+  dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/next.deb" >/dev/null
+
+  cat >"${root}/etc/systemd/system/vigil-deb-test.service" <<'EOF'
+[Unit]
+SuccessAction=exit
+FailureAction=exit
+After=multi-user.target
+
+[Service]
+Type=exec
+ExecStart=/test/test-deb.bash --inside
+Environment=DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8 HOME=/root
+StandardOutput=append:/test/log
+StandardError=append:/test/log
+EOF
+  mkdir -p "${root}/etc/systemd/system/default.target.wants"
+  ln -s ../vigil-deb-test.service "${root}/etc/systemd/system/default.target.wants/"
+
+  # Without systemd on this machine there is nobody to register the container with.
+  [[ -d /run/systemd/system ]] || options=(--register=no --keep-unit)
+  timeout --kill-after=10 600 systemd-nspawn --quiet --boot --private-network --machine="vigil-deb-$$" \
+    --directory="${root}" "${options[@]}" </dev/null >"${work}/console.log" 2>&1 || status=$?
+  if [[ ! -e ${root}/test/log ]]; then
+    tail -n 25 "${work}/console.log" >&2
+    fail "the system did not start the test (status ${status})"
+  fi
+  cat "${root}/test/log"
+  ((status == 0)) || fail "the test ended with status ${status}"
+  grep -qx 'All package checks passed.' "${root}/test/log" || fail "the test did not finish"
+}
+
+# --- In the container ---
+
+unit=vigil-daemon.service
+state=/var/lib/vigil/state.json
+settings=/etc/vigil/daemon.env
+firefox=/etc/firefox/policies/policies.json
+chromium=()
+for browser in chromium opt/chrome brave opt/edge vivaldi opt/opera opt/whale; do
+  chromium+=("/etc/${browser}/policies/managed/vigil.json")
+done
+firefox_based=()
+for browser in librewolf zen waterfox floorp; do
+  firefox_based+=("/etc/${browser}/policies/policies.json")
+done
+server=http://127.0.0.1:8080
+
+wait_for() {
+  local what=$1 seconds=$2 deadline
+  shift 2
+  deadline=$((SECONDS + seconds))
+  until "$@" >/dev/null 2>&1; do
+    ((SECONDS < deadline)) || fail "${what} (waited ${seconds} s)"
+    sleep 0.5
+  done
+  ok "${what}"
+}
+
+# Runs apt-get, shows what it printed, and keeps it for `said`.
+packages() { apt-get -qq -o Dpkg::Use-Pty=0 --yes "$@" 2>&1 | sed '/^(Reading database/d' | tee /test/output; }
+said() { grep -qF -- "$1" /test/output || fail "the package did not say: $1"; }
+
+property() { systemctl show --property "$1" --value "${unit}"; }
+running() { systemctl --quiet is-active "${unit}"; }
+enabled() { systemctl --quiet is-enabled "${unit}" 2>/dev/null; }
+runs_packaged_binary() { [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-daemon ]]; }
+rules() { nft list table inet vigil >/dev/null 2>&1; }
+mode() { stat --format '%a %U:%G' "$1"; }
+
+none_exists() { for file; do [[ ! -e ${file} ]] || return 1; done; }
+all_filled() { for file; do [[ -s ${file} ]] || return 1; done; }
+
+api() {
+  curl -fsS --max-time 10 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' \
+    "${server}/api/v1/$1" "${@:2}"
+}
+devices() { api mod/devices | jq -r "$1"; }
+heartbeat_after() { api mod/devices | jq -e --argjson after "$1" 'any(.[]; .last_heartbeat_seq > $after)'; }
+event() { api mod/events | jq -e --arg kind "$1" 'any(.[]; .kind == $kind)' >/dev/null; }
+same_device() {
+  [[ $(devices length) == 1 && $(devices '.[0].id') == "${device}" ]] || fail "it enrolled as another device"
+  ok "it is still the same device"
+}
+
+inside() {
+  local pid seq before password user device second second_token request
+  finish() {
+    local status=$?
+    if ((status != 0)); then
+      journalctl --no-pager --lines 60 --unit "${unit}" --unit vigil-test-server
+    fi
+  }
+  trap finish EXIT
+
+  step "Install on a system that already has a Firefox policy"
+  mkdir -p "${firefox%/*}"
+  echo '{"policies": {"DisablePocket": true}}' >"${firefox}"
+  packages install /test/first.deb
+  said "systemctl enable --now ${unit}"
+  said "${firefox} differs"
+  grep -q DisablePocket "${firefox}" || fail "the existing Firefox policy was replaced"
+  ok "the existing Firefox policy stays"
+  [[ $(getent passwd _vigil) == _vigil:*:/usr/sbin/nologin ]] || fail "there is no _vigil account without a login"
+  [[ $(mode /var/lib/vigil) == "700 _vigil:_vigil" ]] || fail "the state directory is $(mode /var/lib/vigil)"
+  [[ $(mode "${settings}") == "600 root:root" ]] || fail "the settings are $(mode "${settings}")"
+  ok "the account, the state directory and the settings are private"
+  ! enabled || fail "the unit is enabled before the device is configured"
+  [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "the daemon was started"
+  ok "the daemon is neither enabled nor started"
+  systemd-analyze verify "${unit}"
+  dpkg --verify vigil-daemon
+  ok "systemd accepts the unit, and the files are as packaged"
+
+  step "Purge before anything was enrolled"
+  packages purge vigil-daemon
+  [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" "${firefox_based[@]}" || fail "files were left"
+  grep -q DisablePocket "${firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
+  getent passwd _vigil >/dev/null || fail "the account was deleted"
+  ok "only the account and the other Firefox policy remain"
+
+  step "Install without a Firefox policy"
+  rm "${firefox}"
+  packages install /test/first.deb
+  for policy in "${firefox}" "${firefox_based[@]}"; do
+    cmp "${policy}" /usr/share/vigil-daemon/firefox-policies.json || fail "${policy} is not the packaged policy"
+  done
+  jq --exit-status '.DnsOverHttpsMode == "off"' "${chromium[@]}" >/dev/null || fail "a Chromium policy is missing"
+  jq --exit-status .TorDisabled /etc/brave/policies/managed/vigil.json >/dev/null || fail "Brave got another browser's policy"
+  ok "the policies for all browsers are in place"
+
+  step "Enroll with a real server"
+  cd /test
+  vigilctl keygen --out moderator.key --pub-out moderator.pub >/dev/null
+  (umask 077 && head -c 32 /dev/urandom | sha256sum | cut -d ' ' -f 1 >bootstrap)
+  password=$(head -c 16 /dev/urandom | sha256sum | cut -d ' ' -f 1)
+  systemd-run --quiet --unit vigil-test-server --working-directory /test \
+    /test/vigil-server --db vigil.db --bootstrap-token-file bootstrap
+  wait_for "the server is healthy" 30 curl -fsS "${server}/api/v1/health"
+  curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
+    -H "X-Bootstrap-Token: $(cat bootstrap)" -d "$(jq -n --arg pk "$(cat moderator.pub)" --arg pw "${password}" \
+      '{email: "mod@example.test", display_name: "Moderator", password: $pw, signing_pk_b64: $pk}')" >/dev/null
+  token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
+  user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)
+  vigilctl keygen --out second.key --pub-out second.pub >/dev/null
+  second=$(jq -n --arg pk "$(cat second.pub)" --arg pw "${password}" \
+    '{email: "second@example.test", display_name: "Second", password: $pw, signing_pk_b64: $pk}' |
+    api mod/register -d @- | jq -r .moderator.id)
+  jq -n --arg m "${second}" --arg u "${user}" '{moderator_id: $m, user_id: $u, role: "quorum_cosigner"}' |
+    api mod/assignments -d @- >/dev/null
+  second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
+    -d "$(jq -n --arg pw "${password}" '{email: "second@example.test", password: $pw}')" | jq -r .token)
+  vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
+  sed -i 's/^heartbeat_interval_sec = .*/heartbeat_interval_sec = 2/' policy.toml
+  grep -q '^heartbeat_interval_sec = 2$' policy.toml || fail "the policy template changed, so this script has to"
+  vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
+  api mod/policies -d @policy.json >/dev/null
+
+  sed -i -e "s#^VIGIL_SERVER_URL=.*#VIGIL_SERVER_URL=${server}#" \
+    -e "s#^VIGIL_MODERATOR_PK=.*#VIGIL_MODERATOR_PK=$(cat moderator.pub)#" \
+    -e "s#^VIGIL_RELEASE_HOLDERS=.*#VIGIL_RELEASE_HOLDERS=$(cat second.pub)#" \
+    -e "s#^VIGIL_ENROLLMENT_TOKEN=.*#VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens \
+      -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)#" "${settings}"
+  systemctl enable --now "${unit}"
+  wait_for "the server accepts its heartbeats" 30 heartbeat_after 1
+  device=$(devices '.[0].id')
+  wait_for "the firewall rules are in place" 10 rules
+  sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
+
+  step "Try to stop it as an ordinary user"
+  local refusal
+  refusal=$(runuser -u nobody -- systemctl --no-ask-password stop "${unit}" 2>&1) && fail "an ordinary user stopped it"
+  # Without the rule, Polkit would offer to authenticate instead.
+  [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule is not in force: ${refusal}"
+  running || fail "it is not running"
+  ok "the packaged Polkit rule refuses"
+
+  step "Upgrade"
+  echo '# a line of the administrator' >>"${settings}"
+  before=$(sha256sum "${settings}")
+  pid=$(property MainPID)
+  seq=$(devices '.[0].last_heartbeat_seq')
+  packages install /test/next.deb
+  [[ $(dpkg-query --show --showformat '${Version}' vigil-daemon) == *+next ]] || fail "it was not upgraded"
+  running || fail "the daemon does not run after the upgrade"
+  [[ $(property MainPID) != "${pid}" ]] || fail "the old daemon still runs"
+  # systemd calls a simple service started before the new process has loaded the binary.
+  wait_for "the new daemon replaced the old one" 10 runs_packaged_binary
+  [[ $(sha256sum "${settings}") == "${before}" && $(mode "${settings}") == "600 root:root" ]] || fail "the settings changed"
+  ok "the settings are unchanged"
+  wait_for "it reports again" 30 heartbeat_after "${seq}"
+  wait_for "the restart was reported" 15 event DAEMON_KILLED_RESTARTED
+  same_device
+
+  step "Remove the package without a release"
+  packages remove vigil-daemon
+  said "removing the package does not release it"
+  [[ ! -e /usr/bin/vigil-daemon && -z $(pidof vigil-daemon) ]] || fail "the daemon is still there"
+  [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${firefox_based[@]}" || fail "files were deleted"
+  ok "the device, the settings and the browser policies stay"
+  rules || fail "the firewall rules were removed"
+  ok "the firewall rules stay"
+  ! event CLEAN_UNENROLL || fail "the server took the removal for a release"
+  ok "the server did not record a release"
+
+  step "Purge without a release"
+  before=$(sha256sum "${state}" "${settings}")
+  packages purge vigil-daemon
+  said "never released"
+  [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] && all_filled "${firefox_based[@]}" || fail "purging deleted the device"
+  rules || fail "the firewall rules were removed"
+  ok "the device, the settings and the firewall rules stay"
+
+  step "Install again"
+  seq=$(devices '.[0].last_heartbeat_seq')
+  packages install /test/next.deb
+  wait_for "it reports again without being told to start" 30 heartbeat_after "${seq}"
+  same_device
+
+  step "Release the device, then purge"
+  vigilctl sign-release --device-id "${device}" --holders-version 1 --reason "package test" \
+    --key moderator.key --out release.json >/dev/null
+  request=$(jq '{envelope: .}' release.json | api "mod/devices/${device}/unenroll-quorum" -d @- | jq -r .quorum.id)
+  vigilctl cosign --envelope release.json --key second.key --out release.both.json >/dev/null
+  jq '{envelope: .}' release.both.json | token=${second_token} api "mod/quorum/${request}/approve" -d @- >/dev/null
+  wait_for "the server recorded the release" 30 event CLEAN_UNENROLL
+  released() { [[ $(property ActiveState) == inactive && ! -e ${state} ]]; }
+  wait_for "the daemon ended and deleted its state" 30 released
+  ! rules || fail "the firewall rules are still there"
+  ln -s /dev/null "/etc/systemd/system/${unit}"
+  packages install --reinstall /test/next.deb
+  said "not enrolled"
+  said "/etc/systemd/system/${unit} overrides"
+  unlink "/etc/systemd/system/${unit}"
+  systemctl daemon-reload
+  sleep 3
+  [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "it was started without a device"
+  ok "installing over a released device does not start it"
+  packages purge vigil-daemon
+  [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
+  ! enabled || fail "the unit is still enabled"
+  ok "nothing but the account is left"
+
+  printf '\nAll package checks passed.\n'
+}
+
+if [[ ${1:-} == --inside ]]; then
+  inside
+elif [[ $# -eq 2 && -f $1 && -x $2/vigil-server ]]; then
+  outside "$@"
+else
+  echo "usage: $0 <package> <directory with vigil-server>" >&2
+  exit 2
+fi

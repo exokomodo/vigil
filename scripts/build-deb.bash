@@ -1,0 +1,98 @@
+#!/usr/bin/env bash
+# Packages vigil-daemon and vigilctl as a .deb, for the architecture and C library they were built for. It runs
+# the daemon to print the browser policies, so it needs a machine of that architecture.
+#
+#   scripts/build-deb.bash <directory with the binaries> <output directory>
+set -euo pipefail
+umask 022
+
+[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl ]] || {
+  echo "usage: $0 <directory with vigil-daemon and vigilctl> <output directory>" >&2
+  exit 2
+}
+bin=$(realpath "$1")
+mkdir -p "$2"
+out=$(realpath "$2")
+cd "$(dirname "${BASH_SOURCE[0]}")/.."
+package=crates/vigil-daemon/deb
+templates=crates/vigil-daemon/templates
+
+fail() {
+  echo "Error: $1" >&2
+  exit 1
+}
+
+binaries=("${bin}/vigil-daemon" "${bin}/vigilctl")
+export LC_ALL=C
+
+version=$(cargo pkgid -p vigil-daemon | sed 's/.*[#@]//')
+# Debian sorts 0.3.0~rc.1 before 0.3.0, and 0.3.0-rc.1 after it.
+version=${version/-/\~}
+
+machine=$(readelf --file-header --wide "${binaries[0]}" | sed -n 's/^ *Machine: *//p')
+case ${machine} in
+  "Advanced Micro Devices X86-64") arch=amd64 ;;
+  AArch64) arch=arm64 ;;
+  RISC-V) arch=riscv64 ;;
+  *) fail "no Debian architecture is known for '${machine}'." ;;
+esac
+
+# control.in names the packages of these libraries.
+unknown=$(readelf --dynamic --wide "${binaries[@]}" | sed -n 's/.*(NEEDED).*\[\(.*\)\]/\1/p' | sort -u |
+  grep -vE '^(libc\.so\.6|libm\.so\.6|libgcc_s\.so\.1|ld-linux.*)$' || true)
+[[ -z ${unknown} ]] || fail "the binaries need libraries that the package does not depend on: ${unknown//$'\n'/ }"
+
+# The newest symbol version that is required. The loader accepts a C library without the ones marked WEAK.
+glibc=$(readelf --version-info --wide "${binaries[@]}" |
+  sed -n 's/.*Name: GLIBC_\([0-9.]*\) *Flags: none.*/\1/p' | sort -uV | tail -n 1)
+[[ -n ${glibc} ]] || fail "found no C library version in the binaries."
+
+root=$(mktemp -d)
+trap 'rm -rf "${root}"' EXIT
+chmod 755 "${root}"
+share="${root}/usr/share/vigil-daemon"
+
+install -D -m 0755 -t "${root}/usr/bin" "${binaries[@]}"
+# Release builds have none. Debug builds would make the package ten times as large.
+if grep -q '\.debug_info' <<<"$(readelf --sections --wide "${binaries[@]}")"; then
+  strip --strip-debug "${root}/usr/bin/"*
+fi
+install -D -m 0644 -t "${root}/usr/lib/systemd/system" "${templates}/vigil-daemon.service"
+unit="${root}/usr/lib/systemd/system/vigil-daemon.service"
+# Packages may not install to /usr/local, where the unit expects a daemon that was installed by hand.
+sed -i 's#^ExecStart=/usr/local/bin/vigil-daemon #ExecStart=/usr/bin/vigil-daemon #' "${unit}"
+grep -q '^ExecStart=/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStart line of the unit changed."
+install -D -m 0644 -t "${root}/usr/share/polkit-1/rules.d" "${templates}/50-vigil-lockdown.rules"
+# One policy for each browser that the daemon knows. They are conffiles, so dpkg keeps an administrator's changes.
+conffiles=()
+while read -r kind path; do
+  conffiles+=("${path}")
+  install -d -m 0755 "${root}${path%/*}"
+  "${binaries[0]}" print-templates --kind "${kind}" >"${root}${path}"
+done < <("${binaries[0]}" print-templates --kind all |
+  sed -nE 's#^=== (/etc/(opt/)?([a-z]+)/policies/managed/vigil\.json) ===$#\3 \1#p')
+((${#conffiles[@]} > 0)) || fail "the daemon printed no browser policies."
+# postinst installs the policy of Firefox and of each browser built on it.
+firefox_policies=$("${binaries[0]}" print-templates --kind all |
+  sed -nE 's#^=== (/etc/[a-z]+/policies/policies\.json) ===$#\1#p' | paste -sd ' ')
+[[ -n ${firefox_policies} ]] || fail "the daemon printed no policies for Firefox."
+install -D -m 0644 -t "${share}" "${templates}/firefox-policies.json" "${package}/daemon.env"
+install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
+
+size=$(du --summarize --block-size=1K "${root}" | cut -f 1)
+firefox=$(sha256sum "${templates}/firefox-policies.json" | cut -d ' ' -f 1)
+mkdir "${root}/DEBIAN"
+(cd "${root}" && find etc usr -type f -print0 | sort -z | xargs -0 md5sum) >"${root}/DEBIAN/md5sums"
+sed -e "s/@VERSION@/${version}/" -e "s/@ARCH@/${arch}/" -e "s/@GLIBC@/${glibc}/" -e "s/@INSTALLED_SIZE@/${size}/" \
+  "${package}/control.in" >"${root}/DEBIAN/control"
+printf '%s\n' "${conffiles[@]}" >"${root}/DEBIAN/conffiles"
+install -m 0755 "${package}/prerm" "${root}/DEBIAN/"
+for script in postinst postrm; do
+  sed -e "s/@FIREFOX_SHA256@/${firefox}/" -e "s#@FIREFOX_POLICIES@#${firefox_policies}#" \
+    "${package}/${script}" >"${root}/DEBIAN/${script}"
+  chmod 755 "${root}/DEBIAN/${script}"
+done
+! grep -r '@[A-Z0-9_]*@' "${root}/DEBIAN" || fail "a placeholder was not filled in."
+
+# Not zstd, Ubuntu's default, which older versions of Debian cannot unpack.
+dpkg-deb --root-owner-group -Zxz --build "${root}" "${out}/vigil-daemon_${version}_${arch}.deb"
