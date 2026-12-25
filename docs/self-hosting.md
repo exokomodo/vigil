@@ -428,6 +428,11 @@ jq -n --arg moderator "$BACKUP_ID" --arg user "$USER_ID" \
 They need an alert channel of their own. What each role may do is in
 [Assignment rules](./architecture/trust-and-keys.md#assignment-rules).
 
+**Before you set up the first device, add a third person** in the same way. Releasing a device takes the signing keys
+of two people, and each device learns whose keys count when it is set up. With three, one lost key does not leave a
+device that nobody can release. Keep the public keys of the second and third person at hand, because the device setup
+asks for them. [Who can release a device](./architecture/trust-and-keys.md#who-can-release-a-device) has the details.
+
 When you are done, end the session:
 
 ```bash
@@ -726,11 +731,14 @@ The devices that trust this key obey no other, and the key
 nobody can change the rules. Look for the printed recovery sheet and the password manager entry first. If it is
 really gone:
 
-1. Register a new account with a new key, as above.
-2. Release each device with an [offline code](./architecture/trust-and-keys.md#offline-code), which the server can still
-   compute. In the console, use **Offline Break-Glass Code** with the action "Unenroll and remove protection". The
-   moderator whose key is lost can do this while they can sign in, and so can a backup.
-3. Set each device up again with an enrollment token from the new account.
+1. Register a new account with a new key, as above, and assign it to the user.
+2. Release each device. Two of its other key holders
+   [sign the release](./architecture/trust-and-keys.md#signing-a-release) together.
+3. Set each device up again with an enrollment token from the new account, and name the new key holders.
+
+If fewer than two of a device's key holders still have their keys, the device
+[cannot be released](./architecture/trust-and-keys.md#who-can-release-a-device). It keeps its last rules and keeps
+reporting.
 
 ## Upgrade
 
