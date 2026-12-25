@@ -562,13 +562,19 @@ mod tests {
             }]
         );
         let below = vec![usage(T0 + HOUR, AppCategory::Games, 299)];
-        assert!(evaluate(&timeline(below, silence), &rules()).is_empty());
+        assert_eq!(
+            evaluate(&timeline(below, silence), &rules()),
+            Vec::<Finding>::new()
+        );
         let open = Silence {
             ended_at: None,
             ..silence
         };
         let enough = vec![usage(T0 + HOUR, AppCategory::Games, 300)];
-        assert!(evaluate(&timeline(enough.clone(), open), &rules()).is_empty());
+        assert_eq!(
+            evaluate(&timeline(enough.clone(), open), &rules()),
+            Vec::<Finding>::new()
+        );
         assert_eq!(evaluate(&timeline(enough, silence), &rules()).len(), 1);
     }
 
@@ -600,7 +606,10 @@ mod tests {
             ..silence
         };
         for (query_at, silence) in [(T0 + 960, silence), (T0 + HOUR, closed), (T0 - 10, silence)] {
-            assert!(evaluate(&timeline(query_at, silence), &rules()).is_empty());
+            assert_eq!(
+                evaluate(&timeline(query_at, silence), &rules()),
+                Vec::<Finding>::new()
+            );
         }
         assert_eq!(
             evaluate(&timeline(T0 + HOUR - 1, closed), &rules()).len(),
@@ -661,7 +670,7 @@ mod tests {
             gateway_last_query_at: Some(T0 + 10),
             analysis_required: true,
         };
-        assert!(evaluate(&timeline, &rules).is_empty());
+        assert_eq!(evaluate(&timeline, &rules), Vec::<Finding>::new());
         let mut found = rules_of(&evaluate(&timeline, &CrossCheckRules::bundled()));
         found.sort();
         assert_eq!(found, FindingRule::ALL);
