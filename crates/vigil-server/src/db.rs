@@ -1,5 +1,6 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod cross_check;
 mod gaps;
 
 use std::fmt::Write as _;
@@ -1557,6 +1558,7 @@ impl Database {
             ",
         )?;
         tx.execute_batch(usage::SCHEMA)?;
+        tx.execute_batch(cross_check::SCHEMA)?;
         tx.execute_batch(held_passcodes::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {

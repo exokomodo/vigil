@@ -3,6 +3,7 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use vigil_core::{ContentAnalysisState, GrantScope};
 
+use super::cross_check::{attached_findings, unattached_findings};
 use super::pauses::Relaxations;
 use super::{Database, DbError, NewHeartbeat, WriteTransaction, active_grants, from_i64, to_i64};
 use crate::gaps::{
@@ -402,6 +403,11 @@ impl Database {
             analysis,
             older,
             next_before: last.filter(|_| older > 0),
+            findings: if before.is_none() {
+                unattached_findings(&conn, user_id)?
+            } else {
+                Vec::new()
+            },
         })
     }
 
@@ -658,6 +664,14 @@ fn select_gaps(
             gap.grants = grants_during(&relaxations.known, gap);
         }
     }
+    let ids = gaps.iter().map(|gap| gap.id);
+    if let (Some(first), Some(last)) = (ids.clone().min(), ids.max()) {
+        for finding in attached_findings(conn, user_id, (first, last))? {
+            if let Some(gap) = gaps.iter_mut().find(|gap| Some(gap.id) == finding.gap_id) {
+                gap.findings.push(finding);
+            }
+        }
+    }
     Ok(gaps)
 }
 
@@ -685,6 +699,7 @@ fn map_gap(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Gap> {
         skipped_heartbeats: next_seq.map(|next| next.saturating_sub(after_seq.saturating_add(1))),
         uptime_before_sec: optional(10)?,
         uptime_after_sec: optional(11)?,
+        findings: Vec::new(),
     })
 }
 

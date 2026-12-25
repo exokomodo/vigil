@@ -42,6 +42,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
+| `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
@@ -85,6 +86,7 @@ it begins.
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
 | `heartbeat_schedules` | How often each device was last told to send heartbeats |
+| `cross_check_findings` | [Disagreements between signals](#cross-checks) of a device: the rule, its version, a confidence, a period and the gap it helps explain |
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
 | `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
@@ -702,6 +704,32 @@ also has `analysis`: every open [period without content analysis](#content-analy
 Later pages have none. The digest and the user's summary have the open ones and the latest 10 of each in `gaps`, and
 the totals for their window in `silence` and [`pauses`](#pauses-and-travel-windows). The totals keep silence and server
 downtime apart. They do not count periods without content analysis.
+
+### Cross-checks
+
+No signal is complete or trustworthy alone, so `cross_check::sweep` compares independent ones after each update of
+the ledger and stores a disagreement in `cross_check_findings`. The rules are `vigil_core::cross_check`, with their
+thresholds and confidence in `data/cross-check-rules.toml`. An operator can start the server with
+`--cross-check-rules PATH` to tune them without a release; a file that cannot be read or checked stops the start.
+Each sweep reads the last 48 hours of signals, or the number of hours that the rules set.
+
+| Rule | Signals compared | Attached to a gap |
+| --- | --- | --- |
+| `use_without_lookups` | An hour of usage against the DNS lookups that the heartbeats of that hour count. Without enough heartbeats nothing is compared | No |
+| `use_during_silence` | Usage reported for whole hours of a closed silence after a heartbeat was overdue | Yes |
+| `gateway_saw_silent_device` | The last query of the device at the home DNS gateway, inside a silence after a heartbeat was overdue | Yes |
+| `analysis_off_during_browsing` | An hour of browsing against the content-analysis state of its heartbeats, when the device's current policy asks for analysis | No |
+
+- **A finding adds to a gap, it does not change its cause.** A gap without one keeps the cause the evidence
+  supports, usually `unknown`.
+- **Findings are labels and times**: rule, rules version, confidence, start, end and the gap. Never content.
+- **Each is stored once.** A rule finds a period of a device, and a gap, at most once, so a later sweep or a change of
+  rules does not repeat it. Triggers refuse to delete, change or replace a finding, as for the gap ledger.
+- **`findings` in a gap** lists those attached to it. **`findings` in the page** lists, on the first page only, the
+  latest 100 of the user's devices that explain no gap.
+- The gateway keeps only its latest query of each device, so `gateway_saw_silent_device` sees a silence while it lasts.
+  Battery, lock and unlock, and lookups of a known app without its usage are not compared, because no client reports
+  those signals.
 
 ## Alerts
 

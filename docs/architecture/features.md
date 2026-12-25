@@ -91,6 +91,7 @@ the crate named in the section heading.
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
 | F-124 | Versioned schema upgrades | Implemented | `src/db.rs` (`SCHEMA_VERSION`, `UPGRADES`). Upgrades a database in place in one transaction, and refuses one from a newer release. Releases before this one do not check. The daemon refuses a `state.json` from a newer daemon. Package upgrades are not tested |
 | F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
+| F-124 | Cross-checks of signals, kept as findings | Partial | `crates/vigil-core/src/cross_check.rs`, `data/cross-check-rules.toml`, `src/cross_check.rs`. Compares usage with DNS lookups and content-analysis state, and usage and the home DNS gateway with silences. Findings attach to the gap they help explain. Battery, lock and unlock, and app-domain-without-usage rules are planned: no client reports those signals. Findings do not alert |
 
 ## Release and key handling
 

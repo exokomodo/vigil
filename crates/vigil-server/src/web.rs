@@ -20,6 +20,7 @@ const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
 const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
+const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
 const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
@@ -124,6 +125,11 @@ pub async fn tab_url_js() -> Response {
 /// Serve the icon that browsers show for the console.
 pub async fn favicon() -> Response {
     ([(header::CONTENT_TYPE, "image/svg+xml")], FAVICON_SVG).into_response()
+}
+
+/// Serve the module that describes cross-check findings.
+pub async fn findings_js() -> Response {
+    script(FINDINGS_JS)
 }
 
 /// Serve the module that describes pauses and travel windows.

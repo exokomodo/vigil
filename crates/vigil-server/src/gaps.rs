@@ -13,6 +13,7 @@ use crate::api::{
     ApiError, USER_SUMMARY_LIMIT, authenticate_moderator_to_read, authenticate_user,
     enforce_user_rate_limit, ensure_moderator_assigned,
 };
+use crate::cross_check::CrossCheckFinding;
 
 /// Longest delay of a heartbeat that does not count as silence, in seconds.
 const MAX_LATENESS_SECS: u64 = 60;
@@ -165,6 +166,8 @@ pub struct Gap {
     pub uptime_before_sec: Option<u64>,
     /// Uptime that the device reported after the gap.
     pub uptime_after_sec: Option<u64>,
+    /// Disagreements between signals that help explain the gap. Without one, the cause is all there is.
+    pub findings: Vec<CrossCheckFinding>,
 }
 
 /// A period in which a device reported that content analysis did not run.
@@ -199,6 +202,8 @@ pub struct GapPage {
     pub older: u64,
     /// The `before` value that lists them.
     pub next_before: Option<u64>,
+    /// On the first page, the latest findings of the user's devices that explain no gap.
+    pub findings: Vec<CrossCheckFinding>,
 }
 
 /// The gaps of all of a user's devices within a window.

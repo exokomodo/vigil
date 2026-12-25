@@ -170,6 +170,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/tab-url.js", get(web::tab_url_js))
         .route("/assets/favicon.svg", get(web::favicon))
         .route("/favicon.ico", get(web::favicon))
+        .route("/assets/findings.js", get(web::findings_js))
         .route("/assets/pauses.js", get(web::pauses_js))
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))

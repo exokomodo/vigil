@@ -317,6 +317,7 @@ async fn a_daemon_killed_for_twenty_minutes_leaves_one_closed_gap_with_a_cause()
         skipped_heartbeats: Some(0),
         uptime_before_sec: Some(INTERVAL),
         uptime_after_sec: Some(1),
+        findings: Vec::new(),
     };
     assert_eq!(h.only_gap(), expected);
 
@@ -331,6 +332,7 @@ async fn a_daemon_killed_for_twenty_minutes_leaves_one_closed_gap_with_a_cause()
         analysis: missing,
         older: 0,
         next_before: None,
+        findings: Vec::new(),
     });
     let summary = json!({
         "gap_count": 1,

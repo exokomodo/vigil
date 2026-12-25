@@ -12,6 +12,7 @@ use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use crate::AppState;
+use crate::cross_check;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::held_passcodes::send_reminders;
 use crate::notify::{AlertDetails, AlertMessage};
@@ -221,7 +222,7 @@ fn presence_due_at(now: u64, interval: Duration) -> u64 {
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// updates the gap ledger, sends the weekly digests of [`send_weekly_digests`], calls [`prune_usage`], sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// updates the gap ledger, sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`], sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 ///
@@ -242,6 +243,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             ticker.tick().await;
             if let Err(err) = update_gap_ledger(&state, interval) {
                 tracing::error!(error = %err, "gap ledger update failed");
+            }
+            if let Err(err) = cross_check::sweep(&state) {
+                tracing::error!(error = %err, "cross-checking signals failed");
             }
             if let Err(err) = sweep_deadman_switch(&state).await {
                 tracing::error!(error = %err, "dead-man's-switch sweep failed");
