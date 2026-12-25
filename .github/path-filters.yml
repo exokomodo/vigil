@@ -24,6 +24,7 @@ browser_ext: &browser_ext
   - *ci
   - .nvmrc
   - browser-ext/**
+  - scripts/e2e/extension.*
 web:
   - *browser_ext
   - web/**

@@ -24,10 +24,13 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint` | The extension running in a browser |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium | The extension running in Firefox, or installed from a package |
 
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
+- `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium with managed settings: page loads,
+  addresses changed with `history.pushState`, embedded frames, search terms, and the first page after the service
+  worker has stopped. It does not cover managed settings that cannot be read.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 
