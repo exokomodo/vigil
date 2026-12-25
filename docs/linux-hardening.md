@@ -93,6 +93,36 @@ printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
 sudo chattr +i /etc/resolv.conf
 ```
 
+### Content Categories
+
+`categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Vigil ships no list. Without a digest in the policy, the denied categories block nothing.
+
+1. **Compile the list** on the Moderator's machine from a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name. Use the category names that the policy denies:
+
+   ```sh
+   vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
+   ```
+
+2. **Install the file** where the daemon looks for it. The Protected User should not be able to read it, because it names the sites to avoid, or to change it:
+
+   ```sh
+   sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
+   ```
+
+   `vigil-daemon run --category-list <path>` reads another path.
+
+3. **Put the digest in the policy**, raise `policy_version`, then sign and publish it. The digest is the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
+
+   ```toml
+   [categories]
+   deny = ["adult", "gambling"]
+   list_bundle_sha256 = "<payload_sha256>"
+   ```
+
+To change the list, install the new file first and publish the new digest right after. The daemon keeps the old list in memory until the new policy arrives and needs no restart. If it restarts in between, it treats the new file as the wrong one.
+
+**If the daemon has no list with that digest**, it blocks every site that the policy does not allow by name, except the `vigil-server` host, and reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER` with the reason `blocklist_missing`. Time servers and software updates are blocked too. Once the right file is in place, the daemon picks it up within 15 seconds. Add the `vigil-server` host to `domains.allow`, so that an entry in the list cannot cut the daemon off from it. [platforms.md](./architecture/platforms.md#category-lists) has the exact rules.
+
 ### Managed Browser Policies
 
 Install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
@@ -167,6 +197,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Public DoH IP blocked | `curl -I https://1.1.1.1/dns-query` | TCP reset by `inet vigil` |
 | DoH domain blocked | `dig @127.0.0.1 dns.google` | `NXDOMAIN` + `BYPASS_DOH_ATTEMPT` telemetry |
 | SafeSearch enforced | `dig @127.0.0.1 www.google.com` | CNAME `forcesafesearch.google.com` |
+| Listed domain blocked | `dig @127.0.0.1 <domain in the list>` | `NXDOMAIN`, if the policy names a list |
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |
 | Daemon stop or disable denied | `systemctl stop vigil-daemon` and `systemctl disable vigil-daemon` | Polkit access denied |
 | Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |

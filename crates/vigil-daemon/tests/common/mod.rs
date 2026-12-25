@@ -123,6 +123,8 @@ pub struct World {
     /// Signs releases together with `moderator`.
     pub cosigner: ModeratorKeypair,
     pub firewall: Arc<InMemoryFirewallBackend>,
+    /// Path of the compiled list that daemons started from now on use. No such file exists at first.
+    pub category_list: PathBuf,
     server: SocketAddr,
     server_task: JoinHandle<()>,
     link_addr: SocketAddr,
@@ -194,6 +196,7 @@ impl World {
             moderator,
             cosigner,
             firewall: Arc::new(InMemoryFirewallBackend::new()),
+            category_list: PathBuf::new(),
             server,
             server_task,
             link_addr,
@@ -358,6 +361,7 @@ impl World {
             pinned_moderator_pk: self.moderator.public_key().clone(),
             release_holders: self.holders(),
             nft_config: NftablesConfig::default(),
+            category_list: self.category_list.clone(),
         }
     }
 

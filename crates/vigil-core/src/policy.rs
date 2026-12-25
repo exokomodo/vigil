@@ -176,6 +176,17 @@ pub struct CategoriesConfig {
     pub list_bundle_sha256: Option<String>,
 }
 
+impl CategoriesConfig {
+    /// Digest of the compiled blocklist without which the denied categories cannot be checked. `None`
+    /// if no category is denied or the policy names no list.
+    #[must_use]
+    pub fn required_list(&self) -> Option<&str> {
+        self.list_bundle_sha256
+            .as_deref()
+            .filter(|_| !self.deny.is_empty())
+    }
+}
+
 /// Explicit domain allow and deny lists.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(default)]
@@ -912,9 +923,8 @@ impl PolicyEvaluator {
     ) -> Decision {
         let decision =
             self.evaluate_domain_with_blocklist(domain, domain_categories, blocklist, clock);
-        let list_is_missing = blocklist.is_none()
-            && self.policy.categories.list_bundle_sha256.is_some()
-            && !self.deny_categories.is_empty();
+        let list_is_missing =
+            blocklist.is_none() && self.policy.categories.required_list().is_some();
         if list_is_missing && decision == Decision::Allow(DecisionReason::DefaultAllow) {
             return Decision::Deny(DecisionReason::BlocklistMissing);
         }
