@@ -1,0 +1,274 @@
+//! A database from an earlier release is upgraded in place, keeps every row, and is never opened by a
+//! release that does not know its schema.
+
+use std::path::Path;
+
+use rusqlite::Connection;
+use serde_json::json;
+use uuid::Uuid;
+use vigil_core::{OfflineSecret, ServerKeypair};
+use vigil_server::db::{Database, DbError, NewDevice, SCHEMA_VERSION};
+use vigil_server::generate_master_key;
+
+const T0: u64 = 1_797_600_000;
+const SAM: &str = "usr_sam";
+const MOD: &str = "mod_primary";
+const LAPTOP: &str = "dev_laptop";
+
+/// Tables whose rows are the record people rely on.
+const KEPT: [&str; 7] = [
+    "tamper_events",
+    "heartbeats",
+    "audit_log",
+    "gaps",
+    "server_outages",
+    "policies",
+    "devices",
+];
+
+const TRIGGERS: [&str; 6] = [
+    "gaps_never_deleted",
+    "gaps_never_replaced",
+    "gaps_only_closed_once",
+    "server_outages_never_deleted",
+    "server_outages_never_replaced",
+    "server_outages_never_changed",
+];
+
+/// Build a database in the shape of the releases before the log chain and the schema version, with
+/// a row in each table that matters.
+fn old_database(path: &Path, key: [u8; 32]) {
+    let db = Database::open(path, key).expect("create");
+    db.create_user(SAM, SAM, None, T0).expect("user");
+    let password = Uuid::new_v4().to_string();
+    db.create_moderator(MOD, MOD, MOD, &password, "pk", "kid", T0)
+        .expect("moderator");
+    db.create_device(&NewDevice {
+        id: LAPTOP,
+        user_id: SAM,
+        name: LAPTOP,
+        platform: "linux",
+        device_pk_b64: "",
+        offline_secret: &OfflineSecret::parse_encoded(&"ab".repeat(32)).expect("secret"),
+        protection_tier: "TIER_2_HARDENED",
+        heartbeat_grace_sec: 3_600,
+        enrolled_at: T0,
+    })
+    .expect("device");
+    drop(db);
+
+    let conn = Connection::open(path).expect("open directly");
+    conn.execute_batch(
+        "DROP INDEX idx_audit_log_chain_number;
+         DROP INDEX idx_tamper_events_chain_number;
+         ALTER TABLE audit_log DROP COLUMN chain_number;
+         ALTER TABLE audit_log DROP COLUMN prev_hash;
+         ALTER TABLE audit_log DROP COLUMN entry_hash;
+         ALTER TABLE tamper_events DROP COLUMN chain_number;
+         ALTER TABLE tamper_events DROP COLUMN prev_hash;
+         ALTER TABLE tamper_events DROP COLUMN entry_hash;
+         DROP TABLE log_chain;
+         DROP TABLE log_checkpoint;
+         ALTER TABLE cross_check_findings DROP COLUMN evidence_json;
+         PRAGMA user_version = 0;",
+    )
+    .expect("old schema");
+    let t0 = i64::try_from(T0).expect("time");
+    conn.execute_batch(&format!(
+        "INSERT INTO audit_log (actor_type, actor_id, action, target_id, details_json, created_at)
+         VALUES ('system', 'old', 'OLD_ENTRY', NULL, '{{}}', {t0});
+         INSERT INTO tamper_events
+            (id, device_id, seq, event_ts, received_at, severity, kind, metadata_json)
+         VALUES ('evt_old', '{LAPTOP}', 1, {t0}, {t0}, 'WARN', 'CLOCK_TAMPER', '{{}}');
+         INSERT INTO heartbeats (device_id, seq, device_unix_ts, received_at,
+            monotonic_uptime_sec, active_policy_version, protection_tier, health_flags_json,
+            counters_json)
+         VALUES ('{LAPTOP}', 1, {t0}, {t0}, 10, 1, 'TIER_2_HARDENED', '{{}}', '{{}}');
+         INSERT INTO policies (id, user_id, device_id, version, payload_jcs, payload_sha256,
+            moderator_key_id, signature_b64, created_at)
+         VALUES ('pol_old', '{SAM}', NULL, 1, '{{}}', 'sha', 'kid', 'sig', {t0});
+         INSERT INTO gaps (device_id, kind, started_at, detected_at, ended_at, after_seq)
+         VALUES ('{LAPTOP}', 'silence', {t0}, {t0}, {t0} + 60, 1);
+         INSERT INTO server_outages (started_at, ended_at) VALUES ({t0}, {t0} + 30);"
+    ))
+    .expect("old rows");
+}
+
+fn user_version(conn: &Connection) -> u32 {
+    conn.query_row("PRAGMA user_version", [], |r| r.get(0))
+        .expect("user_version")
+}
+
+fn counts(conn: &Connection) -> Vec<i64> {
+    KEPT.iter()
+        .map(|table| {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+                .expect("count")
+        })
+        .collect()
+}
+
+fn schema(conn: &Connection) -> Vec<String> {
+    let mut stmt = conn
+        .prepare("SELECT COALESCE(sql, name) FROM sqlite_master ORDER BY name")
+        .expect("prepare");
+    stmt.query_map([], |r| r.get(0))
+        .expect("query")
+        .collect::<Result<_, _>>()
+        .expect("schema")
+}
+
+fn has_column(conn: &Connection, table: &str, column: &str) -> bool {
+    conn.query_row(
+        "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+        [table, column],
+        |r| r.get(0),
+    )
+    .expect("column")
+}
+
+#[test]
+fn an_old_database_is_upgraded_in_place_and_keeps_every_row() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    let before = counts(&Connection::open(&path).expect("open"));
+    assert!(before.iter().all(|&n| n == 1), "{before:?}");
+
+    let db = Database::open(&path, key).expect("upgrade");
+    db.append_audit_log("system", "test", "AFTER_UPGRADE", None, &json!({}), T0)
+        .expect("append");
+    assert!(
+        db.sign_log_checkpoint_if_due(&ServerKeypair::generate(), T0)
+            .expect("sign")
+    );
+    drop(db);
+
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    let mut after = counts(&conn);
+    after[2] -= 1; // the entry appended after the upgrade
+    assert_eq!(after, before);
+    assert!(has_column(&conn, "audit_log", "chain_number"));
+    assert!(has_column(&conn, "cross_check_findings", "evidence_json"));
+    let triggers: Vec<String> = TRIGGERS
+        .iter()
+        .filter(|name| {
+            conn.query_row(
+                "SELECT EXISTS (SELECT 1 FROM sqlite_master WHERE type = 'trigger' AND name = ?1)",
+                [name],
+                |r| r.get::<_, bool>(0),
+            )
+            .expect("trigger")
+        })
+        .map(ToString::to_string)
+        .collect();
+    assert_eq!(triggers, TRIGGERS);
+    let older: i64 = conn
+        .query_row("SELECT older_audit_rows FROM log_chain", [], |r| r.get(0))
+        .expect("chain");
+    assert_eq!(older, 1);
+
+    let upgraded = schema(&conn);
+    drop(conn);
+    drop(Database::open(&path, key).expect("open again"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(schema(&conn), upgraded);
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+}
+
+#[test]
+fn a_new_database_starts_at_the_current_version() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    drop(Database::open(&path, generate_master_key()).expect("create"));
+    assert_eq!(
+        user_version(&Connection::open(&path).expect("open")),
+        SCHEMA_VERSION
+    );
+}
+
+#[test]
+fn a_database_from_a_newer_release_is_refused_and_left_alone() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    let conn = Connection::open(&path).expect("open");
+    conn.execute_batch(&format!("PRAGMA user_version = {}", SCHEMA_VERSION + 1))
+        .expect("newer");
+    let (before, shape) = (counts(&conn), schema(&conn));
+    drop(conn);
+
+    let refused = Database::open(&path, key);
+    assert!(
+        matches!(
+            refused,
+            Err(DbError::NewerSchema { found, supported })
+                if found == SCHEMA_VERSION + 1 && supported == SCHEMA_VERSION
+        ),
+        "{:?}",
+        refused.err()
+    );
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION + 1);
+    assert_eq!(counts(&conn), before);
+    assert_eq!(schema(&conn), shape);
+    assert!(!has_column(&conn, "audit_log", "chain_number"));
+}
+
+#[test]
+fn an_upgrade_that_fails_part_way_changes_nothing() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    let conn = Connection::open(&path).expect("open");
+    // The upgrade adds columns, then fails to create an index that already has this name.
+    conn.execute_batch("CREATE INDEX idx_audit_log_chain_number ON audit_log (created_at);")
+        .expect("obstacle");
+    let (before, shape) = (counts(&conn), schema(&conn));
+    drop(conn);
+
+    assert!(Database::open(&path, key).is_err());
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), 0);
+    assert!(!has_column(&conn, "audit_log", "chain_number"));
+    assert!(!has_column(&conn, "tamper_events", "chain_number"));
+    assert_eq!(counts(&conn), before);
+    assert_eq!(schema(&conn), shape);
+}
+
+#[test]
+fn findings_from_version_1_are_kept_and_gain_a_column_for_evidence() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let t0 = i64::try_from(T0).expect("time");
+    conn.execute_batch(&format!(
+        "ALTER TABLE cross_check_findings DROP COLUMN evidence_json;
+         INSERT INTO cross_check_findings
+            (device_id, rule, rules_version, confidence, started_at, ended_at, detected_at)
+         VALUES ('{LAPTOP}', 'use_without_lookups', 1, 'medium', {t0}, {t0} + 3600, {t0} + 3600);
+         PRAGMA user_version = 1;"
+    ))
+    .expect("version 1");
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert!(has_column(&conn, "cross_check_findings", "evidence_json"));
+    let (count, evidence): (i64, Option<String>) = conn
+        .query_row(
+            "SELECT COUNT(*), MAX(evidence_json) FROM cross_check_findings",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .expect("findings");
+    assert_eq!((count, evidence), (1, None));
+}

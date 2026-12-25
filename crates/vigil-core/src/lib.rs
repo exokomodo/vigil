@@ -3,15 +3,18 @@
 //! verification primitives for Vigil.
 
 pub mod antibypass;
+pub mod app_limits;
 pub mod blocklist;
 pub mod clock;
 pub mod content;
+pub mod cross_check;
 pub mod crypto;
 pub mod dns;
 pub mod grant_limits;
 pub mod grant_use;
 pub mod input_check;
 pub mod jcs;
+pub mod journal;
 pub mod key_text;
 pub mod log_chain;
 pub mod media;
@@ -21,15 +24,22 @@ pub mod policy;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
+pub mod sensitive_apps;
 pub mod sni;
 pub mod url_filter;
 pub mod usage;
+pub mod usage_collect;
 
 pub use antibypass::{
     AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS, DOH_PROVIDERS, DohProvider,
     EventReportRule, FIREFOX_DOH_CANARY_DOMAIN, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_TOR_PORTS,
     KNOWN_VPN_PORTS, TamperEventKind, TelemetrySeverity, is_known_doh_ip, known_doh_domains,
     known_doh_ipv4, known_doh_ipv6,
+};
+pub use app_limits::{
+    LimitProblem, MAX_APP_LIMITS, MAX_COOL_DOWN_MINUTES, MAX_DAILY_BUDGET_MINUTES, MAX_LIMIT_APPS,
+    MAX_LIMIT_ID_LEN, MAX_LIMIT_SCHEDULES, MAX_OPENS_PER_DAY, PolicyLimitError,
+    check_policy_limits,
 };
 pub use blocklist::{
     BLOCKLIST_ENTRY_LEN, BLOCKLIST_HEADER_LEN, BLOCKLIST_MAGIC, BlocklistBuilder, BlocklistError,
@@ -42,6 +52,10 @@ pub use content::{
     ContentPlatform, ContentReport, ContentSurface, DropReason, DroppedFindings,
     MalformedContentReport, NotRegistrableDomain, RegistrableDomain, ReportedAnalysisState,
     is_random_event_id,
+};
+pub use cross_check::{
+    CrossCheckRules, Evidence, Finding, FindingConfidence, FindingRule, HeartbeatSignal,
+    LookupRule, PlainRule, RulesError, SignalKind, Silence, Timeline, UsageRule, UsageSignal,
 };
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,
@@ -68,6 +82,10 @@ pub use input_check::{
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
 };
+pub use journal::{
+    JOURNAL_DOMAIN_PREFIX, JOURNAL_GENESIS_HASH, JournalChain, JournalEntry, JournalEntryBody,
+    JournalError, JournalRecord, sign_journal_entry, verify_journal_entry,
+};
 pub use key_text::{
     KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,
     parse_moderator_key,
@@ -90,10 +108,11 @@ pub use offline::{
     derive_offline_secret, device_short_id,
 };
 pub use policy::{
-    AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, Decision, DecisionReason,
-    DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, LocalTimeContext,
-    PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
-    UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
+    AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, Decision,
+    DecisionReason, DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LimitKind,
+    LimitMode, LimitSchedule, LimitUsage, LocalAiConfig, LocalTimeContext, PolicyBundle,
+    PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel, UnlockGrant,
+    Weekday, merge_policy_layers, normalize_domain,
 };
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
@@ -123,3 +142,4 @@ pub use usage::{
     AppCategory, AppId, USAGE_SCHEMA_VERSION, UsageAttributes, UsageEvent, UsageEventId,
     UsageEventName, UsagePeriod, UsageRecord, UsageReport, read_usage_report,
 };
+pub use usage_collect::{SENSITIVE_APP_ID, UsageAggregator, categorize_app, reported_attributes};

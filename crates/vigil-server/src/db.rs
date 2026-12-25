@@ -1,5 +1,6 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod cross_check;
 mod gaps;
 
 use std::fmt::Write as _;
@@ -22,6 +23,7 @@ use crate::pauses::PauseSummary;
 mod held_passcodes;
 
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
+mod journal;
 mod log_chain;
 
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
@@ -29,7 +31,10 @@ use log_chain::NewAuditEntry;
 mod pauses;
 mod usage;
 
-pub use usage::{UsageQuery, UsageSummary};
+pub use usage::{
+    DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
+    WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -80,7 +85,29 @@ pub enum DbError {
         "the audit log is chained but its log_chain row is missing; the database was changed outside vigil-server"
     )]
     LogChainLost,
+
+    /// A newer vigil-server upgraded the database to a schema that this version does not know.
+    #[error(
+        "the database has schema version {found}, but this vigil-server reads up to version {supported}; it was upgraded by a newer vigil-server, so run that version or later. Nothing was changed"
+    )]
+    NewerSchema {
+        /// The version recorded in the database.
+        found: u32,
+        /// The newest version this build knows.
+        supported: u32,
+    },
 }
+
+/// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
+/// [`UPGRADES`].
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
+/// also be safe on a new database, which starts at version 0 with the current tables.
+type Upgrade = fn(&Transaction<'_>) -> Result<(), DbError>;
+
+/// The upgrade steps, in order. Version 0 is every database from before the schema version existed.
+const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [log_chain::upgrade, cross_check::upgrade];
 
 /// Why a change to a user's moderator assignments was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -932,6 +959,165 @@ impl WriteTransaction<'_> {
         log_chain::append_event(&self.0, &evt.id, evt)
     }
 
+    /// Whether `moderator_id` holds a role for `user_id` that may act, as [`is_acting_role`] defines it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn moderator_may_act(&self, moderator_id: &str, user_id: &str) -> Result<bool, DbError> {
+        let role: Option<String> = self
+            .0
+            .query_row(
+                "SELECT role FROM moderator_assignments WHERE moderator_id = ?1 AND user_id = ?2",
+                params![moderator_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(role.is_some_and(|role| is_acting_role(&role)))
+    }
+
+    /// The moderators who have approved `quorum_id` so far, if it still takes approvals at `now`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::NotFound`] if there is no such request, [`DbError::Conflict`] if it is no
+    /// longer pending or has expired, or [`DbError::Sqlite`] on failure.
+    pub fn open_quorum_approvers(&self, quorum_id: &str, now: u64) -> Result<Vec<String>, DbError> {
+        let (status, expires_at): (String, i64) = self
+            .0
+            .query_row(
+                "SELECT status, expires_at FROM quorum_requests WHERE id = ?1",
+                params![quorum_id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()?
+            .ok_or_else(|| DbError::NotFound(format!("quorum request {quorum_id} not found")))?;
+        if status != "pending" {
+            return Err(DbError::Conflict(format!(
+                "quorum request {quorum_id} is already {status}"
+            )));
+        }
+        if now > from_i64(expires_at) {
+            return Err(DbError::Conflict(format!(
+                "quorum request {quorum_id} has expired"
+            )));
+        }
+        let mut stmt = self.0.prepare(
+            "SELECT moderator_id FROM quorum_approvals WHERE quorum_id = ?1 ORDER BY moderator_id",
+        )?;
+        let rows = stmt.query_map(params![quorum_id], |r| r.get(0))?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// See [`Database::insert_unlock_grant`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
+        insert_grant(&self.0, grant)
+    }
+
+    /// See [`Database::create_quorum_request`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn create_quorum_request(&self, req: &QuorumRequestRecord) -> Result<(), DbError> {
+        insert_quorum_request(&self.0, req)
+    }
+
+    /// See [`Database::add_quorum_approval`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending,
+    /// or [`DbError::Sqlite`] on failure.
+    pub fn add_quorum_approval(
+        &self,
+        approval: &QuorumApprovalRecord,
+    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+        insert_quorum_approval(&self.0, approval)
+    }
+
+    /// Record the final approval, store the release grant and mark the request approved.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending, or
+    /// [`DbError::Sqlite`] on failure. The caller's transaction must then be dropped, not committed.
+    pub fn finalize_quorum_request(
+        &self,
+        approval: &QuorumApprovalRecord,
+        grant: &UnlockGrantRecord,
+    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+        let approvals = insert_quorum_approval(&self.0, approval)?;
+        insert_grant(&self.0, grant)?;
+        resolve_quorum(
+            &self.0,
+            &approval.quorum_id,
+            "approved",
+            Some(&grant.id),
+            approval.approved_at,
+        )?;
+        Ok(approvals)
+    }
+
+    /// Mark a pending access request as `denied` by `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the request is not pending or does not exist.
+    pub fn deny_access_request(
+        &self,
+        request_id: &str,
+        moderator_id: &str,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        resolve_request(
+            &self.0,
+            request_id,
+            "denied",
+            moderator_id,
+            None,
+            resolved_at,
+        )
+    }
+
+    /// Store `grant` and mark a pending access request as approved with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the request is not pending or the grant is already stored, or
+    /// [`DbError::Sqlite`] on failure. The caller's transaction must then be dropped, not committed.
+    pub fn approve_access_request(
+        &self,
+        request_id: &str,
+        grant: &UnlockGrantRecord,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        let is_stored: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM unlock_grants WHERE id = ?1)",
+            [&grant.id],
+            |r| r.get(0),
+        )?;
+        if is_stored {
+            return Err(DbError::Conflict(format!(
+                "grant {} was already submitted",
+                grant.id
+            )));
+        }
+        insert_grant(&self.0, grant)?;
+        resolve_request(
+            &self.0,
+            request_id,
+            "approved",
+            &grant.moderator_id,
+            Some(&grant.id),
+            resolved_at,
+        )
+    }
+
     /// See [`Database::append_audit_log`].
     ///
     /// # Errors
@@ -1045,13 +1231,24 @@ impl Database {
 
     #[allow(clippy::too_many_lines)]
     fn init_connection(mut conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
-        conn.execute_batch(gaps::SCHEMA)?;
         conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = NORMAL;",
+        )?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        // One transaction, so that a step that fails leaves the database as it was.
+        let tx = conn.transaction()?;
+        let found: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if found > SCHEMA_VERSION {
+            return Err(DbError::NewerSchema {
+                found,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        tx.execute_batch(gaps::SCHEMA)?;
+        tx.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-            PRAGMA synchronous = NORMAL;
-
             CREATE TABLE IF NOT EXISTS moderators (
                 id              TEXT PRIMARY KEY,
                 email           TEXT UNIQUE NOT NULL,
@@ -1178,6 +1375,11 @@ impl Database {
                 resolved_at     INTEGER
             );
 
+            CREATE TRIGGER IF NOT EXISTS access_requests_resolved_once
+            BEFORE UPDATE ON access_requests
+            WHEN OLD.status <> 'pending'
+            BEGIN SELECT RAISE(ABORT, 'access request is already resolved'); END;
+
             CREATE TABLE IF NOT EXISTS heartbeats (
                 id                    INTEGER PRIMARY KEY AUTOINCREMENT,
                 device_id             TEXT NOT NULL REFERENCES devices(id),
@@ -1249,6 +1451,12 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_mdm_enrollment_secrets_device
                 ON mdm_enrollment_secrets (device_id);
 
+            CREATE TABLE IF NOT EXISTS mdm_signing_certificates (
+                secret_hash         TEXT PRIMARY KEY REFERENCES mdm_enrollment_secrets(secret_hash),
+                certificate_sha256  TEXT NOT NULL,
+                pinned_at           INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS mdm_commands (
                 command_uuid      TEXT PRIMARY KEY,
                 udid              TEXT NOT NULL REFERENCES mdm_enrollments(udid),
@@ -1298,6 +1506,17 @@ impl Database {
                 PRIMARY KEY (quorum_id, moderator_id)
             );
 
+            -- A request is answered once, and takes approvals only while it is pending.
+            CREATE TRIGGER IF NOT EXISTS quorum_approvals_only_while_pending
+            BEFORE INSERT ON quorum_approvals
+            WHEN (SELECT status FROM quorum_requests WHERE id = NEW.quorum_id) IS NOT 'pending'
+            BEGIN SELECT RAISE(ABORT, 'quorum request is not pending'); END;
+
+            CREATE TRIGGER IF NOT EXISTS quorum_requests_resolved_once
+            BEFORE UPDATE ON quorum_requests
+            WHEN OLD.status <> 'pending'
+            BEGIN SELECT RAISE(ABORT, 'quorum request is already resolved'); END;
+
             CREATE TABLE IF NOT EXISTS check_ins (
                 id          TEXT PRIMARY KEY,
                 user_id     TEXT NOT NULL REFERENCES users(id),
@@ -1339,11 +1558,18 @@ impl Database {
              WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
-        conn.execute_batch(usage::SCHEMA)?;
-        conn.execute_batch(held_passcodes::SCHEMA)?;
-        backfill_device_pins(&conn)?;
-        conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        log_chain::upgrade(&mut conn)?;
+        tx.execute_batch(usage::SCHEMA)?;
+        tx.execute_batch(cross_check::SCHEMA)?;
+        tx.execute_batch(journal::SCHEMA)?;
+        tx.execute_batch(held_passcodes::SCHEMA)?;
+        backfill_device_pins(&tx)?;
+        for step in &UPGRADES[found as usize..] {
+            step(&tx)?;
+        }
+        log_chain::check(&tx)?;
+        // The version is a constant of this build, so formatting it into the statement is safe.
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        tx.commit()?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1493,6 +1719,27 @@ impl Database {
         let conn = self.conn.lock().expect("db lock");
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM moderators", [], |r| r.get(0))?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// How many devices are in each dead-man's-switch state, sorted by state. States without a device
+    /// are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn count_devices_by_deadman_state(&self) -> Result<Vec<(String, u64)>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT deadman_state, COUNT(*) FROM devices GROUP BY deadman_state ORDER BY deadman_state",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(DbError::from)
     }
 
     /// Insert a new moderator account with an Argon2id password hash.
@@ -2549,70 +2796,6 @@ impl Database {
         .map_err(DbError::from)
     }
 
-    /// Resolve a pending access request as `approved` or `denied`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::NotFound`] or [`DbError::Conflict`] if already resolved.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn resolve_access_request(
-        &self,
-        request_id: &str,
-        status: &str,
-        moderator_id: &str,
-        grant_id: Option<&str>,
-        resolved_at: u64,
-    ) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        resolve_request(
-            &conn,
-            request_id,
-            status,
-            moderator_id,
-            grant_id,
-            resolved_at,
-        )
-    }
-
-    /// Store `grant` and mark a pending access request as approved with it, all or nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if the request is not pending or the grant is already stored, or
-    /// [`DbError::Sqlite`] on database errors. Nothing is stored in either case.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn approve_access_request(
-        &self,
-        request_id: &str,
-        grant: &UnlockGrantRecord,
-        resolved_at: u64,
-    ) -> Result<(), DbError> {
-        let mut conn = self.conn.lock().expect("db lock");
-        let tx = conn.transaction()?;
-        let is_stored: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM unlock_grants WHERE id = ?1)",
-            [&grant.id],
-            |r| r.get(0),
-        )?;
-        if is_stored {
-            return Err(DbError::Conflict(format!(
-                "grant {} was already submitted",
-                grant.id
-            )));
-        }
-        insert_grant(&tx, grant)?;
-        resolve_request(
-            &tx,
-            request_id,
-            "approved",
-            &grant.moderator_id,
-            Some(&grant.id),
-            resolved_at,
-        )?;
-        tx.commit()?;
-        Ok(())
-    }
-
     /// List pending access requests assigned to `moderator_id`.
     ///
     /// # Errors
@@ -3056,6 +3239,32 @@ impl Database {
             }
         }
         Ok(found)
+    }
+
+    /// Pin `certificate_sha256` to the MDM enrollment secret `secret_hash` if it has no certificate yet, and
+    /// return the certificate pinned to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn pin_mdm_signing_certificate(
+        &self,
+        secret_hash: &str,
+        certificate_sha256: &str,
+        now_ts: u64,
+    ) -> Result<String, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO mdm_signing_certificates (secret_hash, certificate_sha256, pinned_at)
+             VALUES (?1, ?2, ?3) ON CONFLICT(secret_hash) DO NOTHING",
+            params![secret_hash, certificate_sha256, to_i64(now_ts)],
+        )?;
+        Ok(conn.query_row(
+            "SELECT certificate_sha256 FROM mdm_signing_certificates WHERE secret_hash = ?1",
+            params![secret_hash],
+            |r| r.get(0),
+        )?)
     }
 
     /// Record an Apple MDM `Authenticate` check-in: bind `secret` to `udid` and insert or refresh the
@@ -3516,28 +3725,7 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on persistence failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_quorum_request(&self, req: &QuorumRequestRecord) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO quorum_requests (
-                id, device_id, user_id, action, reason, requested_by,
-                required_approvals, status, grant_id, created_at, expires_at, resolved_at
-             ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
-            params![
-                req.id,
-                req.device_id,
-                req.user_id,
-                req.action,
-                req.reason,
-                req.requested_by,
-                i64::from(req.required_approvals),
-                req.status,
-                req.grant_id,
-                to_i64(req.created_at),
-                to_i64(req.expires_at),
-                req.resolved_at.map(to_i64),
-            ],
-        )?;
-        Ok(())
+        self.in_transaction(|tx| tx.create_quorum_request(req))
     }
 
     /// Fetch a quorum request by ID.
@@ -3575,8 +3763,7 @@ impl Database {
         &self,
         approval: &QuorumApprovalRecord,
     ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        insert_quorum_approval(&conn, approval)
+        self.in_transaction(|tx| tx.add_quorum_approval(approval))
     }
 
     /// List all recorded approvals for `quorum_id`.
@@ -3615,33 +3802,6 @@ impl Database {
     ) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
         resolve_quorum(&conn, quorum_id, status, grant_id, resolved_at)
-    }
-
-    /// Record the final approval, store the release grant and mark the request approved, all or nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending, or
-    /// [`DbError::Sqlite`] on database errors. Nothing is stored in either case.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn finalize_quorum_request(
-        &self,
-        approval: &QuorumApprovalRecord,
-        grant: &UnlockGrantRecord,
-    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
-        let mut conn = self.conn.lock().expect("db lock");
-        let tx = conn.transaction()?;
-        let approvals = insert_quorum_approval(&tx, approval)?;
-        insert_grant(&tx, grant)?;
-        resolve_quorum(
-            &tx,
-            &approval.quorum_id,
-            "approved",
-            Some(&grant.id),
-            approval.approved_at,
-        )?;
-        tx.commit()?;
-        Ok(approvals)
     }
 
     /// List all quorum requests (with their approvals) visible to `moderator_id`.
@@ -4557,10 +4717,47 @@ fn insert_grant(conn: &Connection, grant: &UnlockGrantRecord) -> Result<(), DbEr
     Ok(())
 }
 
+fn insert_quorum_request(conn: &Connection, req: &QuorumRequestRecord) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO quorum_requests (
+            id, device_id, user_id, action, reason, requested_by,
+            required_approvals, status, grant_id, created_at, expires_at, resolved_at
+         ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+        params![
+            req.id,
+            req.device_id,
+            req.user_id,
+            req.action,
+            req.reason,
+            req.requested_by,
+            i64::from(req.required_approvals),
+            req.status,
+            req.grant_id,
+            to_i64(req.created_at),
+            to_i64(req.expires_at),
+            req.resolved_at.map(to_i64),
+        ],
+    )?;
+    Ok(())
+}
+
 fn insert_quorum_approval(
     conn: &Connection,
     approval: &QuorumApprovalRecord,
 ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM quorum_requests WHERE id = ?1",
+            params![approval.quorum_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if status.as_deref() != Some("pending") {
+        return Err(DbError::Conflict(format!(
+            "quorum request {} is not pending or does not exist",
+            approval.quorum_id
+        )));
+    }
     let existing: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",

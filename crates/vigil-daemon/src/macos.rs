@@ -785,6 +785,10 @@ pub struct MacosStatusReport {
     pub portal_url: Option<String>,
     /// Active signed policy version, when running inside a live daemon loop.
     pub policy_version: Option<u64>,
+    /// Service, DNS proxy, firewall watchdog and heartbeat status. Snapshots from before it was added
+    /// read as all unknown.
+    #[serde(default)]
+    pub operational: crate::status::OperationalStatus,
 }
 
 /// Format a [`ProtectionTier`] using its canonical wire identifier (`TIER_2_HARDENED`, etc.).
@@ -890,6 +894,7 @@ pub fn build_macos_status_report(
         checked_at,
         portal_url,
         policy_version,
+        operational: crate::status::OperationalStatus::default(),
     }
 }
 
@@ -1076,6 +1081,21 @@ mod tests {
         assert_eq!(degraded.issues.len(), 2);
         assert_eq!(degraded.next_steps.len(), 2);
         assert!(degraded.summary.contains("Attention needed"));
+    }
+
+    #[test]
+    fn the_operational_status_starts_unknown_and_older_snapshots_still_parse() {
+        let report =
+            build_macos_status_report(MacosPosture::healthy(100), 1_700_000_000, None, None);
+        assert_eq!(
+            report.operational,
+            crate::status::OperationalStatus::default()
+        );
+
+        let mut older = serde_json::to_value(&report).expect("json");
+        older.as_object_mut().expect("object").remove("operational");
+        let parsed: MacosStatusReport = serde_json::from_value(older).expect("older snapshot");
+        assert_eq!(parsed, report);
     }
 
     #[test]

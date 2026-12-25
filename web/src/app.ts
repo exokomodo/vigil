@@ -4,6 +4,7 @@
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
+import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
@@ -30,6 +31,7 @@ import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
+import { type WeeklyTimeUse, timeUseNotesHtml, timeUseTableHtml } from "./time-use.js";
 
 interface UserSummaryItem {
   id: string;
@@ -137,12 +139,14 @@ interface Gap {
   skipped_heartbeats: number | null;
   uptime_before_sec: number | null;
   uptime_after_sec: number | null;
+  findings: CrossCheckFinding[];
 }
 
 interface GapPage {
   gaps: Gap[];
   older: number;
   next_before: number | null;
+  findings: CrossCheckFinding[];
 }
 
 interface SilenceSummary {
@@ -409,6 +413,8 @@ function renderModeratorUnavailable(): void {
   }
   renderTriage(byId<HTMLDivElement>("triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
+  latestModTimeUse++;
+  renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
   byId<HTMLTableSectionElement>("devices-tbody").innerHTML = mutedRow(
     6,
     "Could not load devices."
@@ -462,12 +468,14 @@ function populateModeratorUsers(
     select.innerHTML = `<option value="">Could not load protected users</option>`;
     syncSelectedUserRole(undefined);
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
+    void loadModeratorTimeUse("");
     return;
   }
   if (users.length === 0) {
     select.innerHTML = `<option value="">No assigned protected users yet</option>`;
     syncSelectedUserRole(undefined);
     renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), []);
+    void loadModeratorTimeUse("");
     return;
   }
   select.innerHTML = users
@@ -487,6 +495,38 @@ function populateModeratorUsers(
     byId<HTMLDivElement>("mod-checkins-list"),
     selectedDigest?.recent_check_ins
   );
+  void loadModeratorTimeUse(selectedId);
+}
+
+// A week of time use, or `undefined` when it is unknown, with the reason.
+function renderTimeUse(view: "mod" | "user", week: WeeklyTimeUse | undefined, reason: string): void {
+  const table = byId<HTMLTableElement>(`${view}-time-use-table`);
+  const notes = byId<HTMLDivElement>(`${view}-time-use-notes`);
+  if (!week) {
+    table.innerHTML = "";
+    notes.innerHTML = mutedText(reason);
+    return;
+  }
+  table.innerHTML = timeUseTableHtml(week, formatDuration, escapeHtml);
+  notes.innerHTML = timeUseNotesHtml(week, formatDuration, escapeHtml);
+}
+
+let latestModTimeUse = 0;
+
+async function loadModeratorTimeUse(userId: string): Promise<void> {
+  const thisLoad = ++latestModTimeUse;
+  renderTimeUse("mod", undefined, userId ? "Loading the week of time use…" : "Select a protected user to see their week of time use.");
+  if (!userId) return;
+  try {
+    const week = await apiFetch<WeeklyTimeUse>(
+      `/api/v1/mod/users/${encodeURIComponent(userId)}/time-use`
+    );
+    if (thisLoad === latestModTimeUse) renderTimeUse("mod", week, "");
+  } catch (err) {
+    if (thisLoad !== latestModTimeUse) return;
+    renderTimeUse("mod", undefined, "The week of time use is unknown, because it could not be loaded.");
+    setStatus(reportFailure("mod_time_use", err), true);
+  }
 }
 
 async function loadModeratorCheckIns(userId: string): Promise<void> {
@@ -714,6 +754,8 @@ const GAP_CAUSES: Record<string, string> = {
   disconnected: "The device reports that Vigil kept running, but its heartbeats did not get here",
   travel_window: "Approved travel window. The device reports that Vigil kept running",
   pause: "During an approved pause of filtering. The device reports that Vigil kept running",
+  offline_journal_intact:
+    "The device was offline. Its signed journal shows that Vigil kept running throughout",
 };
 
 function plural(count: number, one: string, many: string): string {
@@ -723,6 +765,9 @@ function plural(count: number, one: string, many: string): string {
 function gapBadge(gap: Gap): string {
   if (gap.ended_at === null) return `<span class="badge badge-bad">STILL SILENT</span>`;
   if (gap.cause === "server_down") return `<span class="badge badge-info">SERVER DOWN</span>`;
+  if (gap.cause === "offline_journal_intact") {
+    return `<span class="badge badge-info">OFFLINE, JOURNAL INTACT</span>`;
+  }
   if (gap.kind === "sequence") return `<span class="badge badge-warn">HEARTBEATS LOST</span>`;
   return gap.cause === "unknown"
     ? `<span class="badge badge-bad">UNEXPLAINED</span>`
@@ -774,7 +819,42 @@ function gapCard(gap: Gap, deviceName: string): string {
       <p>${escapeHtml(gapCauseText(gap))}.</p>
       <p class="muted">${timeHtml(gap.started_at)} until ${until}</p>
       <p class="muted">${escapeHtml(gapNotes(gap).join(" "))}</p>
+      ${findingList(gap.findings)}
     </div>`;
+}
+
+/// A finding: the summary first, then what each signal said, then what was not available.
+function findingHtml(finding: CrossCheckFinding): string {
+  const unavailable = unavailableText(finding);
+  return `
+      <p>${escapeHtml(findingText(finding))}</p>
+      <ul>${evidenceLines(finding)
+        .map((line) => `<li>${escapeHtml(line)}</li>`)
+        .join("")}</ul>
+      ${unavailable === null ? "" : `<p class="muted">${escapeHtml(unavailable)}</p>`}
+      <p class="muted">${timeHtml(finding.started_at)} until ${timeHtml(finding.ended_at)}</p>`;
+}
+
+function findingList(findings: CrossCheckFinding[]): string {
+  if (findings.length === 0) return "";
+  return findings.map(findingHtml).join("");
+}
+
+function unattachedFindings(findings: CrossCheckFinding[], names: Map<string, string>): string {
+  if (findings.length === 0) return "";
+  const cards = findings
+    .map(
+      (finding) => `
+    <div class="triage-card">
+      <div class="triage-head">
+        <strong>${escapeHtml(names.get(finding.device_id) ?? finding.device_id)}: signals disagree</strong>
+        <span class="badge badge-warn">FINDING</span>
+      </div>
+      ${findingHtml(finding)}
+    </div>`
+    )
+    .join("");
+  return `<p class="muted">Signals that disagree outside any silent period, latest first:</p>${cards}`;
 }
 
 function silenceText({ silence, window }: UserGaps): string {
@@ -819,6 +899,7 @@ function renderGaps(
       <h3 data-gap-heading="${index}" tabindex="-1">${escapeHtml(user.display_name)}${badge}</h3>
       <p class="muted">${escapeHtml(silenceText(user))}</p>
       <p class="muted">${escapeHtml(pauseTotalText(user.pauses, formatDuration))}</p>
+      ${unattachedFindings(user.gaps.findings, names)}
       ${
         user.gaps.gaps.length === 0
           ? `<p class="muted">No silent periods have been recorded.</p>`
@@ -840,7 +921,7 @@ function renderGaps(
       try {
         const page = await fetchOlderGaps(view, user);
         if (!btn.isConnected) return;
-        user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps] };
+        user.gaps = { ...page, gaps: [...user.gaps.gaps, ...page.gaps], findings: user.gaps.findings };
         renderGaps(view, users, devices, roles);
         const nextFocus =
           container.querySelector<HTMLElement>(`button[data-older-gaps="${index}"]`) ??
@@ -919,6 +1000,7 @@ function renderUserUnavailable(): void {
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
   renderGapsUnknown("user");
+  renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
   byId<HTMLDivElement>("user-devices-list").innerHTML = mutedText("Could not load devices.");
   byId<HTMLParagraphElement>("user-log-checkpoint").textContent = "Could not load a checkpoint.";
   byId<HTMLPreElement>("user-portal-output").textContent = "Could not load the summary.";
@@ -1017,6 +1099,7 @@ async function fetchUserSummary(userId: string, notice?: string): Promise<void> 
     );
     if (thisLoad !== latestUserLoad) return;
     renderUserSummary(summary);
+    void loadUserTimeUse(userId, thisLoad);
     setUserStatus(
       notice ?? `Loaded transparent accountability summary for ${summary.display_name}`
     );
@@ -1024,6 +1107,20 @@ async function fetchUserSummary(userId: string, notice?: string): Promise<void> 
     if (thisLoad !== latestUserLoad) return;
     renderUserUnavailable();
     throw err;
+  }
+}
+
+async function loadUserTimeUse(userId: string, thisLoad: number): Promise<void> {
+  renderTimeUse("user", undefined, "Loading your week of time use…");
+  try {
+    const week = await userFetch<WeeklyTimeUse>(
+      `/api/v1/user/${encodeURIComponent(userId)}/time-use`
+    );
+    if (thisLoad === latestUserLoad) renderTimeUse("user", week, "");
+  } catch (err) {
+    if (thisLoad !== latestUserLoad) return;
+    renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
+    setUserStatus(reportFailure("user_time_use", err), true);
   }
 }
 
@@ -1238,6 +1335,7 @@ window.addEventListener("DOMContentLoaded", () => {
     const selected = moderatorUsers.find((u) => u.id === target.value);
     syncSelectedUserRole(selected?.role);
     void loadModeratorCheckIns(target.value);
+    void loadModeratorTimeUse(target.value);
   });
   byId<HTMLButtonElement>("refresh-btn").addEventListener("click", () => void loadDashboard());
   byId<HTMLButtonElement>("user-refresh-btn").addEventListener(

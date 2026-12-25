@@ -1,12 +1,29 @@
 //! Tables and queries for reported usage.
 
+use std::collections::BTreeMap;
+
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde::Serialize;
 use vigil_core::content::RegistrableDomain;
 use vigil_core::usage::{USAGE_BUCKET_SECS, local_day};
-use vigil_core::{AppCategory, AppId, UsageAttributes, UsageEvent, UsageRecord, UsageReport};
+use vigil_core::{
+    AppCategory, AppId, UsageAttributes, UsageEvent, UsageEventName, UsageRecord, UsageReport,
+};
 
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
+use crate::cross_check::CrossCheckFinding;
+use crate::gaps::SilenceSummary;
+use crate::pauses::PauseSummary;
+use crate::time_use::{BASELINE_DAYS, last_full_week_end, outlier_lines, usual_seconds};
+
+/// How long after a failed attempt a weekly digest is sent again.
+pub const WEEKLY_DIGEST_RETRY_SECS: u64 = 3_600;
+
+/// How long after its week a weekly digest is still sent. After that it is recorded as not sent.
+pub const WEEKLY_DIGEST_GIVE_UP_SECS: u64 = 28 * 86_400;
+
+/// Earlier weeks that are still scheduled when the server was not running at the end of a week.
+const WEEKS_CAUGHT_UP: i64 = 3;
 
 /// Most events of one device that are stored for one day.
 const MAX_EVENTS_PER_DAY: i64 = 1_000;
@@ -53,6 +70,17 @@ pub(super) const SCHEMA: &str = "
         last_report_at INTEGER NOT NULL,
         refused_items  INTEGER NOT NULL
     );
+
+    CREATE TABLE IF NOT EXISTS weekly_digests (
+        user_id         TEXT NOT NULL REFERENCES users(id),
+        week_end_day    INTEGER NOT NULL,
+        due_at          INTEGER NOT NULL,
+        state           TEXT NOT NULL CHECK (state IN ('pending', 'sent', 'not_sent')),
+        attempts        INTEGER NOT NULL DEFAULT 0,
+        last_attempt_at INTEGER,
+        delivered_to    TEXT NOT NULL DEFAULT '[]',
+        PRIMARY KEY (user_id, week_end_day)
+    ) WITHOUT ROWID;
 ";
 
 /// Which usage of a user to read. Dates are `YYYY-MM-DD` on the user's calendar.
@@ -146,6 +174,69 @@ pub struct UsageSummary {
     pub events: Vec<StoredUsageEvent>,
     /// How many more there are.
     pub events_not_shown: usize,
+}
+
+/// One day of a [`WeeklyTimeUse`].
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct TimeUseDay {
+    /// The day on the user's calendar.
+    pub date: String,
+    /// Its weekday, such as `Tuesday`.
+    pub weekday: String,
+    /// Seconds by category over all of the user's devices, or null if no device reported usage that day.
+    /// A category missing from a day that has some is zero for the devices that reported.
+    pub categories: Option<BTreeMap<String, u64>>,
+    /// Whether a gap in the ledger overlaps the day, so that a device may have used time it never reported.
+    pub incomplete: bool,
+}
+
+/// A user's week of time use: seven days on their calendar, with the gaps and pauses in them.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct WeeklyTimeUse {
+    /// The user.
+    pub user_id: String,
+    /// First day of the week.
+    pub from: String,
+    /// Last day of the week.
+    pub to: String,
+    /// The UTC offset of the user's calendar, from their latest usage, or 0 if there is none.
+    pub utc_offset_min: i32,
+    /// When this was worked out.
+    pub generated_at: u64,
+    /// The seven days, oldest first.
+    pub days: Vec<TimeUseDay>,
+    /// Days with reported usage in the [`BASELINE_DAYS`] before the week.
+    pub baseline_days: u64,
+    /// The mean seconds per day by category over those days, or null if there are too few of them.
+    pub usual: Option<BTreeMap<String, u64>>,
+    /// Days on which a category took far more time than usual, in plain words.
+    pub outliers: Vec<String>,
+    /// Limits that devices reported as reached, or null if none was reported. Null does not mean none:
+    /// no client enforces limits yet (#34).
+    pub limits_reached: Option<u64>,
+    /// Limits that devices reported as overridden, or null as for `limits_reached`.
+    pub limits_overridden: Option<u64>,
+    /// When each device last reported usage.
+    pub devices: Vec<UsageDevice>,
+    /// Silent periods in the week.
+    pub silence: SilenceSummary,
+    /// Time under a pause or a travel window in the week.
+    pub pauses: PauseSummary,
+    /// Cross-check findings about time that starts in the week, with their evidence.
+    pub findings: Vec<CrossCheckFinding>,
+}
+
+/// A weekly digest that is due to be sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct DueWeeklyDigest {
+    /// The user.
+    pub user_id: String,
+    /// The last day of the week on the user's calendar.
+    pub week_end_day: i64,
+    /// The channels and notifiers that already have it.
+    pub delivered_to: Vec<String>,
+    /// Earlier attempts.
+    pub attempts: u64,
 }
 
 impl WriteTransaction<'_> {
@@ -319,6 +410,161 @@ impl Database {
         }))
     }
 
+    /// Work out the time use of `user_id` for the seven days that end on `end_day`, or today on their
+    /// calendar. Returns `None` if the user does not exist.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn weekly_time_use(
+        &self,
+        user_id: &str,
+        end_day: Option<i64>,
+        now: u64,
+    ) -> Result<Option<WeeklyTimeUse>, DbError> {
+        if self.get_user(user_id)?.is_none() {
+            return Ok(None);
+        }
+        let mut week = {
+            let conn = self.conn.lock().expect("db lock");
+            read_week(&conn, user_id, end_day, now)?
+        };
+        let start = day_start(week.0, week.1.utc_offset_min);
+        let until = day_start(week.0 + 7, week.1.utc_offset_min).min(now);
+        week.1.silence = self.summarize_gaps(user_id, start, until)?;
+        week.1.pauses = self.summarize_pauses(user_id, start, until)?;
+        week.1.findings = self.findings_between(user_id, start, until)?;
+        Ok(Some(week.1))
+    }
+
+    /// Schedule the latest full week of every user who had a device in it, and earlier weeks the server
+    /// missed, then return the digests to send now: those never tried, and those whose last attempt
+    /// failed [`WEEKLY_DIGEST_RETRY_SECS`] ago. A digest still not sent [`WEEKLY_DIGEST_GIVE_UP_SECS`]
+    /// after its week is marked `not_sent`, with a `WEEKLY_DIGEST_NOT_SENT` audit entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    pub fn due_weekly_digests(&self, now: u64) -> Result<Vec<DueWeeklyDigest>, DbError> {
+        self.in_transaction(|tx| {
+            let conn = &tx.0;
+            let users = read_rows(conn, "SELECT id FROM users ORDER BY id", &[], |r| {
+                r.get::<_, String>(0)
+            })?;
+            for user_id in &users {
+                schedule_weeks(conn, user_id, now)?;
+            }
+            let given_up = read_rows(
+                conn,
+                "SELECT user_id, week_end_day, attempts FROM weekly_digests
+                 WHERE state = 'pending' AND due_at < ?1",
+                params![to_i64(now.saturating_sub(WEEKLY_DIGEST_GIVE_UP_SECS))],
+                |r| {
+                    Ok((
+                        r.get::<_, String>(0)?,
+                        r.get::<_, i64>(1)?,
+                        r.get::<_, i64>(2)?,
+                    ))
+                },
+            )?;
+            for (user_id, week_end_day, attempts) in given_up {
+                conn.execute(
+                    "UPDATE weekly_digests SET state = 'not_sent'
+                     WHERE user_id = ?1 AND week_end_day = ?2",
+                    params![user_id, week_end_day],
+                )?;
+                tx.append_audit_log(
+                    "system",
+                    "weekly-digest",
+                    "WEEKLY_DIGEST_NOT_SENT",
+                    Some(&user_id),
+                    &serde_json::json!({
+                        "to": format_day(conn, week_end_day)?,
+                        "attempts": attempts,
+                    }),
+                    now,
+                )?;
+            }
+            read_rows(
+                conn,
+                "SELECT user_id, week_end_day, delivered_to, attempts FROM weekly_digests
+                 WHERE state = 'pending' AND (last_attempt_at IS NULL OR last_attempt_at <= ?1)
+                 ORDER BY due_at, user_id",
+                params![to_i64(now.saturating_sub(WEEKLY_DIGEST_RETRY_SECS))],
+                |r| {
+                    Ok(DueWeeklyDigest {
+                        user_id: r.get(0)?,
+                        week_end_day: r.get(1)?,
+                        delivered_to: serde_json::from_str(&r.get::<_, String>(2)?)
+                            .unwrap_or_default(),
+                        attempts: from_i64(r.get(3)?),
+                    })
+                },
+            )
+        })
+    }
+
+    /// Record an attempt to send a weekly digest: who has it now, and whether everyone does. Writes
+    /// `WEEKLY_DIGEST_SENT`, or `WEEKLY_DIGEST_DELIVERY_FAILED` with the number of failures, to the audit
+    /// log.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    pub fn record_weekly_digest_attempt(
+        &self,
+        digest: &DueWeeklyDigest,
+        delivered_to: &[String],
+        failed: usize,
+        now: u64,
+    ) -> Result<(), DbError> {
+        self.in_transaction(|tx| {
+            let conn = &tx.0;
+            let state = if failed == 0 { "sent" } else { "pending" };
+            conn.execute(
+                "UPDATE weekly_digests
+                 SET state = ?3, attempts = attempts + 1, last_attempt_at = ?4, delivered_to = ?5
+                 WHERE user_id = ?1 AND week_end_day = ?2",
+                params![
+                    digest.user_id,
+                    digest.week_end_day,
+                    state,
+                    to_i64(now),
+                    serde_json::to_string(delivered_to)?,
+                ],
+            )?;
+            let (action, details) = if failed == 0 {
+                (
+                    "WEEKLY_DIGEST_SENT",
+                    serde_json::json!({
+                        "to": format_day(conn, digest.week_end_day)?,
+                        "delivered": delivered_to.len(),
+                    }),
+                )
+            } else {
+                (
+                    "WEEKLY_DIGEST_DELIVERY_FAILED",
+                    serde_json::json!({
+                        "to": format_day(conn, digest.week_end_day)?,
+                        "delivered": delivered_to.len(),
+                        "failed": failed,
+                        "attempt": digest.attempts + 1,
+                    }),
+                )
+            };
+            tx.append_audit_log(
+                "system",
+                "weekly-digest",
+                action,
+                Some(&digest.user_id),
+                &details,
+                now,
+            )?;
+            Ok(())
+        })
+    }
+
     /// Delete the usage of every day before `oldest_day`. Returns how many rows were deleted.
     ///
     /// # Errors
@@ -458,6 +704,11 @@ fn format_day(conn: &Connection, day: i64) -> Result<String, DbError> {
 
 /// Today where the user's latest usage was, or in UTC if there is none.
 fn current_day(conn: &Connection, user_id: &str, now: u64) -> Result<i64, DbError> {
+    Ok(local_day(now, utc_offset(conn, user_id)?))
+}
+
+/// The UTC offset of the user's latest usage, or 0 if there is none.
+fn utc_offset(conn: &Connection, user_id: &str) -> Result<i32, DbError> {
     let offset: Option<i32> = conn
         .query_row(
             "SELECT u.utc_offset_min
@@ -467,5 +718,135 @@ fn current_day(conn: &Connection, user_id: &str, now: u64) -> Result<i64, DbErro
             |r| r.get(0),
         )
         .optional()?;
-    Ok(local_day(now, offset.unwrap_or(0)))
+    Ok(offset.unwrap_or(0))
+}
+
+/// When `day` begins on a calendar with the UTC offset `utc_offset_min`.
+fn day_start(day: i64, utc_offset_min: i32) -> u64 {
+    u64::try_from(day * 86_400 - i64::from(utc_offset_min) * 60).unwrap_or(0)
+}
+
+/// The usage part of a [`WeeklyTimeUse`], and the first day of the week. Silence and pauses are left
+/// empty for the caller, because they take the connection lock themselves.
+fn read_week(
+    conn: &Connection,
+    user_id: &str,
+    end_day: Option<i64>,
+    now: u64,
+) -> Result<(i64, WeeklyTimeUse), DbError> {
+    let offset = utc_offset(conn, user_id)?;
+    let end = end_day.unwrap_or_else(|| local_day(now, offset));
+    let start = end - 6;
+    let mut by_day = BTreeMap::<i64, BTreeMap<String, u64>>::new();
+    for (day, category, secs) in read_rows(
+        conn,
+        "SELECT u.day, u.app_category, SUM(u.foreground_seconds)
+         FROM usage_records u JOIN devices d ON d.id = u.device_id
+         WHERE d.user_id = ?1 AND u.day BETWEEN ?2 AND ?3
+         GROUP BY u.day, u.app_category",
+        params![user_id, start - BASELINE_DAYS, end],
+        |r| {
+            Ok((
+                r.get::<_, i64>(0)?,
+                r.get::<_, String>(1)?,
+                from_i64(r.get(2)?),
+            ))
+        },
+    )? {
+        by_day.entry(day).or_default().insert(category, secs);
+    }
+    let baseline: Vec<_> = (start - BASELINE_DAYS..start)
+        .map(|day| by_day.get(&day).cloned())
+        .collect();
+    let usual = usual_seconds(&baseline);
+    let week: Vec<_> = (start..=end)
+        .map(|day| (day, by_day.remove(&day)))
+        .collect();
+
+    let until = day_start(end + 1, offset).min(now);
+    let gaps = read_rows(
+        conn,
+        "SELECT g.started_at, g.ended_at FROM gaps g JOIN devices d ON d.id = g.device_id
+         WHERE d.user_id = ?1 AND g.started_at < ?3 AND (g.ended_at IS NULL OR g.ended_at > ?2)",
+        params![user_id, to_i64(day_start(start, offset)), to_i64(until)],
+        |r| {
+            Ok((
+                from_i64(r.get(0)?),
+                r.get::<_, Option<i64>>(1)?.map_or(u64::MAX, from_i64),
+            ))
+        },
+    )?;
+    let mut days = Vec::with_capacity(week.len());
+    for (day, totals) in &week {
+        let (from, to) = (
+            day_start(*day, offset),
+            day_start(day + 1, offset).min(until),
+        );
+        days.push(TimeUseDay {
+            date: format_day(conn, *day)?,
+            weekday: crate::time_use::weekday_name(*day).to_owned(),
+            categories: totals.clone(),
+            incomplete: gaps.iter().any(|&(s, e)| s < to && e > from),
+        });
+    }
+
+    let limit_count = |name: UsageEventName| -> Result<Option<u64>, DbError> {
+        let count: i64 = conn.query_row(
+            "SELECT COUNT(*) FROM usage_events e JOIN devices d ON d.id = e.device_id
+             WHERE d.user_id = ?1 AND e.name = ?2 AND e.day BETWEEN ?3 AND ?4",
+            params![user_id, name.as_str(), start, end],
+            |r| r.get(0),
+        )?;
+        Ok(Some(from_i64(count)).filter(|&n| n > 0))
+    };
+
+    Ok((
+        start,
+        WeeklyTimeUse {
+            user_id: user_id.to_owned(),
+            from: format_day(conn, start)?,
+            to: format_day(conn, end)?,
+            utc_offset_min: offset,
+            generated_at: now,
+            outliers: usual
+                .as_ref()
+                .map_or_else(Vec::new, |usual| outlier_lines(&week, usual)),
+            days,
+            baseline_days: baseline.iter().flatten().count() as u64,
+            usual,
+            limits_reached: limit_count(UsageEventName::LimitReached)?,
+            limits_overridden: limit_count(UsageEventName::LimitOverridden)?,
+            devices: read_devices(conn, user_id, None)?,
+            silence: SilenceSummary::default(),
+            pauses: PauseSummary::default(),
+            findings: Vec::new(),
+        },
+    ))
+}
+
+/// Add a pending digest for each full week of `user_id` after their latest digest, up to the latest week
+/// and at most [`WEEKS_CAUGHT_UP`] before it. A user without a digest yet
+/// starts with the latest week. A week in which the user had no enrolled device is left out.
+fn schedule_weeks(conn: &Connection, user_id: &str, now: u64) -> Result<(), DbError> {
+    let offset = utc_offset(conn, user_id)?;
+    let latest = last_full_week_end(local_day(now, offset));
+    let previous: Option<i64> = conn.query_row(
+        "SELECT MAX(week_end_day) FROM weekly_digests WHERE user_id = ?1",
+        params![user_id],
+        |r| r.get(0),
+    )?;
+    let weeks = (0..=WEEKS_CAUGHT_UP)
+        .map(|back| latest - 7 * back)
+        .filter(|&end| previous.map_or(end == latest, |previous| end > previous));
+    for end in weeks {
+        let (from, due_at) = (day_start(end - 6, offset), day_start(end + 1, offset));
+        conn.execute(
+            "INSERT OR IGNORE INTO weekly_digests (user_id, week_end_day, due_at, state)
+             SELECT ?1, ?2, ?4, 'pending'
+             WHERE EXISTS (SELECT 1 FROM devices WHERE user_id = ?1 AND enrolled_at < ?4
+                           AND (unenrolled_at IS NULL OR unenrolled_at > ?3))",
+            params![user_id, end, to_i64(from), to_i64(due_at)],
+        )?;
+    }
+    Ok(())
 }

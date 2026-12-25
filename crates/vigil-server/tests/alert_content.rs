@@ -2,8 +2,12 @@
 //! metadata a device sent. Every alert the server raises is built here through its real route or
 //! sweep, then rendered the way each channel would send it.
 
-use std::sync::Arc;
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
 
+use std::sync::{Arc, LazyLock};
+
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 use reqwest::{Client, StatusCode};
 use uuid::Uuid;
 use vigil_core::{
@@ -21,6 +25,8 @@ use vigil_server::notify::{
 };
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
+/// The Apple device identity that signs every MDM request in these tests.
+static DEVICE_IDENTITY: LazyLock<MdmSigner> = LazyLock::new(MdmSigner::new);
 const T0: u64 = 1_797_600_000;
 const DEVICE: &str = "dev_1";
 const USER: &str = "usr_1";
@@ -196,6 +202,7 @@ impl Harness {
             let response = self
                 .http
                 .put(&url)
+                .header(MDM_SIGNATURE, DEVICE_IDENTITY.sign(body.as_bytes()))
                 .body(body)
                 .send()
                 .await

@@ -1,0 +1,144 @@
+//! The server stores policies whose app limits are within bounds, policies written before limits
+//! existed, and refuses limits outside the bounds.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use reqwest::Client;
+use serde_json::{Value, json};
+use uuid::Uuid;
+use vigil_core::{
+    ModeratorKeypair, PolicyBundle, ServerKeypair, StarterProfileKind, build_starter_policy,
+    sign_policy,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::Database;
+use vigil_server::notify::AlertDispatcher;
+use vigil_server::{AppState, generate_master_key, spawn_http_server};
+
+const T0: u64 = 1_797_600_000;
+const SAM: &str = "usr_sam";
+const MODERATOR: &str = "mod_primary";
+
+struct Harness {
+    keypair: ModeratorKeypair,
+    session: String,
+    base_url: String,
+    http: Client,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+async fn harness() -> Harness {
+    let db = Database::open_in_memory(generate_master_key()).expect("db");
+    db.create_user(SAM, SAM, None, T0).expect("user");
+    let keypair = ModeratorKeypair::generate();
+    let key = keypair.public_key();
+    let random = || Uuid::new_v4().simple().to_string();
+    db.create_moderator(
+        MODERATOR,
+        MODERATOR,
+        MODERATOR,
+        &random(),
+        &key.to_base64url(),
+        key.key_id(),
+        T0,
+    )
+    .expect("moderator");
+    db.assign_moderator(MODERATOR, SAM, "primary", T0)
+        .expect("assign");
+    let session = random();
+    db.create_moderator_session(&session, MODERATOR, T0, T0 + 86_400)
+        .expect("session");
+    let state = Arc::new(AppState::with_components(
+        db,
+        ServerKeypair::generate(),
+        Arc::new(ManualServerClock::new(T0)),
+        AlertDispatcher::new(),
+    ));
+    let (addr, server) = spawn_http_server(state, "127.0.0.1:0".parse().expect("addr"))
+        .await
+        .expect("spawn server");
+    Harness {
+        keypair,
+        session,
+        base_url: format!("http://{addr}"),
+        http: Client::new(),
+        server,
+    }
+}
+
+impl Harness {
+    async fn publish(&self, policy: &PolicyBundle) -> (StatusCode, Value) {
+        let envelope = sign_policy(policy, &self.keypair).expect("sign");
+        let response = self
+            .http
+            .post(format!("{}/api/v1/mod/policies", self.base_url))
+            .bearer_auth(&self.session)
+            .json(&envelope)
+            .send()
+            .await
+            .expect("publish");
+        let status = response.status();
+        (status, response.json().await.unwrap_or(Value::Null))
+    }
+}
+
+fn starter(kind: StarterProfileKind, version: u64) -> PolicyBundle {
+    let mut policy = build_starter_policy(kind, format!("pol_{version}"), SAM, None, T0, 30);
+    policy.policy_version = version;
+    policy
+}
+
+#[tokio::test]
+async fn policies_with_and_without_limits_are_stored() {
+    let h = harness().await;
+    // Written before `apps.limits` existed.
+    let old: PolicyBundle = serde_json::from_value(json!({
+        "policy_id": "pol_old",
+        "policy_version": 1,
+        "user_id": SAM,
+        "issued_at": T0,
+        "not_before": T0,
+        "expires_at": T0 + 86_400,
+        "apps": { "deny": [], "schedules": [] },
+    }))
+    .expect("old policy");
+    assert_eq!(h.publish(&old).await.0, StatusCode::CREATED);
+    for (version, kind) in (2..).zip(StarterProfileKind::all()) {
+        let (status, body) = h.publish(&starter(kind, version)).await;
+        assert_eq!(status, StatusCode::CREATED, "{kind}: {body}");
+    }
+}
+
+type Edit = fn(&mut vigil_core::AppLimit);
+
+#[tokio::test]
+async fn limits_outside_the_bounds_are_refused() {
+    let h = harness().await;
+    let edits: [(&str, Edit); 4] = [
+        ("daily_budget_minutes", |l| l.daily_budget_minutes = Some(0)),
+        ("max_opens_per_day", |l| l.max_opens_per_day = Some(1_001)),
+        ("cool_down_minutes", |l| l.cool_down_minutes = Some(1_441)),
+        ("category", |l| l.apps = vec!["category:nope".to_owned()]),
+    ];
+    for (version, (field, edit)) in (1..).zip(edits) {
+        let mut policy = starter(StarterProfileKind::Strict, version);
+        edit(&mut policy.apps.limits[0]);
+        let (status, body) = h.publish(&policy).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{field}: {body}");
+        let error = body.to_string();
+        assert!(error.contains("apps.limits[0]"), "{field}: {error}");
+        assert!(error.contains(field), "{field}: {error}");
+    }
+    // Nothing was stored, so the first valid version is accepted.
+    assert_eq!(
+        h.publish(&starter(StarterProfileKind::Strict, 1)).await.0,
+        StatusCode::CREATED
+    );
+}

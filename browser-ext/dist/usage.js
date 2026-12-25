@@ -1,0 +1,159 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// Adds up the time that the active tab of a focused window had the user's attention, per registrable domain
+// and local hour, in the record shape of `crates/vigil-core/src/usage.rs`. Never keeps a title, a path, a
+// query or a full address. Banking, health and password manager sites are kept by category only.
+/** The app named in every record. The extension cannot tell which browser it runs in. */
+export const BROWSER_APP_ID = "web-browser";
+/** A gap between two checkpoints longer than this was not watched, and counts for nothing. */
+export const MAX_UNWATCHED_MS = 3 * 60_000;
+const BUCKET_MS = 3_600_000;
+/** `MAX_USAGE_AGE_DAYS` in vigil-core. Older buckets would be refused. */
+const MAX_AGE_MS = 31 * 86_400_000;
+// Domain labels and site names, not words.
+// cspell:disable
+// `SHARED_SECOND_LEVELS` and `PRIVATE_TOP_LEVELS` in crates/vigil-core/src/content.rs.
+const SHARED_SECOND_LEVELS = new Set([
+    "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "ltd", "me", "mil", "ne", "net", "nom", "or", "org",
+    "plc", "sch",
+]);
+const PRIVATE_TOP_LEVELS = new Set(["arpa", "home", "internal", "lan", "local", "localhost"]);
+/** Sites whose name alone says too much. They are reported by category only. */
+const SENSITIVE_DOMAINS = {
+    "americanexpress.com": "finance",
+    "bankofamerica.com": "finance",
+    "capitalone.com": "finance",
+    "chase.com": "finance",
+    "citi.com": "finance",
+    "fidelity.com": "finance",
+    "paypal.com": "finance",
+    "schwab.com": "finance",
+    "vanguard.com": "finance",
+    "venmo.com": "finance",
+    "wellsfargo.com": "finance",
+    "goodrx.com": "health",
+    "healthline.com": "health",
+    "mayoclinic.org": "health",
+    "teladoc.com": "health",
+    "webmd.com": "health",
+    // A password manager has no category of its own. Its name is withheld all the same.
+    "1password.com": "productivity",
+    "bitwarden.com": "productivity",
+    "dashlane.com": "productivity",
+    "keepersecurity.com": "productivity",
+    "lastpass.com": "productivity",
+};
+// cspell:enable
+/** `RegistrableDomain::from_host` in vigil-core: the last two labels, or null where they could name too much. */
+export function registrableDomain(host) {
+    const name = (host.endsWith(".") ? host.slice(0, -1) : host).toLowerCase();
+    const labels = name.split(".");
+    if (name.length > 253 || labels.length < 2 || !labels.every((label) => /^(?!-)[a-z0-9-]{1,63}(?<!-)$/.test(label))) {
+        return null;
+    }
+    const [second, top] = labels.slice(-2);
+    const isTopLevel = top.length >= 2 && (/^[a-z]+$/.test(top) || top.startsWith("xn--")) && !PRIVATE_TOP_LEVELS.has(top);
+    const isSharedSuffix = top.length === 2 && SHARED_SECOND_LEVELS.has(second);
+    return isTopLevel && !isSharedSuffix ? `${second}.${top}` : null;
+}
+/** What time on `url` is credited to: its registrable domain, or only its category when that is sensitive. */
+export function subjectOf(url) {
+    const browser = { "vigil.app.id": BROWSER_APP_ID, "vigil.app.category": "browsers" };
+    let parsed;
+    try {
+        parsed = new URL(url);
+    }
+    catch {
+        return browser;
+    }
+    const domain = /^https?:$/.test(parsed.protocol) ? registrableDomain(parsed.hostname) : null;
+    if (!domain) {
+        return browser;
+    }
+    const sensitive = SENSITIVE_DOMAINS[domain];
+    if (sensitive) {
+        return { ...browser, "vigil.app.category": sensitive };
+    }
+    return { ...browser, "url.registered_domain": domain };
+}
+export function emptyUsageState() {
+    return { active: null, records: [] };
+}
+/** Minutes that local time is ahead of UTC at `ms`. */
+function localOffset(ms) {
+    return -new Date(ms).getTimezoneOffset();
+}
+/**
+ * Credit the time since the last checkpoint to what had the user's attention, then start again with
+ * `subject`, or with nothing while the user is idle or no browser window has the focus.
+ */
+export function switchTo(state, subject, now, offsetAt = localOffset) {
+    const records = state.records.filter((record) => record.start_ms > now - MAX_AGE_MS).map((r) => ({ ...r }));
+    const active = state.active;
+    if (active && now > active.since && now - active.since <= MAX_UNWATCHED_MS) {
+        const key = JSON.stringify(active.attributes);
+        for (let from = active.since; from < now;) {
+            const offset = offsetAt(from);
+            const startMs = Math.floor((from + offset * 60_000) / BUCKET_MS) * BUCKET_MS - offset * 60_000;
+            const to = Math.min(now, startMs + BUCKET_MS);
+            const record = records.find((r) => r.start_ms === startMs && r.utc_offset_min === offset && JSON.stringify(r.attributes) === key);
+            if (record) {
+                record.foreground_ms += to - from;
+            }
+            else {
+                records.push({ start_ms: startMs, utc_offset_min: offset, foreground_ms: to - from, attributes: active.attributes });
+            }
+            from = to;
+        }
+    }
+    return { active: subject ? { attributes: subject, since: now } : null, records };
+}
+/** The records in the shape vigil-core reads, rounded down to whole seconds. */
+export function usageReport(state) {
+    const records = state.records
+        .map((r) => ({
+        start_unix_ts: r.start_ms / 1000,
+        utc_offset_min: r.utc_offset_min,
+        foreground_seconds: Math.floor(r.foreground_ms / 1000),
+        attributes: r.attributes,
+    }))
+        .filter((r) => r.foreground_seconds > 0);
+    return { records, events: [] };
+}
+/** The state that `switchTo` returned and was stored, or an empty one when `stored` is not that. */
+export function readUsageState(stored) {
+    if (!isObject(stored))
+        return emptyUsageState();
+    const { active, records } = stored;
+    if (!Array.isArray(records) || !records.every(isStoredRecord)) {
+        return emptyUsageState();
+    }
+    if (active === null) {
+        return { active, records };
+    }
+    if (!isObject(active) || !isNumber(active.since) || !isAttributes(active.attributes)) {
+        return emptyUsageState();
+    }
+    return { active: { attributes: active.attributes, since: active.since }, records };
+}
+function isObject(value) {
+    return typeof value === "object" && value !== null;
+}
+function isNumber(value) {
+    return typeof value === "number" && Number.isFinite(value);
+}
+function isAttributes(value) {
+    if (!isObject(value))
+        return false;
+    const domain = value["url.registered_domain"];
+    return (value["vigil.app.id"] === BROWSER_APP_ID &&
+        ["browsers", "finance", "health", "productivity"].includes(String(value["vigil.app.category"])) &&
+        (domain === undefined || (typeof domain === "string" && registrableDomain(domain) === domain)));
+}
+function isStoredRecord(value) {
+    return (isObject(value) &&
+        isNumber(value.start_ms) &&
+        isNumber(value.utc_offset_min) &&
+        isNumber(value.foreground_ms) &&
+        isAttributes(value.attributes));
+}

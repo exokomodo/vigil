@@ -114,7 +114,9 @@ impl Destination {
                 Scheme::Smtp
             },
             host: bare_host(host).ok_or(DestinationError::Invalid)?,
-            port,
+            port: Some(port)
+                .filter(|port| *port != 0)
+                .ok_or(DestinationError::Invalid)?,
         })
     }
 
@@ -266,11 +268,39 @@ pub(crate) struct HttpEndpoint {
 }
 
 impl HttpEndpoint {
+    /// The endpoint at `url`. A fragment is refused, because it is never sent.
     pub(crate) fn parse(
         url: &str,
         policy: Arc<DestinationPolicy>,
     ) -> Result<Self, DestinationError> {
-        let url = Url::parse(url).map_err(|_| DestinationError::Invalid)?;
+        Self::of_url(
+            Url::parse(url).map_err(|_| DestinationError::Invalid)?,
+            policy,
+        )
+    }
+
+    /// The endpoint at `base` with `segments` added to its path. Each segment is percent-encoded, so
+    /// that no text in it can leave its segment or reach the query. A base with a query is refused.
+    pub(crate) fn under(
+        base: &str,
+        segments: &[&str],
+        policy: Arc<DestinationPolicy>,
+    ) -> Result<Self, DestinationError> {
+        let mut url = Url::parse(base).map_err(|_| DestinationError::Invalid)?;
+        if url.query().is_some() {
+            return Err(DestinationError::Invalid);
+        }
+        url.path_segments_mut()
+            .map_err(|()| DestinationError::Invalid)?
+            .pop_if_empty()
+            .extend(segments);
+        Self::of_url(url, policy)
+    }
+
+    fn of_url(url: Url, policy: Arc<DestinationPolicy>) -> Result<Self, DestinationError> {
+        if url.fragment().is_some() {
+            return Err(DestinationError::Invalid);
+        }
         let destination = Destination::of_url(&url)?;
         Ok(Self {
             url,

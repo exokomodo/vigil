@@ -315,6 +315,32 @@ pub struct UsageReport {
     pub events: Vec<UsageEvent>,
 }
 
+impl UsageReport {
+    /// Add `other` to this report, as a receiver would that got both: the highest total of each bucket,
+    /// and each event once. Records and events that only `other` has go after this report's own.
+    pub fn merge(&mut self, other: Self) {
+        for record in other.records {
+            let same = self.records.iter_mut().find(|r| {
+                r.start_unix_ts == record.start_unix_ts
+                    && r.utc_offset_min == record.utc_offset_min
+                    && r.attributes == record.attributes
+            });
+            match same {
+                Some(kept) => {
+                    kept.foreground_seconds =
+                        kept.foreground_seconds.max(record.foreground_seconds);
+                }
+                None => self.records.push(record),
+            }
+        }
+        for event in other.events {
+            if !self.events.iter().any(|e| e.event_id == event.event_id) {
+                self.events.push(event);
+            }
+        }
+    }
+}
+
 /// The time from which usage is accepted.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsagePeriod {
@@ -344,6 +370,17 @@ impl UsagePeriod {
             return Err(UsageError::TooOld);
         }
         Ok(())
+    }
+}
+
+/// A duration as hours and minutes, such as "7h 12m" or "45m".
+#[must_use]
+pub fn format_duration(secs: u64) -> String {
+    let minutes = secs / 60;
+    if minutes < 60 {
+        format!("{minutes}m")
+    } else {
+        format!("{}h {}m", minutes / 60, minutes % 60)
     }
 }
 
@@ -458,6 +495,15 @@ mod tests {
     const HOUR: u64 = 3_600;
     /// 2026-12-20 08:00 UTC.
     const T0: u64 = 1_797_753_600;
+
+    #[test]
+    fn durations_are_hours_and_minutes() {
+        assert_eq!(format_duration(0), "0m");
+        assert_eq!(format_duration(59), "0m");
+        assert_eq!(format_duration(45 * 60), "45m");
+        assert_eq!(format_duration(3_600), "1h 0m");
+        assert_eq!(format_duration(7 * 3_600 + 12 * 60 + 30), "7h 12m");
+    }
 
     fn period() -> UsagePeriod {
         UsagePeriod::until(T0, 90)
@@ -721,5 +767,31 @@ mod tests {
         ] {
             assert_eq!(json!(name), name.as_str());
         }
+    }
+
+    #[test]
+    fn a_merge_keeps_the_highest_total_of_each_bucket_and_each_event_once() {
+        let parse =
+            |value: Value| -> UsageReport { serde_json::from_value(value).expect("report") };
+        let mut later = record();
+        later["foreground_seconds"] = json!(1800);
+        let mut other_app = record();
+        other_app["attributes"] = json!({ "vigil.app.id": "org.gnu.emacs" });
+        let mut merged =
+            parse(json!({ "records": [later.clone(), other_app.clone()], "events": [event()] }));
+        merged.merge(parse(json!({ "records": [record()], "events": [event()] })));
+        assert_eq!(
+            merged,
+            parse(json!({ "records": [later.clone(), other_app.clone()], "events": [event()] }))
+        );
+
+        let mut merged = parse(json!({ "records": [record()] }));
+        merged.merge(parse(
+            json!({ "records": [later.clone(), other_app.clone()], "events": [event()] }),
+        ));
+        assert_eq!(
+            merged,
+            parse(json!({ "records": [later, other_app], "events": [event()] }))
+        );
     }
 }

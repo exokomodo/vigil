@@ -553,6 +553,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/digest"),
         format!("mod/users/{SAM}/gaps"),
         format!("mod/users/{SAM}/usage"),
+        format!("mod/users/{SAM}/time-use"),
         format!("mod/users/{SAM}/check-ins"),
         format!("mod/users/{SAM}/held-passcodes"),
         format!("mod/devices/{DEVICE}"),

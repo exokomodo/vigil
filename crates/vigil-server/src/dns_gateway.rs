@@ -540,6 +540,7 @@ async fn execute_doh_query(
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_unix_ts();
     if !state.dns_limiter.allow(query_source(client), now) {
+        state.metrics.record_dns_rate_limited();
         state
             .refusals
             .record(&state.db, &Refusal::DnsQueryLimit, now)?;

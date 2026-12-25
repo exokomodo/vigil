@@ -101,12 +101,18 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | No | No | No |
+| `apps` | Decided for sessions it is told about; nothing tells it yet | No | No |
 
 - The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
   Linux today.
-- `apps.deny` and curfew schedules are evaluated by `PolicyEvaluator::evaluate_app`, but no client calls
-  it. The `focus` profile's curfew is therefore not enforced. Configurable limits are planned in #34.
+- `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
+  The daemon calls it through `DaemonAgent::open_app`, `close_app` and `recheck_apps`
+  (`crates/vigil-daemon/src/app_limits.rs`). These count each app's foreground time, opens and the end of its
+  last session since local midnight, keep the counts across restarts, honor `allow_app` grants (single-use ones
+  once), and queue `vigil.limit.reached` and `vigil.limit.overridden` [usage events](./protocol.md#usage) for the
+  next heartbeat. The foreground sampler of [usage](#linux) counts focus time for reporting and does not open or
+  close sessions, so nothing in `vigil-daemon run` calls these yet, and it stops no app, so the `focus` profile's curfew and every starter profile's app limit are still not enforced on any
+  device. The Apple and Android shims do not call it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage, not from a signed policy.
 
@@ -127,6 +133,14 @@ do not notice that the wall clock was changed.
   neither sent nor routed by the host, so the table does not filter them. The
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
+- A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
+  `seat0`, and for an X11 session asks `xprop` for the process of the focused window and reads its name from
+  `/proc`. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
+  counts for nothing. The X server has to let the `_vigil` user connect, for example after
+  `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown and heartbeats
+  carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
+  banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
+  they are known. Nothing reports websites yet.
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
 when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`
@@ -143,13 +157,25 @@ container or virtual machine needs a resolver on the host that it can reach. TLS
 
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
 private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
-time, the [uses of single-use grants](./protocol.md#single-use-grants), and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+time, the [uses of single-use grants](./protocol.md#single-use-grants), usage not acknowledged yet, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
 
+**Journal.** `journal.rs` keeps the [device journal](./protocol.md#device-journal) in `journal.jsonl` in the same
+directory. Before each heartbeat is sent, the daemon appends the events queued since the last one, the usage if it
+changed, and a heartbeat tick, each signed with the device key, and syncs the file. After an acknowledged heartbeat
+it sends the entries the server has not acknowledged, oldest first, and removes them once the server acknowledges
+them. The first line of the file records the last acknowledged entry and the last entry ever sent. Above 8 MiB, the
+usage samples that were never sent are merged into one and the entries after them are signed again. Ticks and
+events are never merged or dropped, so the file can grow past that. A server without the journal route answers
+404, and the daemon starts the journal again from entry 1. A journal that cannot be read or does not verify is
+logged and not used, and the server's gaps then stay unexplained.
+
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
-daemon does not start, because enrolling again would leave the old device looking as if it went silent.
+daemon does not start, because enrolling again would leave the old device looking as if it went silent. A file
+whose `format` is newer than the daemon's is refused with its own message, which says to run the newer daemon and
+not to remove the file. The firewall rules stay in the kernel while the daemon is stopped.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
@@ -159,6 +185,16 @@ device and exits. The server compares the report with
 the grant expired is recorded as `UNINSTALL_ATTEMPT`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
+
+**Status.** `vigil-daemon status`, as text or with `--json` under `operational`, reports the service manager's
+state for the daemon (`systemctl is-active` on Linux, `launchctl print` on macOS, `sc query` on Windows), whether
+the DNS proxy at `--dns-addr` answers one real query, whether the firewall rules were in force at the last
+heartbeat, the policy version in the saved state, and how long ago the server last accepted a heartbeat. That time
+is saved with the state and survives a restart. Anything it cannot tell is shown as unknown. The firewall result
+comes only from the snapshot that `run --status-file` writes. The DNS check depends on the upstream resolver and
+counts as one query. Reading the state directory (`--state-dir`, `/var/lib/vigil` by default) needs the daemon's
+user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped unit, which listens on port 53, pass
+`--dns-addr 127.0.0.1:53`.
 
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
 key and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
@@ -321,14 +357,20 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   otherwise. Right after the browser starts, that can take a few seconds.
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
+- `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
+  local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
+  tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
+  nothing, so a closed browser or a sleeping computer adds no time. Banking, health and password manager sites are
+  kept by category only. The records stay in local storage.
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
-`crates/vigil-core/src/url_filter.rs`, so a change to one needs the same change in the other.
+`crates/vigil-core/src/url_filter.rs`, and `usage.ts` reimplements `RegistrableDomain::from_host`, so a change to
+one needs the same change in the other.
 
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
-  signature, contact the server or report events.
+  signature, contact the server or report events. The usage it keeps is therefore never sent (#32).
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
   does not reach it.

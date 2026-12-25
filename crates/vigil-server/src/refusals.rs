@@ -33,6 +33,8 @@ pub enum Refusal {
     },
     /// A DNS query above the limit for its source address. Goes to the server log.
     DnsQueryLimit,
+    /// A request for the metrics without the metrics token. Goes to the server log.
+    MetricsToken,
 }
 
 impl Refusal {
@@ -40,9 +42,10 @@ impl Refusal {
     /// asks for too many names, repeats itself, so the first says it all.
     const fn recorded_per_window(&self) -> u64 {
         match self {
-            Self::BootstrapToken | Self::MdmCredentials | Self::MdmRequest { .. } => {
-                RECORDED_PER_WINDOW
-            }
+            Self::BootstrapToken
+            | Self::MdmCredentials
+            | Self::MdmRequest { .. }
+            | Self::MetricsToken => RECORDED_PER_WINDOW,
             Self::ReleasedDevice { .. } | Self::DnsQueryLimit => 1,
         }
     }
@@ -140,6 +143,9 @@ fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbErr
         Refusal::DnsQueryLimit => {
             tracing::warn!("refused a DNS query: too many from one source address");
         }
+        Refusal::MetricsToken => {
+            tracing::warn!("refused a request for the metrics: missing or invalid metrics token");
+        }
     }
     Ok(())
 }
@@ -170,6 +176,12 @@ fn write_count(db: &Database, refusal: &Refusal, count: u64, now: u64) -> Result
             tracing::warn!(
                 count,
                 "refused further DNS queries: too many from one source address"
+            );
+        }
+        Refusal::MetricsToken => {
+            tracing::warn!(
+                count,
+                "refused further requests for the metrics without a valid metrics token"
             );
         }
     }

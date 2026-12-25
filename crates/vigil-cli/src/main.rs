@@ -16,9 +16,10 @@ use vigil_core::{
     BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MobileConfigOptions,
     ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyTarget,
     PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
-    check_grant_limits, compute_response_code, moderator_key_json, moderator_key_text,
-    parse_moderator_key, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
-    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
+    check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
+    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -186,7 +187,7 @@ enum Commands {
         envelope: PathBuf,
 
         /// Moderator public key (base64url string, or path to a keypair/public-key file).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         pubkey: String,
 
         /// Enforce anti-rollback minimum `policy_version` (reject versions below this value).
@@ -201,7 +202,7 @@ enum Commands {
     /// Compute an offline break-glass response code from a device challenge and action code.
     OfflineCode {
         /// Device 256-bit offline secret (`K_offline`) encoded as 64-char hex or base64/base64url.
-        #[arg(long, conflicts_with = "secret_file")]
+        #[arg(long, conflicts_with = "secret_file", allow_hyphen_values = true)]
         secret: Option<String>,
 
         /// Path to a file containing the hex or base64/base64url offline secret.
@@ -213,7 +214,7 @@ enum Commands {
         device_id: String,
 
         /// Crockford Base32 challenge string displayed by the device.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         challenge: String,
 
         /// Action code (`1`/`captive_15m`, `2`/`pause_1h`, `3`/`pause_24h`, `4`/`allow_temp_network`, `9`/`clean_unenroll`).
@@ -301,7 +302,7 @@ enum Commands {
         apk_url: String,
 
         /// Base64url SHA-256 signature checksum of the APK signing certificate.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         apk_checksum: String,
 
         /// Self-hosted `vigil-server` base URL embedded in provisioning admin extras.
@@ -309,11 +310,11 @@ enum Commands {
         server_url: String,
 
         /// Single-use Moderator-issued enrollment token (`enr_...`).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         enrollment_token: String,
 
         /// Pinned Moderator Ed25519 public key (base64url).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         moderator_pk: String,
 
         /// Android `DeviceAdminReceiver` component name.
@@ -744,6 +745,9 @@ fn cmd_sign_policy(policy_path: &Path, key: &KeySource, out: Option<&Path>) -> R
         validate_sha256_hex(digest)
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
+    check_policy_limits(&policy).map_err(|e| {
+        format!("the server will not accept this policy: {e}. Fix the limit and sign again")
+    })?;
 
     let keypair = key.load()?;
 
@@ -1097,4 +1101,71 @@ fn load_public_key(arg: &str) -> Result<ModeratorPublicKey, String> {
 
     ModeratorPublicKey::from_base64url(arg)
         .map_err(|e| format!("invalid base64url public key: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Base64url values start with `-` about one time in 64; each must parse as a value, not an option.
+    #[test]
+    fn options_accept_values_that_start_with_a_dash() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("vigilctl").chain(args.iter().copied()))
+                .unwrap_or_else(|e| panic!("vigilctl rejects {args:?}: {e}"))
+        };
+
+        let Commands::VerifyPolicy { pubkey, .. } =
+            parse(&["verify-policy", "--envelope", "p.json", "--pubkey", "-key"]).command
+        else {
+            panic!("not verify-policy");
+        };
+        assert_eq!(pubkey, "-key");
+
+        let Commands::OfflineCode {
+            secret, challenge, ..
+        } = parse(&[
+            "offline-code",
+            "--secret",
+            "-secret",
+            "--device-id",
+            "dev_1",
+            "--challenge",
+            "-CHAL",
+            "--action",
+            "pause_1h",
+        ])
+        .command
+        else {
+            panic!("not offline-code");
+        };
+        assert_eq!(secret.as_deref(), Some("-secret"));
+        assert_eq!(challenge, "-CHAL");
+
+        let Commands::AndroidQr {
+            apk_checksum,
+            enrollment_token,
+            moderator_pk,
+            ..
+        } = parse(&[
+            "android-qr",
+            "--apk-url",
+            "https://vigil.example/vigil.apk",
+            "--apk-checksum",
+            "-sum",
+            "--server-url",
+            "https://vigil.example",
+            "--enrollment-token",
+            "-token",
+            "--moderator-pk",
+            "-key",
+        ])
+        .command
+        else {
+            panic!("not android-qr");
+        };
+        assert_eq!(apk_checksum, "-sum");
+        assert_eq!(enrollment_token, "-token");
+        assert_eq!(moderator_pk, "-key");
+    }
 }
