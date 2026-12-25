@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 
 use crate::content::RegistrableDomain;
+use crate::policy::AppsConfig;
 use crate::sensitive_apps::{
     BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
     BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
@@ -52,6 +53,33 @@ pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
     } else {
         (AppCategory::Uncategorized, false)
     }
+}
+
+/// Which app has the focus, from the name of its process and the class that its window gives itself.
+///
+/// The two often differ, and a policy may use either. One that the policy names comes first, spelled as it
+/// is there, then one that is a known browser. Otherwise the app goes by its process.
+#[must_use]
+pub fn identify_app(process: &AppId, window_class: Option<&AppId>, apps: &AppsConfig) -> AppId {
+    let named = |app: &AppId| {
+        let limited = apps.limits.iter().flat_map(|limit| &limit.apps);
+        let scheduled = apps.schedules.iter().flat_map(|schedule| &schedule.apps);
+        limited
+            .chain(scheduled)
+            .chain(&apps.deny)
+            .map(|target| target.trim())
+            .find(|target| target.eq_ignore_ascii_case(app.as_str()))
+            .and_then(|target| AppId::try_from(target.to_owned()).ok())
+    };
+    let browser = |app: &AppId| categorize_app(app).0 == AppCategory::Browsers;
+    named(process)
+        .or_else(|| window_class.and_then(named))
+        .or_else(|| {
+            window_class
+                .filter(|class| browser(class) && !browser(process))
+                .cloned()
+        })
+        .unwrap_or_else(|| process.clone())
 }
 
 /// What may be reported about time in `app`: its ID and category, or for a sensitive app the category
@@ -284,6 +312,48 @@ mod tests {
 
     fn domain(name: &str) -> RegistrableDomain {
         RegistrableDomain::try_from(name.to_owned()).expect("domain")
+    }
+
+    #[test]
+    fn an_app_goes_by_the_name_that_the_policy_or_vigil_knows() {
+        let mut apps = AppsConfig {
+            deny: vec!["Chat".to_owned(), "category:social".to_owned()],
+            ..AppsConfig::default()
+        };
+        let found = |process, class: Option<&str>, apps: &AppsConfig| {
+            let class = class.map(app);
+            identify_app(&app(process), class.as_ref(), apps)
+                .as_str()
+                .to_owned()
+        };
+        for (process, class, expected) in [
+            ("editor", None, "editor"),
+            ("editor", Some("Editor-window"), "editor"),
+            ("python3", Some("chat"), "Chat"),
+            ("chat", Some("other"), "Chat"),
+            ("firefox", Some("chat"), "Chat"),
+            ("notes", Some("firefox"), "firefox"),
+            ("keepassxc", Some("firefox"), "firefox"),
+            ("keepassxc", Some("KeePassXC"), "keepassxc"),
+            ("firefox-bin", Some("firefox"), "firefox-bin"),
+        ] {
+            assert_eq!(
+                found(process, class, &apps),
+                expected,
+                "{process} {class:?}"
+            );
+        }
+        apps.deny.clear();
+        assert_eq!(found("python3", Some("chat"), &apps), "python3");
+        apps.schedules = vec![crate::policy::AppSchedule {
+            id: "night".to_owned(),
+            apps: vec!["chat".to_owned()],
+            days: Vec::new(),
+            block_start_local: "22:00".to_owned(),
+            block_end_local: "07:00".to_owned(),
+            timezone: "UTC".to_owned(),
+        }];
+        assert_eq!(found("python3", Some("chat"), &apps), "chat");
     }
 
     fn seconds_of(report: &UsageReport, app_id: &str, domain: Option<&str>) -> Vec<(u64, u32)> {
