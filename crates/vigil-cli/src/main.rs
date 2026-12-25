@@ -1,6 +1,7 @@
 //! `vigilctl` — Operator and Moderator CLI for Vigil.
 
 mod key_command;
+mod release;
 mod signing_key;
 mod verify_log;
 
@@ -14,11 +15,12 @@ use clap::{Parser, Subcommand, ValueEnum};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MobileConfigOptions,
-    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
+    ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle, PolicyTarget,
     PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
-    check_grant_limits, compute_response_code, moderator_key_json, moderator_key_text,
-    parse_moderator_key, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
-    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url,
+    check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
+    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -86,7 +88,7 @@ enum Commands {
         #[arg(long)]
         device_id: String,
 
-        /// Grant scope (`pause_all`, `captive_portal_bypass`, `travel_window`, `unenroll`, `domain:<host>`, or `app:<id>`).
+        /// Grant scope (`pause_all`, `captive_portal_bypass`, `travel_window`, `domain:<host>`, or `app:<id>`).
         #[arg(long)]
         scope: String,
 
@@ -127,6 +129,15 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Sign the release of a device as the first key holder. The others add theirs with `cosign`.
+    SignRelease(release::SignRelease),
+
+    /// Sign a new set of key holders for a device, as the first of them.
+    SignKeyHolders(release::SignKeyHolders),
+
+    /// Show a release or a change of the key holders that somebody else signed, and sign it as well.
+    Cosign(release::Cosign),
 
     /// Generate a new Ed25519 Moderator signing keypair.
     Keygen {
@@ -186,7 +197,7 @@ enum Commands {
         envelope: PathBuf,
 
         /// Moderator public key (base64url string, or path to a keypair/public-key file).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         pubkey: String,
 
         /// Enforce anti-rollback minimum `policy_version` (reject versions below this value).
@@ -201,7 +212,7 @@ enum Commands {
     /// Compute an offline break-glass response code from a device challenge and action code.
     OfflineCode {
         /// Device 256-bit offline secret (`K_offline`) encoded as 64-char hex or base64/base64url.
-        #[arg(long, conflicts_with = "secret_file")]
+        #[arg(long, conflicts_with = "secret_file", allow_hyphen_values = true)]
         secret: Option<String>,
 
         /// Path to a file containing the hex or base64/base64url offline secret.
@@ -213,10 +224,10 @@ enum Commands {
         device_id: String,
 
         /// Crockford Base32 challenge string displayed by the device.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         challenge: String,
 
-        /// Action code (`1`/`captive_15m`, `2`/`pause_1h`, `3`/`pause_24h`, `4`/`allow_temp_network`, `9`/`clean_unenroll`).
+        /// Action code (`1`/`captive_15m`, `2`/`pause_1h`, `3`/`pause_24h`, `4`/`allow_temp_network`).
         #[arg(long)]
         action: String,
     },
@@ -301,7 +312,7 @@ enum Commands {
         apk_url: String,
 
         /// Base64url SHA-256 signature checksum of the APK signing certificate.
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         apk_checksum: String,
 
         /// Self-hosted `vigil-server` base URL embedded in provisioning admin extras.
@@ -309,11 +320,11 @@ enum Commands {
         server_url: String,
 
         /// Single-use Moderator-issued enrollment token (`enr_...`).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         enrollment_token: String,
 
         /// Pinned Moderator Ed25519 public key (base64url).
-        #[arg(long)]
+        #[arg(long, allow_hyphen_values = true)]
         moderator_pk: String,
 
         /// Android `DeviceAdminReceiver` component name.
@@ -455,6 +466,9 @@ fn run(cli: Cli) -> Result<(), String> {
             None => cmd_keygen(out.as_deref(), pub_out.as_deref(), format),
         },
         Commands::KeyText { key } => cmd_key_text(&key),
+        Commands::SignRelease(args) => release::sign_release(&args),
+        Commands::SignKeyHolders(args) => release::sign_key_holders(&args),
+        Commands::Cosign(args) => release::cosign(&args),
         Commands::SignPolicy { policy, key, out } => cmd_sign_policy(&policy, &key, out.as_deref()),
         Commands::VerifyPolicy {
             envelope,
@@ -619,9 +633,12 @@ fn parse_cli_grant_scope(raw: &str) -> Result<GrantScope, String> {
         "pause_all" | "pause_filtering" => Ok(GrantScope::PauseFiltering),
         "captive_portal_bypass" | "captive" => Ok(GrantScope::CaptivePortalBypass),
         "travel_window" | "travel" => Ok(GrantScope::TravelWindow),
-        "unenroll" => Ok(GrantScope::Unenroll),
+        "unenroll" => Err(
+            "one signature releases no device. Use sign-release, and have the other key holders run cosign"
+                .to_owned(),
+        ),
         other => Err(format!(
-            "unknown grant scope '{other}' (expected pause_all, captive_portal_bypass, travel_window, unenroll, domain:<host>, or app:<id>)"
+            "unknown grant scope '{other}' (expected pause_all, captive_portal_bypass, travel_window, domain:<host>, or app:<id>)"
         )),
     }
 }
@@ -744,6 +761,9 @@ fn cmd_sign_policy(policy_path: &Path, key: &KeySource, out: Option<&Path>) -> R
         validate_sha256_hex(digest)
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
+    check_policy_limits(&policy).map_err(|e| {
+        format!("the server will not accept this policy: {e}. Fix the limit and sign again")
+    })?;
 
     let keypair = key.load()?;
 
@@ -777,8 +797,16 @@ fn cmd_verify_policy(
 
     let public_key = load_public_key(pubkey_arg)?;
     let mut guard = PolicyVersionGuard::new(min_version.unwrap_or(0), None);
+    // Whom the policy is for is part of the output, for the reader to judge.
+    let named = verify_policy(&envelope, &public_key)
+        .map_err(|e| format!("policy verification failed: {e}"))?
+        .policy;
+    let target = PolicyTarget {
+        user_id: Some(&named.user_id),
+        device_id: named.device_id.as_deref(),
+    };
     let verified = guard
-        .verify_and_apply(&envelope, &public_key, now)
+        .verify_and_apply(&envelope, &public_key, target, now)
         .map_err(|e| format!("policy verification failed: {e}"))?;
 
     let summary = VerifySummary {
@@ -1089,4 +1117,71 @@ fn load_public_key(arg: &str) -> Result<ModeratorPublicKey, String> {
 
     ModeratorPublicKey::from_base64url(arg)
         .map_err(|e| format!("invalid base64url public key: {e}"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Base64url values start with `-` about one time in 64; each must parse as a value, not an option.
+    #[test]
+    fn options_accept_values_that_start_with_a_dash() {
+        let parse = |args: &[&str]| {
+            Cli::try_parse_from(std::iter::once("vigilctl").chain(args.iter().copied()))
+                .unwrap_or_else(|e| panic!("vigilctl rejects {args:?}: {e}"))
+        };
+
+        let Commands::VerifyPolicy { pubkey, .. } =
+            parse(&["verify-policy", "--envelope", "p.json", "--pubkey", "-key"]).command
+        else {
+            panic!("not verify-policy");
+        };
+        assert_eq!(pubkey, "-key");
+
+        let Commands::OfflineCode {
+            secret, challenge, ..
+        } = parse(&[
+            "offline-code",
+            "--secret",
+            "-secret",
+            "--device-id",
+            "dev_1",
+            "--challenge",
+            "-CHAL",
+            "--action",
+            "pause_1h",
+        ])
+        .command
+        else {
+            panic!("not offline-code");
+        };
+        assert_eq!(secret.as_deref(), Some("-secret"));
+        assert_eq!(challenge, "-CHAL");
+
+        let Commands::AndroidQr {
+            apk_checksum,
+            enrollment_token,
+            moderator_pk,
+            ..
+        } = parse(&[
+            "android-qr",
+            "--apk-url",
+            "https://vigil.example/vigil.apk",
+            "--apk-checksum",
+            "-sum",
+            "--server-url",
+            "https://vigil.example",
+            "--enrollment-token",
+            "-token",
+            "--moderator-pk",
+            "-key",
+        ])
+        .command
+        else {
+            panic!("not android-qr");
+        };
+        assert_eq!(apk_checksum, "-sum");
+        assert_eq!(enrollment_token, "-token");
+        assert_eq!(moderator_pk, "-key");
+    }
 }

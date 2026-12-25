@@ -458,3 +458,35 @@ fn writers_on_two_connections_extend_one_chain() {
     assert_eq!(payload(&held).entries, (WRITERS * ROUNDS * 3) as u64);
     server.accepted(&held);
 }
+
+#[test]
+fn a_backup_of_a_running_server_restores_a_log_that_verifies() {
+    let server = Server::with_entries();
+    let held = server.checkpoint(T0);
+    audit(&server.db, "after the checkpoint").expect("audit");
+    let wal = server.dir.path().join("vigil.db-wal");
+    assert!(
+        fs::metadata(wal).expect("wal").len() > 0,
+        "entries wait in the log"
+    );
+
+    // SQLite's online backup, while the server still has the database open.
+    let restore_dir = tempfile::tempdir().expect("tempdir");
+    let live = Connection::open(server.path()).expect("open live database");
+    let mut copy = Connection::open(restore_dir.path().join("vigil.db")).expect("open copy");
+    rusqlite::backup::Backup::new(&live, &mut copy)
+        .expect("backup")
+        .run_to_completion(64, std::time::Duration::ZERO, None)
+        .expect("back up");
+    drop((live, copy));
+
+    let Server { keypair, .. } = server;
+    let restored = Server {
+        db: Database::open(&restore_dir.path().join("vigil.db"), *MASTER_KEY).expect("open"),
+        dir: restore_dir,
+        keypair,
+    };
+    let summary = restored.accepted(&held);
+    assert_eq!(summary["entries_covered_by_checkpoint"], 6);
+    assert_eq!(summary["entries_after_checkpoint"], 1);
+}

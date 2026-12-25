@@ -35,7 +35,7 @@ vigil/
 │   ├── vigil-server/          # Single-binary self-hosted control plane (SQLite WAL, Axum REST API,
 │   │                          # built-in Apple MDM server, RFC 8484 DoH gateway, dead-man's-switch scheduler,
 │   │                          # Webhook/ntfy/SMTP/Matrix/Signal notifiers, multi-moderator fan-out,
-│   │                          # optional two-moderator release workflow, embedded web UI)
+│   │                          # collecting release signatures, embedded web UI)
 │   ├── vigil-daemon/          # Linux client (nftables, DNS proxy, heartbeats), macOS status & hardening templates,
 │   │                          # Windows WFP rule compiler & policy templates
 │   └── vigil-cli/             # `vigilctl` Moderator & Operator CLI (keygen, policy sign/verify, compile-lists,
@@ -106,11 +106,11 @@ No client has a way to enter a code yet.
   --action pause_1h
 ```
 
-### 4. Multi-Moderator Alerting, DNS Gateway & 2-of-2 Unenroll Quorum
+### 4. Multi-Moderator Alerting, DNS Gateway & Two-Signature Release
 
 - Configure **Webhook**, **`ntfy`**, **SMTP**, **Matrix**, or **Signal** channels per moderator via `PUT /api/v1/mod/alerts/channels`. Alerts fan out automatically to every assigned moderator (`primary`, `backup`, `quorum_cosigner`, `viewer`).
 - Serve RFC 8484 DoH directly from `vigil-server` at `POST`/`GET /dns-query`, with the default profile.
-- Optionally collect approval from two distinct assigned moderators before releasing a device, via `POST /api/v1/mod/devices/{id}/unenroll-quorum`, `GET /api/v1/mod/quorum`, and `POST /api/v1/mod/quorum/{id}/approve`. The device itself checks one signature.
+- Releasing a device takes signatures from at least two of the key holders it pinned at enrollment, and the device checks them itself. Sign with `vigilctl sign-release` and `vigilctl cosign`. See [Release](./docs/architecture/trust-and-keys.md#release).
 
 ### 5. Daily Accountability Digest, Starter Profiles & macOS Companion
 

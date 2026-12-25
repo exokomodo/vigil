@@ -1,6 +1,8 @@
 //! Which assignment changes are allowed, whose approvals complete a two-person release, and how a
 //! user without a moderator gets one.
 
+mod cosigned;
+
 use std::collections::HashMap;
 use std::path::Path;
 use std::process::{Command, Output};
@@ -13,8 +15,7 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, ServerKeypair, UnlockGrant,
-    sign_grant,
+    CosignedEnvelope, CosignedKind, DeviceKeypair, ModeratorKeypair, OfflineSecret, ServerKeypair,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{AssignmentRefusal, Database, DbError, NewDevice};
@@ -96,6 +97,8 @@ fn harness(team: &[(&str, &str)]) -> Harness {
         enrolled_at: T0,
     })
     .expect("device");
+    let keys: Vec<_> = moderators.values().map(|m| &m.keypair).collect();
+    cosigned::report_holders(&db, DEVICE, &cosigned::holders(&keys, 2), T0);
 
     let state = Arc::new(AppState::with_components(
         db,
@@ -176,45 +179,38 @@ impl Harness {
         assert_eq!(details, json!({ "moderator_id": moderator, "role": role }));
     }
 
-    fn release_grant(&self, moderator: &str) -> Value {
-        let grant = UnlockGrant {
-            grant_id: format!("grt_{moderator}"),
-            device_id: DEVICE.to_owned(),
-            issued_by_moderator_id: moderator.to_owned(),
-            scope: GrantScope::Unenroll,
-            reason: "test".to_owned(),
-            not_before: T0,
-            expires_at: T0 + 600,
-            single_use: true,
-        };
-        let envelope = sign_grant(&grant, &self.moderators[moderator].keypair).expect("sign");
-        serde_json::to_value(envelope).expect("envelope")
-    }
-
-    /// Open a two-person release as `moderator` and return its ID.
-    async fn open_release(&self, moderator: &str, with_grant: bool) -> String {
-        let grant = with_grant.then(|| self.release_grant(moderator));
+    /// Open a release as `moderator`. Returns the ID of the request and the signed message.
+    async fn open_release(&self, moderator: &str) -> (String, CosignedEnvelope) {
+        let release = cosigned::release(DEVICE, (T0, T0 + 600));
+        let envelope = release
+            .sign(&self.moderators[moderator].keypair)
+            .expect("sign");
+        let path = format!("devices/{DEVICE}/unenroll-quorum");
         let (status, body) = self
-            .post(
-                moderator,
-                &format!("devices/{DEVICE}/unenroll-quorum"),
-                &json!({ "reason": "test", "grant_envelope": grant }),
-            )
+            .post(moderator, &path, &json!({ "envelope": envelope }))
             .await;
         assert_eq!(status, StatusCode::CREATED);
-        body["quorum"]["id"].as_str().expect("id").to_owned()
+        let id = body["quorum"]["id"].as_str().expect("id").to_owned();
+        (id, envelope)
     }
 
-    async fn approve(&self, moderator: &str, id: &str, with_grant: bool) -> (StatusCode, Value) {
-        let grant = with_grant.then(|| self.release_grant(moderator));
-        let body = json!({ "grant_envelope": grant });
+    /// Add the signature of `moderator` to the message with the first one.
+    async fn approve(
+        &self,
+        moderator: &str,
+        (id, envelope): &(String, CosignedEnvelope),
+    ) -> (StatusCode, Value) {
+        let mut envelope = envelope.clone();
+        envelope
+            .add_signature(CosignedKind::Release, &self.moderators[moderator].keypair)
+            .expect("sign");
+        let body = json!({ "envelope": envelope });
         self.post(moderator, &format!("quorum/{id}/approve"), &body)
             .await
     }
 
     fn assert_not_released(&self, id: &str) {
-        let grants = self.state.db.list_active_grants(DEVICE, T0).expect("list");
-        assert_eq!(grants.len(), 0);
+        assert!(!self.state.db.has_approved_release(DEVICE, T0).expect("db"));
         let request = self.state.db.get_quorum_request(id).expect("get");
         assert_eq!(request.expect("request").status, "pending");
     }
@@ -305,65 +301,62 @@ fn concurrent_changes_leave_an_acting_moderator() {
 
 #[tokio::test]
 async fn two_acting_moderators_complete_a_release() {
-    // The signed grant may come from either of them.
-    for (opener_signs, approver_signs) in [(true, false), (false, true)] {
-        let h = harness(&FULL_TEAM);
-        let id = h.open_release(PRIMARY, opener_signs).await;
-        let (status, body) = h.approve(COSIGNER, &id, approver_signs).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(body["quorum"]["status"], "approved");
-        let (action, _, details) = h.last_audit();
-        assert_eq!(action, "UNENROLL_QUORUM_APPROVED");
-        assert_eq!(details["approvers"], json!([PRIMARY, COSIGNER]));
-    }
+    let h = harness(&FULL_TEAM);
+    let opened = h.open_release(PRIMARY).await;
+    h.assert_not_released(&opened.0);
+    let (status, body) = h.approve(COSIGNER, &opened).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["quorum"]["status"], "approved");
+    let (action, _, details) = h.last_audit();
+    assert_eq!(action, "UNENROLL_QUORUM_APPROVED");
+    assert_eq!(details["counted_approvers"], json!([COSIGNER, PRIMARY]));
+    assert!(h.state.db.has_approved_release(DEVICE, T0).expect("db"));
 }
 
 #[tokio::test]
 async fn an_approval_counts_only_while_its_moderator_has_an_acting_role() {
     let h = harness(&FULL_TEAM);
-    let id = h.open_release(BACKUP, true).await;
+    let opened = h.open_release(BACKUP).await;
     h.assert_allowed(PRIMARY, BACKUP, "viewer").await;
 
-    let (status, body) = h.approve(COSIGNER, &id, true).await;
+    let (status, body) = h.approve(COSIGNER, &opened).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["quorum"]["status"], "pending");
-    assert_eq!(body["grant"], Value::Null);
-    h.assert_not_released(&id);
+    let signatures = body["envelope"]["signatures"].as_array().expect("list");
+    assert_eq!(signatures.len(), 1);
+    assert_eq!(
+        signatures[0]["moderator_key_id"],
+        h.moderators[COSIGNER].keypair.key_id()
+    );
+    h.assert_not_released(&opened.0);
     let (action, actor, details) = h.last_audit();
     assert_eq!(action, "UNENROLL_QUORUM_NOT_COMPLETED");
     assert_eq!(actor, COSIGNER);
-    assert_eq!(details["quorum_id"], id);
+    assert_eq!(details["quorum_id"], opened.0);
     assert_eq!(details["counted_approvers"], json!([COSIGNER]));
     assert_eq!(details["lapsed_approvers"], json!([BACKUP]));
 
-    // The approval that does count still needs a second moderator, who can complete the request.
-    let (status, _) = h.approve(COSIGNER, &id, true).await;
+    // The signature that does count still needs a second one, which can complete the request.
+    let (status, _) = h.approve(COSIGNER, &opened).await;
     assert_eq!(status, StatusCode::CONFLICT);
-    let (status, body) = h.approve(PRIMARY, &id, false).await;
+    let (status, body) = h.approve(PRIMARY, &opened).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body["quorum"]["status"], "approved");
-    assert_eq!(body["grant"]["moderator_id"], COSIGNER);
     let (action, _, details) = h.last_audit();
     assert_eq!(action, "UNENROLL_QUORUM_APPROVED");
-    assert_eq!(details["approvers"], json!([COSIGNER, PRIMARY]));
+    assert_eq!(details["counted_approvers"], json!([COSIGNER, PRIMARY]));
 }
 
 #[tokio::test]
-async fn a_release_is_not_completed_with_a_grant_from_a_lapsed_approver() {
+async fn an_approved_release_ends_when_a_signer_loses_the_acting_role() {
     let h = harness(&FULL_TEAM);
-    let id = h.open_release(BACKUP, true).await;
-    h.assert_allowed(PRIMARY, BACKUP, "viewer").await;
-    h.approve(COSIGNER, &id, false).await;
-
-    let (status, _) = h.approve(PRIMARY, &id, false).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    h.assert_not_released(&id);
-    let (action, _, details) = h.last_audit();
-    assert_eq!(action, "UNENROLL_QUORUM_NOT_COMPLETED");
-    assert_eq!(details["lapsed_approvers"], json!([BACKUP]));
-
-    let (status, _) = h.approve(PRIMARY, &id, true).await;
+    let opened = h.open_release(BACKUP).await;
+    let (status, _) = h.approve(PRIMARY, &opened).await;
     assert_eq!(status, StatusCode::OK);
+    let approved = || h.state.db.has_approved_release(DEVICE, T0).expect("db");
+    assert!(approved());
+    h.assert_allowed(PRIMARY, BACKUP, "viewer").await;
+    assert!(!approved());
 }
 
 fn assign_primary(db: &Path, user: &str, moderator: &str) -> Output {

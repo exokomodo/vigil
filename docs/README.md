@@ -8,6 +8,11 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Architecture pages](./architecture/README.md): [protocol](./architecture/protocol.md), [trust and keys](./architecture/trust-and-keys.md), [server](./architecture/server.md), [platforms](./architecture/platforms.md)
 - [Feature inventory](./architecture/features.md)
 - [Developer onboarding](./dev-onboarding.md)
+- [Upgrades and version support](./upgrades.md)
+
+## Running a Server
+
+- [Running a Vigil server](./self-hosting.md): install, HTTPS, first moderator, backup and restore, recovery, upgrades, common problems
 
 ## Moderator Guides
 

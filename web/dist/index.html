@@ -58,6 +58,7 @@
           </form>
           <div id="mod-session" hidden>
             <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
+            <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
             <div class="actions">
               <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
               <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
@@ -78,7 +79,6 @@
                 <option value="pause_1h">Pause filtering for 1 hour</option>
                 <option value="pause_24h">Pause filtering for 24 hours</option>
                 <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
-                <option value="clean_unenroll">Unenroll and remove protection</option>
               </select>
             </label>
             <button id="offline-submit-btn" type="submit" class="btn btn-primary">Compute Response Code</button>
@@ -148,12 +148,13 @@
                   <th scope="col">Platform</th>
                   <th scope="col">Protection Tier</th>
                   <th scope="col">Dead-Man State</th>
+                  <th scope="col">Release</th>
                   <th scope="col">Policy</th>
                   <th scope="col">Last Heartbeat</th>
                 </tr>
               </thead>
               <tbody id="devices-tbody">
-                <tr><td colspan="6" class="muted">Sign in to view devices.</td></tr>
+                <tr><td colspan="7" class="muted">Sign in to view devices.</td></tr>
               </tbody>
             </table>
           </div>
@@ -173,6 +174,18 @@
           <button id="held-start-btn" type="submit" class="btn btn-primary" disabled>Set a New Passcode</button>
         </form>
         <div id="held-flow" class="held-flow" hidden></div>
+      </div>
+
+      <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, for the user selected under Daily Ally Check-In. Each week's summary is also sent to your alert channels set to Info.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Time use of the selected user by day">
+            <table id="mod-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="mod-time-use-notes"><p class="muted">Select a protected user to see their week of time use.</p></div>
       </div>
 
       <div class="card">
@@ -295,9 +308,27 @@
       </div>
 
       <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, from all your devices. Your ally sees the same week.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Your time use by day">
+            <table id="user-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="user-time-use-notes"><p class="muted">Sign in above to see your week of time use.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="user-gaps-list"><p class="muted">Sign in above to see silent periods.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Who Opened Your Record</h2>
+        <p class="muted">The days on which your allies opened your record in Vigil. An ally who never looks cannot help you much, so talk to them if nobody does. Days are counted in UTC. Alerts that were sent to them are not counted, and neither are visits from before the server recorded them.</p>
+        <div id="user-moderator-views"><p class="muted">Sign in above to see who opened your record.</p></div>
       </div>
 
       <div class="card">

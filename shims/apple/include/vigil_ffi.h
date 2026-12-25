@@ -25,7 +25,9 @@ extern "C" {
 
 /**
  * Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback.
- * Request JSON: { envelope, moderator_pk_b64, last_applied_version?, last_applied_sha256?, trusted_now? }
+ * A device that knows its user_id and device_id must pass them. A policy that names another user or device is
+ * refused, and so is one for a single device when device_id is left out.
+ * Request JSON: { envelope, moderator_pk_b64, user_id?, device_id?, last_applied_version?, last_applied_sha256?, trusted_now? }
  */
 char *vigil_ffi_verify_policy(const char *request_json);
 
@@ -79,6 +81,18 @@ char *vigil_ffi_check_antibypass(const char *request_json);
  * Request JSON: { device_id, device_short_id_hex, offline_secret_encoded, challenge, response_code, last_consumed_counter?, now_secs }
  */
 char *vigil_ffi_verify_offline_response(const char *request_json);
+
+/**
+ * Check that enough of the pinned key holders signed the release of this device. Only `ok` releases it.
+ * Request JSON: { envelope, holders, device_id, trusted_now }
+ */
+char *vigil_ffi_verify_release(const char *request_json);
+
+/**
+ * Check that enough of the pinned key holders signed a new set. `data.holders` is the set to pin.
+ * Request JSON: { envelope, holders, device_id, trusted_now }
+ */
+char *vigil_ffi_verify_key_holder_change(const char *request_json);
 
 /**
  * Release a UTF-8 JSON string returned by any `vigil_ffi_*` function.

@@ -1,6 +1,7 @@
 //! What the daemon reports survives a lost connection, a lost answer and a restart, and none of these
 //! looks like tampering.
 
+#[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
 use std::cell::Cell;
@@ -217,18 +218,21 @@ async fn a_restart_keeps_what_protects_the_device() {
     ));
     drop(agent);
 
-    // The moderator key stays the one pinned at enrollment, whatever the command line says.
+    // The keys stay the ones pinned at enrollment, whatever the command line says.
     let mut options = world.options(String::new());
-    options.pinned_moderator_pk = ModeratorKeypair::generate().public_key().clone();
+    let others = [ModeratorKeypair::generate(), ModeratorKeypair::generate()];
+    options.pinned_moderator_pk = others[0].public_key().clone();
+    options.release_holders = common::cosigned::holders(&[&others[0], &others[1]], 2);
     let agent = world.start_with(tmp.path(), options, 0, T0 + 60).await;
     let mut agent = agent.expect("restart");
     assert_eq!(agent.device_id(), device_id);
+    assert_eq!(agent.release_holders(), &world.holders());
     world.publish_policy(4);
     let updated = agent.poll_and_apply_latest_policy(T0 + 60).await;
     assert!(updated.expect("policy signed with the pinned key"));
 
     // A challenge from before the restart is used up.
-    let again = agent.redeem_offline_code(&challenge, &code, T0).await;
+    let again = agent.redeem_offline_code(&challenge, &code, T0);
     assert!(matches!(
         again,
         Err(DaemonError::Offline(OfflineError::ReplayDetected { .. }))
@@ -303,7 +307,7 @@ async fn an_unreadable_grant_is_reported_once_and_stops_no_other() {
     assert_eq!(reported[1].1["grant_id"], "grt_c_newer");
 
     // The release applies too, even if the newest policy cannot be read either.
-    world.grant(&device_id, "grt_d_release", GrantScope::Unenroll);
+    world.release(&device_id);
     world.publish_policy_signed_by(2, &ModeratorKeypair::generate());
     let now = world.clock.advance(60);
     let report = agent.send_heartbeat(uptime + 60, now).await;
@@ -334,7 +338,7 @@ async fn a_release_that_cannot_be_reported_is_reported_after_a_restart() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;
     let device_id = agent.device_id().to_owned();
-    world.grant(&device_id, "grt_release", GrantScope::Unenroll);
+    world.release(&device_id);
 
     world.set_link(Link::LosesEvents).await;
     let now = world.clock.advance(60);
@@ -370,7 +374,7 @@ async fn a_release_whose_answer_was_lost_is_not_reported_forever() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;
     let device_id = agent.device_id().to_owned();
-    world.grant(&device_id, "grt_release", GrantScope::Unenroll);
+    world.release(&device_id);
 
     world.set_link(Link::LosesEventAnswers).await;
     let now = world.clock.advance(60);
@@ -382,4 +386,52 @@ async fn a_release_whose_answer_was_lost_is_not_reported_forever() {
     world.set_link(Link::Up).await;
     agent.finish_release(now).await.expect("already reported");
     assert_eq!(world.event_kinds(), ["CLEAN_UNENROLL"]);
+}
+
+#[tokio::test]
+async fn the_last_acknowledged_heartbeat_and_firewall_check_are_known_only_once_measured() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    assert_eq!(agent.last_heartbeat_ack_at(), None);
+    assert_eq!(agent.last_firewall_check(), None);
+
+    // Without a policy there are no rules to check.
+    let acked = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 60, acked)
+        .await
+        .expect("heartbeat");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
+    assert_eq!(agent.last_firewall_check(), None);
+
+    world.publish_policy(1);
+    let acked = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 120, acked)
+        .await
+        .expect("heartbeat");
+    let acked = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 180, acked)
+        .await
+        .expect("heartbeat");
+    assert_eq!(agent.last_firewall_check(), Some(true));
+
+    // A heartbeat that was not acknowledged leaves the time as it was.
+    world.set_link(Link::Down).await;
+    let now = world.clock.advance(60);
+    agent
+        .send_heartbeat(UPTIME + 240, now)
+        .await
+        .expect_err("server is down");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
+
+    agent.stop();
+    drop(agent);
+    let saved = StateStore::open(tmp.path()).expect("open").load();
+    let saved = saved.expect("load").expect("state");
+    assert_eq!(saved.last_heartbeat_ack_at, Some(acked));
+    let agent = world.restart(tmp.path(), now).await.expect("restart");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
 }

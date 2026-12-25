@@ -87,6 +87,12 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         run: make test/integration
 
+      - name: Run end-to-end tests with real nftables
+        if: needs.changes.outputs.rust != 'false'
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q; sudo apt-get install -y -q nftables; }
+          make test/e2e/linux SUDO=sudo
+
   # The ci job above covers Linux.
   platform-tests:
     name: Rust Tests (${{ matrix.platform }})
@@ -144,6 +150,13 @@ jobs:
       - name: Run browser-ext unit tests
         if: needs.changes.outputs.browser_ext != 'false'
         run: make test/unit/browser-ext
+
+      # The runner has Chromium. sudo would not find the Node.js that setup-node installed.
+      - name: Run the extension in Chromium
+        if: needs.changes.outputs.browser_ext != 'false'
+        run: |
+          sudo mkdir -p /etc/chromium
+          make test/e2e/browser-ext SUDO="sudo env PATH=$PATH"
 
   web:
     name: TypeScript Build & Generated Files

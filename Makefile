@@ -24,6 +24,7 @@ EXE ?= ./target/$(PROFILE)/vigilctl
 
 SITE_PORT ?= 8000
 UNAME_S := $(shell uname -s)
+CHROMIUM ?= chromium
 CHROME ?= google-chrome
 
 ##@ Setup
@@ -110,6 +111,11 @@ build/shims/android: ## Build the Android shim (needs JDK 17 and an Android SDK)
 .PHONY: generate
 generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
 
+.PHONY: generate/upgrade-fixtures
+generate/upgrade-fixtures: ## Write the upgrade fixtures of a release with its own code (RELEASE=v0.2.0)
+	@test -n "$(RELEASE)" || { echo 'Name the release: make generate/upgrade-fixtures RELEASE=v0.2.0' >&2; exit 2; }
+	scripts/generate-upgrade-fixtures.bash $(RELEASE)
+
 node_modules/.package-lock.json: package.json package-lock.json
 	npm ci --no-audit --no-fund
 	touch $@
@@ -165,6 +171,18 @@ endif
 .PHONY: test/integration
 test/integration: ## Run workspace integration tests
 	$(CARGO) test --workspace --test '*'
+
+# SUDO=sudo is for machines that do not let an ordinary account create a user namespace. Only the test runs
+# with it, not the build.
+.PHONY: test/e2e/linux
+test/e2e/linux: ## Run server, daemon and vigilctl with real nftables in a namespace (Linux only, SUDO=sudo to run as root)
+	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
+	$(SUDO) scripts/e2e/linux.bash "$${CARGO_TARGET_DIR:-target}/debug"
+
+# SUDO=sudo is for machines that do not let an ordinary account create a user namespace.
+.PHONY: test/e2e/browser-ext
+test/e2e/browser-ext: ## Run the extension in a real Chromium with managed settings (Linux only, CHROMIUM=path, SUDO=sudo)
+	$(SUDO) scripts/e2e/extension.bash "$(CHROMIUM)" browser-ext
 
 ##@ Dependencies
 

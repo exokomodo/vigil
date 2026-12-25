@@ -1,7 +1,10 @@
-//! A real server, one moderator with one user, and a connection to the server that can be broken.
+//! A real server, two moderators with one user, and a connection to the server that can be broken.
+
+#[path = "../../../vigil-server/tests/cosigned/mod.rs"]
+pub mod cosigned;
 
 use std::net::SocketAddr;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use async_trait::async_trait;
@@ -11,25 +14,33 @@ use tokio::sync::watch;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ServerKeypair, SignedEnvelope,
-    StarterProfileKind, UnlockGrant, build_starter_policy, sign_grant, sign_policy,
+    GrantScope, ModeratorKeypair, PolicyBundle, ProtectionTier, ReleaseGrant, ReleaseKeyHolders,
+    ServerKeypair, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
+    sign_grant, sign_policy,
 };
 use vigil_daemon::{
     DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
     NftablesConfig, StateStore, UpstreamResolver,
 };
-use vigil_server::clock::ManualServerClock;
+use vigil_server::clock::{ManualServerClock, ServerClock as _};
 use vigil_server::db::{Database, DeviceRecord, PolicyRecord, UnlockGrantRecord};
+use vigil_server::deadman::{spawn_deadman_scheduler, update_gap_ledger};
+use vigil_server::keys::{KeySource, open_database};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
 pub const T0: u64 = 1_797_600_000;
 
+/// How often the server's scheduler runs. Tests do not run it, so it is long enough that a server
+/// counts as running between its start and [`World::restart_server`].
+const SWEEP: std::time::Duration = std::time::Duration::from_hours(1);
+
 /// Reading of the device's monotonic clock at enrollment.
 pub const UPTIME: u64 = 100;
 
 const ALLY: &str = "mod_ally";
-const USER: &str = "usr_sam";
+pub const COSIGNER: &str = "mod_cosigner";
+pub const USER: &str = "usr_sam";
 
 pub fn random() -> String {
     Uuid::new_v4().simple().to_string()
@@ -109,12 +120,16 @@ pub struct World {
     pub state: Arc<AppState>,
     pub clock: Arc<ManualServerClock>,
     pub moderator: ModeratorKeypair,
+    /// Signs releases together with `moderator`.
+    pub cosigner: ModeratorKeypair,
     pub firewall: Arc<InMemoryFirewallBackend>,
     server: SocketAddr,
     server_task: JoinHandle<()>,
     link_addr: SocketAddr,
     link: watch::Sender<Link>,
     link_task: Option<JoinHandle<()>>,
+    /// The database and key file of a server that can be restarted.
+    files: Option<(PathBuf, PathBuf)>,
 }
 
 impl Drop for World {
@@ -129,24 +144,40 @@ impl Drop for World {
 impl World {
     pub async fn new() -> Self {
         let db = Database::open_in_memory(generate_master_key()).expect("db");
-        let moderator = ModeratorKeypair::generate();
-        let public_key = moderator.public_key();
-        db.create_moderator(
-            ALLY,
-            ALLY,
-            ALLY,
-            &random(),
-            &public_key.to_base64url(),
-            public_key.key_id(),
-            T0,
-        )
-        .expect("moderator");
+        Self::with_database(db, ServerKeypair::generate(), None).await
+    }
+
+    /// A server on `db` and its key file `keys`, as `vigil-server` runs, that [`Self::restart_server`]
+    /// can stop and start again.
+    pub async fn on_disk(db: &Path, keys: &Path) -> Self {
+        let (database, keypair) =
+            open_database(db, &KeySource::File(keys.to_owned()), T0).expect("open database");
+        let files = Some((db.to_owned(), keys.to_owned()));
+        let world = Self::with_database(database, keypair, files).await;
+        spawn_deadman_scheduler(Arc::clone(&world.state), SWEEP).abort();
+        world
+    }
+
+    async fn with_database(
+        db: Database,
+        keypair: ServerKeypair,
+        files: Option<(PathBuf, PathBuf)>,
+    ) -> Self {
+        let [moderator, cosigner] = [ALLY, COSIGNER].map(|id| {
+            let keypair = ModeratorKeypair::generate();
+            let key = keypair.public_key();
+            db.create_moderator(id, id, id, &random(), &key.to_base64url(), key.key_id(), T0)
+                .expect("moderator");
+            keypair
+        });
         db.create_user_with_primary(USER, USER, None, ALLY, T0)
             .expect("user");
+        db.assign_moderator(COSIGNER, USER, "quorum_cosigner", T0)
+            .expect("assign");
         let clock = Arc::new(ManualServerClock::new(T0));
         let state = Arc::new(AppState::with_components(
             db,
-            ServerKeypair::generate(),
+            keypair,
             clock.clone(),
             AlertDispatcher::new(),
         ));
@@ -161,15 +192,55 @@ impl World {
             state,
             clock,
             moderator,
+            cosigner,
             firewall: Arc::new(InMemoryFirewallBackend::new()),
             server,
             server_task,
             link_addr,
             link,
             link_task: None,
+            files,
         };
         world.link_task = Some(world.serve_link(listener));
         world
+    }
+
+    /// Stop the server for `secs` right after its scheduler ran, then start another one on the same
+    /// database and key file, as after a crash. The daemon reaches it at the same address.
+    pub async fn restart_server(&mut self, secs: u64) {
+        update_gap_ledger(&self.state, SWEEP).expect("ledger");
+        let link = *self.link.borrow();
+        self.set_link(Link::Down).await;
+        self.server_task.abort();
+        let _ = (&mut self.server_task).await;
+        self.clock.advance(secs);
+        self.start_server_on(&self.files.clone().expect("a server on disk"))
+            .await;
+        self.set_link(link).await;
+    }
+
+    /// Start a server on `files`, a database and its key file, in place of the running one.
+    pub async fn start_server_on(&mut self, (db, keys): &(PathBuf, PathBuf)) {
+        self.server_task.abort();
+        let (database, keypair) =
+            open_database(db, &KeySource::File(keys.clone()), self.clock.now_unix_ts())
+                .expect("reopen database");
+        self.state = Arc::new(AppState::with_components(
+            database,
+            keypair,
+            self.clock.clone(),
+            AlertDispatcher::new(),
+        ));
+        spawn_deadman_scheduler(Arc::clone(&self.state), SWEEP).abort();
+        let loopback = "127.0.0.1:0".parse().expect("address");
+        (self.server, self.server_task) = spawn_http_server(Arc::clone(&self.state), loopback)
+            .await
+            .expect("server");
+        self.files = Some((db.clone(), keys.clone()));
+        if self.link_task.is_some() {
+            self.set_link(Link::Down).await;
+            self.set_link(Link::Up).await;
+        }
     }
 
     fn serve_link(&self, listener: TcpListener) -> JoinHandle<()> {
@@ -213,7 +284,8 @@ impl World {
                 version,
                 payload_jcs: envelope.payload_jcs,
                 payload_sha256: String::new(),
-                moderator_key_id: envelope.moderator_key_id,
+                // The server relays only what claims to come from the pinned key, whoever signed it.
+                moderator_key_id: self.moderator.key_id().to_owned(),
                 signature_b64: envelope.signature_ed25519,
                 created_at: T0,
             })
@@ -259,6 +331,22 @@ impl World {
         self.state.db.insert_unlock_grant(&record).expect("grant");
     }
 
+    /// The keys of both moderators, as pinned at enrollment.
+    pub fn holders(&self) -> ReleaseKeyHolders {
+        cosigned::holders(&[&self.moderator, &self.cosigner], 2)
+    }
+
+    /// Store `release` on the server as signed by both moderators.
+    pub fn approve(&self, release: &ReleaseGrant) {
+        let signers = [(ALLY, &self.moderator), (COSIGNER, &self.cosigner)];
+        cosigned::store_release(&self.state.db, USER, release, &signers, "approved", T0);
+    }
+
+    /// Release the device with the signatures of both moderators.
+    pub fn release(&self, device_id: &str) {
+        self.approve(&cosigned::release(device_id, (T0, T0 + 100_000)));
+    }
+
     pub fn options(&self, enrollment_token: String) -> EnrollOptions {
         EnrollOptions {
             server_url: format!("http://{}", self.link_addr),
@@ -268,6 +356,7 @@ impl World {
             os_version: "6.12".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
             pinned_moderator_pk: self.moderator.public_key().clone(),
+            release_holders: self.holders(),
             nft_config: NftablesConfig::default(),
         }
     }

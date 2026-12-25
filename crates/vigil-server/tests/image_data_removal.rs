@@ -1,6 +1,7 @@
 //! No route that a device or a user can write to stores image data, and an event that carried some is
 //! still recorded.
 
+mod cosigned;
 #[path = "support/mdm_signer.rs"]
 mod mdm_signer;
 
@@ -19,12 +20,12 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GrantScope, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HeartbeatPayload,
-    OfflineSecret, ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, canonicalize_value, sign_device_request, sign_heartbeat,
+    DeviceKeypair, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HeartbeatPayload, OfflineSecret,
+    ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, canonicalize_value, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice, TamperEventRecord, UnlockGrantRecord};
+use vigil_server::db::{Database, NewDevice, TamperEventRecord};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -397,27 +398,12 @@ async fn no_way_of_recording_an_event_keeps_the_image() {
 }
 
 #[tokio::test]
-async fn a_release_with_a_grant_still_works_when_its_report_carries_an_image() {
+async fn an_approved_release_still_works_when_its_report_carries_an_image() {
     let picture = picture();
     let h = harness();
-    h.state
-        .db
-        .insert_unlock_grant(&UnlockGrantRecord {
-            id: "grn_release".to_owned(),
-            device_id: LAPTOP.to_owned(),
-            moderator_id: ALLY.to_owned(),
-            scope_json: serde_json::to_string(&GrantScope::Unenroll).expect("scope"),
-            reason: String::new(),
-            not_before: T0,
-            expires_at: T0 + 60,
-            payload_jcs: String::new(),
-            moderator_key_id: String::new(),
-            signature_b64: String::new(),
-            revoked_at: None,
-            created_at: T0,
-        })
-        .expect("grant");
-    let report = json!({ "grant_id": "grn_release", "body": STANDARD.encode(&picture) });
+    let release = cosigned::release(LAPTOP, (T0, T0 + 60));
+    cosigned::approve_release(&h.state.db, SAM, &release, T0);
+    let report = json!({ "release_id": release.release_id, "body": STANDARD.encode(&picture) });
     h.heartbeat(payload(
         1,
         vec![event("evt_1", TamperEventKind::CleanUnenroll, report)],
@@ -476,6 +462,10 @@ async fn text_that_a_person_writes_is_refused_when_it_holds_an_image() {
         (
             check_ins.as_str(),
             json!({ "mood": "note", "note": base64 }),
+        ),
+        (
+            "/api/v1/release/sync",
+            json!({ "version": 1, "threshold": 2, "holders": [base64], "release_not_before": 0 }),
         ),
     ] {
         let (status, answer) = h.post_as_device(path, &body).await;

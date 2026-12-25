@@ -32,7 +32,7 @@ Keys, digests and signatures are shorter than that and stay as they are.
 | --- | --- |
 | Event metadata | The event is stored and alerts as usual, because it may report tampering. The value is replaced by `{"removed": "image_data", "bytes": 48213}` |
 | An event ID or the health flags in a heartbeat | The report is accepted and the text is replaced |
-| An access request, a check-in, or the name and platform of a new device | Refused with a `400` that does not repeat the text |
+| An access request, a check-in, the release key holders that a device reports, or the name and platform of a new device | Refused with a `400` that does not repeat the text |
 | An Apple MDM check-in | Refused with a `400`, except that a `CheckOut` is recorded without the text |
 | The response to an Apple MDM command | The result is recorded without the response. Only the first two kinds of data in the list above are recognized here, because these responses may hold certificates |
 

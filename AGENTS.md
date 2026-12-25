@@ -85,6 +85,8 @@ these matter day to day.
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
+| `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
+| `make test/e2e/browser-ext` | The extension in a real Chromium with managed settings, in a namespace that leaves your browser's policies alone. Needs Linux, Chromium and Node.js. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
@@ -121,9 +123,9 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 
 | Job | What it runs |
 | --- | --- |
-| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
+| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
-| Browser WebExtension Tests | `test/unit/browser-ext` |
+| Browser WebExtension Tests | `test/unit/browser-ext` and `test/e2e/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
@@ -137,7 +139,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **Only CI covers** the Windows build and tests, CodeQL, the check that generated files are committed, and, unless
   you are on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not
   a pass. It never compiles the Kotlin, for which you need `make build/shims/android` or CI.
-- **Nothing runs** the shims or the packaged extension. CI proves that they build, and tests a few Swift helpers.
+- **Nothing runs** the shims, or the extension in Firefox. CI proves that they build, and tests a few Swift helpers.
   [`platforms.md`](docs/architecture/platforms.md#what-ci-covers) lists the gaps for each platform.
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that
@@ -192,8 +194,10 @@ same change that alters the behaviour.
 
 In code, when every branch of an `if` or `match` ends with the same statements, move them after the branch.
 
-One known duplicate exists. `browser-ext/src/filter.ts` reimplements `crates/vigil-core/src/url_filter.rs` and
-copies the terms in `data/explicit-terms.toml`, because the extension does not call Rust. Change them together.
+Two known duplicates exist, because the extension does not call Rust. `browser-ext/src/filter.ts` reimplements
+`crates/vigil-core/src/url_filter.rs` and copies the terms in `data/explicit-terms.toml`. `browser-ext/src/usage.ts`
+reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs` and the record shape in
+`crates/vigil-core/src/usage.rs`. Change each pair together.
 
 ### Verification before claiming done
 
@@ -244,8 +248,9 @@ and ask.
 3. **Sensitive apps are never analysed.** Password managers, banking, health, lock screens and secure fields are
    excluded before a frame is captured. Policy can add exclusions but cannot remove these.
 4. **A device obeys only what it has verified itself**: policy and grants signed by the moderator key it pinned at
-   enrollment. The server relays them and is not trusted to have checked them, so a server that is compromised must
-   not be able to loosen a device. Offline codes are today's exception (#28).
+   enrollment, and releases signed by at least two of the key holders it pinned. The server relays them and is not
+   trusted to have checked them, so a server that is compromised must not be able to loosen a device. Today's
+   exceptions are the offline codes that pause filtering, and Apple devices that only MDM manages.
 5. **Missing data is never "nothing happened".** Silence, a skipped sequence number, a failed read and an absent
    field are findings to record and show. Never default an unknown to healthy, never swallow an error in a
    reporting path, and in the console show "unknown" and not zero. A switched-off client looks exactly like a quiet

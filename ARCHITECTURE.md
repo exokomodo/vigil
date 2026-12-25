@@ -51,8 +51,8 @@ their own machine.
    heartbeat arrives within the grace window, 4 hours unless the policy says otherwise. This works
    even if the client was removed.
 4. **Exceptions are signed grants.** A grant names one device, one scope and a time window. Releasing
-   a device is a grant too. A server workflow can collect two approvals, but the device itself
-   checks one signature today (#28).
+   a device takes more: signatures from at least two of the key holders that the device pinned, which it
+   checks itself.
 5. **Protection tiers are stated, not implied.** No client can fully resist someone with
    administrator rights, so each device reports a tier and the console shows it. The tier is
    reported by the client, not attested. See [platforms.md](./docs/architecture/platforms.md).
@@ -69,6 +69,7 @@ The server can store time spent in apps, but no client reports it yet (#20).
 | A signed or canonicalized format | `crates/vigil-core/src/protocol.rs`, `crypto.rs` |
 | A policy field or filtering decision | `crates/vigil-core/src/policy.rs` |
 | An HTTP route or a table | `crates/vigil-server/src/api.rs`, `db.rs` |
+| Anything an upgrade from the previous release must survive | [`docs/upgrades.md`](docs/upgrades.md) |
 | Linux enforcement | `crates/vigil-daemon/src/firewall.rs`, `dns_proxy.rs` |
 | An Apple or Android decision | `crates/vigil-core`, exposed in `crates/vigil-ffi/src/lib.rs` |
 | An Apple or Android OS integration | `shims/apple`, `shims/android` |

@@ -49,7 +49,7 @@ pub(crate) fn offline_pause_secs(metadata_json: &str) -> Option<u64> {
         return Some(0);
     }
     let action: OfflineAction = action.parse().ok()?;
-    action.pause().map(|(secs, _)| secs)
+    Some(action.pause().0)
 }
 
 /// When an offline code was used that was reported at `received_at`. The device's clock can be wrong, so

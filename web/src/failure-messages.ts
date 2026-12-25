@@ -41,6 +41,8 @@ const WORDINGS = {
     byStatus: { 401: "Sign in to load the moderator console." },
   },
   load_check_ins: { failed: "Could not load the check-ins.", view: "mod" },
+  mod_time_use: { failed: "Could not load the week of time use.", view: "mod" },
+  user_time_use: { failed: "Could not load your week of time use.", view: "user" },
   mod_older_gaps: { failed: "Could not load older silent periods.", view: "mod" },
   user_older_gaps: { failed: "Could not load older silent periods.", view: "user" },
   sign_in: {

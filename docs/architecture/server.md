@@ -38,9 +38,12 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `keys.rs` | Creates, loads and replaces the server's keys |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
+| `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
+| `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
+| `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
@@ -57,8 +60,13 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 ## Data model
 
 The schema is created in `Database::init_connection` in `db.rs` with `CREATE TABLE IF NOT EXISTS`.
-There is no migration framework. `log_chain::upgrade` in `db/log_chain.rs` adds the chain columns, to old and new
-databases alike. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
+`PRAGMA user_version` holds the schema version, and `UPGRADES` in `db.rs` lists the steps that move a database from
+one version to the next. At each start the server runs the `CREATE` statements and the steps the database still
+needs, then sets the version, all in one transaction: an upgrade that fails leaves the database as it was, and the
+server does not start. A database with a newer version than the binary knows is refused and not changed. Releases
+from before the schema version do not check it. Step 1 is `log_chain::upgrade` in `db/log_chain.rs`, which adds
+the chain columns. Step 2 is `cross_check::upgrade` in `db/cross_check.rs`, which adds `evidence_json` to
+`cross_check_findings`. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
 it begins.
 
 | Table | Holds |
@@ -73,13 +81,16 @@ it begins.
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
 | `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
 | `policies` | Every published signed policy version |
-| `unlock_grants` | Signed grants, including releases |
+| `unlock_grants` | Signed grants |
 | `access_requests` | Exceptions requested from a device, and their outcome |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
+| `journal_entries` | The verified chain of each device's [journal](#journal-backfill): sequence number, device time, record type and hashes. Never the record's content |
+| `gap_journals` | Gaps that a device's journal covers without a break, with the entries that cover them |
 | `heartbeat_schedules` | How often each device was last told to send heartbeats |
+| `cross_check_findings` | [Disagreements between signals](#cross-checks) of a device: the rule, its version, a confidence, a period, the gap it helps explain and its evidence |
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
 | `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
@@ -91,15 +102,19 @@ it begins.
 | `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
 | `mdm_commands` | Queued MDM commands and their results |
 | `gateway_witness` | Last DNS gateway query per home device |
-| `quorum_requests` | Two-person release requests |
-| `quorum_approvals` | Approvals for those requests, with any attached grant |
+| `quorum_requests` | Releases and changes of the release key holders, which need several signatures |
+| `quorum_approvals` | The signatures for those requests |
+| `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `check_ins` | Notes and moods posted by the user or a moderator |
-| `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
 | `usage_status` | When each device last reported usage, and how much of it was refused |
+| `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
+| `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
+
+A database from an earlier version may also have `offline_release_codes`. Nothing reads or changes it any more.
 
 No table has a column for images or page content. A test fails when a column that can hold text is added without
 review.
@@ -111,20 +126,21 @@ All routes are registered in `build_router` in `api.rs`.
 | Group | Routes | Authentication |
 | --- | --- | --- |
 | Console | `/`, `/key-setup`, `/assets/*`, `/favicon.ico` | None |
-| Public | `/api/v1/health`, `/api/v1/profiles` | None |
+| Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
+| Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
-| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) unless the route only reads |
+| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
 | User sign-in | `/api/v1/user/login` | Single-use login code, in the body |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
-| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
-| Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
+| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
@@ -140,8 +156,8 @@ and then counts the request for its device. One device may make 120 such request
 Enrollment allows 30 attempts a minute from one source address (`ENROLL_SOURCE_LIMIT`), counted as DNS queries
 are, [with the same caveats](#query-limit). Further attempts get 429.
 
-Bodies have a fixed limit, and a larger one gets 413 before the signature is checked: 2 MiB for a heartbeat or
-events (`DEVICE_REPORT_BODY_LIMIT`, which the daemon sizes its batches to fit), and 64 KiB for an enrollment, an
+Bodies have a fixed limit, and a larger one gets 413 before the signature is checked: 2 MiB for a heartbeat,
+events or `/journal` (`DEVICE_REPORT_BODY_LIMIT`, which the daemon sizes its batches to fit), and 64 KiB for an enrollment, an
 access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_limits.rs` checks all of these.
 
 ### Where secrets travel
@@ -154,6 +170,13 @@ the [Apple MDM enrollment secret](#apple-mdm), because Apple fixes the shape of 
 The server repeats none of them in an error, an audit entry or its log. Error messages name a field, never its
 value, and the structs that hold a secret do not implement `Debug`, so `tracing` cannot print one by accident.
 `tests/secret_handling.rs` checks each secret against every response, the audit log and the captured log.
+
+### Errors
+
+`ApiError` in `api.rs` turns every error into a status and `{"error": "..."}`. Input that breaks a rule of the
+database, such as an email address, signing key or ID that is already in use, or a moderator who does not exist, is
+answered with a 409 or 404 in plain words. An error of the server itself is a 500 with a general sentence. Its details
+go only to the server's log, without user content. `tests/rejected_input.rs` checks both.
 
 ### Security headers
 
@@ -210,11 +233,11 @@ browser adds a cookie to a request by itself, but a page has to know the token t
 sibling subdomain. `authenticate_moderator` in `api.rs` applies the rule, and a new route gets it unless it
 calls `authenticate_moderator_to_read`.
 
-These `GET` routes call that and accept the cookie alone: `/mod/users`, `/mod/users/{user_id}/digest`,
-`/mod/users/{user_id}/check-ins`, `/mod/users/{user_id}/held-passcodes`, `/mod/users/{user_id}/gaps`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
-`/mod/requests`, `/mod/events`, `/mod/audit`, `/mod/alerts/channels` and `/mod/mdm/devices/{udid}`, all under
-`/api/v1`. They change nothing, write no audit entry and create no credential. The server allows no
-cross-origin access, so another page can cause such a request but not read the answer.
+Two `GET` routes call that and accept the cookie alone: `/api/v1/mod/users` and `/api/v1/mod/alerts/channels`. They
+change nothing, write no audit entry and create no credential. The server allows no cross-origin access, so another
+page can cause such a request but not read the answer. A route that shows a user's record
+[records the view](#who-opened-a-record), so it needs the header. Otherwise another page could make it look as if a
+moderator had opened the record.
 
 Both Apple profile routes are also `GET` but need the header: one creates an enrollment secret, and both write
 to the audit log. A plain link in a browser therefore cannot download a profile.
@@ -253,7 +276,9 @@ working. No route changes a password. Registration is only in the API: the conso
 `/api/v1/mod/requests/{id}/resolve` denies a request, or approves it together with a grant that the moderator signed.
 It refuses an approval without a grant, and a grant that is for another device, is signed with another key, breaks
 [the grant limits](#lifetimes-a-moderator-can-choose) or has expired. The grant is stored and the request marked as
-approved in one step, so a request that was already answered stores no grant, and one grant approves one request.
+approved in one transaction with the audit entry, after checking again that the moderator may still act for the
+user, so a request that was already answered stores no grant, and one grant approves one request. A trigger refuses
+any change to an access request once it has been answered.
 **The server does not compare the scope of the grant with the request**, because the request is free text. The console
 does.
 
@@ -324,8 +349,8 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, usage, gaps, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
-| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
+| Any role, including `viewer` | Read the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
@@ -336,17 +361,37 @@ still sends the former `auto_assign_primary` option has it ignored.
 the change and 409 when it would leave nobody who may act for the user. No route removes an assignment,
 and no route can assign a moderator to a user who has none with an acting role.
 
-`POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user.
+`POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
+whose [app limits](./protocol.md#app-limits) are outside the bounds.
+
+#### Who opened a record
+
+Each route that shows a moderator a user's record calls `record_view` in `api.rs` after reading the data. It adds a
+row to `record_views` for the moderator, the user, the UTC day and the kind: `overview` (the dashboard), `digest`,
+`usage`, `time_use`, `gaps`, `events`, `devices`, `requests`, `check_ins`, `held_passcodes` or `audit`. A route that
+lists several users records a view of every assigned one, because it shows all of them.
+
+- **The first view of a kind on a day also writes `RECORD_VIEWED`** to the audit log, in the same transaction, so there
+  are at most 11 entries a day for each moderator and user.
+- **If the view cannot be recorded, the server returns an error and not the data.**
+- **The user's summary has `moderator_views`:** for each assigned moderator the name, the start of the latest day with a
+  view, and on how many of the last seven days there was one. It has no times and no kinds, because a time would show the
+  user when nobody is looking. The day is null when no view was recorded, also when the last one was before the server
+  recorded them.
+- **It shows that something was opened, not that it was read.** Alerts, and reading the database file or a backup, are not
+  views.
+
+`tests/moderator_roles.rs` calls every route that reads, taken from the source, and checks that it records the view.
 
 #### Fields withheld from a viewer
 
 A `viewer` sees that a release request or an MDM command exists, its state and its timestamps, but not
 signed or secret contents. The fields are left out of the response, not set to null, because null already
-means that no grant was attached or no response has arrived.
+means that nobody signed or no response has arrived.
 
 | Route | Left out for a `viewer` |
 | --- | --- |
-| `GET /api/v1/mod/quorum` | `grant_payload_jcs` and `signature_b64` in each approval |
+| `GET /api/v1/mod/quorum` | `envelope`, and `grant_payload_jcs` and `signature_b64` in each approval |
 | `GET /api/v1/mod/mdm/devices/{udid}` | `payload_plist` and `response_plist` in each command, and the enrollment's `push_magic` and `push_token_b64` |
 
 The quorum list applies the role that the caller holds for each entry's user.
@@ -399,10 +444,9 @@ a `viewer`, or have no assignment:
 | --- | --- |
 | Unused enrollment token | Refused with 409. The token is not used up |
 | Unused login code | Refused with 401, like an expired one |
-| Two-person request, or an approval of one | The request stays open, but [their approval does not count](./trust-and-keys.md#two-moderators) |
+| Signature on a release or a change of the key holders | [It does not count](./trust-and-keys.md#signing-a-release). A request that is open stays open, and an approved one that now lacks a signature is not relayed |
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
-| Generated offline release code | Not accepted as the reason for a release. [The device still accepts the code](./trust-and-keys.md#grants-from-a-former-moderator) |
-| Unexpired grant | Not relayed, not accepted as the reason for a release, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
+| Unexpired grant | Not relayed, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
 | Published policy, enrolled device, user session, completed release | Unchanged |
 
@@ -440,7 +484,8 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
 | Item | Default | Maximum |
 | --- | --- | --- |
 | Enrollment token (`ttl_secs`) | 30 minutes | 24 hours |
-| Two-person release request (`ttl_secs`) | 24 hours | 7 days |
+| Request for a release or a change of the key holders (`ttl_secs`) | 24 hours | 7 days |
+| The signed release or change itself | 3 days with `vigilctl` | 14 days, which the device checks too |
 
 A longer one is refused with 400. The limits apply when the item is created, so one that an earlier version
 created with a longer lifetime keeps it. The lifetime of a login code cannot be chosen.
@@ -452,18 +497,15 @@ The signer chooses the validity window of a grant. The server refuses one with 4
 | --- | --- | --- |
 | `pause_filtering`, `captive_portal_bypass` | 24 hours | The longest pause an offline code gives |
 | `travel_window` | 7 days | It delays the dead-man's switch, so a longer trip needs another decision |
-| `unenroll` | 14 days | A two-person request can take 7 days, and a switched-off device then has a week to fetch it |
 | `allow_domain`, `allow_app` | 30 days | An exception needed for longer belongs in the policy |
 
 It also refuses a grant whose `not_before` is more than 7 days ahead. Both rules are defined in
-`crates/vigil-core/src/grant_limits.rs`. The server applies them wherever a grant is submitted, including one
-attached to a two-person request. `vigilctl sign-grant` refuses to sign outside them unless it is given
+`crates/vigil-core/src/grant_limits.rs`. The server applies them wherever a grant is submitted. A grant with the scope
+`unenroll` is always refused, because [a release needs several signatures](./trust-and-keys.md#release). `vigilctl sign-grant` refuses to sign outside them unless it is given
 `--server-will-not-relay`.
 
 A grant stored by an earlier version stays valid until it expires, except that a longer travel window stops
-delaying the dead-man's switch 7 days after its `not_before`. An earlier grant attached to a two-person
-request that is still open is passed over if it breaks these rules, and the final approver has to attach
-another. The rules apply to the server only:
+delaying the dead-man's switch 7 days after its `not_before`. The rules apply to the server only:
 [a device does not check them](./trust-and-keys.md#grants-that-last-too-long).
 
 ### Device requests
@@ -485,7 +527,7 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 | `travel` | The device would be `healthy`, and a heartbeat or sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
-| `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
+| `unenrolled` | The device reported [a release that enough key holders signed](./trust-and-keys.md#what-the-server-records) |
 
 During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
 the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
@@ -520,7 +562,7 @@ One refused event does not affect the others or the heartbeat:
 | Report | Stored as | Audit entry |
 | --- | --- | --- |
 | A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
-| `CLEAN_UNENROLL` without a valid release grant or a matching offline code | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| `CLEAN_UNENROLL` without an approved release | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
@@ -540,15 +582,16 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 
 ## Usage
 
-The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. **No client reports
-any yet** (#31, #32, #33), the console does not show it, and the digest does not contain it (#35).
+The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. Only the Linux
+daemon reports any: hourly time, and limit events
+([platforms](./platforms.md#linux)). The console shows it only in the [weekly time-use digest](#weekly-time-use-digest).
 
 - **Storing** happens after the heartbeat and its events are stored, in a transaction of its own, so nothing about
   usage can undo them. If it fails, the server logs an error without the content, and the response tells the device to
   keep the report.
 - **Reading.** `GET /api/v1/mod/users/{user_id}/usage` needs an assignment to the user in any role, and the session in a
   header. `GET /api/v1/user/{user_id}/usage` is for the user and their own devices, with 30 requests a
-  minute. Both write `USER_USAGE_VIEWED` with the dates to the audit log.
+  minute. Both write `USER_USAGE_VIEWED` with the dates to the audit log, each time.
 - **Query.** `from` and `to` are dates as `YYYY-MM-DD` on [the user's calendar](./protocol.md#the-users-day), and
   `device_id` and `category` narrow the answer. Without dates it covers seven days up to today, by the UTC offset of the user's
   latest usage. A signed device request cannot have a query, because the signature does not cover it.
@@ -582,11 +625,15 @@ The grace window comes from the user's policy and is refreshed on each heartbeat
 | Default, and `standard` profile | 15 minutes | 4 hours |
 | `focus` profile | 10 minutes | 2 hours |
 | `strict` profile | 5 minutes | 30 minutes |
+| Longest that a policy may ask for | 1 hour | 24 hours |
+
+The server refuses a policy above these limits with 400, and `vigilctl sign-policy` does not sign one. They are
+defined in `crates/vigil-core/src/silence_limits.rs`. Where an earlier version stored a longer time, the server uses
+the limit instead. Only a policy that the device can verify counts.
 
 A travel window does not suspend the switch. 24 hours cover the longest flights with their transfers, and match the
 interval of the reminders below. The time counts from the last heartbeat, so a second window, or one that is
-granted during the silence, never adds to it. When a window ends, the normal grace applies at once. A policy with a
-longer grace keeps it. A pause of filtering, by grant or offline code, changes nothing here.
+granted during the silence, never adds to it. When a window ends, the normal grace applies at once. A pause of filtering, by grant or offline code, changes nothing here.
 
 The daemon follows the interval in its policy, or `--heartbeat-secs` if that is shorter. The default for it
 is 900. Daemons from before the gap ledger ignored the policy and always used `--heartbeat-secs`.
@@ -636,10 +683,12 @@ own process, so a lower value means that the daemon or the whole machine was res
 | `stopped_or_asleep` | The uptime grew by less than the time that passed |
 | `travel_window`, `pause` | The uptime grew by the time that passed, and a grant issued before the gap covered all of it |
 | `disconnected` | The uptime grew by the time that passed |
+| `offline_journal_intact` | Set later, when the device's [journal](#journal-backfill) covers the gap without a break |
 
 A gap that is still open is `unknown`. `covered_by` names a grant that covered the whole gap whatever the cause is, so
 a restart during a travel window shows as both. A `captive_portal_bypass` grant counts as a pause, because it allows
-all domains too. [Partial cover](#pauses-and-travel-windows) is shown but is never the cause. A journal that proves what a device did while offline is planned in #25.
+all domains too. [Partial cover](#pauses-and-travel-windows) is shown but is never the cause. A [journal](#journal-backfill) can show that a
+device kept running while offline.
 
 ### Server downtime
 
@@ -657,6 +706,30 @@ Triggers in the database refuse to delete a gap, to change a closed one, to chan
 replace one through an insert. The same holds for `server_outages`. No route or command changes either. This protects
 against mistakes and faulty code. Someone who can write to the database file can drop the triggers, which hash chaining
 in #27 is meant to reveal.
+
+### Journal backfill
+
+`POST /api/v1/journal` and its alias `/api/v1/device/journal` take the [journal](./protocol.md#device-journal) a
+device kept while offline. The handler in `journal.rs` checks the request signature over the raw body before it parses
+anything, refuses a released device with 403 like a heartbeat, and then verifies the entries in order against the last
+stored one:
+
+- **Every entry verifies and follows the stored chain.** The new entries go into `journal_entries`, with only their
+  sequence number, time, record type and hashes. The content of a record, such as usage or an event, is not stored:
+  heartbeats still carry those. Every closed `silence` gap of the device that the stored chain covers gets a row in
+  `gap_journals`, and is listed with the cause `offline_journal_intact`. Covered means an entry within the allowed
+  silence of the gap's start and of its end, and no two consecutive entries in between further apart than that. The
+  route writes `JOURNAL_BACKFILL_ACCEPTED` to the audit log.
+- **An entry repeats a stored one with the same hash.** It is skipped. A journal sent again changes nothing.
+- **Anything else**: a skipped or reordered entry, a wrong `prev_hash`, a changed entry, another device's entry or
+  key, or a stored sequence number with another hash. Nothing is stored, the server records a `JOURNAL_CHAIN_BROKEN`
+  event at `HIGH_TAMPER` with the journal sequence number and a fixed reason word, alerts, and answers 409. The gap
+  keeps the cause it had.
+
+The cause in `gaps` itself never changes, so the [permanence](#permanence) triggers stay as they are. `gap_journals`
+and `journal_entries` have the same kind of triggers: rows are only ever inserted. The entry times come from the
+device's clock, so they show what the device signed, not when it happened. A device whose journal really lost
+entries cannot send a later part of it, because the chain must continue from the stored head.
 
 ### Pauses and travel windows
 
@@ -710,6 +783,41 @@ Later pages have none. The digest and the user's summary have the open ones and 
 the totals for their window in `silence` and [`pauses`](#pauses-and-travel-windows). The totals keep silence and server
 downtime apart. They do not count periods without content analysis.
 
+### Cross-checks
+
+No signal is complete or trustworthy alone, so `cross_check::sweep` compares independent ones after each update of
+the ledger and stores a disagreement in `cross_check_findings`. The rules are `vigil_core::cross_check`, with their
+thresholds and confidence in `data/cross-check-rules.toml`. An operator can start the server with
+`--cross-check-rules PATH` to tune them without a release; a file that cannot be read or checked stops the start.
+Each sweep reads the last 48 hours of signals, or the number of hours that the rules set.
+
+| Rule | Signals compared | Attached to a gap |
+| --- | --- | --- |
+| `use_without_lookups` | An hour of usage against the DNS lookups that the heartbeats of that hour count. Without enough heartbeats nothing is compared | No |
+| `use_during_silence` | Usage reported for whole hours of a closed silence after a heartbeat was overdue | Yes |
+| `gateway_saw_silent_device` | The last query of the device at the home DNS gateway, inside a silence after a heartbeat was overdue | Yes |
+| `analysis_off_during_browsing` | An hour of browsing against the content-analysis state of its heartbeats, when the device's current policy asks for analysis | No |
+
+- **A finding adds to a gap, it does not change its cause.** A gap without one keeps the cause the evidence
+  supports, usually `unknown`.
+- **Findings are labels, numbers and times**: rule, rules version, confidence, start, end, the gap and the evidence.
+  Never content.
+- **Each finding shows its evidence.** `evidence_json` keeps what each signal said when the finding was made, as
+  `vigil_core::Evidence`: foreground seconds, heartbeat and lookup counts, how many heartbeats said content analysis
+  was off, when a heartbeat was overdue and when the gateway answered, each with the threshold it was compared
+  against. It also keeps the signals the device did not report in the sweep's window, and those no client reports yet
+  (battery level, and screen lock and unlock). The routes return the words for these, written in
+  `vigil_core::cross_check`: `summary`, `confidence_label`, `evidence` as `{signal, said}` pairs and `unavailable`
+  as signal names. A finding stored before schema version 2 has `null` for both, and evidence that cannot be read is
+  one line that says so. A rule or confidence this server does not know is named in the summary, or called unknown.
+- **Each is stored once.** A rule finds a period of a device, and a gap, at most once, so a later sweep or a change of
+  rules does not repeat it. Triggers refuse to delete, change or replace a finding, as for the gap ledger.
+- **`findings` in a gap** lists those attached to it. **`findings` in the page** lists, on the first page only, the
+  latest 100 of the user's devices that explain no gap.
+- The gateway keeps only its latest query of each device, so `gateway_saw_silent_device` sees a silence while it lasts.
+  Battery, lock and unlock, and lookups of a known app without its usage are not compared, because no client reports
+  those signals.
+
 ## Alerts
 
 `AlertDispatcher::dispatch_for_user` in `notify.rs` sends an alert to every enabled channel of every
@@ -726,10 +834,11 @@ moderator assigned to the user, in any role, if the alert meets the channel's `m
 Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMAN`. Channels default
 to `WARN`.
 
-Alerts are sent for a missing device, a sequence problem, reported events at `WARN` or above, releases,
+Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
+reported events at `WARN` or above, releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests and check-ins are `INFO`, so they reach only channels set to
-that level.
+`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests, check-ins and the
+weekly digest are `INFO`, so they reach only channels set to that level.
 
 ### Where alerts may go
 
@@ -766,10 +875,12 @@ Channels are third-party services, so an alert only says that something happened
 the severity, the time, the device ID (`portal` for a check-in), the user ID and a line telling the
 moderator to sign in to the console. The server has no configured public address, so that line is not a
 link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
-the reason and scope of an access request and the note and mood of a check-in.
+the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
+one exception: its body holds the week's totals by category, which a moderator asked for by setting a channel to `INFO`.
 
-The kind is a `TamperEventKind`, or one of three notices that exist only in alerts:
-`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED` and `UNKNOWN_EVENT_KIND`. The last one stands for a reported
+The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
+`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE` and
+`WEEKLY_TIME_USE_DIGEST`. The last one stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent.
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
@@ -782,7 +893,8 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
-| Reported events, releases and MDM removal | None |
+| Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
+| Reported events, releases, changed release key holders and MDM removal | None |
 
 Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
 setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
@@ -814,7 +926,44 @@ address, which can hold a token, and the other server's reply.
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps, recent
 check-ins and the [silent periods](#gap-ledger). Events are counted in the database without a limit. The streak and the score are `null` while no
 active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
-request and is not sent on a schedule. It contains no time-use data (#35).
+request and is not sent on a schedule. Time use has [a route and a weekly alert of its own](#weekly-time-use-digest).
+
+### Weekly time-use digest
+
+`time_use.rs` and `weekly_time_use` in `db/usage.rs` sum up seven days of a user's [usage](#usage) on their calendar,
+by the UTC offset of their latest usage.
+
+- **Days.** Seconds per category over all of the user's devices. A day on which no device reported usage is `null`,
+  shown as unknown, never as zero. A day that a [gap](#gap-ledger) overlaps is marked `incomplete`.
+- **Outliers.** The usual for a category is its mean per day over the days with usage in the 28 days before the week.
+  With fewer than 7 such days there is no usual and no outlier. A day is called out when a category reaches an hour
+  and at least twice its usual, or two hours in a category with no usual, as in "Tuesday: 7h 12m social, about four
+  times your usual".
+- **Limits.** `limits_reached` and `limits_overridden` count the stored `vigil.limit.*` events of the week, or are
+  `null` if there are none, because only the Linux daemon measures limits (F-013 in [features](./features.md)).
+  `signed_limits` has the `apps.limits` of the latest policy that each enrolled device can verify, as it is now. It is
+  `null` for a device without a policy, or with one that the server cannot read. The alert leaves it out.
+- **Gaps and pauses.** `silence` and `pauses` for the same week, as in the digest.
+- **Findings.** `findings` holds the [cross-check findings](#cross-checks) about time that starts in the week, with
+  their evidence, oldest first.
+
+`GET /api/v1/mod/users/{user_id}/time-use` needs an assignment in any role and the session in a header.
+`GET /api/v1/user/{user_id}/time-use` is for the user and their own devices, with 30 requests a minute. Both show the
+seven days up to today, take no query and write `USER_TIME_USE_VIEWED` with the dates to the audit log.
+
+**The weekly alert.** After each sweep, `send_weekly_digests` adds a row to `weekly_digests` for the last full week,
+Monday to Sunday, of every user who had an enrolled device in it. A server that was not running at the end of a week
+adds up to three weeks it missed. It then sends each row that is due as a `WEEKLY_TIME_USE_DIGEST` alert at `INFO`,
+whose body is the week in plain text: categories with durations per day, outliers, limits, gaps, findings and
+pauses. Each finding gives its summary and confidence, then what each signal said, then the signals that were not
+reported, or says that its evidence was not recorded. It names no app, website or device. Users have no alert channel, so only moderators get it.
+
+- The row records which channels have the alert, so a restart neither sends it again nor skips it.
+- A delivery that fails is recorded as for any alert, and the row as `WEEKLY_DIGEST_DELIVERY_FAILED`. An hour later
+  the alert goes again, only to the channels that do not have it. `WEEKLY_DIGEST_SENT` follows when all have it.
+- A digest that has not reached every channel 28 days after its week is marked `not_sent`, with a
+  `WEEKLY_DIGEST_NOT_SENT` audit entry.
+- The sweep waits for these deliveries, [15 seconds](#delivery-and-failures) at most each.
 
 `log_checkpoint` in the digest, and in the user's summary, is the latest [signed checkpoint](#log-chain) of the
 server's log, or null before the first one. The console offers it to moderators and users as a file to save. Nobody
@@ -896,12 +1045,15 @@ the secret cannot move. `vigil-server` writes no request URLs to its own log, bu
 
 - **Forward the query string unchanged.** The server reads `device_id` and `secret` from it, and refuses the
   request with `403` without them.
-- **Log the path without the query.** In nginx, `$request` and `$request_uri` contain it and `$uri` does not:
+- **Log the path without the query.** In nginx, `$request` and `$request_uri` contain it and `$uri` does not. The
+  error log always writes the full request, at every level, and its format cannot be changed. So turn it off for
+  these paths. A failure still shows in the access log by its status, such as `502`:
 
   ```nginx
   log_format vigil_mdm '$remote_addr [$time_local] "$request_method $uri" $status';
   location /api/v1/mdm/ {
       access_log /var/log/nginx/vigil-mdm.log vigil_mdm;
+      error_log /dev/null crit;
       proxy_pass http://127.0.0.1:8080;
   }
   ```
@@ -923,26 +1075,62 @@ A `CheckOut` stores an `MDM_PROFILE_REMOVED` event, marks the linked device `deg
 The server stores push tokens but does not send Apple push notifications, so a queued command waits
 until the device next connects.
 
+## Health and metrics
+
+`metrics.rs` holds the readiness checks and the counters. Neither holds a user, a device's ID or name, a domain, a
+note or anything else from a user: only states, counts and times.
+
+`GET /api/v1/health` answers 200 whenever the server can answer, for a liveness probe. `GET /api/v1/health/ready`
+returns the same body, and answers 503 unless every check is `ok`, for a reverse proxy, `systemd` or an uptime
+monitor. The body has `status` (`ok` or `degraded`), `checks`, `server_unix_ts` and `server_pk_b64`. Each check is
+`ok`, `failing` or `unknown`, and `unknown` never counts as `ok`:
+
+| Check | `ok` when |
+| --- | --- |
+| `database` | The database answers a query |
+| `server_keys` | The database belongs to the keys the server loaded, or nothing has used it yet |
+| `deadman_sweep` | The last [sweep](#dead-mans-switch) ended within twice the interval (at least 60 seconds) and it and the gap ledger update succeeded. `unknown` without a scheduler, and before the first sweep for that long |
+| `alert_delivery` | The alert dispatcher was not stopped |
+
+`GET /api/v1/metrics` returns counters in the Prometheus text format. It needs the token from
+`--metrics-token-file` or `VIGIL_METRICS_TOKEN`, sent as `Authorization: Bearer TOKEN`, and answers 404 when the
+server was started with neither. A refusal is recorded as [a repeated refusal](#repeated-refusals). Counters live in
+memory and start again at 0 when the server starts.
+
+| Metric | What it counts |
+| --- | --- |
+| `vigil_uptime_seconds` | Seconds since the server started |
+| `vigil_check_ok{check}` | 1 for each readiness check that is `ok`, else 0 |
+| `vigil_devices{deadman_state}` | Devices in each [state](#device-states), every state listed, across all users |
+| `vigil_heartbeats_accepted_total` | Accepted heartbeats |
+| `vigil_deadman_sweeps_total`, `vigil_deadman_sweep_failures_total` | Sweeps, and those that failed |
+| `vigil_deadman_last_sweep_age_seconds`, `vigil_deadman_last_sweep_duration_microseconds` | When the last sweep ended and how long it took. Absent before the first |
+| `vigil_alert_deliveries_total{result}` | Alert deliveries that were `delivered`, `failed`, or `dropped` because too many waited for the channel |
+| `vigil_alert_deliveries_waiting` | Alerts waiting for a channel or being delivered now |
+| `vigil_dns_queries_rate_limited_total` | DNS queries refused by [the query limit](#query-limit) |
+
 ## Audit log
 
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
-quorum steps, offline codes, login codes, user access, views of usage, MDM activity, dead-man alerts, releases,
+quorum steps, offline codes, login codes, user access, views of usage and of the week of time use, the
+[weekly digest alert](#weekly-time-use-digest), MDM activity, dead-man alerts, releases,
 [refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go),
 [alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
 **Everyone assigned to a user can read the entries about that user, so an entry holds no text that a device, a user or
-a moderator wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
-domain or app, and a two-person request or a registration is logged without its reason or email address. The full
+a moderator wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope
+but not the domain or app, and a release request or a registration is logged without its reason or email address. The full
 record stays with the request or grant. Policies, grants and MDM commands carry an ID that the moderator's client
 chose, and that ID is logged as it is. A platform the server does not know is logged as `other`,
 an Apple UDID only if it looks like one, and the response to an MDM command names the command only if it exists.
 Entries that an earlier version wrote are kept as they are.
 
-A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
-not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
-counted and those whose role had lapsed. A grant stored for a device whose pinned moderator key the server does
-not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
+A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. A later signature that does
+not complete a release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the moderators whose signatures
+counted and those whose role had lapsed. Changes of the key holders have the same three entries, starting with
+`KEY_HOLDER_CHANGE_`. A set that a device reports for the first time is logged as `RELEASE_KEYS_REPORTED`. A grant stored
+for a device whose pinned moderator key the server does not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
@@ -951,8 +1139,8 @@ ID, kind, minimum severity and whether it is enabled, and never its destination 
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
 `MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
 `MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
-itself. A moderator's view of a user's usage is logged. Their other reads are not, because those routes
-[accept the cookie](#where-the-cookie-is-enough).
+itself. Every read of a user's usage or week of time use is logged, and for each kind of record
+[the first view of a day](#who-opened-a-record).
 
 ### Who sees which entries
 
@@ -981,7 +1169,7 @@ The code only ever inserts rows into `audit_log` and `tamper_events`. Both are l
   records how many there were, so adding or deleting one is found, but editing one is not.
 - **The server does not start** if the rows are chained and the `log_chain` row is gone. Restore the database.
 - **Do not run an older version on an upgraded database.** The rows it writes are outside the chain, and
-  `verify-log` reports them.
+  `verify-log` reports them. Releases with a schema version refuse a newer database; older ones do not.
 - `heartbeats`, and every other table, are not in the chain.
 
 To check a database, run this on a machine that can read it. The server may keep running.
@@ -994,6 +1182,25 @@ It prints how many entries the checkpoint covers, how many came later and how ma
 says what is wrong and exits with an error. Copy a database with SQLite's backup command, or copy its `-wal`
 file too. Without that file the latest entries are absent, and the log looks truncated. So does a database
 restored from a backup that is older than the checkpoint.
+
+### Backup and restore
+
+A backup is the database and its key file (`vigil.db.keys`, or `VIGIL_SERVER_KEYS`), taken together. Neither
+is any use without the other: the server refuses a database without its own keys, and the keys alone hold no data.
+
+1. Copy the database with SQLite's online backup, for example `sqlite3 vigil.db ".backup vigil-backup.db"`, while
+   the server runs. It includes what is still only in the `-wal` file. Copying `vigil.db` on its own does not.
+   `VACUUM INTO` is not a substitute, because it can renumber the rows that events are ordered by.
+2. Copy the key file, and save the `log_checkpoint` from the [digest](#digest) at the same time.
+3. To restore, put both files in a new directory and start `vigil-server` with `--db` pointing at the copy. Check
+   the log with `vigilctl verify-log` against the checkpoint, as above.
+
+Enrolled devices carry on without enrolling again. Their next heartbeat continues the sequence, and the time the
+server was away is recorded in the [gap ledger](#gap-ledger). What happened after the backup is lost.
+
+`crates/vigil-daemon/tests/restart_survival.rs` restarts the server and the daemon, and restores a backup taken
+while a device is enrolled. `a_backup_of_a_running_server_restores_a_log_that_verifies` in
+`crates/vigil-cli/tests/verify_log.rs` runs `verify-log` on a restored copy.
 
 ### Repeated refusals
 
@@ -1011,6 +1218,7 @@ not yet recorded.
 | A signed request above [the device limit](#device-and-enrollment-limits), counted per device. Only the first is recorded | Audit log, as `DEVICE_REQUEST_LIMITED`, with the number as above |
 | A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |
 | An enrollment above [the limit](#device-and-enrollment-limits). Only the first is recorded | Server log, without the address |
+| A request for `/api/v1/metrics` without the metrics token | Server log |
 
 [Refused sign-ins](#sign-in-attempts) have their own limit. Refused login codes, enrollment tokens, device
-signatures and malformed DNS queries are answered with an error and recorded nowhere, and neither is `/api/v1/health`.
+signatures and malformed DNS queries are answered with an error and recorded nowhere, and neither are the health routes.

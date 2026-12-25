@@ -8,6 +8,7 @@
 
 use std::collections::HashMap;
 use std::fmt::Write as _;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -68,6 +69,10 @@ pub enum NoticeKind {
     UnknownEventKind,
     /// Nobody confirmed for a long time that a passcode is still held.
     HeldPasscodeCheckDue,
+    /// A device pinned other key holders, as enough of the previous ones had signed.
+    ReleaseKeysChanged,
+    /// The weekly summary of a user's time use, gaps and pauses.
+    WeeklyTimeUseDigest,
 }
 
 impl AlertKind {
@@ -80,6 +85,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
+            Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
+            Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
         }
     }
 
@@ -97,6 +104,10 @@ impl AlertKind {
                 "Device reported something this server is too old to understand"
             }
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
+            Self::Notice(NoticeKind::ReleaseKeysChanged) => {
+                "The keys that can release a device changed"
+            }
+            Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
         }
     }
 }
@@ -173,6 +184,16 @@ pub enum AlertDetails {
         /// When they last confirmed it.
         confirmed_at: u64,
     },
+    /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
+    WeeklyTimeUse {
+        /// First day of the week, `YYYY-MM-DD`.
+        from: String,
+        /// Last day of the week.
+        to: String,
+        /// What `time_use::digest_text` wrote: categories, durations, weekdays and counts, never an
+        /// app, a website or anything a person or device wrote.
+        summary: String,
+    },
 }
 
 impl AlertDetails {
@@ -214,6 +235,15 @@ impl AlertDetails {
                 holder_id,
                 confirmed_at,
             } => serde_json::json!({ "holder_id": holder_id, "confirmed_at": confirmed_at }),
+            Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
+        }
+    }
+
+    fn body(&self) -> String {
+        const SIGN_IN: &str = "Sign in to the Vigil console to read the details.";
+        match self {
+            Self::WeeklyTimeUse { summary, .. } => format!("{summary}\n\n{SIGN_IN}"),
+            _ => SIGN_IN.to_owned(),
         }
     }
 }
@@ -259,7 +289,7 @@ impl AlertMessage {
             device_id: device_id.into(),
             user_id: user_id.into(),
             title: kind.headline().to_owned(),
-            body: "Sign in to the Vigil console to read the details.".to_owned(),
+            body: details.body(),
             timestamp,
             metadata: details.metadata(),
         }
@@ -1042,6 +1072,28 @@ struct DeliveryQueue {
     lanes: Mutex<Lanes>,
     /// How many alerts are held in all lanes together.
     held: watch::Sender<usize>,
+    /// Alerts that reached a destination, since the server started.
+    delivered: AtomicU64,
+    /// Alerts that a destination did not take, or that could not be sent, since the server started.
+    failed: AtomicU64,
+    /// Alerts refused because their lane was full, since the server started.
+    dropped: AtomicU64,
+}
+
+/// Counts of alert deliveries since the server started, and the state of the queue now. Holds no alert
+/// and no destination.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct DeliveryStats {
+    /// Alerts that reached a destination.
+    pub delivered: u64,
+    /// Alerts that a destination did not take, or that could not be sent.
+    pub failed: u64,
+    /// Alerts refused because too many were waiting for their channel.
+    pub dropped: u64,
+    /// Alerts waiting for a channel or being delivered now.
+    pub waiting: usize,
+    /// Whether the dispatcher was stopped and begins no more deliveries.
+    pub stopped: bool,
 }
 
 /// An alert's place in its lane, given up on drop.
@@ -1075,6 +1127,7 @@ impl DeliveryQueue {
             let mut load = lane.load.lock().expect("lane lock");
             if load.held >= LANE_CAPACITY {
                 load.refused += 1;
+                self.dropped.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
             load.held += 1;
@@ -1087,6 +1140,18 @@ impl DeliveryQueue {
     }
 }
 
+impl DeliveryQueue {
+    /// Count the outcome of one delivery.
+    fn count<T, E>(&self, result: &Result<T, E>) {
+        let counter = if result.is_ok() {
+            &self.delivered
+        } else {
+            &self.failed
+        };
+        counter.fetch_add(1, Ordering::Relaxed);
+    }
+}
+
 impl Place {
     /// Wait for a slot, then deliver.
     async fn deliver(
@@ -1094,13 +1159,12 @@ impl Place {
         notifier: &dyn Notifier,
         alert: &AlertMessage,
     ) -> Result<(), NotifyError> {
-        let _slot = self
-            .lane
-            .slots
-            .acquire()
-            .await
-            .map_err(|_| NotifyError::Stopped)?;
-        send_in_time(notifier, alert).await
+        let result = match self.lane.slots.acquire().await {
+            Ok(_slot) => send_in_time(notifier, alert).await,
+            Err(_) => Err(NotifyError::Stopped),
+        };
+        self.queue.count(&result);
+        result
     }
 
     /// Alerts refused since the last call. Whoever holds a place has to record them.
@@ -1195,10 +1259,12 @@ impl AlertDispatcher {
         let mut deliveries = Deliveries::default();
         for notifier in targets {
             let alert = alert.clone();
+            let queue = Arc::clone(&self.queue);
             deliveries.running.push((
                 notifier.name().to_owned(),
                 tokio::spawn(async move {
                     let result = send_in_time(notifier.as_ref(), &alert).await;
+                    queue.count(&result);
                     if let Err(err) = &result {
                         tracing::warn!(
                             notifier = notifier.name(),
@@ -1230,50 +1296,108 @@ impl AlertDispatcher {
         deliveries
     }
 
-    fn start_channel_deliveries(
+    /// Deliver `alert` to the channels of `user_id`'s moderators and to the registered notifiers, as
+    /// [`Self::dispatch_for_user`] does, except those named in `skip`, and wait for every delivery.
+    /// Returns the channels, by ID, and notifiers, as `notifier:<name>`, that got it, and the number of
+    /// deliveries that failed or could not start. Failures are recorded as they are for other alerts.
+    #[allow(clippy::missing_panics_doc)]
+    pub async fn deliver_to_user_except(
         &self,
         db: &Database,
         user_id: &str,
         alert: &AlertMessage,
-    ) -> Deliveries {
-        let mut deliveries = Deliveries::default();
+        skip: &[String],
+    ) -> (Vec<String>, usize) {
+        let (channels, errors) = Self::user_channels(db, user_id, alert);
+        let mut failed = errors.len();
+        let mut running = Vec::new();
+        for channel in channels.into_iter().filter(|c| !skip.contains(&c.id)) {
+            let id = channel.id.clone();
+            match self.start_channel_delivery(db, channel, alert) {
+                Ok(delivery) => running.push((id, delivery)),
+                Err(_) => failed += 1,
+            }
+        }
+        let sinks: Vec<Arc<dyn Notifier>> = {
+            let guard = self.sinks.lock().expect("dispatcher lock");
+            guard
+                .iter()
+                .filter(|(min_sev, n)| {
+                    alert.severity >= *min_sev && !skip.contains(&format!("notifier:{}", n.name()))
+                })
+                .map(|(_, n)| Arc::clone(n))
+                .collect()
+        };
+        for notifier in sinks {
+            let alert = alert.clone();
+            running.push((
+                format!("notifier:{}", notifier.name()),
+                tokio::spawn(async move { send_in_time(notifier.as_ref(), &alert).await }),
+            ));
+        }
+        let mut delivered = Vec::new();
+        for (id, delivery) in running {
+            if matches!(delivery.await, Ok(Ok(()))) {
+                delivered.push(id);
+            } else {
+                failed += 1;
+            }
+        }
+        (delivered, failed)
+    }
+
+    /// The enabled channels of `user_id`'s moderators that `alert` meets the severity of, and for each
+    /// list that could not be read, the user or moderator and the error.
+    fn user_channels(
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> (Vec<AlertChannelRecord>, Vec<(String, String)>) {
         let assignments = match db.list_assigned_moderators(user_id) {
             Ok(list) => list,
             Err(err) => {
                 tracing::error!(user_id, error = %err, "failed to load assigned moderators for alert fanout");
-                deliveries
-                    .errors
-                    .push((user_id.to_owned(), err.to_string()));
-                return deliveries;
+                return (Vec::new(), vec![(user_id.to_owned(), err.to_string())]);
             }
         };
-
+        let mut errors = Vec::new();
+        let mut found = Vec::new();
         for assignment in assignments {
-            let channels = match db.list_alert_channels(&assignment.moderator_id) {
-                Ok(channels) => channels,
+            match db.list_alert_channels(&assignment.moderator_id) {
+                Ok(channels) => found.extend(channels.into_iter().filter(|channel| {
+                    let min_severity = TelemetrySeverity::parse(&channel.min_severity)
+                        .unwrap_or(TelemetrySeverity::Warn);
+                    channel.enabled && alert.severity >= min_severity
+                })),
                 Err(err) => {
                     tracing::error!(
                         moderator_id = assignment.moderator_id,
                         error = %err,
                         "failed to load moderator alert channels"
                     );
-                    deliveries
-                        .errors
-                        .push((assignment.moderator_id, err.to_string()));
-                    continue;
+                    errors.push((assignment.moderator_id, err.to_string()));
                 }
-            };
-            for channel in channels {
-                let min_severity = TelemetrySeverity::parse(&channel.min_severity)
-                    .unwrap_or(TelemetrySeverity::Warn);
-                if !channel.enabled || alert.severity < min_severity {
-                    continue;
-                }
-                let label = format!("{}:{}", channel.moderator_id, channel.kind);
-                match self.start_channel_delivery(db, channel, alert) {
-                    Ok(delivery) => deliveries.running.push((label, delivery)),
-                    Err(reason) => deliveries.errors.push((label, reason.to_owned())),
-                }
+            }
+        }
+        (found, errors)
+    }
+
+    fn start_channel_deliveries(
+        &self,
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let (channels, errors) = Self::user_channels(db, user_id, alert);
+        let mut deliveries = Deliveries {
+            errors,
+            running: Vec::new(),
+        };
+        for channel in channels {
+            let label = format!("{}:{}", channel.moderator_id, channel.kind);
+            match self.start_channel_delivery(db, channel, alert) {
+                Ok(delivery) => deliveries.running.push((label, delivery)),
+                Err(reason) => deliveries.errors.push((label, reason.to_owned())),
             }
         }
         deliveries
@@ -1295,6 +1419,7 @@ impl AlertDispatcher {
                 "alert not sent: the channel's settings are unusable"
             );
             let reason = "the channel's settings are unusable";
+            self.queue.failed.fetch_add(1, Ordering::Relaxed);
             let details = undelivered_details(&channel, alert, reason);
             record_undelivered(db, &channel, "ALERT_CHANNEL_UNUSABLE", &details, alert);
             return Err(reason);
@@ -1322,6 +1447,19 @@ impl AlertDispatcher {
             }
             result
         }))
+    }
+
+    /// Counts of deliveries since the server started, and the state of the queue now.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn delivery_stats(&self) -> DeliveryStats {
+        DeliveryStats {
+            delivered: self.queue.delivered.load(Ordering::Relaxed),
+            failed: self.queue.failed.load(Ordering::Relaxed),
+            dropped: self.queue.dropped.load(Ordering::Relaxed),
+            waiting: *self.queue.held.borrow(),
+            stopped: self.queue.lanes.lock().expect("lanes lock").stopped,
+        }
     }
 
     /// Wait until no delivery to a moderator's channel is waiting or under way.
@@ -1462,6 +1600,42 @@ mod tests {
         assert_eq!(ntfy_priority(TelemetrySeverity::Info), "2");
     }
 
+    struct Refusing;
+
+    #[async_trait]
+    impl Notifier for Refusing {
+        fn name(&self) -> &'static str {
+            "refusing"
+        }
+
+        async fn send(&self, _alert: &AlertMessage) -> Result<(), NotifyError> {
+            Err(NotifyError::TimedOut)
+        }
+    }
+
+    #[tokio::test]
+    async fn delivery_outcomes_are_counted() {
+        let dispatcher = AlertDispatcher::new();
+        dispatcher.add_notifier(TelemetrySeverity::Info, Arc::new(MemoryNotifier::new()));
+        dispatcher.add_notifier(TelemetrySeverity::Info, Arc::new(Refusing));
+        let alert = AlertMessage::new(
+            TelemetrySeverity::Warn,
+            TamperEventKind::CleanUnenroll,
+            "dev_1",
+            "usr_1",
+            100,
+            &AlertDetails::None,
+        );
+        dispatcher.dispatch(&alert).await;
+        dispatcher.dispatch(&alert).await;
+        let stats = dispatcher.delivery_stats();
+        assert_eq!((stats.delivered, stats.failed, stats.dropped), (2, 2, 0));
+        assert_eq!(stats.waiting, 0);
+        assert!(!stats.stopped);
+        dispatcher.stop().await;
+        assert!(dispatcher.delivery_stats().stopped);
+    }
+
     #[tokio::test]
     async fn dispatcher_respects_min_severity_and_delivers_to_memory_sink() {
         let dispatcher = AlertDispatcher::new();
@@ -1499,6 +1673,7 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");
             assert_eq!(json, kind.as_str());

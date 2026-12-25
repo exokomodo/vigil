@@ -9,9 +9,9 @@ use std::str::FromStr;
 use serde::{Deserialize, Serialize};
 
 use crate::policy::{
-    AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
-    KeywordsConfig, LocalAiConfig, PolicyBundle, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
-    Weekday,
+    AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
+    EnforcementConfig, KeywordsConfig, LimitMode, LocalAiConfig, PolicyBundle, ProtectionTier,
+    SafeSearchConfig, SafeSearchLevel, Weekday,
 };
 
 /// Built-in starter policy presets for fast device onboarding.
@@ -99,7 +99,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "standard".to_owned(),
             name: "Standard Accountability".to_owned(),
             tagline: "Balanced everyday protection with anti-bypass DNS/QUIC controls".to_owned(),
-            summary: "Blocks adult & explicit-video categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace).".to_owned(),
+            summary: "Blocks adult & explicit-video categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Warns after 2 hours a day of social and video apps.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate".to_owned(),
             heartbeat_interval_sec: 900,
             heartbeat_grace_sec: 14_400,
@@ -114,7 +114,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and dating-hookup categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes.".to_owned(),
+            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and dating-hookup categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps to 1 hour, 20 opens a day and a 15-minute cool-down.".to_owned(),
             safesearch_summary: "Strict All Providers + Explicit Search Screening".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -131,7 +131,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "focus".to_owned(),
             name: "Focus & Rest Curfew".to_owned(),
             tagline: "Standard filtering plus a nightly 22:00–07:00 distraction curfew".to_owned(),
-            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered.".to_owned(),
+            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Limits social and video apps to 90 minutes a day with a 10-minute cool-down.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate + Nightly Curfew".to_owned(),
             heartbeat_interval_sec: 600,
             heartbeat_grace_sec: 7_200,
@@ -184,7 +184,10 @@ pub fn build_starter_policy(
                 ],
                 list_bundle_sha256: None,
             },
-            AppsConfig::default(),
+            AppsConfig {
+                limits: vec![social_video_limit(120, None, None, LimitMode::Soft)],
+                ..AppsConfig::default()
+            },
             KeywordsConfig {
                 url_path_deny: Vec::new(),
                 search_query_deny_lists: vec!["cc0-explicit-terms-v1".to_owned()],
@@ -215,7 +218,15 @@ pub fn build_starter_policy(
                 ],
                 list_bundle_sha256: None,
             },
-            AppsConfig::default(),
+            AppsConfig {
+                limits: vec![social_video_limit(
+                    60,
+                    Some(20),
+                    Some(15),
+                    LimitMode::Strict,
+                )],
+                ..AppsConfig::default()
+            },
             KeywordsConfig {
                 url_path_deny: vec!["/nsfw".to_owned(), "/proxy".to_owned()],
                 search_query_deny_lists: vec![
@@ -266,6 +277,7 @@ pub fn build_starter_policy(
                     block_end_local: "07:00".to_owned(),
                     timezone: "UTC".to_owned(),
                 }],
+                limits: vec![social_video_limit(90, None, Some(10), LimitMode::Strict)],
             },
             KeywordsConfig {
                 url_path_deny: Vec::new(),
@@ -291,6 +303,24 @@ pub fn build_starter_policy(
         apps,
         keywords,
         local_ai: LocalAiConfig::default(),
+    }
+}
+
+/// The limit each starter profile puts on social and video apps.
+fn social_video_limit(
+    daily_budget_minutes: u32,
+    max_opens_per_day: Option<u32>,
+    cool_down_minutes: Option<u32>,
+    mode: LimitMode,
+) -> AppLimit {
+    AppLimit {
+        id: "social-video-budget".to_owned(),
+        apps: vec!["category:social".to_owned(), "category:video".to_owned()],
+        daily_budget_minutes: Some(daily_budget_minutes),
+        blocked_schedules: Vec::new(),
+        max_opens_per_day,
+        cool_down_minutes,
+        mode,
     }
 }
 
@@ -331,14 +361,21 @@ mod tests {
 
     #[test]
     fn shipped_cc0_profile_tomls_parse_and_enforce() {
-        for (raw, want_categories, want_schedules) in [
-            (STANDARD_TOML, 3_usize, 0_usize),
-            (STRICT_TOML, 5_usize, 0_usize),
-            (FOCUS_TOML, 4_usize, 1_usize),
+        for (raw, kind, want_categories, want_schedules) in [
+            (
+                STANDARD_TOML,
+                StarterProfileKind::Standard,
+                3_usize,
+                0_usize,
+            ),
+            (STRICT_TOML, StarterProfileKind::Strict, 5_usize, 0_usize),
+            (FOCUS_TOML, StarterProfileKind::Focus, 4_usize, 1_usize),
         ] {
             let bundle: PolicyBundle = toml::from_str(raw).expect("parse shipped starter TOML");
             assert_eq!(bundle.categories.deny.len(), want_categories);
             assert_eq!(bundle.apps.schedules.len(), want_schedules);
+            let built = build_starter_policy(kind, "pol", "usr", None, 1_797_500_000, 90);
+            assert_eq!(bundle.apps.limits, built.apps.limits, "{kind}");
             assert!(bundle.anti_bypass.block_icloud_private_relay);
 
             let eval = PolicyEvaluator::new(bundle);
@@ -353,6 +390,48 @@ mod tests {
                 matches!(res, Decision::Deny(_)),
                 "expected deny, got {res:?}"
             );
+        }
+    }
+
+    #[test]
+    fn starter_limits_enforce_their_budgets() {
+        let after = |kind, minutes: u64| {
+            let policy = build_starter_policy(kind, "pol", "usr", None, 1_797_500_000, 90);
+            PolicyEvaluator::new(policy).evaluate_app_with_usage(
+                "com.example.feed",
+                &["social"],
+                ClockHealth::Verified {
+                    trusted_now: 1_797_500_100,
+                },
+                Some(crate::policy::LocalTimeContext {
+                    weekday: Weekday::Tue,
+                    hour: 12,
+                    minute: 0,
+                }),
+                |_| {
+                    Some(crate::policy::LimitUsage {
+                        foreground_secs_today: minutes * 60,
+                        ..Default::default()
+                    })
+                },
+            )
+        };
+        for (kind, budget, blocks) in [
+            (StarterProfileKind::Standard, 120, false),
+            (StarterProfileKind::Strict, 60, true),
+            (StarterProfileKind::Focus, 90, true),
+        ] {
+            assert!(after(kind, budget - 1).is_allowed(), "{kind}");
+            let reached = after(kind, budget);
+            assert!(
+                matches!(
+                    &reached,
+                    Decision::Allow(crate::policy::DecisionReason::LimitReached { .. })
+                        | Decision::Deny(crate::policy::DecisionReason::LimitReached { .. })
+                ),
+                "{kind}: {reached:?}"
+            );
+            assert_eq!(reached.is_denied(), blocks, "{kind}");
         }
     }
 }

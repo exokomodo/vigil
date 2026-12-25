@@ -130,8 +130,9 @@ for (const [label, mod] of [
 test("manifest.json and managed_schema.json are valid MV3 Chromium + Firefox configs", () => {
   const manifest = JSON.parse(fs.readFileSync(new URL("../manifest.json", import.meta.url), "utf8"));
   assert.equal(manifest.manifest_version, 3);
-  // Only what background.ts uses. Moving a tab to the block page needs no "tabs" permission.
-  assert.deepEqual(manifest.permissions, ["storage", "webNavigation"]);
+  // Only what background.ts uses. Moving a tab to the block page needs no "tabs" permission, and the
+  // host permission already shows the address of the active tab for usage.
+  assert.deepEqual(manifest.permissions, ["alarms", "idle", "storage", "webNavigation"]);
   assert.equal(manifest.content_scripts[0].all_frames, true);
   assert.equal(manifest.content_scripts[0].run_at, "document_start");
   assert.equal(manifest.storage.managed_schema, "managed_schema.json");

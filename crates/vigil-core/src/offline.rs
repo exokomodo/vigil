@@ -34,6 +34,8 @@ const CROCKFORD_ALPHABET: &[u8; 32] = b"0123456789ABCDEFGHJKMNPQRSTVWXYZ";
 type HmacSha256 = Hmac<Sha256>;
 
 /// Bounded offline action codes authorized by a Moderator.
+///
+/// None of them releases a device. Code `9` did in earlier versions and must not be used again.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[repr(u8)]
 pub enum OfflineAction {
@@ -45,8 +47,6 @@ pub enum OfflineAction {
     Pause24h = 3,
     /// Temporary network allowlist exception (`4`).
     AllowTempNetwork = 4,
-    /// Clean device unenrollment (`9`).
-    CleanUnenroll = 9,
 }
 
 impl OfflineAction {
@@ -67,7 +67,6 @@ impl OfflineAction {
             2 => Ok(Self::Pause1h),
             3 => Ok(Self::Pause24h),
             4 => Ok(Self::AllowTempNetwork),
-            9 => Ok(Self::CleanUnenroll),
             other => Err(OfflineError::InvalidActionCode(other)),
         }
     }
@@ -80,18 +79,16 @@ impl OfflineAction {
             Self::Pause1h => "pause_1h",
             Self::Pause24h => "pause_24h",
             Self::AllowTempNetwork => "allow_temp_network",
-            Self::CleanUnenroll => "clean_unenroll",
         }
     }
 
-    /// For how many seconds this action pauses filtering, and as which scope. `None` if it does not.
+    /// For how many seconds this action pauses filtering, and as which scope.
     #[must_use]
-    pub const fn pause(self) -> Option<(u64, GrantScope)> {
+    pub const fn pause(self) -> (u64, GrantScope) {
         match self {
-            Self::Captive15m => Some((900, GrantScope::CaptivePortalBypass)),
-            Self::Pause1h | Self::AllowTempNetwork => Some((3_600, GrantScope::PauseFiltering)),
-            Self::Pause24h => Some((86_400, GrantScope::PauseFiltering)),
-            Self::CleanUnenroll => None,
+            Self::Captive15m => (900, GrantScope::CaptivePortalBypass),
+            Self::Pause1h | Self::AllowTempNetwork => (3_600, GrantScope::PauseFiltering),
+            Self::Pause24h => (86_400, GrantScope::PauseFiltering),
         }
     }
 }
@@ -112,7 +109,6 @@ impl FromStr for OfflineAction {
             "2" | "pause_1h" | "pause-1h" => Ok(Self::Pause1h),
             "3" | "pause_24h" | "pause-24h" => Ok(Self::Pause24h),
             "4" | "allow_temp_network" | "allow-temp-network" => Ok(Self::AllowTempNetwork),
-            "9" | "clean_unenroll" | "clean-unenroll" | "unenroll" => Ok(Self::CleanUnenroll),
             _ => Err(OfflineError::InvalidActionName(s.to_owned())),
         }
     }
@@ -137,7 +133,7 @@ pub enum OfflineError {
     #[error("invalid response code format: {0}")]
     InvalidResponseFormat(String),
 
-    /// Numeric action code is not one of the supported values (`1, 2, 3, 4, 9`).
+    /// Numeric action code is not one of the supported values (`1, 2, 3, 4`).
     #[error("unsupported offline action code: {0}")]
     InvalidActionCode(u8),
 
@@ -825,13 +821,37 @@ mod tests {
         assert_eq!(challenge.encode(), text(&v["challenge"]));
 
         let codes = v["codes"].as_object().expect("codes");
-        assert_eq!(codes.len(), 5);
+        assert_eq!(codes.len(), 4);
         for (action, code) in codes {
             let action: OfflineAction = action.parse().expect("action");
             assert_eq!(
                 compute_response_code(&secret, text(&v["device_id"]), &challenge, action),
                 text(code)
             );
+        }
+    }
+
+    #[test]
+    fn the_release_code_of_earlier_versions_is_refused() {
+        let vectors = offline_vectors();
+        let v = &vectors["response_codes"];
+        let removed = v["removed"].as_object().expect("removed");
+        assert_eq!(removed.len(), 1);
+        for (name, code) in removed {
+            let secret: [u8; 32] = unhex(&v["secret_hex"]).try_into().expect("32 bytes");
+            let device_id = text(&v["device_id"]).to_owned();
+            let challenge = Challenge::parse(text(&v["challenge"])).expect("challenge");
+            let mut verifier = OfflineVerifier::new(
+                device_id,
+                challenge.device_short_id,
+                OfflineSecret::from_bytes(secret),
+            );
+            let refused = verifier.verify_response(&challenge, text(code), 1);
+            assert!(matches!(refused, Err(OfflineError::InvalidActionCode(9))));
+            assert!(name.parse::<OfflineAction>().is_err());
+        }
+        for name in ["9", "clean-unenroll", "unenroll"] {
+            assert!(name.parse::<OfflineAction>().is_err());
         }
     }
 }

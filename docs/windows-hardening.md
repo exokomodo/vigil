@@ -138,9 +138,9 @@ Verify inside browsers:
 
 ## 5. Clean Unenrollment
 
-When the Moderator authorizes unenrollment (online `UnenrollGrant` or offline break-glass action code `9`):
+When enough key holders [signed a release](./architecture/trust-and-keys.md#release):
 
-1. `VigilDaemon` verifies the Moderator signature/code, cleanly deletes `VIGIL_WFP_SUBLAYER`, flushes `CLEAN_UNENROLL`, and stops enforcing.
+1. `VigilDaemon` verifies every signature, cleanly deletes `VIGIL_WFP_SUBLAYER`, flushes `CLEAN_UNENROLL`, and stops enforcing.
 2. Moderator removes the Windows Service and Registry policies from an elevated prompt.
 
 ---

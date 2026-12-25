@@ -7,8 +7,9 @@ use std::sync::atomic::{AtomicU64, Ordering};
 
 use serde_json::Value;
 use vigil_core::{
-    Challenge, GrantScope, ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret,
-    OfflineVerifier, SignedEnvelope, verify_grant,
+    Challenge, CosignedEnvelope, GrantScope, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
+    OfflineSecret, OfflineVerifier, ReleaseKeyHolders, SignedEnvelope, verify_grant,
+    verify_key_holder_change, verify_release,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -322,8 +323,9 @@ fn cli_compile_lists_verify_lists_and_corrupt_rejection() {
 fn cli_android_qr_generates_device_owner_provisioning_json() {
     let dir = unique_temp_dir("android-qr");
     let out_path = dir.join("android-qr.json");
-    let public_key = ModeratorKeypair::generate().public_key().to_base64url();
-    let checksum = "A".repeat(43);
+    // Fixed values that start with `-`, which a parser could take for an option.
+    let public_key = "-OHhEnf3sxselJzGhI9hXRZdXLonvVv5eOW-c63ayWI";
+    let checksum = format!("-{}", "A".repeat(42));
 
     let output = Command::new(vigilctl_bin())
         .args([
@@ -335,9 +337,9 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
             "--server-url",
             "https://vigil.example.test",
             "--enrollment-token",
-            "enr_testtoken123",
+            "-enr_testtoken123",
             "--moderator-pk",
-            &public_key,
+            public_key,
             "--wifi-ssid",
             "HomeNet",
             "--wifi-password",
@@ -366,7 +368,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_moderator_pk_b64"],
-        public_key.as_str()
+        public_key
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
@@ -374,7 +376,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_enrollment_token"],
-        "enr_testtoken123"
+        "-enr_testtoken123"
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_expected_tier"],
@@ -592,7 +594,7 @@ fn cli_refuses_malformed_device_ids_urls_and_digests() {
             "--device-id",
             "dev_01 MAC",
             "--scope",
-            "unenroll",
+            "pause_filtering",
             "--reason",
             "test",
             "--key",
@@ -644,10 +646,14 @@ fn cli_refuses_malformed_device_ids_urls_and_digests() {
     for (pointer, value, expected) in [
         ("device_id", "01MAC", "device ID"),
         ("list_bundle_sha256", "abc123", "list_bundle_sha256"),
+        ("heartbeat_grace_sec", "", "at most 86400 seconds"),
+        ("heartbeat_interval_sec", "", "at most 3600 seconds"),
     ] {
         let mut broken = policy.clone();
         if pointer == "device_id" {
             broken[pointer] = value.into();
+        } else if pointer.starts_with("heartbeat_") {
+            broken["enforcement"][pointer] = 86_401.into();
         } else {
             broken["categories"][pointer] = value.into();
         }
@@ -720,18 +726,46 @@ fn cli_sign_grant_refuses_what_the_server_will_not_relay() {
     let _ = fs::remove_dir_all(&dir);
 }
 
-fn run_ok(args: &[&str]) -> String {
+/// Run `vigilctl` and return its standard output and its standard error.
+fn run_shown(args: &[&str]) -> (String, String) {
     let output = Command::new(vigilctl_bin())
         .args(args)
         .output()
         .expect("run vigilctl");
+    let stderr = String::from_utf8(output.stderr).expect("utf8");
     assert!(
         output.status.success(),
-        "vigilctl {} failed: {}",
-        args[0],
-        String::from_utf8_lossy(&output.stderr)
+        "vigilctl {} failed: {stderr}",
+        args[0]
     );
-    String::from_utf8(output.stdout).expect("utf8")
+    (String::from_utf8(output.stdout).expect("utf8"), stderr)
+}
+
+fn run_ok(args: &[&str]) -> String {
+    run_shown(args).0
+}
+
+/// Write `count` new keys to `dir`. Returns their paths and public keys.
+fn new_keys(dir: &std::path::Path, count: usize) -> Vec<(String, ModeratorPublicKey)> {
+    (0..count)
+        .map(|i| {
+            let path = dir.join(format!("holder{i}.json"));
+            let path = path.to_str().expect("utf8").to_owned();
+            run_ok(&["keygen", "--out", &path]);
+            let raw = fs::read_to_string(&path).expect("read key");
+            let file: Value = serde_json::from_str(&raw).expect("key json");
+            let public = file["public_key_b64"].as_str().expect("public key");
+            let public = ModeratorPublicKey::from_base64url(public).expect("public key");
+            (path, public)
+        })
+        .collect()
+}
+
+fn unix_now() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .expect("clock")
+        .as_secs()
 }
 
 #[test]
@@ -787,6 +821,46 @@ fn cli_signs_with_a_key_saved_as_one_line_of_text() {
 }
 
 #[test]
+fn cli_two_holders_sign_a_release_one_after_the_other() {
+    let dir = unique_temp_dir("release");
+    let keys = new_keys(&dir, 2);
+    let public = keys.iter().map(|k| k.1.clone()).collect();
+    let holders = ReleaseKeyHolders::at_enrollment(public, 2).expect("holders");
+    let first = dir.join("release.json");
+    let first = first.to_str().expect("utf8");
+    run_ok(&[
+        "sign-release",
+        "--device-id",
+        "dev_01MAC",
+        "--holders-version",
+        "1",
+        "--reason",
+        "sold",
+        "--key",
+        &keys[0].0,
+        "--out",
+        first,
+    ]);
+    let read = |raw: &str| serde_json::from_str::<CosignedEnvelope>(raw).expect("envelope");
+    let one = read(&fs::read_to_string(first).expect("read"));
+    let now = unix_now();
+    verify_release(&one, &holders, "dev_01MAC", now).expect_err("one signature");
+
+    // The first holder cannot be the second one too.
+    assert_refused(
+        &["cosign", "--envelope", first, "--key", &keys[0].0],
+        "more than once",
+    );
+    let (both, shown) = run_shown(&["cosign", "--envelope", first, "--key", &keys[1].0]);
+    for said in ["RELEASE", "dev_01MAC", "sold"] {
+        assert!(shown.contains(said), "{shown}");
+    }
+    let release = verify_release(&read(&both), &holders, "dev_01MAC", now).expect("released");
+    assert_eq!(release.reason, "sold");
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_says_what_is_wrong_with_a_key_without_showing_it() {
     let dir = unique_temp_dir("key-text-refused");
     let key = run_ok(&["keygen", "--format", "text"]);
@@ -823,6 +897,153 @@ fn cli_says_what_is_wrong_with_a_key_without_showing_it() {
         refused(path, expected);
     }
     refused(key, "not the key itself");
+
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_holders_sign_a_change_of_the_key_holders() {
+    let dir = unique_temp_dir("holders");
+    let keys = new_keys(&dir, 2);
+    let current = ReleaseKeyHolders::from_single_key(keys[0].1.clone());
+    let first = dir.join("change.json");
+    let first = first.to_str().expect("utf8");
+    let added = keys[1].1.to_base64url();
+    let args = |holders: &[&str]| {
+        let mut args = vec!["sign-key-holders", "--device-id", "dev_01MAC"];
+        args.extend(["--version", "2", "--reason", "second ally"]);
+        args.extend(["--key", &keys[0].0, "--out", first]);
+        for holder in holders {
+            args.extend(["--holder", holder]);
+        }
+        args.into_iter().map(str::to_owned).collect::<Vec<_>>()
+    };
+    let refused = args(&[&keys[0].0]);
+    let refused: Vec<_> = refused.iter().map(String::as_str).collect();
+    assert_refused(&refused, "at least two");
+    let begins_like_an_option = std::iter::repeat_with(ModeratorKeypair::generate)
+        .map(|keypair| keypair.public_key().to_base64url())
+        .find(|key| key.starts_with('-'))
+        .expect("key");
+    let any_key = args(&[&keys[0].0, &begins_like_an_option]);
+    run_ok(&any_key.iter().map(String::as_str).collect::<Vec<_>>());
+    let accepted = args(&[&keys[0].0, &added]);
+    run_ok(&accepted.iter().map(String::as_str).collect::<Vec<_>>());
+
+    let (both, shown) = run_shown(&["cosign", "--envelope", first, "--key", &keys[1].0]);
+    for said in ["KEY HOLDERS", keys[0].1.key_id(), keys[1].1.key_id()] {
+        assert!(shown.contains(said), "{shown}");
+    }
+    let envelope = serde_json::from_str(&both).expect("envelope");
+    let next = verify_key_holder_change(&envelope, &current, "dev_01MAC", unix_now());
+    assert_eq!(next.expect("accepted").keys().len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_makes_no_release_with_one_signature() {
+    let dir = unique_temp_dir("single-release");
+    let keys = new_keys(&dir, 1);
+    let key = keys[0].0.as_str();
+    let device = ["--device-id", "dev_01MAC", "--reason", "test", "--key", key];
+    let refused = |command: &[&str], expected| {
+        let args: Vec<_> = command.iter().chain(&device).copied().collect();
+        assert_refused(&args, expected);
+    };
+    refused(&["sign-grant", "--scope", "unenroll"], "sign-release");
+    let low = ["sign-release", "--holders-version", "1", "--threshold", "1"];
+    refused(&low, "--threshold");
+    let long = [
+        "sign-release",
+        "--holders-version",
+        "1",
+        "--ttl-secs",
+        "1209600",
+    ];
+    refused(&long, "--ttl-secs");
+    let secret = ModeratorKeypair::generate().secret_base64url();
+    for action in ["9", "clean_unenroll"] {
+        assert_refused(
+            &[
+                "offline-code",
+                "--secret",
+                &secret,
+                "--device-id",
+                "dev_01MAC",
+                "--challenge",
+                "0000-0000-0000-0001-0100",
+                "--action",
+                action,
+            ],
+            "action",
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_sign_policy_refuses_app_limits_outside_the_bounds() {
+    let dir = unique_temp_dir("app-limits");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, policy, envelope] = ["key.json", "policy.toml", "signed.json"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+
+    for profile in ["standard", "strict", "focus"] {
+        run_ok(&[
+            "init-policy",
+            "--profile",
+            profile,
+            "--user-id",
+            "usr_limits",
+            "--out",
+            &policy,
+        ]);
+        let written = fs::read_to_string(&policy).expect("policy");
+        assert!(written.contains("[[apps.limits]]"), "{profile}: {written}");
+        run_ok(&[
+            "sign-policy",
+            "--policy",
+            &policy,
+            "--key",
+            &key,
+            "--out",
+            &envelope,
+        ]);
+    }
+
+    let base = r#"
+policy_id = "pol_limits"
+policy_version = 1
+user_id = "usr_limits"
+issued_at = 1797532800
+not_before = 1797532800
+expires_at = 1800124800
+
+[[apps.limits]]
+id = "games"
+apps = ["category:games"]
+"#;
+    for (rule, expected) in [
+        (
+            "daily_budget_minutes = 0",
+            "daily_budget_minutes must be 1 to 1440",
+        ),
+        (
+            "max_opens_per_day = 5000",
+            "max_opens_per_day must be 1 to 1000",
+        ),
+        (
+            "cool_down_minutes = 2000",
+            "cool_down_minutes must be 1 to 1440",
+        ),
+        ("mode = \"soft\"", "set at least one of"),
+    ] {
+        fs::write(&policy, format!("{base}{rule}\n")).expect("write policy");
+        assert_refused(
+            &["sign-policy", "--policy", &policy, "--key", &key],
+            expected,
+        );
+    }
 
     let _ = fs::remove_dir_all(&dir);
 }

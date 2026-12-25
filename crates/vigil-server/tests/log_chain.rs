@@ -186,7 +186,7 @@ async fn moderators_and_users_get_the_signed_head_with_the_digest() {
     assert!(get(&app, &digest, "mod_token").await["log_checkpoint"].is_null());
 
     audit(&state.db);
-    let scheduler = spawn_deadman_scheduler(Arc::clone(&state), Duration::from_secs(3_600));
+    let scheduler = spawn_deadman_scheduler(Arc::clone(&state), Duration::from_hours(1));
     while state.db.latest_log_checkpoint().expect("read").is_none() {
         tokio::task::yield_now().await;
     }

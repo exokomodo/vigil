@@ -6,13 +6,15 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use vigil_core::PolicyBundle;
+use vigil_core::{MAX_HEARTBEAT_INTERVAL_SECS, PolicyBundle};
 
 use crate::AppState;
 use crate::api::{
-    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator_to_read, authenticate_user,
-    enforce_user_rate_limit, ensure_moderator_assigned,
+    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_user,
+    enforce_user_rate_limit, ensure_moderator_assigned, record_view,
 };
+use crate::cross_check::CrossCheckFinding;
+use crate::db::RecordKind;
 
 /// Longest delay of a heartbeat that does not count as silence, in seconds.
 const MAX_LATENESS_SECS: u64 = 60;
@@ -65,10 +67,13 @@ pub enum GapCause {
     TravelWindow,
     /// As [`Self::Disconnected`], and a pause of filtering covered all of it.
     Pause,
+    /// The device sent a signed journal that covers the gap without a break: it was running but could
+    /// not reach this server. Set when the journal is verified, never by [`classify`].
+    OfflineJournalIntact,
 }
 
 impl GapCause {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Unknown,
         Self::ServerDown,
         Self::Restarted,
@@ -76,6 +81,7 @@ impl GapCause {
         Self::Disconnected,
         Self::TravelWindow,
         Self::Pause,
+        Self::OfflineJournalIntact,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -87,6 +93,7 @@ impl GapCause {
             Self::Disconnected => "disconnected",
             Self::TravelWindow => "travel_window",
             Self::Pause => "pause",
+            Self::OfflineJournalIntact => "offline_journal_intact",
         }
     }
 
@@ -165,6 +172,8 @@ pub struct Gap {
     pub uptime_before_sec: Option<u64>,
     /// Uptime that the device reported after the gap.
     pub uptime_after_sec: Option<u64>,
+    /// Disagreements between signals that help explain the gap. Without one, the cause is all there is.
+    pub findings: Vec<CrossCheckFinding>,
 }
 
 /// A period in which a device reported that content analysis did not run.
@@ -199,6 +208,8 @@ pub struct GapPage {
     pub older: u64,
     /// The `before` value that lists them.
     pub next_before: Option<u64>,
+    /// On the first page, the latest findings of the user's devices that explain no gap.
+    pub findings: Vec<CrossCheckFinding>,
 }
 
 /// The gaps of all of a user's devices within a window.
@@ -230,7 +241,12 @@ pub(crate) fn policy_interval(policy: Option<&PolicyBundle>) -> u64 {
             || vigil_core::EnforcementConfig::default().heartbeat_interval_sec,
             |p| p.enforcement.heartbeat_interval_sec,
         )
-        .max(1)
+        .clamp(1, MAX_HEARTBEAT_INTERVAL_SECS)
+}
+
+/// An interval read from the database, where an earlier version may have stored a longer one.
+pub(crate) fn stored_interval(interval_sec: u64) -> u64 {
+    interval_sec.min(MAX_HEARTBEAT_INTERVAL_SECS)
 }
 
 /// Longest time between two heartbeats that is not silence.
@@ -326,15 +342,14 @@ pub(crate) async fn mod_user_gaps(
     Path(user_id): Path<String>,
     Query(query): Query<GapQuery>,
 ) -> Result<Json<GapPage>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let now = state.clock.now_unix_ts();
-    Ok(Json(state.db.list_gaps_for_user(
-        &user_id,
-        query.before,
-        PAGE_SIZE,
-        now,
-    )?))
+    let page = state
+        .db
+        .list_gaps_for_user(&user_id, query.before, PAGE_SIZE, now)?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Gaps)?;
+    Ok(Json(page))
 }
 
 pub(crate) async fn user_gaps(

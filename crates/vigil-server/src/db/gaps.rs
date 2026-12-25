@@ -3,11 +3,12 @@
 use rusqlite::{Connection, OptionalExtension, params};
 use vigil_core::{ContentAnalysisState, GrantScope};
 
+use super::cross_check::{attached_findings, unattached_findings};
 use super::pauses::Relaxations;
 use super::{Database, DbError, NewHeartbeat, WriteTransaction, active_grants, from_i64, to_i64};
 use crate::gaps::{
     AnalysisGap, Evidence, Gap, GapCause, GapCover, GapKind, GapPage, Period, SilenceSummary,
-    allowed_silence, classify, covered_secs, policy_interval,
+    allowed_silence, classify, covered_secs, policy_interval, stored_interval,
 };
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::pauses::{cover_of, grants_during};
@@ -114,7 +115,8 @@ pub(super) const SCHEMA: &str = "
 ";
 
 const GAP_COLUMNS: &str = "g.id, g.device_id, g.kind, g.cause, g.started_at, g.ended_at,
-    g.server_down_sec, g.covered_by, g.after_seq, g.next_seq, g.uptime_before_sec, g.uptime_after_sec";
+    g.server_down_sec, g.covered_by, g.after_seq, g.next_seq, g.uptime_before_sec, g.uptime_after_sec,
+    j.gap_id";
 
 struct Overdue {
     device_id: String,
@@ -402,10 +404,15 @@ impl Database {
             analysis,
             older,
             next_before: last.filter(|_| older > 0),
+            findings: if before.is_none() {
+                unattached_findings(&conn, user_id)?
+            } else {
+                Vec::new()
+            },
         })
     }
 
-    /// Add up the gaps of a user's devices from `window_start` until `now`.
+    /// Add up the gaps of a user's devices from `window_start` until `now`, which may be in the past.
     ///
     /// # Errors
     ///
@@ -427,13 +434,13 @@ impl Database {
         )?;
         let outages = outages_within(&conn, (window_start, now))?;
         let mut summary = SilenceSummary::default();
-        for gap in gaps {
+        for gap in gaps.into_iter().filter(|gap| gap.started_at < now) {
             if gap.kind == GapKind::Sequence {
                 summary.sequence_gap_count += 1;
                 continue;
             }
             let from = gap.started_at.max(window_start);
-            let to = gap.ended_at.unwrap_or(now).max(from);
+            let to = gap.ended_at.unwrap_or(now).min(now).max(from);
             let server_down = covered_secs(&outages, (from, to));
             summary.gap_count += 1;
             summary.open_gap_count += u64::from(gap.ended_at.is_none());
@@ -505,7 +512,7 @@ fn previous_heartbeat(conn: &Connection, hb: &NewHeartbeat<'_>) -> Result<Previo
     })
 }
 
-fn heartbeat_interval(conn: &Connection, device_id: &str) -> Result<u64, DbError> {
+pub(super) fn heartbeat_interval(conn: &Connection, device_id: &str) -> Result<u64, DbError> {
     let interval = conn
         .query_row(
             "SELECT interval_sec FROM heartbeat_schedules WHERE device_id = ?1",
@@ -513,7 +520,10 @@ fn heartbeat_interval(conn: &Connection, device_id: &str) -> Result<u64, DbError
             |r| r.get(0),
         )
         .optional()?;
-    Ok(interval.map_or_else(|| policy_interval(None), from_i64))
+    Ok(interval.map_or_else(
+        || policy_interval(None),
+        |sec| stored_interval(from_i64(sec)),
+    ))
 }
 
 fn overdue_devices(conn: &Connection, now: u64) -> Result<Vec<Overdue>, DbError> {
@@ -531,9 +541,10 @@ fn overdue_devices(conn: &Connection, now: u64) -> Result<Vec<Overdue>, DbError>
                 device_id: r.get(0)?,
                 since: from_i64(r.get(1)?),
                 last_seq: from_i64(r.get(2)?),
-                interval_sec: r
-                    .get::<_, Option<i64>>(3)?
-                    .map_or_else(|| policy_interval(None), from_i64),
+                interval_sec: r.get::<_, Option<i64>>(3)?.map_or_else(
+                    || policy_interval(None),
+                    |sec| stored_interval(from_i64(sec)),
+                ),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
@@ -644,6 +655,7 @@ fn select_gaps(
     let mut gaps = conn
         .prepare(&format!(
             "SELECT {GAP_COLUMNS} FROM gaps g JOIN devices d ON d.id = g.device_id
+             LEFT JOIN gap_journals j ON j.gap_id = g.id
              WHERE d.user_id = ?1 AND {condition}"
         ))?
         .query_map(values, |r| map_gap(r, now))?
@@ -656,6 +668,14 @@ fn select_gaps(
         let relaxations = Relaxations::read(conn, user_id, (since, now))?;
         for gap in &mut gaps {
             gap.grants = grants_during(&relaxations.known, gap);
+        }
+    }
+    let ids = gaps.iter().map(|gap| gap.id);
+    if let (Some(first), Some(last)) = (ids.clone().min(), ids.max()) {
+        for finding in attached_findings(conn, user_id, (first, last))? {
+            if let Some(gap) = gaps.iter_mut().find(|gap| Some(gap.id) == finding.gap_id) {
+                gap.findings.push(finding);
+            }
         }
     }
     Ok(gaps)
@@ -671,7 +691,11 @@ fn map_gap(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Gap> {
         id: from_i64(r.get(0)?),
         device_id: r.get(1)?,
         kind: GapKind::parse(&r.get::<_, String>(2)?),
-        cause: GapCause::parse(&r.get::<_, String>(3)?),
+        cause: if r.get::<_, Option<i64>>(12)?.is_some() {
+            GapCause::OfflineJournalIntact
+        } else {
+            GapCause::parse(&r.get::<_, String>(3)?)
+        },
         started_at,
         ended_at,
         duration_sec: ended_at.unwrap_or(now).saturating_sub(started_at),
@@ -685,6 +709,7 @@ fn map_gap(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Gap> {
         skipped_heartbeats: next_seq.map(|next| next.saturating_sub(after_seq.saturating_add(1))),
         uptime_before_sec: optional(10)?,
         uptime_after_sec: optional(11)?,
+        findings: Vec::new(),
     })
 }
 

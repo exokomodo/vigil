@@ -3,5 +3,6 @@
   "BuiltInDnsClientEnabled": false,
   "ForceGoogleSafeSearch": true,
   "ForceYouTubeRestrict": 1,
-  "IncognitoModeAvailability": 1
+  "IncognitoModeAvailability": 1,
+  "BrowserGuestModeEnabled": false
 }

@@ -583,7 +583,7 @@ fn make_event(
 /// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell
 /// exports the settings from `$1` (a systemd-style `EnvironmentFile`) into the process environment and
 /// replaces itself with the daemon binary `$0`, keeping `VIGIL_ENROLLMENT_TOKEN` out of `argv`.
-const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --state-dir /var/db/vigil"#;
+const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --release-holders "$VIGIL_RELEASE_HOLDERS" --state-dir /var/db/vigil"#;
 
 fn validate_plist_path(name: &str, value: &str) -> Result<(), MacosError> {
     if value.is_empty() || value.chars().any(char::is_control) {
@@ -785,6 +785,10 @@ pub struct MacosStatusReport {
     pub portal_url: Option<String>,
     /// Active signed policy version, when running inside a live daemon loop.
     pub policy_version: Option<u64>,
+    /// Service, DNS proxy, firewall watchdog and heartbeat status. Snapshots from before it was added
+    /// read as all unknown.
+    #[serde(default)]
+    pub operational: crate::status::OperationalStatus,
 }
 
 /// Format a [`ProtectionTier`] using its canonical wire identifier (`TIER_2_HARDENED`, etc.).
@@ -890,6 +894,7 @@ pub fn build_macos_status_report(
         checked_at,
         portal_url,
         policy_version,
+        operational: crate::status::OperationalStatus::default(),
     }
 }
 
@@ -944,6 +949,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   echo "Missing $CONFIG_PATH. Create it, readable by root only, with these lines:" >&2
   echo "  VIGIL_SERVER_URL=<address of the server>" >&2
   echo "  VIGIL_MODERATOR_PK=<the moderator's public key>" >&2
+  echo "  VIGIL_RELEASE_HOLDERS=<public keys of the others who can release this Mac with the moderator, separated by commas>" >&2
   echo "  VIGIL_ENROLLMENT_TOKEN=<enrollment token, needed for the first start only>" >&2
   exit 1
 fi
@@ -1076,6 +1082,21 @@ mod tests {
         assert_eq!(degraded.issues.len(), 2);
         assert_eq!(degraded.next_steps.len(), 2);
         assert!(degraded.summary.contains("Attention needed"));
+    }
+
+    #[test]
+    fn the_operational_status_starts_unknown_and_older_snapshots_still_parse() {
+        let report =
+            build_macos_status_report(MacosPosture::healthy(100), 1_700_000_000, None, None);
+        assert_eq!(
+            report.operational,
+            crate::status::OperationalStatus::default()
+        );
+
+        let mut older = serde_json::to_value(&report).expect("json");
+        older.as_object_mut().expect("object").remove("operational");
+        let parsed: MacosStatusReport = serde_json::from_value(older).expect("older snapshot");
+        assert_eq!(parsed, report);
     }
 
     #[test]

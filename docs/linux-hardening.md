@@ -53,9 +53,14 @@ sudo install -m 0600 /dev/null /etc/vigil/daemon.env
 sudo tee /etc/vigil/daemon.env > /dev/null <<'EOF'
 VIGIL_SERVER_URL=https://vigil.example.org
 VIGIL_MODERATOR_PK=<the Moderator's public key>
+VIGIL_RELEASE_HOLDERS=<public keys of the other key holders, separated by commas>
 VIGIL_ENROLLMENT_TOKEN=<enrollment token from the console>
 EOF
 ```
+
+Two of the key holders together, the Moderator included, can release the device. Name at least two others, so that a
+lost key does not make the device impossible to release. Without any, it cannot be released until one is added. See
+[Who can release a device](./architecture/trust-and-keys.md#who-can-release-a-device).
 
 The enrollment token is read from the environment once, on the first start, without appearing on the daemon's
 command line. The daemon then continues from `/var/lib/vigil`, so remove that line afterwards.
@@ -63,7 +68,7 @@ command line. The daemon then continues from `/var/lib/vigil`, so remove that li
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 
 - Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root.
-- `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that a Moderator signed ends it for good.
+- `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that enough key holders signed ends it for good.
 - `ProtectSystem=strict`, `NoNewPrivileges=true`, `ProtectHome=true`, and `StateDirectoryMode=0700` isolate device identity keys and anti-rollback state in `/var/lib/vigil`.
 - [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from stopping, restarting, disabling or masking `vigil-daemon.service` and `nftables.service`, overriding NetworkManager DNS, or editing the system clock via `timedatectl`.
 
@@ -88,15 +93,23 @@ printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
 sudo chattr +i /etc/resolv.conf
 ```
 
-### Managed Browser Policies (Disable Built-In DoH)
+### Managed Browser Policies
 
-Install the bundled managed policies so Chromium, Google Chrome, and Firefox cannot silently bypass the local DNS resolver via built-in DNS-over-HTTPS:
+Install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
 
 ```sh
-# Chromium & Google Chrome
-sudo install -d -m 0755 /etc/chromium/policies/managed /etc/opt/chrome/policies/managed
-vigil-daemon print-templates --kind chromium | sudo tee /etc/chromium/policies/managed/vigil.json
-vigil-daemon print-templates --kind chromium | sudo tee /etc/opt/chrome/policies/managed/vigil.json
+# Browsers built on Chromium. Each reads its own directory only.
+while read -r kind dir; do
+  sudo install -d -m 0755 "$dir/policies/managed"
+  vigil-daemon print-templates --kind "$kind" | sudo tee "$dir/policies/managed/vigil.json"
+done <<'LIST'
+chromium /etc/chromium
+chrome   /etc/opt/chrome
+brave    /etc/brave
+edge     /etc/opt/edge
+vivaldi  /etc/vivaldi
+opera    /etc/opt/opera
+LIST
 
 # Firefox
 sudo install -d -m 0755 /etc/firefox/policies
@@ -105,7 +118,8 @@ vigil-daemon print-templates --kind firefox | sudo tee /etc/firefox/policies/pol
 
 Verify inside browsers:
 
-- Chrome / Chromium: navigate to `chrome://policy` and confirm `DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false` and `IncognitoModeAvailability = 1`.
+- Chromium, Chrome, Brave, Vivaldi and Edge: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
+- Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
 - Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`) and `DisablePrivateBrowsing = true`.
 
 ---
@@ -156,5 +170,5 @@ Execute every check below from the **non-`sudo` daily user** account:
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |
 | Daemon stop or disable denied | `systemctl stop vigil-daemon` and `systemctl disable vigil-daemon` | Polkit access denied |
 | Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
-| Clean unenroll | Moderator issues `UnenrollGrant` | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
-| Offline unenroll | Moderator provides offline code `9` | `inet vigil` cleanly flushed. The server records `CLEAN_UNENROLL` if [it recently generated the code](./architecture/trust-and-keys.md#what-the-server-records), and otherwise `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` |
+| Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
+| Release with one signature | Moderator signs alone | Refused by the server and the daemon |

@@ -11,19 +11,30 @@
 //!   agent (`agent`);
 //! - The queue of unacknowledged reports (`outbox`) and the state directory that keeps it, the
 //!   device's identity and its sequence number across restarts (`state`);
+//! - The signed, hash-chained journal that proves what happened while the server could not be reached
+//!   (`journal`);
 //! - The uses of single-use grants (`grant_ledger`);
+//! - Today's app sessions under the policy's app limits, and the limit events to report (`app_limits`);
+//! - Which app sessions a sample of the foreground starts, continues and ends (`app_sessions`);
 //! - The check whether people on the device can become root (`health`);
-//! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
+//! - What `vigil-daemon status` reports about the running daemon (`status`);
+//! - Samples of the foreground app and idle state, for usage reports (`usage`);
+//! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
 pub mod agent;
+pub mod app_limits;
+pub mod app_sessions;
 pub mod dns_proxy;
 pub mod firewall;
 pub mod grant_ledger;
 pub mod health;
+pub mod journal;
 pub mod macos;
 pub mod outbox;
 pub mod state;
+pub mod status;
 pub mod templates;
+pub mod usage;
 pub mod windows;
 
 pub use agent::{

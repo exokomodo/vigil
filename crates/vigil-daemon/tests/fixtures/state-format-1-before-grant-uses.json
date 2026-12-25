@@ -1,0 +1,36 @@
+{
+  "format": 1,
+  "device_id": "dev_fixture",
+  "device_key_b64": "fake-device-key",
+  "offline_secret_b64": "fake-offline-secret",
+  "moderator_pk_b64": "fake-moderator-key",
+  "server_pk_b64": "fake-server-key",
+  "last_seq": 41,
+  "offline_counter": 3,
+  "clock_high_water": 1797600000,
+  "policy": null,
+  "outbox": {
+    "events": [
+      {
+        "event_id": "evt_unsent",
+        "ts": 1797600000,
+        "severity": "HIGH_TAMPER",
+        "kind": "DAEMON_KILLED_RESTARTED",
+        "metadata": {
+          "stopped_cleanly": false
+        }
+      }
+    ],
+    "counters": {
+      "dns_queries_total": 12,
+      "dns_blocked": 2,
+      "sni_blocked": 1,
+      "bypass_attempts_blocked": 0
+    },
+    "dropped": {}
+  },
+  "unreadable_grants": [],
+  "released": false,
+  "stopped_cleanly": true,
+  "saved_at": 1797600000
+}

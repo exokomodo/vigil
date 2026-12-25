@@ -4,6 +4,8 @@
   "version": "0.1.0",
   "description": "Public-domain (MIT-0) optional WebExtension enforcing Vigil URL-path, search-query keyword, and DOM safe-mode rules without TLS MITM.",
   "permissions": [
+    "alarms",
+    "idle",
     "storage",
     "webNavigation"
   ],

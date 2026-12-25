@@ -19,15 +19,21 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
-| Linux | Workspace, release binaries | All Rust tests | Real `nftables` rules, the systemd unit |
+| Linux | Workspace, release binaries | All Rust tests, and the server, daemon and `vigilctl` together with real `nftables` rules | The systemd unit, releasing a device with real rules |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint` | The extension running in a browser |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium | The extension running in Firefox, or installed from a package |
 
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
+- `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
+  blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
+  not root plays the person who tries to get around it.
+- `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium with managed settings: page loads,
+  addresses changed with `history.pushState`, embedded frames, search terms, and the first page after the service
+  worker has stopped. It does not cover managed settings that cannot be read.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 
@@ -66,7 +72,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 
 | Function | Purpose |
 | --- | --- |
-| `vigil_ffi_verify_policy` | Check a signed policy and its version |
+| `vigil_ffi_verify_policy` | Check a signed policy, its version, and the user and device it names |
 | `vigil_ffi_validate_moderator_key` | Check a moderator public key before it is pinned |
 | `vigil_ffi_evaluate_dns_packet` | Decide on a DNS query or response |
 | `vigil_ffi_evaluate_sni` | Decide on a TLS or QUIC connection |
@@ -74,6 +80,8 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_verify_offline_response` | Check an offline code |
+| `vigil_ffi_verify_release` | Check a release that several key holders signed |
+| `vigil_ffi_verify_key_holder_change` | Check a change of the key holders and return the new set |
 
 When a policy denies categories and names a compiled blocklist, the DNS, SNI and URL functions need that list. If
 the caller passes none, they block every domain that no other rule decides and return a tamper kind to report.
@@ -101,12 +109,13 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | No | No | No |
+| `apps` | Measured and reported in an X11 session, not enforced | No | No |
 
 - The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
   Linux today.
-- `apps.deny` and curfew schedules are evaluated by `PolicyEvaluator::evaluate_app`, but no client calls
-  it. The `focus` profile's curfew is therefore not enforced. Configurable limits are planned in #34.
+- `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
+  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). The Apple and
+  Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage, not from a signed policy.
 
@@ -127,6 +136,38 @@ do not notice that the wall clock was changed.
   neither sent nor routed by the host, so the table does not filter them. The
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
+- A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
+  `seat0`, and for an X11 session asks `xprop` for the process of the focused window and reads its name from
+  `/proc`. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
+  counts for nothing. The X server has to let the `_vigil` user connect, for example after
+  `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown and heartbeats
+  carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
+  banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
+  they are known. Nothing reports websites yet.
+
+**App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
+`apps.limits` and the curfews. Limits are measured and reported, not enforced.
+
+- A session starts when a sample finds the app in the foreground, and ends when one finds another app, no app, an
+  idle or locked session, or nobody signed in. It then ended when the app was last seen, and the cool-down counts from
+  there. Every return to an app is therefore an open, also after a short look at another window. A visit that falls
+  between two samples is not seen.
+- Time counts as it does for usage: what passed since the last sample goes to the app that this one found, up to 30
+  seconds. Sleep, a stalled daemon and a corrected clock add nothing more.
+- An unknown foreground adds no time and ends no session. If the same app is there afterwards, also after a restart
+  of the daemon, the session goes on and is not another open.
+- A denied app keeps running, so its session goes on too: its time, its open and its end count like any other. The
+  first sample that denies queues `vigil.limit.reached`, once a day for each rule. If the next sample still finds the
+  app in use, `vigil.limit.overridden` follows, once a session. A `soft` limit queues both at once. `allow_app`
+  grants lift a limit, and the use of a single-use one begins when it is first needed.
+- Use of an app in `apps.deny` counts as time and queues no event.
+- The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
+  another category, such as `social` and `video` in the starter profiles, covers no app. One that names the process,
+  such as `steam`, works.
+- Time is trusted time. If the wall clock is more than 5 minutes off at any sample, the next heartbeat reports
+  `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
+  `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
+  blocked hours that passed meanwhile are not reported.
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
 when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`
@@ -142,26 +183,51 @@ The daemon does not redirect DNS traffic. The system resolver has to be pointed 
 container or virtual machine needs a resolver on the host that it can reach. TLS and QUIC inspection are not used on Linux.
 
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
-private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
-time, the [uses of single-use grants](./protocol.md#single-use-grants), and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+private key and offline secret, the pinned moderator key and release key holders, the sequence number, the policy in
+force, the latest trusted time, the [uses of single-use grants](./protocol.md#single-use-grants), usage not
+acknowledged yet, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
 
+**Journal.** `journal.rs` keeps the [device journal](./protocol.md#device-journal) in `journal.jsonl` in the same
+directory. Before each heartbeat is sent, the daemon appends the events queued since the last one, the usage if it
+changed, and a heartbeat tick, each signed with the device key, and syncs the file. After an acknowledged heartbeat
+it sends the entries the server has not acknowledged, oldest first, and removes them once the server acknowledges
+them. The first line of the file records the last acknowledged entry and the last entry ever sent. Above 8 MiB, the
+usage samples that were never sent are merged into one and the entries after them are signed again. Ticks and
+events are never merged or dropped, so the file can grow past that. A server without the journal route answers
+404, and the daemon starts the journal again from entry 1. A journal that cannot be read or does not verify is
+logged and not used, and the server's gaps then stay unexplained.
+
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
-daemon does not start, because enrolling again would leave the old device looking as if it went silent.
+daemon does not start, because enrolling again would leave the old device looking as if it went silent. A file
+whose `format` is newer than the daemon's is refused with its own message, which says to run the newer daemon and
+not to remove the file. A file from this version is refused that way by a daemon from before devices pinned their
+release key holders, since that daemon would lose them. The firewall rules stay in the kernel while the daemon is
+stopped.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
 directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it deletes the saved
 device and exits. The server compares the report with
-[grants that are active when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
-the grant expired is recorded as `UNINSTALL_ATTEMPT`.
+[releases that are valid when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
+the release expired is recorded as `UNINSTALL_ATTEMPT`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 
+**Status.** `vigil-daemon status`, as text or with `--json` under `operational`, reports the service manager's
+state for the daemon (`systemctl is-active` on Linux, `launchctl print` on macOS, `sc query` on Windows), whether
+the DNS proxy at `--dns-addr` answers one real query, whether the firewall rules were in force at the last
+heartbeat, the policy version in the saved state, and how long ago the server last accepted a heartbeat. That time
+is saved with the state and survives a restart. Anything it cannot tell is shown as unknown. The firewall result
+comes only from the snapshot that `run --status-file` writes. The DNS check depends on the upstream resolver and
+counts as one query. Reading the state directory (`--state-dir`, `/var/lib/vigil` by default) needs the daemon's
+user. `--dns-addr` defaults to `run`'s `127.0.0.1:5353`, so under the shipped unit, which listens on port 53, pass
+`--dns-addr 127.0.0.1:53`.
+
 **Running it as a service.** The unit in `crates/vigil-daemon/templates/` reads the server address, the moderator
-key and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
+key, the [release key holders](./trust-and-keys.md#who-can-release-a-device) and the first enrollment token from `/etc/vigil/daemon.env`. A test parses its command line, and that of the
 macOS `LaunchDaemon`, with the daemon's own argument parser. The daemon exits with status 0 only after a reported
 release, and with 143 when it is told to stop, so the unit restarts it in every case but the first. With
 `WatchdogSec` set, it also tells systemd that it is running, and a frozen daemon is killed and restarted.
@@ -262,7 +328,7 @@ cargo build --release -p vigil-daemon
 - Nothing reads the saved provisioning settings, so the app does not enroll.
 - Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops all packets and
   reports it. The way in, `applySignedPolicy`, has Rust verify the signature against the moderator key pinned at
-  provisioning. It takes no grants, because the C ABI cannot verify one (#28).
+  provisioning. It takes no grants, because the C ABI cannot verify one.
 - Rust checks the moderator key before it is pinned. A key that it refuses is not stored, no locks are applied, and
   that is reported.
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
@@ -274,7 +340,8 @@ cargo build --release -p vigil-daemon
   kind. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags is not rate-bounded here.
 - There is no app screen and no usage reporting (#31).
-- The app cannot release a device: nothing clears Device Owner or lifts its locks (#28).
+- The app cannot release a device: nothing clears Device Owner or lifts its locks. The C ABI can verify a release, but
+  the app pins no release key holders and does not call it.
 
 **Build.** This needs the Android SDK and `libvigil_ffi.so` for each ABI in
 `shims/android/app/src/main/jniLibs/`. `make build/shims/android` builds the debug app without the libraries,
@@ -297,7 +364,8 @@ which compiles but cannot call Rust. See the [Android guide](../android-hardenin
   the filter drop all traffic and report it once.
 - The packet tunnel answers blocked DNS queries but has no code to forward allowed traffic.
 - No curfew is registered. Schedules have to come from a verified policy, and the C ABI cannot derive them yet.
-- Nothing in the shim removes or narrows a shield, because the C ABI cannot verify a release grant (#28).
+- Nothing in the shim removes or narrows a shield. The C ABI can verify a release, but the shim pins no release key
+  holders and does not call it.
 - There is no app target, extension target or entitlements in the repository.
 - Usage signals are planned in #33. Whether the strongest mode should require supervision is open in #37.
 
@@ -321,19 +389,46 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   otherwise. Right after the browser starts, that can take a few seconds.
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
+- `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
+  local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
+  tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
+  nothing, so a closed browser or a sleeping computer adds no time. Banking, health and password manager sites are
+  kept by category only. The records stay in local storage.
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
-`crates/vigil-core/src/url_filter.rs`, so a change to one needs the same change in the other.
+`crates/vigil-core/src/url_filter.rs`, and `usage.ts` reimplements `RegistrableDomain::from_host`, so a change to
+one needs the same change in the other.
 
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
-  signature, contact the server or report events.
+  signature, contact the server or report events. The usage it keeps is therefore never sent (#32).
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
   does not reach it.
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
+
+### Managed policies on Linux
+
+`vigil-daemon print-templates` prints a policy for each browser. The Chromium browsers share one base in
+`crates/vigil-daemon/templates/`, and `CHROMIUM_BROWSERS` in `templates.rs` holds what differs. The base turns off
+DNS over HTTPS, the built-in DNS client, and private and guest windows, and turns on SafeSearch for Google and the
+restricted mode of YouTube. Nothing installs the files yet (#263), and they do not install the extension (#202).
+
+These were tried by hand, headless, with the packages for Debian. Each browser read only the directory listed, and
+the extension passed the checks of page loads, changed addresses, frames, searches and a stopped service worker.
+
+| Browser | Version tried | Directory | Added to the base | Not covered |
+| --- | --- | --- | --- | --- |
+| Brave | 1.101.68 | `/etc/brave/policies/managed` | Tor windows and VPN off | |
+| Edge | 159.0.4402.72 | `/etc/opt/edge/policies/managed` | SafeSearch for Bing | No policy for its built-in VPN was found |
+| Vivaldi | 8.3.4191.64 | `/etc/vivaldi/policies/managed` | VPN off | |
+| Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | No policy for its built-in VPN was found. It has no page that lists policies. Of the policies, only DNS over HTTPS was seen to apply |
+
+The Chromium and Chrome policies were not tried this way. Neither were Snap and Flatpak packages, time per website,
+and whether the VPN and Tor features are really gone: the browsers accepted those policies, which is all that was
+checked. A browser that Vigil does not manage is not reported.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:

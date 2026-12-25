@@ -6,7 +6,7 @@ text form, are in [trust-and-keys.md](./architecture/trust-and-keys.md#moderator
 
 ## How it works
 
-`sign-policy` and `sign-grant` take either `--key <file>` or `--key-cmd "<command>"`:
+`sign-policy`, `sign-grant`, `sign-release`, `sign-key-holders` and `cosign` take either `--key <file>` or `--key-cmd "<command>"`:
 
 ```sh
 vigilctl sign-policy --policy policy.toml --key-cmd 'pass show vigil/signing-key' --out policy.signed.json

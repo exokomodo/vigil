@@ -1,6 +1,7 @@
 * text=auto eol=lf
 *.woff2 binary
 *.jar binary
+*.db binary
 *.bat text eol=crlf
 
 # Collapsed in reviews. web/dist/index.html and styles.css are written by hand.

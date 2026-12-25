@@ -1,0 +1,529 @@
+//! How a device turns samples of the foreground app into a [`UsageReport`]: which category an app is in,
+//! which apps are reported by category only, and how browser time is shared out among websites.
+
+use serde::{Deserialize, Serialize};
+
+use crate::content::RegistrableDomain;
+use crate::sensitive_apps::{
+    BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
+    BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
+};
+use crate::usage::{
+    AppCategory, AppId, MAX_USAGE_AGE_DAYS, MAX_USAGE_RECORDS, USAGE_BUCKET_SECS, UsageAttributes,
+    UsagePeriod, UsageRecord, UsageReport,
+};
+
+/// The app ID reported in place of a sensitive app, which is reported by its category only.
+pub const SENSITIVE_APP_ID: &str = "vigil.sensitive";
+
+/// Web browsers, matched as [`matches_any_pattern`] does.
+const BROWSERS: &[&str] = &[
+    "firefox",
+    "chrome",
+    "chromium",
+    "brave",
+    "msedge",
+    "opera",
+    "vivaldi",
+    "librewolf",
+    "epiphany",
+    "safari",
+    "org.mozilla.",
+    "com.google.chrome",
+    "com.apple.safari",
+    "com.microsoft.edgemac",
+    "com.brave.browser",
+];
+
+/// The category of an app, and whether it is sensitive and so reported by category only.
+#[must_use]
+pub fn categorize_app(app: &AppId) -> (AppCategory, bool) {
+    let app = app.as_str().to_ascii_lowercase();
+    if matches_any_pattern(&app, BASELINE_BANKING_APPS) {
+        (AppCategory::Finance, true)
+    } else if matches_any_pattern(&app, BASELINE_HEALTHCARE_APPS) {
+        (AppCategory::Health, true)
+    } else if matches_any_pattern(&app, BASELINE_PASSWORD_MANAGERS)
+        || matches_any_pattern(&app, BASELINE_LOCK_SCREEN_APPS)
+    {
+        (AppCategory::System, true)
+    } else if matches_any_pattern(&app, BROWSERS) {
+        (AppCategory::Browsers, false)
+    } else {
+        (AppCategory::Uncategorized, false)
+    }
+}
+
+/// What may be reported about time in `app`: its ID and category, or for a sensitive app the category
+/// alone under [`SENSITIVE_APP_ID`].
+#[must_use]
+pub fn reported_attributes(app: &AppId) -> UsageAttributes {
+    let (category, sensitive) = categorize_app(app);
+    let app_id = if sensitive {
+        AppId::try_from(SENSITIVE_APP_ID.to_owned()).ok()
+    } else {
+        Some(app.clone())
+    };
+    UsageAttributes {
+        app_id,
+        app_category: Some(category),
+        domain: None,
+    }
+}
+
+/// Seconds counted for one app, or one website in a browser, in one bucket.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Tally {
+    start_unix_ts: u64,
+    utc_offset_min: i32,
+    attributes: UsageAttributes,
+    seconds: u32,
+}
+
+impl Tally {
+    fn same_place(&self, other: &Self) -> bool {
+        self.start_unix_ts == other.start_unix_ts
+            && self.utc_offset_min == other.utc_offset_min
+            && self.attributes.app_id == other.attributes.app_id
+    }
+
+    fn end(&self) -> u64 {
+        self.start_unix_ts + u64::from(USAGE_BUCKET_SECS)
+    }
+}
+
+/// Foreground time that the device has not yet seen acknowledged, in hourly buckets.
+///
+/// Totals are cumulative for each bucket, as [`UsageRecord`] asks, so a report may be sent again.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageAggregator {
+    // ponytail: linear search, a map keyed by bucket if a device ever holds thousands of entries.
+    tallies: Vec<Tally>,
+}
+
+impl UsageAggregator {
+    /// Count the `elapsed_secs` before `now` for `app`. Idle time, and time with no known app, count for
+    /// nothing.
+    pub fn record(
+        &mut self,
+        now: u64,
+        utc_offset_min: i32,
+        elapsed_secs: u32,
+        app: Option<&AppId>,
+        idle: bool,
+    ) {
+        if let (Some(app), false) = (app, idle) {
+            self.add(now, utc_offset_min, elapsed_secs, &reported_attributes(app));
+        }
+        self.forget_old(now);
+    }
+
+    /// Count the `elapsed_secs` before `now` for a website shown in `browser`. Only browsers have sites;
+    /// for any other app this does nothing.
+    pub fn record_site(
+        &mut self,
+        now: u64,
+        utc_offset_min: i32,
+        elapsed_secs: u32,
+        browser: &AppId,
+        domain: RegistrableDomain,
+    ) {
+        let mut attributes = reported_attributes(browser);
+        if attributes.app_category == Some(AppCategory::Browsers) {
+            attributes.domain = Some(domain);
+            self.add(now, utc_offset_min, elapsed_secs, &attributes);
+        }
+        self.forget_old(now);
+    }
+
+    fn add(
+        &mut self,
+        now: u64,
+        utc_offset_min: i32,
+        elapsed_secs: u32,
+        attributes: &UsageAttributes,
+    ) {
+        let bucket = u64::from(USAGE_BUCKET_SECS);
+        let offset_secs = i64::from(utc_offset_min) * 60;
+        let mut from = now.saturating_sub(u64::from(elapsed_secs));
+        while from < now {
+            // A bucket keeps its start and offset until it ends, also when the offset changes.
+            let open = self
+                .tallies
+                .iter()
+                .find(|t| t.start_unix_ts <= from && from < t.end())
+                .map(|t| (t.start_unix_ts, t.utc_offset_min));
+            let (start, utc_offset_min) = open.unwrap_or_else(|| {
+                let local = i64::try_from(from).unwrap_or(i64::MAX) + offset_secs;
+                let start = local - local.rem_euclid(i64::from(USAGE_BUCKET_SECS));
+                (
+                    u64::try_from(start - offset_secs).unwrap_or(0),
+                    utc_offset_min,
+                )
+            });
+            let until = now.min(start + bucket);
+            let seconds = u32::try_from(until - from).unwrap_or(USAGE_BUCKET_SECS);
+            let added = Tally {
+                start_unix_ts: start,
+                utc_offset_min,
+                attributes: attributes.clone(),
+                seconds,
+            };
+            match self
+                .tallies
+                .iter_mut()
+                .find(|t| t.same_place(&added) && t.attributes == added.attributes)
+            {
+                Some(tally) => {
+                    tally.seconds = tally.seconds.saturating_add(seconds).min(USAGE_BUCKET_SECS);
+                }
+                None => self.tallies.push(added),
+            }
+            from = until;
+        }
+    }
+
+    fn forget_old(&mut self, now: u64) {
+        let oldest = crate::usage::local_day(now, 0) - i64::from(MAX_USAGE_AGE_DAYS);
+        self.tallies
+            .retain(|t| crate::usage::local_day(t.start_unix_ts, t.utc_offset_min) >= oldest);
+    }
+
+    /// The report to send at `now`, oldest buckets first and at most [`MAX_USAGE_RECORDS`] records.
+    ///
+    /// Time in a browser that is known to belong to a website is reported for the website and taken off
+    /// the browser's own record, so it is never counted twice. A website never gets more time than its
+    /// browser had.
+    #[must_use]
+    pub fn report(&self, now: u64) -> UsageReport {
+        let period = UsagePeriod::until(now, MAX_USAGE_AGE_DAYS);
+        let mut records: Vec<UsageRecord> = Vec::new();
+        for app in self
+            .tallies
+            .iter()
+            .filter(|t| t.attributes.domain.is_none())
+        {
+            let mut sites: Vec<&Tally> = self
+                .tallies
+                .iter()
+                .filter(|t| t.attributes.domain.is_some() && t.same_place(app))
+                .collect();
+            sites.sort_by(|a, b| {
+                b.seconds
+                    .cmp(&a.seconds)
+                    .then_with(|| domain_name(a).cmp(domain_name(b)))
+            });
+            let mut remaining = app.seconds;
+            for site in sites {
+                let seconds = site.seconds.min(remaining);
+                remaining -= seconds;
+                records.push(as_record(site, seconds));
+            }
+            records.push(as_record(app, remaining));
+        }
+        records.retain(|r| r.foreground_seconds > 0 && r.check(period).is_ok());
+        records.sort_by_key(|r| r.start_unix_ts);
+        records.truncate(MAX_USAGE_RECORDS);
+        UsageReport {
+            records,
+            events: Vec::new(),
+        }
+    }
+
+    /// Forget the buckets that were complete at `now`, when `sent` was made, and that `sent` carried.
+    /// The bucket in progress is kept, because its totals go on growing.
+    pub fn acknowledge(&mut self, sent: &UsageReport, now: u64) {
+        let last_start = sent.records.iter().map(|r| r.start_unix_ts).max();
+        self.tallies.retain(|t| {
+            let carried = match last_start {
+                // Records are sent oldest first, so an earlier bucket left out of them had nothing to report.
+                Some(last) => {
+                    t.start_unix_ts < last
+                        || sent.records.iter().any(|r| {
+                            r.start_unix_ts == t.start_unix_ts
+                                && r.utc_offset_min == t.utc_offset_min
+                                && r.attributes == t.attributes
+                        })
+                }
+                None => false,
+            };
+            !(t.end() <= now && carried)
+        });
+        self.forget_old(now);
+    }
+}
+
+fn domain_name(tally: &Tally) -> &str {
+    tally
+        .attributes
+        .domain
+        .as_ref()
+        .map_or("", RegistrableDomain::as_str)
+}
+
+fn as_record(tally: &Tally, seconds: u32) -> UsageRecord {
+    UsageRecord {
+        start_unix_ts: tally.start_unix_ts,
+        utc_offset_min: tally.utc_offset_min,
+        foreground_seconds: seconds,
+        attributes: tally.attributes.clone(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const HOUR: u64 = 3_600;
+    /// 2026-12-20 08:00 UTC.
+    const T0: u64 = 1_797_753_600;
+
+    fn app(id: &str) -> AppId {
+        AppId::try_from(id.to_owned()).expect("app id")
+    }
+
+    fn domain(name: &str) -> RegistrableDomain {
+        RegistrableDomain::try_from(name.to_owned()).expect("domain")
+    }
+
+    fn seconds_of(report: &UsageReport, app_id: &str, domain: Option<&str>) -> Vec<(u64, u32)> {
+        report
+            .records
+            .iter()
+            .filter(|r| {
+                r.attributes.app_id.as_ref().map(AppId::as_str) == Some(app_id)
+                    && r.attributes.domain.as_ref().map(RegistrableDomain::as_str) == domain
+            })
+            .map(|r| (r.start_unix_ts, r.foreground_seconds))
+            .collect()
+    }
+
+    fn assert_valid(report: &UsageReport, now: u64) {
+        let period = UsagePeriod::until(now, MAX_USAGE_AGE_DAYS);
+        for record in &report.records {
+            assert_eq!(record.check(period), Ok(()), "{record:?}");
+        }
+    }
+
+    #[test]
+    fn time_adds_up_per_app_and_is_split_at_the_hour() {
+        let mut usage = UsageAggregator::default();
+        let editor = app("org.gnome.TextEditor");
+        usage.record(T0 + 60, 0, 120, Some(&editor), false);
+        usage.record(T0 + 90, 0, 30, Some(&editor), false);
+        usage.record(T0 + 100, 0, 10, Some(&app("firefox")), false);
+        let report = usage.report(T0 + 100);
+        assert_eq!(
+            seconds_of(&report, "org.gnome.TextEditor", None),
+            [(T0 - HOUR, 60), (T0, 90)]
+        );
+        assert_eq!(seconds_of(&report, "firefox", None), [(T0, 10)]);
+        assert_eq!(
+            report.records[0].attributes.app_category,
+            Some(AppCategory::Uncategorized)
+        );
+        assert_valid(&report, T0 + 100);
+    }
+
+    #[test]
+    fn buckets_follow_the_local_hour() {
+        let mut usage = UsageAggregator::default();
+        // At +05:30 the local hour turns at half past the UTC hour.
+        usage.record(T0 + 1_860, 330, 120, Some(&app("firefox")), false);
+        let report = usage.report(T0 + 1_860);
+        assert_eq!(
+            seconds_of(&report, "firefox", None),
+            [(T0 - 1_800, 60), (T0 + 1_800, 60)]
+        );
+        assert_valid(&report, T0 + 1_860);
+    }
+
+    #[test]
+    fn a_bucket_keeps_its_offset_until_it_ends() {
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        usage.record(T0 + 60, 60, 60, Some(&firefox), false);
+        // The clocks change half an hour in.
+        usage.record(T0 + 1_860, 0, 60, Some(&firefox), false);
+        usage.record(T0 + HOUR + 60, 0, 120, Some(&firefox), false);
+        let report = usage.report(T0 + HOUR + 60);
+        let buckets: Vec<_> = report
+            .records
+            .iter()
+            .map(|r| (r.start_unix_ts, r.utc_offset_min, r.foreground_seconds))
+            .collect();
+        assert_eq!(buckets, [(T0, 60, 180), (T0 + HOUR, 0, 60)]);
+        assert_valid(&report, T0 + HOUR + 60);
+    }
+
+    #[test]
+    fn idle_time_and_unknown_apps_count_for_nothing() {
+        let mut usage = UsageAggregator::default();
+        usage.record(T0 + 60, 0, 60, Some(&app("firefox")), true);
+        usage.record(T0 + 120, 0, 60, None, false);
+        usage.record(T0 + 120, 0, 0, Some(&app("firefox")), false);
+        assert_eq!(usage.report(T0 + 120), UsageReport::default());
+    }
+
+    #[test]
+    fn sensitive_apps_are_reported_by_category_only() {
+        for (id, category) in [
+            ("com.chase.mobile", AppCategory::Finance),
+            ("mychart", AppCategory::Health),
+            ("keepassxc", AppCategory::System),
+            ("org.keepassxc.KeePassXC", AppCategory::System),
+            ("1password", AppCategory::System),
+        ] {
+            let mut usage = UsageAggregator::default();
+            usage.record(T0 + 60, 0, 60, Some(&app(id)), false);
+            let report = usage.report(T0 + 60);
+            assert_eq!(report.records.len(), 1, "{id}");
+            let attributes = &report.records[0].attributes;
+            assert_eq!(
+                attributes.app_id.as_ref().map(AppId::as_str),
+                Some(SENSITIVE_APP_ID),
+                "{id}"
+            );
+            assert_eq!(attributes.app_category, Some(category), "{id}");
+            assert_eq!(attributes.domain, None, "{id}");
+            assert!(!serde_json::to_string(&report).expect("json").contains(id));
+        }
+    }
+
+    #[test]
+    fn browsers_are_recognized() {
+        for id in [
+            "firefox",
+            "org.mozilla.firefox",
+            "com.google.Chrome",
+            "msedge.exe",
+            "brave",
+        ] {
+            assert_eq!(
+                categorize_app(&app(id)),
+                (AppCategory::Browsers, false),
+                "{id}"
+            );
+        }
+        assert_eq!(
+            categorize_app(&app("code")),
+            (AppCategory::Uncategorized, false)
+        );
+    }
+
+    #[test]
+    fn browser_time_on_a_site_is_counted_for_the_site_and_not_twice() {
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        usage.record(T0 + 600, 0, 600, Some(&firefox), false);
+        usage.record_site(T0 + 600, 0, 400, &firefox, domain("example.com"));
+        let report = usage.report(T0 + 600);
+        assert_eq!(
+            seconds_of(&report, "firefox", Some("example.com")),
+            [(T0, 400)]
+        );
+        assert_eq!(seconds_of(&report, "firefox", None), [(T0, 200)]);
+        let total: u32 = report.records.iter().map(|r| r.foreground_seconds).sum();
+        assert_eq!(total, 600);
+        assert_valid(&report, T0 + 600);
+    }
+
+    #[test]
+    fn a_site_never_gets_more_time_than_its_browser_had() {
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        usage.record(T0 + 300, 0, 300, Some(&firefox), false);
+        usage.record_site(T0 + 300, 0, 250, &firefox, domain("example.com"));
+        usage.record_site(T0 + 300, 0, 200, &firefox, domain("example.org"));
+        // A site in a browser that was never in the foreground has no time at all.
+        usage.record_site(T0 + 300, 0, 100, &app("chromium"), domain("example.net"));
+        let report = usage.report(T0 + 300);
+        assert_eq!(
+            seconds_of(&report, "firefox", Some("example.com")),
+            [(T0, 250)]
+        );
+        assert_eq!(
+            seconds_of(&report, "firefox", Some("example.org")),
+            [(T0, 50)]
+        );
+        assert_eq!(seconds_of(&report, "firefox", None), []);
+        assert_eq!(seconds_of(&report, "chromium", Some("example.net")), []);
+        assert_valid(&report, T0 + 300);
+    }
+
+    #[test]
+    fn only_a_browser_has_sites() {
+        let mut usage = UsageAggregator::default();
+        let editor = app("code");
+        usage.record(T0 + 60, 0, 60, Some(&editor), false);
+        usage.record_site(T0 + 60, 0, 60, &editor, domain("example.com"));
+        assert_eq!(seconds_of(&usage.report(T0 + 60), "code", None), [(T0, 60)]);
+        assert_eq!(usage.report(T0 + 60).records.len(), 1);
+    }
+
+    #[test]
+    fn acknowledged_complete_buckets_are_forgotten_and_the_current_one_kept() {
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        usage.record(T0 + 60, 0, 120, Some(&firefox), false);
+        let sent = usage.report(T0 + 60);
+        usage.acknowledge(&sent, T0 + 60);
+        assert_eq!(
+            seconds_of(&usage.report(T0 + 60), "firefox", None),
+            [(T0, 60)]
+        );
+        // The current bucket goes on adding up from where it was.
+        usage.record(T0 + 120, 0, 60, Some(&firefox), false);
+        assert_eq!(
+            seconds_of(&usage.report(T0 + 120), "firefox", None),
+            [(T0, 120)]
+        );
+    }
+
+    #[test]
+    fn what_was_not_sent_is_kept() {
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        usage.record(T0 - HOUR + 60, 0, 60, Some(&firefox), false);
+        let sent = usage.report(T0 - HOUR + 60);
+        usage.record(T0 - 60, 0, 60, Some(&app("code")), false);
+        usage.acknowledge(&sent, T0);
+        let report = usage.report(T0);
+        assert_eq!(seconds_of(&report, "firefox", None), []);
+        assert_eq!(seconds_of(&report, "code", None), [(T0 - HOUR, 60)]);
+        usage.acknowledge(&UsageReport::default(), T0);
+        assert_eq!(usage.report(T0).records.len(), 1);
+    }
+
+    #[test]
+    fn old_usage_is_forgotten() {
+        let mut usage = UsageAggregator::default();
+        usage.record(T0 + 60, 0, 60, Some(&app("firefox")), false);
+        let later = T0 + (u64::from(MAX_USAGE_AGE_DAYS) + 2) * 24 * HOUR;
+        usage.record(later, 0, 0, None, false);
+        assert_eq!(usage.report(later), UsageReport::default());
+    }
+
+    #[test]
+    fn a_report_is_capped_oldest_first() {
+        let mut usage = UsageAggregator::default();
+        for n in 0..u32::try_from(MAX_USAGE_RECORDS).expect("count") + 5 {
+            usage.record(T0 + 60, 0, 60, Some(&app(&format!("app{n}"))), false);
+        }
+        usage.record(T0 - HOUR + 60, 0, 60, Some(&app("oldest")), false);
+        let report = usage.report(T0 + 60);
+        assert_eq!(report.records.len(), MAX_USAGE_RECORDS);
+        assert_eq!(seconds_of(&report, "oldest", None), [(T0 - HOUR, 60)]);
+    }
+
+    #[test]
+    fn it_survives_a_restart() {
+        let mut usage = UsageAggregator::default();
+        usage.record(T0 + 60, 0, 60, Some(&app("firefox")), false);
+        let saved = serde_json::to_string(&usage).expect("json");
+        assert_eq!(
+            serde_json::from_str::<UsageAggregator>(&saved).expect("read"),
+            usage
+        );
+    }
+}

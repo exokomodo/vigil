@@ -326,14 +326,9 @@ async fn every_route_refuses_callers_who_may_not_act_for_the_user() {
             .send()
             .await
             .expect("response");
-        let expected = if reads {
-            StatusCode::OK
-        } else {
-            StatusCode::UNAUTHORIZED
-        };
         assert_eq!(
             cookie.status(),
-            expected,
+            StatusCode::UNAUTHORIZED,
             "{method} {path} with only a cookie"
         );
     }
