@@ -79,8 +79,9 @@ pub enum DbError {
     #[error("secret decryption failed")]
     SecretDecryptionFailed,
 
-    /// JSON serialization error.
-    #[error("json error: {0}")]
+    /// JSON serialization error. The text leaves out what `serde_json` says, because that can quote the
+    /// value it could not read.
+    #[error("json error: {:?} at line {}, column {}", .0.classify(), .0.line(), .0.column())]
     Json(#[from] serde_json::Error),
 
     /// The log chain could not be extended or signed.
@@ -103,6 +104,21 @@ pub enum DbError {
         /// The newest version this build knows.
         supported: u32,
     },
+}
+
+/// The error for a row that could not be inserted. `taken` names the unique columns that a caller can
+/// choose the value of, as `SQLite` names them, each with what to say when the value is in use.
+fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
+    if let rusqlite::Error::SqliteFailure(code, Some(text)) = &err
+        && matches!(
+            code.extended_code.get(),
+            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+        )
+        && let Some((_, message)) = taken.iter().find(|(column, _)| text.contains(column))
+    {
+        return DbError::Conflict((*message).to_owned());
+    }
+    err.into()
 }
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
@@ -1020,7 +1036,8 @@ impl WriteTransaction<'_> {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the grant ID is already stored, or [`DbError::Sqlite`] on
+    /// failure.
     pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
         insert_grant(&self.0, grant)
     }
@@ -1835,7 +1852,22 @@ impl Database {
                 to_i64(created_at),
                 only_if_first
             ],
-        )?;
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[
+                    (
+                        "moderators.email",
+                        "a moderator with this email address is already registered",
+                    ),
+                    (
+                        "moderators.signing_key_id",
+                        "a moderator with this signing key is already registered; each moderator needs a key of their own",
+                    ),
+                ],
+            )
+        })?;
         if inserted == 0 {
             return Err(DbError::Conflict(
                 "a moderator is already registered".to_owned(),
@@ -1945,7 +1977,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the email address is in use, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_user(
         &self,
@@ -1962,7 +1995,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the email address is in use, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_user_with_primary(
         &self,
@@ -2165,8 +2199,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, or
-    /// [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, [`DbError::NotFound`] if
+    /// there is no such moderator, or [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn change_assignment(
         &self,
@@ -2180,6 +2214,16 @@ impl Database {
         let tx = conn.transaction()?;
         let current = list_assignments(&tx, user_id)?;
         check_assignment_change(&current, caller_id, moderator_id, role)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM moderators WHERE id = ?1)",
+            [moderator_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(DbError::NotFound(
+                "no moderator has the ID in moderator_id".to_owned(),
+            ));
+        }
         let assignment = upsert_assignment(&tx, moderator_id, user_id, role, now)?;
         tx.commit()?;
         Ok(assignment)
@@ -2665,7 +2709,19 @@ impl Database {
                 policy.signature_b64,
                 to_i64(policy.created_at),
             ],
-        )?;
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[
+                    ("policies.id", "a policy with this ID was already published"),
+                    (
+                        "idx_policies_unique_version",
+                        "a policy with this version was already published",
+                    ),
+                ],
+            )
+        })?;
         Ok(())
     }
 
@@ -2772,7 +2828,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the grant ID is already stored, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
@@ -3523,7 +3580,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if `command_uuid` was already queued, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn enqueue_mdm_command(
         &self,
@@ -3547,7 +3605,16 @@ impl Database {
                 queued_by,
                 to_i64(created_at),
             ],
-        )?;
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[(
+                    "mdm_commands.command_uuid",
+                    "a command with this command_uuid was already queued",
+                )],
+            )
+        })?;
         Ok(MdmCommandRecord {
             command_uuid: command_uuid.to_owned(),
             udid: udid.to_owned(),
@@ -4510,7 +4577,16 @@ fn insert_user(
         "INSERT INTO users (id, display_name, email, status, created_at)
          VALUES (?1, ?2, ?3, 'active', ?4)",
         params![id, display_name, norm_email, to_i64(created_at)],
-    )?;
+    )
+    .map_err(|err| {
+        insert_error(
+            err,
+            &[(
+                "users.email",
+                "a user with this email address already exists",
+            )],
+        )
+    })?;
     Ok(UserRecord {
         id: id.to_owned(),
         display_name: display_name.to_owned(),
@@ -4808,7 +4884,16 @@ fn insert_grant(conn: &Connection, grant: &UnlockGrantRecord) -> Result<(), DbEr
             grant.signature_b64,
             to_i64(grant.created_at),
         ],
-    )?;
+    )
+    .map_err(|err| {
+        insert_error(
+            err,
+            &[(
+                "unlock_grants.id",
+                "a grant with this ID was already submitted",
+            )],
+        )
+    })?;
     Ok(())
 }
 
