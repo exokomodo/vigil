@@ -1,6 +1,8 @@
 //! How long what a moderator issues may last, what stops counting when the moderator may no longer act
 //! for the user, which device a policy may name, and that the audit log holds no text a moderator typed.
 
+mod cosigned;
+
 use std::collections::HashMap;
 use std::net::SocketAddr;
 use std::sync::Arc;
@@ -13,14 +15,12 @@ use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, PolicyBundle, ServerKeypair,
-    SignedEnvelope, TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant, sign_policy,
+    CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret,
+    PolicyBundle, ServerKeypair, SignedEnvelope, TelemetrySeverity, UnlockGrant,
+    sign_device_request, sign_grant, sign_policy,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
-use vigil_server::db::{
-    AccessRequestRecord, Database, NewDevice, NewHeartbeat, QuorumApprovalRecord,
-    QuorumRequestRecord, UnlockGrantRecord,
-};
+use vigil_server::db::{AccessRequestRecord, Database, NewDevice, NewHeartbeat, UnlockGrantRecord};
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::destination::{DestinationPolicy, HostResolver};
 use vigil_server::grant_limits::{MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS};
@@ -100,6 +100,8 @@ fn harness() -> Harness {
             enrolled_at: T0,
         })
         .expect("device");
+        let keys = [PRIMARY, BACKUP].map(|id| &moderators[id].0);
+        cosigned::report_holders(&db, device_id, &cosigned::holders(&keys, 2), T0);
     }
     let clock = Arc::new(ManualServerClock::new(T0));
     let dispatcher = AlertDispatcher::new()
@@ -193,6 +195,13 @@ impl Harness {
             single_use: true,
         };
         sign_grant(&grant, &self.moderators[BACKUP].0).expect("sign")
+    }
+
+    /// A release of Sam's device with one signature.
+    fn signed_release(&self, moderator: &str, expires_at: u64) -> CosignedEnvelope {
+        cosigned::release(SAM_LAPTOP, (T0, expires_at))
+            .sign(&self.moderators[moderator].0)
+            .expect("sign")
     }
 
     async fn submit_grant(&self, scope: GrantScope, window: (u64, u64)) -> StatusCode {
@@ -313,7 +322,8 @@ async fn an_enrollment_token_lasts_a_day_at_most() {
 async fn a_two_person_request_lasts_a_week_at_most() {
     let h = harness();
     let path = format!("mod/devices/{SAM_LAPTOP}/unenroll-quorum");
-    let open = |ttl: Option<u64>| json!({ "reason": "test", "ttl_secs": ttl });
+    let envelope = h.signed_release(PRIMARY, T0 + DAY);
+    let open = |ttl: Option<u64>| json!({ "envelope": envelope, "ttl_secs": ttl });
     for refused in [7 * DAY + 1, u64::MAX] {
         let (status, _) = h.post(PRIMARY, &path, &open(Some(refused))).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
@@ -377,7 +387,7 @@ async fn a_login_code_works_only_while_its_issuer_may_act() {
 async fn grants_are_relayed_only_while_their_issuer_may_act() {
     let h = harness();
     h.issue_grant(GrantScope::PauseFiltering).await;
-    h.issue_grant(GrantScope::Unenroll).await;
+    h.issue_grant(GrantScope::TravelWindow).await;
     assert_eq!(h.relayed_grants().await, 2);
     h.set_backup_role("viewer").await;
     assert_eq!(h.relayed_grants().await, 0);
@@ -407,7 +417,6 @@ async fn a_grant_lasts_no_longer_than_the_maximum_for_its_scope() {
         (GrantScope::PauseFiltering, DAY),
         (GrantScope::CaptivePortalBypass, DAY),
         (GrantScope::TravelWindow, 7 * DAY),
-        (GrantScope::Unenroll, 14 * DAY),
         (GrantScope::AllowDomain("docs.example".to_owned()), 30 * DAY),
         (
             GrantScope::AllowApp("org.example.chat".to_owned()),
@@ -423,6 +432,18 @@ async fn a_grant_lasts_no_longer_than_the_maximum_for_its_scope() {
         let status = h.submit_grant(scope.clone(), (T0, T0 + max)).await;
         assert_eq!(status, StatusCode::CREATED, "{scope:?}");
     }
+}
+
+#[tokio::test]
+async fn no_grant_releases_a_device() {
+    let h = harness();
+    for window in [(T0, T0 + 600), (T0, T0 + 14 * DAY)] {
+        let status = h.submit_grant(GrantScope::Unenroll, window).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST);
+    }
+    // One that an earlier version stored is not relayed either.
+    h.store_earlier_grant(GrantScope::Unenroll, (T0, T0 + DAY));
+    assert_eq!(h.relayed_grants().await, 0);
 }
 
 #[tokio::test]
@@ -456,97 +477,47 @@ async fn every_route_that_takes_a_grant_applies_the_limits() {
         resolved_at: None,
     };
     h.state.db.create_access_request(&request).expect("request");
-    let quorum = format!("mod/devices/{SAM_LAPTOP}/unenroll-quorum");
-    let opened = h.post(PRIMARY, &quorum, &json!({ "reason": "test" })).await;
-    let id = opened.1["quorum"]["id"].as_str().expect("quorum id");
-
     let resolve = "mod/requests/req_1/resolve";
-    let approve = format!("mod/quorum/{id}/approve");
-    let unenroll = format!("mod/devices/{SAM_LAPTOP}/unenroll");
-    for (days, expected) in [
-        (31, [StatusCode::BAD_REQUEST; 4]),
-        (
-            1,
-            [
-                StatusCode::CREATED,
-                StatusCode::CREATED,
-                StatusCode::OK,
-                StatusCode::OK,
-            ],
-        ),
-    ] {
-        let window = (T0, T0 + days * DAY);
-        let release = || h.grant(GrantScope::Unenroll, window);
-        let pause = h.grant(GrantScope::PauseFiltering, window);
-        let calls = [
-            (unenroll.as_str(), json!(release())),
-            (
-                &quorum,
-                json!({ "reason": "test", "grant_envelope": release() }),
-            ),
-            (&approve, json!({ "grant_envelope": release() })),
-            (resolve, json!({ "approve": true, "grant_envelope": pause })),
-        ];
-        for ((path, body), expected) in calls.iter().zip(expected) {
-            assert_eq!(h.post(BACKUP, path, body).await.0, expected, "{days} days");
-        }
-        // Opening a request stores the grant with the request and does not relay it.
-        let relayed = if days == 1 { 3 } else { 0 };
-        assert_eq!(h.relayed_grants().await, relayed);
+    for (days, expected) in [(31, StatusCode::BAD_REQUEST), (1, StatusCode::OK)] {
+        let pause = h.grant(GrantScope::PauseFiltering, (T0, T0 + days * DAY));
+        let body = json!({ "approve": true, "grant_envelope": pause });
+        assert_eq!(h.post(BACKUP, resolve, &body).await.0, expected);
+        assert_eq!(h.relayed_grants().await, usize::from(days == 1));
+    }
+    let open = format!("mod/devices/{SAM_LAPTOP}/unenroll-quorum");
+    for (days, expected) in [(15, StatusCode::BAD_REQUEST), (14, StatusCode::CREATED)] {
+        let body = json!({ "envelope": h.signed_release(BACKUP, T0 + days * DAY) });
+        assert_eq!(h.post(BACKUP, &open, &body).await.0, expected);
     }
 }
 
 #[tokio::test]
-async fn an_earlier_overlong_release_in_an_open_request_needs_a_new_grant() {
+async fn an_overlong_release_in_an_open_request_is_not_approved() {
     let h = harness();
-    let envelope = h.grant(GrantScope::Unenroll, (T0, T0 + 365 * DAY));
-    let quorum = QuorumRequestRecord {
-        id: "qrm_1".to_owned(),
-        device_id: SAM_LAPTOP.to_owned(),
-        user_id: SAM.to_owned(),
-        action: "unenroll".to_owned(),
-        reason: "test".to_owned(),
-        requested_by: BACKUP.to_owned(),
-        required_approvals: 2,
-        status: "pending".to_owned(),
-        grant_id: None,
-        created_at: T0,
-        expires_at: T0 + DAY,
-        resolved_at: None,
-    };
-    h.state.db.create_quorum_request(&quorum).expect("quorum");
-    h.state
-        .db
-        .add_quorum_approval(&QuorumApprovalRecord {
-            quorum_id: quorum.id,
-            moderator_id: BACKUP.to_owned(),
-            moderator_key_id: envelope.moderator_key_id,
-            grant_payload_jcs: Some(envelope.payload_jcs),
-            signature_b64: Some(envelope.signature_ed25519),
-            approved_at: T0,
-        })
-        .expect("approval");
-
-    let path = "mod/quorum/qrm_1/approve";
-    let (status, _) = h.post(PRIMARY, path, &json!({})).await;
+    let release = cosigned::release(SAM_LAPTOP, (T0, T0 + 365 * DAY));
+    let backup = &h.moderators[BACKUP].0;
+    let id = cosigned::store_release(
+        &h.state.db,
+        SAM,
+        &release,
+        &[(BACKUP, backup)],
+        "pending",
+        T0,
+    );
+    let mut envelope = release.sign(backup).expect("sign");
+    envelope
+        .add_signature(CosignedKind::Release, &h.moderators[PRIMARY].0)
+        .expect("sign");
+    let path = format!("mod/quorum/{id}/approve");
+    let (status, _) = h
+        .post(PRIMARY, &path, &json!({ "envelope": envelope }))
+        .await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert_eq!(h.relayed_grants().await, 0);
-
-    // The refused approval was not recorded, so the same moderator can still give it.
-    let grant = UnlockGrant {
-        grant_id: format!("grt_{}", random()),
-        device_id: SAM_LAPTOP.to_owned(),
-        issued_by_moderator_id: PRIMARY.to_owned(),
-        scope: GrantScope::Unenroll,
-        reason: "test".to_owned(),
-        not_before: T0,
-        expires_at: T0 + DAY,
-        single_use: true,
-    };
-    let envelope = sign_grant(&grant, &h.moderators[PRIMARY].0).expect("sign");
-    let body = json!({ "grant_envelope": envelope });
-    assert_eq!(h.post(PRIMARY, path, &body).await.0, StatusCode::OK);
-    assert_eq!(h.relayed_grants().await, 1);
+    let request = h.state.db.get_quorum_request(&id).expect("db");
+    assert_eq!(request.expect("request").status, "pending");
+    // The refused signature was not kept.
+    let approvals = h.state.db.list_quorum_approvals(&id).expect("db");
+    assert_eq!(approvals.len(), 1);
 }
 
 #[tokio::test]
@@ -655,7 +626,12 @@ async fn what_a_moderator_types_stays_out_of_the_audit_log() {
     let domain = GrantScope::AllowDomain(format!("{typed}.example.test"));
     h.issue_grant(domain).await;
     let quorum = format!("mod/devices/{SAM_LAPTOP}/unenroll-quorum");
-    let (status, _) = h.post(BACKUP, &quorum, &json!({ "reason": typed })).await;
+    let mut release = cosigned::release(SAM_LAPTOP, (T0, T0 + DAY));
+    release.reason.clone_from(&typed);
+    let envelope = release.sign(&h.moderators[BACKUP].0).expect("sign");
+    let (status, _) = h
+        .post(BACKUP, &quorum, &json!({ "envelope": envelope }))
+        .await;
     assert_eq!(status, StatusCode::CREATED);
     for path in [
         format!("mdm/enroll-profile/{SAM_LAPTOP}?topic={typed}&server_url=https://{typed}.test"),

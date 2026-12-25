@@ -167,7 +167,7 @@ fn kpi_groups_and_table_headers_expose_accessible_roles_and_scopes() {
     );
 
     let headers = opening_tags("th");
-    assert_eq!(headers.len(), 11);
+    assert_eq!(headers.len(), 12);
     for header in headers {
         assert_eq!(attribute(header, "scope"), "col", "<th {header}>");
     }

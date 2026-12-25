@@ -246,8 +246,9 @@ and ask.
 3. **Sensitive apps are never analysed.** Password managers, banking, health, lock screens and secure fields are
    excluded before a frame is captured. Policy can add exclusions but cannot remove these.
 4. **A device obeys only what it has verified itself**: policy and grants signed by the moderator key it pinned at
-   enrollment. The server relays them and is not trusted to have checked them, so a server that is compromised must
-   not be able to loosen a device. Offline codes are today's exception (#28).
+   enrollment, and releases signed by at least two of the key holders it pinned. The server relays them and is not
+   trusted to have checked them, so a server that is compromised must not be able to loosen a device. Today's
+   exceptions are the offline codes that pause filtering, and Apple devices that only MDM manages.
 5. **Missing data is never "nothing happened".** Silence, a skipped sequence number, a failed read and an absent
    field are findings to record and show. Never default an unknown to healthy, never swallow an error in a
    reporting path, and in the console show "unknown" and not zero. A switched-off client looks exactly like a quiet

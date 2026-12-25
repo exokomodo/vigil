@@ -33,7 +33,7 @@ Ed25519 over a domain-separation prefix, then the message. Canonical JSON is RFC
   devices reject every old, already signed envelope.
 - **Enum variants** (`TamperEventKind`, `GrantScope`, `ProtectionTier`, `TelemetrySeverity`). An old
   reader fails to parse the whole message. An unknown `GrantScope` also stops the daemon's
-  `sync_active_grants` from applying the other grants, including a release.
+  `sync_active_grants` from applying the other grants.
 - **Server time, device request, prefixes, canonicalization.** Any change breaks every peer that has
   not been updated.
 

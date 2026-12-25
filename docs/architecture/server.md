@@ -81,7 +81,7 @@ it begins.
 | `devices` | Public key, encrypted offline secret, tier, last heartbeat, state |
 | `device_moderator_pins` | Which moderator's key each device was given to pin at enrollment |
 | `policies` | Every published signed policy version |
-| `unlock_grants` | Signed grants, including releases |
+| `unlock_grants` | Signed grants |
 | `access_requests` | Exceptions requested from a device, and their outcome |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
@@ -102,10 +102,10 @@ it begins.
 | `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
 | `mdm_commands` | Queued MDM commands and their results |
 | `gateway_witness` | Last DNS gateway query per home device |
-| `quorum_requests` | Two-person release requests |
-| `quorum_approvals` | Approvals for those requests, with any attached grant |
+| `quorum_requests` | Releases and changes of the release key holders, which need several signatures |
+| `quorum_approvals` | The signatures for those requests |
+| `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `check_ins` | Notes and moods posted by the user or a moderator |
-| `offline_release_codes` | That a moderator generated an offline code releasing a device, for which challenge counter, and whether a release used it. Never the code |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
@@ -113,6 +113,8 @@ it begins.
 | `usage_status` | When each device last reported usage, and how much of it was refused |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
 | `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
+
+A database from an earlier version may also have `offline_release_codes`. Nothing reads or changes it any more.
 
 No table has a column for images or page content. A test fails when a column that can hold text is added without
 review.
@@ -138,7 +140,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body |
-| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
+| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests` | Signed device request |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
@@ -325,8 +327,8 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
-| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
+| Any role, including `viewer` | Read the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
@@ -363,11 +365,11 @@ lists several users records a view of every assigned one, because it shows all o
 
 A `viewer` sees that a release request or an MDM command exists, its state and its timestamps, but not
 signed or secret contents. The fields are left out of the response, not set to null, because null already
-means that no grant was attached or no response has arrived.
+means that nobody signed or no response has arrived.
 
 | Route | Left out for a `viewer` |
 | --- | --- |
-| `GET /api/v1/mod/quorum` | `grant_payload_jcs` and `signature_b64` in each approval |
+| `GET /api/v1/mod/quorum` | `envelope`, and `grant_payload_jcs` and `signature_b64` in each approval |
 | `GET /api/v1/mod/mdm/devices/{udid}` | `payload_plist` and `response_plist` in each command, and the enrollment's `push_magic` and `push_token_b64` |
 
 The quorum list applies the role that the caller holds for each entry's user.
@@ -420,10 +422,9 @@ a `viewer`, or have no assignment:
 | --- | --- |
 | Unused enrollment token | Refused with 409. The token is not used up |
 | Unused login code | Refused with 401, like an expired one |
-| Two-person request, or an approval of one | The request stays open, but [their approval does not count](./trust-and-keys.md#two-moderators) |
+| Signature on a release or a change of the key holders | [It does not count](./trust-and-keys.md#signing-a-release). A request that is open stays open, and an approved one that now lacks a signature is not relayed |
 | MDM command not delivered yet | Marked `cancelled` when the device next connects, with an `MDM_COMMAND_NOT_DELIVERED` audit entry. The commands behind it are delivered |
-| Generated offline release code | Not accepted as the reason for a release. [The device still accepts the code](./trust-and-keys.md#grants-from-a-former-moderator) |
-| Unexpired grant | Not relayed, not accepted as the reason for a release, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
+| Unexpired grant | Not relayed, and neither counted as a travel window nor as the cause of a gap. [A device that already holds it is not affected](./trust-and-keys.md#grants-from-a-former-moderator) |
 | Held passcode record | Stays, and says that the holder may no longer act. A primary moderator has to [hand it over](#held-passcodes) |
 | Published policy, enrolled device, user session, completed release | Unchanged |
 
@@ -461,7 +462,8 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
 | Item | Default | Maximum |
 | --- | --- | --- |
 | Enrollment token (`ttl_secs`) | 30 minutes | 24 hours |
-| Two-person release request (`ttl_secs`) | 24 hours | 7 days |
+| Request for a release or a change of the key holders (`ttl_secs`) | 24 hours | 7 days |
+| The signed release or change itself | 3 days with `vigilctl` | 14 days, which the device checks too |
 
 A longer one is refused with 400. The limits apply when the item is created, so one that an earlier version
 created with a longer lifetime keeps it. The lifetime of a login code cannot be chosen.
@@ -473,18 +475,15 @@ The signer chooses the validity window of a grant. The server refuses one with 4
 | --- | --- | --- |
 | `pause_filtering`, `captive_portal_bypass` | 24 hours | The longest pause an offline code gives |
 | `travel_window` | 7 days | It delays the dead-man's switch, so a longer trip needs another decision |
-| `unenroll` | 14 days | A two-person request can take 7 days, and a switched-off device then has a week to fetch it |
 | `allow_domain`, `allow_app` | 30 days | An exception needed for longer belongs in the policy |
 
 It also refuses a grant whose `not_before` is more than 7 days ahead. Both rules are defined in
-`crates/vigil-core/src/grant_limits.rs`. The server applies them wherever a grant is submitted, including one
-attached to a two-person request. `vigilctl sign-grant` refuses to sign outside them unless it is given
+`crates/vigil-core/src/grant_limits.rs`. The server applies them wherever a grant is submitted. A grant with the scope
+`unenroll` is always refused, because [a release needs several signatures](./trust-and-keys.md#release). `vigilctl sign-grant` refuses to sign outside them unless it is given
 `--server-will-not-relay`.
 
 A grant stored by an earlier version stays valid until it expires, except that a longer travel window stops
-delaying the dead-man's switch 7 days after its `not_before`. An earlier grant attached to a two-person
-request that is still open is passed over if it breaks these rules, and the final approver has to attach
-another. The rules apply to the server only:
+delaying the dead-man's switch 7 days after its `not_before`. The rules apply to the server only:
 [a device does not check them](./trust-and-keys.md#grants-that-last-too-long).
 
 ### Device requests
@@ -506,7 +505,7 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 | `travel` | The device would be `healthy`, and a heartbeat or sweep finds an active `travel_window` grant |
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
-| `unenrolled` | The device reported a release that matches [a stored grant or a generated offline code](./trust-and-keys.md#what-the-server-records) |
+| `unenrolled` | The device reported [a release that enough key holders signed](./trust-and-keys.md#what-the-server-records) |
 
 During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
 the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
@@ -541,7 +540,7 @@ One refused event does not affect the others or the heartbeat:
 | Report | Stored as | Audit entry |
 | --- | --- | --- |
 | A kind that only the server records | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER`, with the reported kind in its metadata | `EVENT_KIND_REJECTED` |
-| `CLEAN_UNENROLL` without a valid release grant or a matching offline code | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
+| `CLEAN_UNENROLL` without an approved release | `UNINSTALL_ATTEMPT` at `HIGH_TAMPER` | `CLEAN_UNENROLL_REJECTED` |
 | A kind that this server does not know | The kind as received, at `HIGH_TAMPER` or above, with `unknown_kind: true` and what was reported in its metadata | None |
 | An ID that the device already used for a different event | Its own kind, at `WARN` or above, under an ID from the server | `EVENT_ID_CONFLICT` |
 | An exact repeat of an earlier event | Nothing new, and no second alert | None |
@@ -813,7 +812,8 @@ moderator assigned to the user, in any role, if the alert meets the channel's `m
 Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMAN`. Channels default
 to `WARN`.
 
-Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest), reported events at `WARN` or above, releases,
+Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
+reported events at `WARN` or above, releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
 `tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level.
@@ -872,7 +872,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
-| Reported events, releases and MDM removal | None |
+| Reported events, releases, changed release key holders and MDM removal | None |
 
 Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
 setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
@@ -1095,17 +1095,18 @@ quorum steps, offline codes, login codes, user access, views of usage and of the
 [alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
 **Everyone assigned to a user can read the entries about that user, so an entry holds no text that a device, a user or
-a moderator wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
-domain or app, and a two-person request or a registration is logged without its reason or email address. The full
+a moderator wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope
+but not the domain or app, and a release request or a registration is logged without its reason or email address. The full
 record stays with the request or grant. Policies, grants and MDM commands carry an ID that the moderator's client
 chose, and that ID is logged as it is. A platform the server does not know is logged as `other`,
 an Apple UDID only if it looks like one, and the response to an MDM command names the command only if it exists.
 Entries that an earlier version wrote are kept as they are.
 
-A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. An approval that does
-not complete a two-person release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the approvers who
-counted and those whose role had lapsed. A grant stored for a device whose pinned moderator key the server does
-not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
+A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSED`. A later signature that does
+not complete a release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the moderators whose signatures
+counted and those whose role had lapsed. Changes of the key holders have the same three entries, starting with
+`KEY_HOLDER_CHANGE_`. A set that a device reports for the first time is logged as `RELEASE_KEYS_REPORTED`. A grant stored
+for a device whose pinned moderator key the server does not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's

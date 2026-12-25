@@ -474,7 +474,7 @@ fn derive_key_id(public_key_bytes: &[u8; 32]) -> String {
     format!("modkey_{}", URL_SAFE_NO_PAD.encode(&digest[..12]))
 }
 
-fn sign_domain_separated(
+pub(crate) fn sign_domain_separated(
     domain_prefix: &[u8],
     payload_jcs: &str,
     keypair: &ModeratorKeypair,
@@ -496,29 +496,43 @@ fn verify_envelope_signature(
         });
     }
 
+    verify_payload_signature(
+        &envelope.payload_jcs,
+        &envelope.signature_ed25519,
+        domain_prefix,
+        public_key,
+    )
+}
+
+/// Check that `payload_jcs` is canonical and that `public_key` signed it under `domain_prefix`. Returns its
+/// digest.
+pub(crate) fn verify_payload_signature(
+    payload_jcs: &str,
+    signature_ed25519: &str,
+    domain_prefix: &[u8],
+    public_key: &ModeratorPublicKey,
+) -> Result<[u8; 32], CryptoError> {
     // Ensure payload_jcs is canonical RFC 8785 JSON before trusting signature or deserializing.
-    let canonical = canonicalize_json_str(&envelope.payload_jcs)?;
-    if canonical != envelope.payload_jcs {
+    let canonical = canonicalize_json_str(payload_jcs)?;
+    if canonical != payload_jcs {
         return Err(CryptoError::NonCanonicalPayload);
     }
 
-    let sig_bytes = URL_SAFE_NO_PAD.decode(envelope.signature_ed25519.trim())?;
+    let sig_bytes = URL_SAFE_NO_PAD.decode(signature_ed25519.trim())?;
     let sig_array: [u8; 64] = sig_bytes
         .try_into()
         .map_err(|_| CryptoError::InvalidSignature)?;
     let signature = Signature::from_bytes(&sig_array);
 
-    let digest: [u8; 32] = Sha256::digest(envelope.payload_jcs.as_bytes()).into();
-    let mut message = Vec::with_capacity(domain_prefix.len() + digest.len());
-    message.extend_from_slice(domain_prefix);
-    message.extend_from_slice(&digest);
-
     public_key
         .verifying_key
-        .verify_strict(&message, &signature)
+        .verify_strict(
+            &build_signing_message(domain_prefix, payload_jcs),
+            &signature,
+        )
         .map_err(|_| CryptoError::InvalidSignature)?;
 
-    Ok(digest)
+    Ok(Sha256::digest(payload_jcs.as_bytes()).into())
 }
 
 pub(crate) fn build_signing_message(domain_prefix: &[u8], payload_jcs: &str) -> Vec<u8> {

@@ -16,12 +16,12 @@ fn random_bytes() -> [u8; 4] {
     [a, b, c, d]
 }
 
-async fn redeem(world: &World, agent: &mut DaemonAgent, action: OfflineAction, now: u64) {
+fn redeem(world: &World, agent: &mut DaemonAgent, action: OfflineAction, now: u64) {
     let device = world.device(agent.device_id());
     let secret = world.state.db.decrypt_device_offline_secret(&device);
     let challenge = agent.issue_offline_challenge(random_bytes());
     let code = compute_response_code(&secret.expect("secret"), &device.id, &challenge, action);
-    let redeemed = agent.redeem_offline_code(&challenge, &code, now).await;
+    let redeemed = agent.redeem_offline_code(&challenge, &code, now);
     assert_eq!(redeemed.expect("redeem"), action);
 }
 
@@ -90,7 +90,7 @@ async fn an_offline_pause_is_reported_with_the_next_heartbeat_and_does_not_stop_
     world.set_link(Link::Down).await;
     let paused_at = T0 + 1_000;
     assert!(!is_paused(&agent, paused_at).await);
-    redeem(&world, &mut agent, OfflineAction::Pause24h, paused_at).await;
+    redeem(&world, &mut agent, OfflineAction::Pause24h, paused_at);
     for passed in [1_810, 2_710, 3_610] {
         let sent = agent.send_heartbeat(UPTIME + passed, T0 + passed).await;
         sent.expect_err("the daemon tries, and nobody answers");

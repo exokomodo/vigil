@@ -34,6 +34,9 @@ you are writing a rule here, it belongs in `vigil-core`.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
   got the policy from `vigil_ffi_verify_policy`. No function verifies a grant yet. Add one before a shim starts
   using grants.
+- **A release is verified against the caller's own key holders.** `vigil_ffi_verify_release` and
+  `vigil_ffi_verify_key_holder_change` take the pinned set as `holders`. A shim has to store the set that the second
+  one returns.
 
 ## `unsafe`
 

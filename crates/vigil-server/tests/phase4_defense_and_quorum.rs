@@ -10,6 +10,8 @@
 //! - 2-of-2 Multi-Moderator Unenroll Quorum (including duplicate self-approval `409 Conflict`
 //!   and unassigned moderator `403 Forbidden` rejection)
 
+mod cosigned;
+
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
@@ -25,12 +27,12 @@ use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 use vigil_core::{
     AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CLASS_IN, CategoriesConfig,
-    DeviceKeypair, DnsHeader, DnsMessage, DnsQuestion, DnsRecord, DomainsConfig, EnforcementConfig,
-    GrantScope, HealthFlags, HeartbeatPayload, KeywordsConfig, LocalAiConfig, ModeratorKeypair,
-    PolicyBundle, ProtectionTier, RCODE_NOERROR, RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchConfig,
-    SafeSearchLevel, ServerKeypair, TYPE_A, TYPE_CNAME, TYPE_HTTPS, TamperEventKind,
-    TelemetryCounters, TelemetrySeverity, UnlockGrant, build_query, extract_cname_targets,
-    parse_query, sign_device_request, sign_grant, sign_heartbeat,
+    CosignedEnvelope, CosignedKind, DeviceKeypair, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
+    DomainsConfig, EnforcementConfig, HealthFlags, HeartbeatPayload, KeywordsConfig, LocalAiConfig,
+    ModeratorKeypair, PolicyBundle, ProtectionTier, RCODE_NOERROR, RCODE_NXDOMAIN, SVCB_PARAM_ECH,
+    SafeSearchConfig, SafeSearchLevel, ServerKeypair, TYPE_A, TYPE_CNAME, TYPE_HTTPS,
+    TamperEventKind, TelemetryCounters, TelemetrySeverity, build_query, extract_cname_targets,
+    parse_query, sign_device_request, sign_heartbeat, verify_release,
 };
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
@@ -983,30 +985,40 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     );
 
     // 7. 2-of-2 Multi-Moderator Unenroll Quorum Workflow!
+    //    The device reports whose signatures release it, and later gets the complete message.
     let now = state.clock.now_unix_ts();
-    let unenroll_grant_mod1 = sign_grant(
-        &UnlockGrant {
-            grant_id: "grt_quorum_unenroll_1".to_owned(),
-            device_id: device_id.clone(),
-            issued_by_moderator_id: mod1_id.clone(),
-            scope: GrantScope::Unenroll,
-            reason: "Cosigned clean unenroll".to_owned(),
-            not_before: now,
-            expires_at: now + 3_600,
-            single_use: true,
-        },
-        &mod1_kp,
-    )
-    .expect("sign mod1 grant");
+    let holders = cosigned::holders(&[&mod1_kp, &mod2_kp], 2);
+    let sync = || async {
+        let path = "/api/v1/release/sync";
+        let body = serde_json::to_vec(&holders).expect("body");
+        let sig = sign_device_request(&dev_kp, "POST", path, now, &body);
+        let response = http
+            .post(format!("{base_url}{path}"))
+            .header("X-Device-Id", &device_id)
+            .header("X-Device-Timestamp", now.to_string())
+            .header("X-Device-Signature", sig)
+            .body(body)
+            .send()
+            .await
+            .expect("sync");
+        assert_eq!(response.status(), StatusCode::OK);
+        response.json::<serde_json::Value>().await.expect("json")["release"].take()
+    };
+    assert!(sync().await.is_null());
+    let release = cosigned::release(&device_id, (now, now + 3_600));
+    let approve = |id: String, token: String, envelope: CosignedEnvelope| {
+        http.post(format!("{base_url}/api/v1/mod/quorum/{id}/approve"))
+            .bearer_auth(token)
+            .json(&serde_json::json!({ "envelope": envelope }))
+            .send()
+    };
+
     let create_quorum_resp = http
         .post(format!(
             "{base_url}/api/v1/mod/devices/{device_id}/unenroll-quorum"
         ))
         .bearer_auth(&mod1_tok)
-        .json(&serde_json::json!({
-            "reason": "Clean hardware upgrade approved by both moderators",
-            "grant_envelope": unenroll_grant_mod1,
-        }))
+        .json(&serde_json::json!({ "envelope": release.sign(&mod1_kp).expect("sign") }))
         .send()
         .await
         .expect("create quorum");
@@ -1019,41 +1031,23 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     assert_eq!(created_json["quorum"]["status"], "pending");
     assert_eq!(created_json["quorum"]["required_approvals"], 2);
     assert_eq!(created_json["approvals"].as_array().expect("arr").len(), 1);
-    assert!(created_json["grant"].is_null());
+    assert!(sync().await.is_null());
 
-    // Duplicate self-approval by mod1 MUST be rejected (409 Conflict)!
-    let self_approve = http
-        .post(format!("{base_url}/api/v1/mod/quorum/{quorum_id}/approve"))
-        .bearer_auth(&mod1_tok)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .expect("self approve");
-    assert_eq!(self_approve.status(), StatusCode::CONFLICT);
+    // A second approval by mod1 MUST be rejected (409 Conflict)!
+    let own = release.sign(&mod1_kp).expect("sign");
+    let self_approve = approve(quorum_id.clone(), mod1_tok.clone(), own).await;
+    assert_eq!(
+        self_approve.expect("self approve").status(),
+        StatusCode::CONFLICT
+    );
 
     // Unassigned mod3 MUST be rejected (403 Forbidden)!
-    let unenroll_grant_mod3 = sign_grant(
-        &UnlockGrant {
-            grant_id: "grt_unassigned".to_owned(),
-            device_id: device_id.clone(),
-            issued_by_moderator_id: "mod3".to_owned(),
-            scope: GrantScope::Unenroll,
-            reason: "Unauthorized attempt".to_owned(),
-            not_before: now,
-            expires_at: now + 3_600,
-            single_use: true,
-        },
-        &mod3_kp,
-    )
-    .expect("sign mod3 grant");
-    let unassigned_approve = http
-        .post(format!("{base_url}/api/v1/mod/quorum/{quorum_id}/approve"))
-        .bearer_auth(&mod3_tok)
-        .json(&serde_json::json!({ "grant_envelope": unenroll_grant_mod3 }))
-        .send()
-        .await
-        .expect("unassigned approve");
-    assert_eq!(unassigned_approve.status(), StatusCode::FORBIDDEN);
+    let foreign = cosigned::sign_all(&release, &[&mod1_kp, &mod3_kp]);
+    let unassigned = approve(quorum_id.clone(), mod3_tok.clone(), foreign).await;
+    assert_eq!(
+        unassigned.expect("unassigned approve").status(),
+        StatusCode::FORBIDDEN
+    );
 
     // Both assigned moderators can list the pending quorum via GET /api/v1/mod/quorum.
     let mod2_quorum_list: Vec<serde_json::Value> = http
@@ -1069,47 +1063,27 @@ async fn matrix_signal_multimod_fanout_and_2of2_unenroll_quorum() {
     assert_eq!(mod2_quorum_list[0]["request"]["id"], quorum_id);
     assert_eq!(mod2_quorum_list[0]["request"]["status"], "pending");
 
-    // Assigned distinct second moderator (mod2) approves -> 200 OK, status == "approved", and the
-    // grant mod1 attached is issued and immediately fetchable by the device.
-    let approve_resp = http
-        .post(format!("{base_url}/api/v1/mod/quorum/{quorum_id}/approve"))
-        .bearer_auth(&mod2_tok)
-        .json(&serde_json::json!({}))
-        .send()
-        .await
-        .expect("cosign approve");
+    // The second moderator adds a signature to the listed message, which completes it.
+    let mut envelope: CosignedEnvelope =
+        serde_json::from_value(mod2_quorum_list[0]["envelope"].clone()).expect("envelope");
+    envelope
+        .add_signature(CosignedKind::Release, &mod2_kp)
+        .expect("sign");
+    let approve_resp = approve(quorum_id, mod2_tok.clone(), envelope).await;
+    let approve_resp = approve_resp.expect("cosign approve");
     assert_eq!(approve_resp.status(), StatusCode::OK);
     let approved_json: serde_json::Value = approve_resp.json().await.expect("approved json");
     assert_eq!(approved_json["quorum"]["status"], "approved");
-    assert_eq!(approved_json["quorum"]["grant_id"], "grt_quorum_unenroll_1");
     let approvers = approved_json["approvals"]
         .as_array()
         .expect("approvals array");
     assert_eq!(approvers.len(), 2);
     assert_ne!(approvers[0]["moderator_id"], approvers[1]["moderator_id"]);
-    assert_eq!(approved_json["grant"]["id"], "grt_quorum_unenroll_1");
 
-    // Verify device fetches the quorum-issued UnenrollGrant via GET /api/v1/grants/active.
-    let sig = sign_device_request(&dev_kp, "GET", "/api/v1/grants/active", now, &[]);
-    let active_grants: serde_json::Value = http
-        .get(format!("{base_url}/api/v1/grants/active"))
-        .header("X-Device-Id", &device_id)
-        .header("X-Device-Timestamp", now.to_string())
-        .header("X-Device-Signature", sig)
-        .send()
-        .await
-        .expect("get active grants")
-        .json()
-        .await
-        .expect("grants json");
-    let grants_arr = active_grants["grants"].as_array().expect("grants array");
-    assert_eq!(grants_arr.len(), 1);
-    assert!(
-        grants_arr[0]["payload_jcs"]
-            .as_str()
-            .expect("payload_jcs")
-            .contains("grt_quorum_unenroll_1")
-    );
+    // The device fetches it and checks it against the keys it pinned.
+    let relayed: CosignedEnvelope = serde_json::from_value(sync().await).expect("release");
+    let accepted = verify_release(&relayed, &holders, &device_id, now).expect("accepted");
+    assert_eq!(accepted, release);
 
     // Silence unused variable warning for mod1_id while verifying audit contains both approvers.
     let audit: Vec<serde_json::Value> = http

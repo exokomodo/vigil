@@ -19,13 +19,14 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, Decision,
-    DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier, PolicyBundle,
-    PolicyEvaluator, PolicyTarget, PolicyVersionGuard, QuicInspectResult, SafeSearchMap,
-    SignedEnvelope, SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant,
-    UrlFilterEvaluator, build_nxdomain_response, build_safesearch_cname_response,
-    extract_client_hello_sni, extract_cname_targets, inspect_quic_initial, parse_query,
-    strip_ech_from_response,
+    AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, CosignedEnvelope,
+    Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
+    PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard, QuicInspectResult,
+    ReleaseGrant, ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult,
+    TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
+    build_safesearch_cname_response, extract_client_hello_sni, extract_cname_targets,
+    inspect_quic_initial, parse_query, strip_ech_from_response, verify_key_holder_change,
+    verify_release,
 };
 
 #[derive(Debug, Serialize)]
@@ -243,6 +244,31 @@ struct VerifyOfflineResponse {
     action_code: u8,
     action_name: String,
     consumed_counter: u32,
+}
+
+/// JSON request payload for `vigil_ffi_verify_release` and `vigil_ffi_verify_key_holder_change`. Every field
+/// is required.
+#[derive(Debug, Deserialize)]
+struct VerifyCosignedRequest {
+    envelope: CosignedEnvelope,
+    /// The key holders that the device pinned.
+    holders: ReleaseKeyHolders,
+    device_id: String,
+    /// Trusted Unix timestamp in seconds.
+    trusted_now: u64,
+}
+
+/// JSON response data for `vigil_ffi_verify_release`.
+#[derive(Debug, Serialize)]
+struct VerifyReleaseResponse {
+    release: ReleaseGrant,
+}
+
+/// JSON response data for `vigil_ffi_verify_key_holder_change`.
+#[derive(Debug, Serialize)]
+struct VerifyKeyHolderChangeResponse {
+    /// The key holders to pin instead.
+    holders: ReleaseKeyHolders,
 }
 
 /// JSON request payload for `vigil_ffi_evaluate_blocklist`.
@@ -857,6 +883,20 @@ fn handle_verify_offline(req: VerifyOfflineRequest) -> Result<VerifyOfflineRespo
     })
 }
 
+fn handle_verify_release(req: &VerifyCosignedRequest) -> Result<VerifyReleaseResponse, String> {
+    verify_release(&req.envelope, &req.holders, &req.device_id, req.trusted_now)
+        .map(|release| VerifyReleaseResponse { release })
+        .map_err(|e| e.to_string())
+}
+
+fn handle_verify_key_holder_change(
+    req: &VerifyCosignedRequest,
+) -> Result<VerifyKeyHolderChangeResponse, String> {
+    verify_key_holder_change(&req.envelope, &req.holders, &req.device_id, req.trusted_now)
+        .map(|holders| VerifyKeyHolderChangeResponse { holders })
+        .map_err(|e| e.to_string())
+}
+
 fn parse_hex_4(hex: &str) -> Result<[u8; 4], String> {
     let trimmed = hex.trim();
     if trimmed.len() != 8 {
@@ -981,6 +1021,32 @@ pub unsafe extern "C" fn vigil_ffi_verify_offline_response(
     run_ffi_json(request_json, handle_verify_offline)
 }
 
+/// Check that enough of the pinned key holders signed the release of this device.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `VerifyCosignedRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_verify_release(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, |req| handle_verify_release(&req))
+}
+
+/// Check that enough of the pinned key holders signed a new set, and return the set to pin.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `VerifyCosignedRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_verify_key_holder_change(
+    request_json: *const c_char,
+) -> *mut c_char {
+    run_ffi_json(request_json, |req| handle_verify_key_holder_change(&req))
+}
+
 /// Free a UTF-8 JSON string previously returned by any `vigil_ffi_*` function.
 ///
 /// Passing a null pointer is a safe no-op.
@@ -1088,10 +1154,10 @@ mod tests {
     use super::*;
     use vigil_core::{
         AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CategoriesConfig,
-        DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig,
-        ModeratorKeypair, OfflineAction, SafeSearchConfig, TYPE_A, build_query,
-        build_test_client_hello_handshake, build_test_quic_initial_packet, compute_response_code,
-        derive_offline_secret, sign_policy, wrap_tls_records,
+        CosignedKind, DomainsConfig, EnforcementConfig, GrantScope, KeyHolderChange,
+        KeywordsConfig, LocalAiConfig, ModeratorKeypair, OfflineAction, SafeSearchConfig, TYPE_A,
+        build_query, build_test_client_hello_handshake, build_test_quic_initial_packet,
+        compute_response_code, derive_offline_secret, sign_policy, wrap_tls_records,
     };
 
     #[allow(unsafe_code)]
@@ -1461,6 +1527,80 @@ mod tests {
         assert_eq!(offline_ok["data"]["valid"], true);
         assert_eq!(offline_ok["data"]["action_code"], 2);
         assert_eq!(offline_ok["data"]["action_name"], "pause_1h");
+    }
+
+    #[test]
+    fn ffi_releases_only_with_the_signatures_of_two_pinned_holders() {
+        let keys = [1, 2, 3].map(|seed| ModeratorKeypair::from_secret_bytes(&[seed; 32]));
+        let public = |i: usize| keys[i].public_key().clone();
+        let holders =
+            ReleaseKeyHolders::at_enrollment(vec![public(0), public(1)], 2).expect("holders");
+        let release = ReleaseGrant {
+            release_id: "rel_1".to_owned(),
+            device_id: "dev_ffi_1".to_owned(),
+            holders_version: 1,
+            threshold: 2,
+            reason: "sold".to_owned(),
+            not_before: 1_000,
+            expires_at: 2_000,
+        };
+        let request = |envelope: &CosignedEnvelope, now: u64| {
+            serde_json::json!({
+                "envelope": envelope,
+                "holders": holders,
+                "device_id": "dev_ffi_1",
+                "trusted_now": now,
+            })
+        };
+        let one = release.sign(&keys[0]).expect("sign");
+        let mut two = one.clone();
+        two.add_signature(CosignedKind::Release, &keys[1])
+            .expect("cosign");
+        let mut stranger = one.clone();
+        stranger
+            .add_signature(CosignedKind::Release, &keys[2])
+            .expect("cosign");
+
+        let accepted = call_ffi(vigil_ffi_verify_release, &request(&two, 1_500));
+        assert_eq!(accepted["ok"], true);
+        assert_eq!(accepted["data"]["release"]["release_id"], "rel_1");
+        for (envelope, now) in [(&one, 1_500), (&stranger, 1_500), (&two, 2_001)] {
+            let refused = call_ffi(vigil_ffi_verify_release, &request(envelope, now));
+            assert_eq!(refused["ok"], false);
+        }
+        let mut without_time = request(&two, 1_500);
+        without_time
+            .as_object_mut()
+            .expect("object")
+            .remove("trusted_now");
+        let mut weak = request(&two, 1_500);
+        weak["holders"]["threshold"] = 1.into();
+        for invalid in [without_time, weak] {
+            assert_eq!(call_ffi(vigil_ffi_verify_release, &invalid)["ok"], false);
+        }
+
+        let change = KeyHolderChange {
+            device_id: "dev_ffi_1".to_owned(),
+            version: 2,
+            threshold: 2,
+            holders: [0, 2].map(|i| public(i).to_base64url()).to_vec(),
+            reason: "new ally".to_owned(),
+            not_before: 1_000,
+            expires_at: 2_000,
+        };
+        let mut signed = change.sign(&keys[0]).expect("sign");
+        signed
+            .add_signature(CosignedKind::KeyHolders, &keys[2])
+            .expect("cosign");
+        let refused = call_ffi(vigil_ffi_verify_key_holder_change, &request(&signed, 1_500));
+        assert_eq!(refused["ok"], false);
+        signed
+            .add_signature(CosignedKind::KeyHolders, &keys[1])
+            .expect("cosign");
+        let changed = call_ffi(vigil_ffi_verify_key_holder_change, &request(&signed, 1_500));
+        assert_eq!(changed["data"]["holders"]["version"], 2);
+        let malformed = call_ffi(vigil_ffi_verify_key_holder_change, &serde_json::json!({}));
+        assert_eq!(malformed["ok"], false);
     }
 
     #[test]

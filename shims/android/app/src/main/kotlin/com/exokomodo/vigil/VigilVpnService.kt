@@ -30,7 +30,7 @@ import org.json.JSONObject
  * Holds the policy that the VPN service enforces.
  *
  * The only way in is [applySignedPolicy], which has Rust verify the signature against the pinned
- * moderator key. There is no way to supply grants: `vigil-ffi` cannot verify one yet (issue #28).
+ * moderator key. There is no way to supply grants: `vigil-ffi` cannot verify one yet.
  */
 object VigilRuntimeState {
     data class Snapshot(

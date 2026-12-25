@@ -25,6 +25,8 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_evaluate_blocklist(requestJson: String): Pointer?
     fun vigil_ffi_check_antibypass(requestJson: String): Pointer?
     fun vigil_ffi_verify_offline_response(requestJson: String): Pointer?
+    fun vigil_ffi_verify_release(requestJson: String): Pointer?
+    fun vigil_ffi_verify_key_holder_change(requestJson: String): Pointer?
     fun vigil_ffi_string_free(ptr: Pointer?)
 }
 
@@ -150,6 +152,14 @@ object VigilNative {
             .put("now_secs", nowSecs)
         return invokeJson(req.toString()) { lib.vigil_ffi_verify_offline_response(it) }
     }
+
+    /** Check that enough of the pinned key holders signed the release of this device. */
+    fun verifyRelease(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_verify_release(it) }
+
+    /** Check that enough of the pinned key holders signed a new set, and return the set to pin. */
+    fun verifyKeyHolderChange(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_verify_key_holder_change(it) }
 
     private inline fun invokeJson(requestJson: String, call: (String) -> Pointer?): JSONObject {
         val ptr = call(requestJson)

@@ -6,7 +6,10 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use vigil_core::{MODERATOR_KEY_TEXT_PREFIX, ModeratorKeypair, moderator_key_text};
+use vigil_core::{
+    CosignedEnvelope, MODERATOR_KEY_TEXT_PREFIX, ModeratorKeypair, ModeratorPublicKey,
+    moderator_key_text,
+};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
 
@@ -124,6 +127,48 @@ fn every_signing_command_reads_the_key_from_a_command() {
         let both = run(&[&base[..], &["--key", &key_path, "--key-cmd", &command]].concat());
         assert!(!both.status.success());
         assert!(!run(&base).status.success());
+    }
+}
+
+#[test]
+fn key_holders_sign_with_a_key_from_a_command() {
+    let dir = TempDir::new("cosign");
+    let [(first, first_text), (second, second_text)] = [new_key(), new_key()];
+    let saved = |name: &str, key: &str| {
+        let path = dir.path(name);
+        fs::write(&path, key).expect("write key");
+        path
+    };
+    let first_path = saved("first.txt", &first_text);
+    let second_path = saved("second.txt", &second_text);
+    let holders = [first.public_key(), second.public_key()].map(ModeratorPublicKey::to_base64url);
+    let message = ["--device-id", "dev_01", "--reason", "test"];
+    let release = ["sign-release", "--holders-version", "1"];
+    let change = ["sign-key-holders", "--version", "2", "--holder"];
+    let change = [&change[..], &[&holders[0], "--holder", &holders[1]]].concat();
+
+    for (number, command) in [&release[..], &change].into_iter().enumerate() {
+        let base = [command, &message].concat();
+        let load = print_file(&first_path);
+        let signed = succeed(&[&base[..], &["--key-cmd", &load]].concat());
+        assert_hides(&signed, &first_text);
+        assert!(!run(&base).status.success());
+        let both = [&base[..], &["--key", &first_path, "--key-cmd", &load]].concat();
+        assert!(!run(&both).status.success());
+
+        let envelope = dir.path(&format!("signed{number}.json"));
+        fs::write(&envelope, &signed.stdout).expect("write envelope");
+        let base = ["cosign", "--envelope", &envelope];
+        let load = print_file(&second_path);
+        let from_command = succeed(&[&base[..], &["--key-cmd", &load]].concat());
+        let from_file = succeed(&[&base[..], &["--key", &second_path]].concat());
+        assert_eq!(from_command.stdout, from_file.stdout);
+        assert_hides(&from_command, &second_text);
+        assert!(!run(&base).status.success());
+        let cosigned: CosignedEnvelope =
+            serde_json::from_slice(&from_command.stdout).expect("envelope");
+        let signers = cosigned.signatures.iter().map(|s| &*s.moderator_key_id);
+        assert!(signers.eq([first.key_id(), second.key_id()]));
     }
 }
 

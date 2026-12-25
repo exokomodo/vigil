@@ -24,6 +24,7 @@ pub mod policy;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
+pub mod release;
 pub mod sensitive_apps;
 pub mod silence_limits;
 pub mod sni;
@@ -129,6 +130,12 @@ pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,
     build_test_quic_initial_packet, inspect_quic_initial, is_quic_initial_packet,
     parse_quic_initial_header,
+};
+pub use release::{
+    CosignedEnvelope, CosignedKind, KEY_HOLDERS_DOMAIN_PREFIX, KeyHolderChange, KeySignature,
+    MAX_COSIGNED_LIFETIME_SECS, MIN_RELEASE_THRESHOLD, RELEASE_DOMAIN_PREFIX, ReleaseError,
+    ReleaseGrant, ReleaseKeyHolders, SOLE_HOLDER_DELAY_SECS, verify_key_holder_change,
+    verify_release,
 };
 pub use silence_limits::{
     MAX_HEARTBEAT_GRACE_SECS, MAX_HEARTBEAT_INTERVAL_SECS, SilenceLimitError, check_silence_limits,

@@ -57,6 +57,22 @@ function summarizeKnownHtml(values, summarize) {
     const note = unknown > 0 ? `<br/><span class="kpi-label">${unknown} unknown</span>` : "";
     return `${escapeHtml(summarize(known))}${note}`;
 }
+function releaseBadge(device, keys) {
+    if (device.deadman_state === "unenrolled")
+        return `<span class="badge badge-info">Released</span>`;
+    const known = keys.find((k) => k.device_id === device.id);
+    if (!known || known.holders.length === 0) {
+        return `<span class="badge badge-warn">Release keys not reported</span>`;
+    }
+    if (known.holders.length < known.threshold) {
+        return `<span class="badge badge-bad">Cannot be released: only one key holder</span>`;
+    }
+    const needed = `Release needs ${known.threshold} of ${known.holders.length} key holders`;
+    if (known.release_not_before * 1000 > Date.now()) {
+        return `<span class="badge badge-warn">${needed}, from ${timeHtml(known.release_not_before)}</span>`;
+    }
+    return `<span class="badge badge-ok">${needed}</span>`;
+}
 function triageBadgeClass(severity) {
     if (severity === "critical" || severity === "high")
         return "badge badge-bad";
@@ -155,7 +171,7 @@ async function loadDashboard(notice) {
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
-        renderDevices(data.devices);
+        renderDevices(data.devices, data.release_keys ?? []);
         renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
@@ -364,10 +380,10 @@ function renderLogCheckpoint(id, checkpoint) {
     link.textContent = "Save the latest checkpoint";
     box.replaceChildren(link);
 }
-function renderDevices(devices) {
+function renderDevices(devices, releaseKeys) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
-        tbody.innerHTML = `<tr><td colspan="6" class="muted">No enrolled devices yet.</td></tr>`;
+        tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
         return;
     }
     tbody.innerHTML = devices
@@ -377,6 +393,7 @@ function renderDevices(devices) {
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${stateBadgeHtml(d.deadman_state)}</td>
+        <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`)
@@ -694,6 +711,7 @@ function renderUserSummary(summary) {
           <div class="actions">
             ${tierBadgeHtml(d.protection_tier)}
             ${stateBadgeHtml(d.deadman_state)}
+            ${releaseBadge(d, summary.release_keys ?? [])}
           </div>
         </div>`)
             .join("");

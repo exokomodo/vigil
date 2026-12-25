@@ -2,6 +2,8 @@
 //! monotonic heartbeats, clock-tamper checks, firewall drift reconciliation,
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
+mod release;
+
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
@@ -15,10 +17,11 @@ use vigil_core::{
     DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
     HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
-    PolicyVersionGuard, ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind,
-    TelemetryCounters, TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant,
-    UsageAggregator, UsageReport, VerifiedPolicy, device_short_id, records_use,
-    sign_device_request, sign_heartbeat, verify_grant, verify_policy, verify_server_time,
+    PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION,
+    UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id,
+    records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
+    verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -120,6 +123,8 @@ pub struct EnrollOptions {
     pub protection_tier: ProtectionTier,
     /// Pinned Moderator Ed25519 public key (out-of-band from QR/token).
     pub pinned_moderator_pk: ModeratorPublicKey,
+    /// The keys that can release the device, and how many it takes. The pinned moderator is one of them.
+    pub release_holders: ReleaseKeyHolders,
     /// `nftables` generator configuration.
     pub nft_config: NftablesConfig,
 }
@@ -167,7 +172,7 @@ pub struct HeartbeatTickReport {
     pub firewall_tamper_remediated: bool,
     /// Whether clock tampering was detected during this cycle.
     pub clock_tamper_detected: bool,
-    /// Whether a verified `Unenroll` grant triggered clean unenrollment.
+    /// Whether a release signed by enough key holders ended enforcement.
     pub unenrolled: bool,
     /// Whether the next heartbeat should follow at once: the queue holds more events than one heartbeat
     /// can carry, or the clock was reported as unverified and the answer has just verified it.
@@ -227,6 +232,7 @@ pub struct DaemonAgent {
     protection_tier: ProtectionTier,
     device_keypair: DeviceKeypair,
     pinned_moderator_pk: ModeratorPublicKey,
+    release_holders: ReleaseKeyHolders,
     server_pk: ServerPublicKey,
     offline_secret: OfflineSecret,
     offline_verifier: OfflineVerifier,
@@ -247,6 +253,8 @@ pub struct DaemonAgent {
     active_grants: Vec<UnlockGrant>,
     /// Hashes of the grants last seen that were reported as unreadable.
     unreadable_grants: BTreeSet<String>,
+    /// Hashes of the releases and key holder changes last seen that were refused.
+    refused_releases: BTreeSet<String>,
     /// Hash of the policy last refused, so that it is reported once.
     refused_policy: Option<String>,
     /// Highest sequence number the server may have seen.
@@ -314,7 +322,7 @@ impl DaemonAgent {
     ///
     /// Continuing needs no server. The saved policy is enforced at once, the sequence number goes on
     /// from the last one, and a `DAEMON_KILLED_RESTARTED` event is queued. The enrollment token is
-    /// ignored, and so is a moderator key other than the one pinned at enrollment.
+    /// ignored, and so are a moderator key and key holders other than the ones pinned.
     ///
     /// If [`Self::is_released`] is true afterwards, the device was released before the restart. Nothing
     /// is enforced, and only [`Self::finish_release`] is left to do.
@@ -366,9 +374,16 @@ impl DaemonAgent {
                 "the configured moderator key is not the one pinned at enrollment and is ignored"
             );
         }
+        let release_holders = state
+            .release_holders
+            .unwrap_or_else(|| ReleaseKeyHolders::from_single_key(pinned_moderator_pk.clone()));
+        if release_holders.has_only_one_holder() && !released {
+            warn_about_single_holder();
+        }
         let mut agent = Self::assemble(
             EnrollOptions {
                 pinned_moderator_pk,
+                release_holders,
                 ..opts
             },
             Identity {
@@ -389,6 +404,7 @@ impl DaemonAgent {
         agent.offline_verifier = agent.offline_verifier.resuming_after(offline_counter);
         agent.pending_events = state.outbox;
         agent.unreadable_grants = state.unreadable_grants;
+        agent.refused_releases = state.refused_releases;
         agent.refused_policy = state.refused_policy;
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
@@ -399,21 +415,7 @@ impl DaemonAgent {
         }
 
         if let Some(envelope) = policy {
-            // Verified again, because the file is only as trustworthy as the disk. A policy whose
-            // validity ended stays in force until the next one, as it does without a restart.
-            let verified = match agent.check_policy(&envelope, None) {
-                Err(err @ CryptoError::PolicyForAnotherTarget { .. }) => {
-                    agent.report_refused_policy(&envelope, &err, wall_now_unix_ts);
-                    // Any policy is better than none until the right one arrives. The guard does not
-                    // count this one, so that its version does not keep the right one out.
-                    verify_policy(&envelope, &agent.pinned_moderator_pk)?
-                }
-                result => result?,
-            };
-            if let Err(err) = agent.adopt_policy(envelope, verified) {
-                // The watchdog reports this with the first heartbeat, and keeps trying.
-                tracing::error!(error = %err, "could not load the firewall rules");
-            }
+            agent.restore_policy(envelope, wall_now_unix_ts)?;
         }
         let health = agent
             .clock_guard
@@ -433,6 +435,30 @@ impl DaemonAgent {
         Ok(agent)
     }
 
+    /// Put the saved policy in force after a restart.
+    fn restore_policy(
+        &mut self,
+        envelope: SignedEnvelope,
+        wall_now_unix_ts: u64,
+    ) -> Result<(), DaemonError> {
+        // Verified again, because the file is only as trustworthy as the disk. A policy whose
+        // validity ended stays in force until the next one, as it does without a restart.
+        let verified = match self.check_policy(&envelope, None) {
+            Err(err @ CryptoError::PolicyForAnotherTarget { .. }) => {
+                self.report_refused_policy(&envelope, &err, wall_now_unix_ts);
+                // Any policy is better than none until the right one arrives. The guard does not
+                // count this one, so that its version does not keep the right one out.
+                verify_policy(&envelope, &self.pinned_moderator_pk)?
+            }
+            result => result?,
+        };
+        if let Err(err) = self.adopt_policy(envelope, verified) {
+            // The watchdog reports this with the first heartbeat, and keeps trying.
+            tracing::error!(error = %err, "could not load the firewall rules");
+        }
+        Ok(())
+    }
+
     async fn enroll_with_store(
         opts: EnrollOptions,
         monotonic_now_secs: u64,
@@ -441,6 +467,7 @@ impl DaemonAgent {
         upstream_resolver: Arc<dyn UpstreamResolver>,
         store: Option<StateStore>,
     ) -> Result<Self, DaemonError> {
+        check_release_holders(&opts)?;
         let device_keypair = DeviceKeypair::generate();
         let url = format!("{}/api/v1/enroll", opts.server_url.trim_end_matches('/'));
 
@@ -558,6 +585,7 @@ impl DaemonAgent {
             protection_tier: opts.protection_tier,
             device_keypair: identity.device_keypair,
             pinned_moderator_pk: opts.pinned_moderator_pk,
+            release_holders: opts.release_holders,
             server_pk: identity.server_pk,
             offline_verifier: OfflineVerifier::new(
                 identity.device_id.clone(),
@@ -584,6 +612,7 @@ impl DaemonAgent {
             policy_envelope: None,
             active_grants: Vec::new(),
             unreadable_grants: BTreeSet::new(),
+            refused_releases: BTreeSet::new(),
             refused_policy: None,
             heartbeat_seq: 0,
             offline_counter: 0,
@@ -708,6 +737,7 @@ impl DaemonAgent {
             self.offline_secret.to_base64url(),
             self.pinned_moderator_pk.to_base64url(),
             self.server_pk.to_base64url(),
+            self.release_holders.clone(),
         );
         state.user_id.clone_from(&self.user_id);
         state.last_seq = self.heartbeat_seq;
@@ -716,6 +746,7 @@ impl DaemonAgent {
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
+        state.refused_releases.clone_from(&self.refused_releases);
         state.refused_policy.clone_from(&self.refused_policy);
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.app_limits.clone_from(&self.app_limits);
@@ -1073,7 +1104,8 @@ impl DaemonAgent {
     /// 3. Measure the health flags. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST `/api/v1/heartbeat`.
     /// 4. Verify server-signed timestamp anchor & resync `ClockGuard`. Only now are the events and
     ///    counters that were sent forgotten.
-    /// 5. Pull newer signed policies and active signed `UnlockGrant`s (including `Unenroll`).
+    /// 5. Pull newer signed policies and active signed `UnlockGrant`s.
+    /// 6. Ask for a release or a change of the release key holders.
     ///
     /// # Errors
     ///
@@ -1171,10 +1203,12 @@ impl DaemonAgent {
                 Ok(false)
             };
 
-        let mut unenrolled = false;
-        if !hb_resp.pending_grant_ids.is_empty() {
-            unenrolled = self.sync_active_grants(hb_resp.server_unix_ts).await?;
-        }
+        let unenrolled = self
+            .sync_grants_and_release(
+                !hb_resp.pending_grant_ids.is_empty(),
+                hb_resp.server_unix_ts,
+            )
+            .await?;
 
         Ok(HeartbeatTickReport {
             seq,
@@ -1468,16 +1502,36 @@ impl DaemonAgent {
         Ok(parsed.id)
     }
 
-    /// Pull active Moderator-signed [`UnlockGrant`] envelopes from `GET /api/v1/grants/active`,
-    /// verify every signature against the pinned Moderator public key, install valid grants, report
-    /// each grant that cannot be verified or read once, and execute clean unenrollment if a valid [`GrantScope::Unenroll`] grant is present.
+    /// Fetch the grants if there are any, then a release. Returns whether the device was released.
     ///
-    /// Returns `true` if a verified `Unenroll` grant triggered clean unenrollment.
+    /// Grants that cannot be fetched must not hold back a release, so their error waits. After a release
+    /// they do not matter any more.
+    async fn sync_grants_and_release(
+        &mut self,
+        grants_pending: bool,
+        now_ts: u64,
+    ) -> Result<bool, DaemonError> {
+        let grants = if grants_pending {
+            self.sync_active_grants(now_ts).await
+        } else {
+            Ok(())
+        };
+        let unenrolled = self.sync_release(now_ts).await?;
+        if !unenrolled {
+            grants?;
+        }
+        Ok(unenrolled)
+    }
+
+    /// Pull active Moderator-signed [`UnlockGrant`] envelopes from `GET /api/v1/grants/active`,
+    /// verify every signature against the pinned Moderator public key, install valid grants and report
+    /// once each grant that cannot be verified or read. That includes a grant with
+    /// [`GrantScope::Unenroll`]: one signature releases nothing.
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError`] if the server cannot be reached or a release cannot be completed.
-    pub async fn sync_active_grants(&mut self, wall_unix_ts: u64) -> Result<bool, DaemonError> {
+    /// Returns [`DaemonError`] if the server cannot be reached.
+    pub async fn sync_active_grants(&mut self, wall_unix_ts: u64) -> Result<(), DaemonError> {
         let path = "/api/v1/grants/active";
         let resp = self.signed_get(path, wall_unix_ts).await?;
         if !resp.status().is_success() {
@@ -1494,13 +1548,12 @@ impl DaemonAgent {
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
         let mut verified_grants = Vec::new();
-        let mut release_grant_id = None;
-
         let mut unreadable = BTreeSet::new();
         for entry in payload.grants {
             let verified = match serde_json::from_value::<SignedEnvelope>(entry.clone()) {
                 Ok(envelope) => verify_grant(&envelope, &self.pinned_moderator_pk)
-                    .map_err(|err| (err.to_string(), signed_grant_id(&envelope, &err))),
+                    .map_err(|err| (err.to_string(), signed_grant_id(&envelope, &err)))
+                    .and_then(refuse_single_signature_release),
                 Err(err) => Err((err.to_string(), None)),
             };
             let verified = match verified {
@@ -1517,13 +1570,6 @@ impl DaemonAgent {
             if verified.grant.device_id != self.device_id {
                 continue;
             }
-            if verified.grant.scope == GrantScope::Unenroll
-                && verified
-                    .grant
-                    .is_active_at(Some(&self.device_id), wall_unix_ts)
-            {
-                release_grant_id = Some(verified.grant.grant_id.clone());
-            }
             verified_grants.push(verified.grant);
         }
 
@@ -1535,19 +1581,7 @@ impl DaemonAgent {
         self.active_grants.clone_from(&verified_grants);
         self.dns_proxy.update_grants(verified_grants);
 
-        if let Some(grant_id) = release_grant_id {
-            self.execute_clean_unenroll(
-                wall_unix_ts,
-                serde_json::json!({
-                    "mechanism": "online_unenroll_grant",
-                    "grant_id": grant_id,
-                }),
-            )
-            .await?;
-            return Ok(true);
-        }
-
-        Ok(false)
+        Ok(())
     }
 
     /// Record once that the server handed over a policy that this device does not apply.
@@ -1622,7 +1656,7 @@ impl DaemonAgent {
     /// # Errors
     ///
     /// Returns [`DaemonError::Offline`] on replay, rate-limit, or bad MAC.
-    pub async fn redeem_offline_code(
+    pub fn redeem_offline_code(
         &mut self,
         challenge: &Challenge,
         response_code: &str,
@@ -1644,27 +1678,19 @@ impl DaemonAgent {
             }),
         });
 
-        if let Some((ttl, scope)) = action.pause() {
-            let local_grant = UnlockGrant {
-                grant_id: format!("grt_offline_{}", challenge.counter),
-                device_id: self.device_id.clone(),
-                issued_by_moderator_id: "offline_moderator".to_owned(),
-                scope,
-                reason: format!("Offline break-glass action {}", action.name()),
-                not_before: now_secs,
-                expires_at: now_secs.saturating_add(ttl),
-                single_use: true,
-            };
-            self.active_grants.push(local_grant);
-            self.dns_proxy.update_grants(self.active_grants.clone());
-            self.save(false);
-        } else {
-            self.execute_clean_unenroll(
-                now_secs,
-                serde_json::json!({ "mechanism": "offline_action_9" }),
-            )
-            .await?;
-        }
+        let (ttl, scope) = action.pause();
+        self.active_grants.push(UnlockGrant {
+            grant_id: format!("grt_offline_{}", challenge.counter),
+            device_id: self.device_id.clone(),
+            issued_by_moderator_id: "offline_moderator".to_owned(),
+            scope,
+            reason: format!("Offline break-glass action {}", action.name()),
+            not_before: now_secs,
+            expires_at: now_secs.saturating_add(ttl),
+            single_use: true,
+        });
+        self.dns_proxy.update_grants(self.active_grants.clone());
+        self.save(false);
 
         Ok(action)
     }
@@ -1788,6 +1814,38 @@ fn signed_grant_id(envelope: &SignedEnvelope, err: &CryptoError) -> Option<Strin
     };
     let payload: serde_json::Value = serde_json::from_str(&envelope.payload_jcs).ok()?;
     Some(payload["grant_id"].as_str().unwrap_or_default().to_owned())
+}
+
+fn refuse_single_signature_release(
+    verified: VerifiedGrant,
+) -> Result<VerifiedGrant, (String, Option<String>)> {
+    if verified.grant.scope == GrantScope::Unenroll {
+        return Err((
+            "a release needs the signatures of several key holders".to_owned(),
+            Some(verified.grant.grant_id),
+        ));
+    }
+    Ok(verified)
+}
+
+/// Checked before the enrollment token is used up.
+fn check_release_holders(opts: &EnrollOptions) -> Result<(), DaemonError> {
+    let holders = &opts.release_holders;
+    if !holders.keys().contains(&opts.pinned_moderator_pk) {
+        return Err(DaemonError::InvalidState(
+            "the pinned moderator is not among the release key holders".to_owned(),
+        ));
+    }
+    if holders.has_only_one_holder() {
+        warn_about_single_holder();
+    }
+    Ok(())
+}
+
+fn warn_about_single_holder() {
+    tracing::warn!(
+        "only one key holder is pinned, so this device cannot be released until a second one is added"
+    );
 }
 
 fn sha256_hex(bytes: &[u8]) -> String {

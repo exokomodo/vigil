@@ -243,6 +243,14 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_offline_response)
     }
 
+    public func verifyRelease(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_release)
+    }
+
+    public func verifyKeyHolderChange(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_key_holder_change)
+    }
+
     private func invokeRaw(
         _ requestJSON: String,
         fn: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?
