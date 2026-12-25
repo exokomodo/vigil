@@ -635,6 +635,32 @@ impl LocalTimeContext {
     pub fn minutes_since_midnight(self) -> u16 {
         u16::from(self.hour) * 60 + u16::from(self.minute)
     }
+
+    /// The local weekday, hour and minute at Unix time `ts` where local time is `utc_offset_min`
+    /// minutes ahead of UTC.
+    #[must_use]
+    pub fn from_unix(ts: u64, utc_offset_min: i32) -> Self {
+        const WEEK: [Weekday; 7] = [
+            Weekday::Thu,
+            Weekday::Fri,
+            Weekday::Sat,
+            Weekday::Sun,
+            Weekday::Mon,
+            Weekday::Tue,
+            Weekday::Wed,
+        ];
+        let local = i64::try_from(ts)
+            .unwrap_or(i64::MAX)
+            .saturating_add(i64::from(utc_offset_min) * 60);
+        let day = local.div_euclid(86_400);
+        let minute = local.rem_euclid(86_400) / 60;
+        // `rem_euclid` keeps all three in range, so none of the conversions can fail.
+        Self {
+            weekday: WEEK[usize::try_from(day.rem_euclid(7)).unwrap_or(0)],
+            hour: u8::try_from(minute / 60).unwrap_or(0),
+            minute: u8::try_from(minute % 60).unwrap_or(0),
+        }
+    }
 }
 
 /// Reason explaining why a policy evaluation returned [`Decision::Allow`] or [`Decision::Deny`].
@@ -1031,6 +1057,23 @@ impl PolicyEvaluator {
         })
     }
 
+    /// The attached `allow_app` grants for `app_id` that are active at the time of `clock`. There are
+    /// none when `clock` is tampered and `fail_closed_on_clock_tamper` is set.
+    pub fn active_app_grants(
+        &self,
+        app_id: &str,
+        clock: ClockHealth,
+    ) -> impl Iterator<Item = &UnlockGrant> {
+        let app_id = app_id.trim().to_owned();
+        let permitted =
+            !(clock.is_tampered() && self.policy.enforcement.fail_closed_on_clock_tamper);
+        self.grants.iter().filter(move |grant| {
+            permitted
+                && grant.is_active_at(self.policy.device_id.as_deref(), clock.trusted_now())
+                && matches!(&grant.scope, GrantScope::AllowApp(app) if app.trim() == app_id)
+        })
+    }
+
     fn find_app_grant(&self, app_id: &str, trusted_now: u64) -> Option<String> {
         let device_id = self.policy.device_id.as_deref();
         for grant in &self.grants {
@@ -1376,6 +1419,91 @@ mod tests {
         assert_eq!(
             evaluator.evaluate_app("org.mozilla.firefox", &["browsers"], tampered, daytime),
             Decision::Deny(DecisionReason::ClockTamperFailClosed)
+        );
+    }
+
+    #[test]
+    fn local_time_comes_from_unix_time_and_the_utc_offset() {
+        let at = |ts, offset| LocalTimeContext::from_unix(ts, offset);
+        let thursday_midnight = LocalTimeContext {
+            weekday: Weekday::Thu,
+            hour: 0,
+            minute: 0,
+        };
+        assert_eq!(at(0, 0), thursday_midnight);
+        assert_eq!(
+            at(86_399, 0),
+            LocalTimeContext {
+                weekday: Weekday::Thu,
+                hour: 23,
+                minute: 59,
+            }
+        );
+        assert_eq!(at(86_400, 0).weekday, Weekday::Fri);
+        // 2026-12-25 12:34:56 UTC is a Friday.
+        let noon = 1_798_202_096;
+        assert_eq!(
+            at(noon, 0),
+            LocalTimeContext {
+                weekday: Weekday::Fri,
+                hour: 12,
+                minute: 34,
+            }
+        );
+        assert_eq!(
+            at(noon, -720),
+            LocalTimeContext {
+                weekday: Weekday::Fri,
+                hour: 0,
+                minute: 34,
+            }
+        );
+        assert_eq!(
+            at(noon, 840),
+            LocalTimeContext {
+                weekday: Weekday::Sat,
+                hour: 2,
+                minute: 34,
+            }
+        );
+        assert_eq!(at(0, -60).weekday, Weekday::Wed);
+    }
+
+    #[test]
+    fn active_app_grants_name_the_app_and_fail_closed() {
+        let grant = |id: &str, scope| UnlockGrant {
+            grant_id: id.to_owned(),
+            device_id: "dev_01TEST".to_owned(),
+            issued_by_moderator_id: "mod_1".to_owned(),
+            scope,
+            reason: "test".to_owned(),
+            not_before: 100,
+            expires_at: 200,
+            single_use: true,
+        };
+        let mut policy = sample_policy();
+        policy.enforcement.fail_closed_on_clock_tamper = true;
+        let evaluator = PolicyEvaluator::new(policy).with_grants(vec![
+            grant("app", GrantScope::AllowApp("org.example.game".to_owned())),
+            grant("other", GrantScope::AllowApp("org.example.chat".to_owned())),
+            grant("pause", GrantScope::PauseFiltering),
+        ]);
+        let ids = |clock| {
+            evaluator
+                .active_app_grants(" org.example.game ", clock)
+                .map(|g| g.grant_id.clone())
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(ids(ClockHealth::Verified { trusted_now: 150 }), ["app"]);
+        let none: [&str; 0] = [];
+        assert_eq!(ids(ClockHealth::Verified { trusted_now: 201 }), none);
+        assert_eq!(
+            ids(ClockHealth::Tampered {
+                reason: crate::ClockTamperReason::WallClockMovedBackwards,
+                trusted_now: 150,
+                detected_wall_ts: 0,
+            }),
+            none
         );
     }
 

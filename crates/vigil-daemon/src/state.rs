@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use vigil_core::{GrantUses, SignedEnvelope, UsageAggregator};
 
+use crate::app_limits::AppLimitTracker;
 use crate::outbox::Outbox;
 
 /// Version of the file layout. A daemon refuses a file with any other number, and says so apart
@@ -98,6 +99,10 @@ pub struct DaemonState {
     /// was recorded do not have it.
     #[serde(default)]
     pub last_heartbeat_ack_at: Option<u64>,
+    /// Today's app sessions and the limit events still to be sent. Files from before they were kept do
+    /// not have them.
+    #[serde(default)]
+    pub app_limits: AppLimitTracker,
     /// Foreground time the server has not acknowledged. Files from before it was measured do not have it.
     #[serde(default)]
     pub usage: UsageAggregator,
@@ -134,6 +139,7 @@ impl DaemonState {
             unreadable_grants: BTreeSet::new(),
             grant_uses: GrantUses::default(),
             last_heartbeat_ack_at: None,
+            app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
             released: false,
             stopped_cleanly: false,
@@ -424,6 +430,7 @@ mod tests {
         assert_eq!(loaded.outbox, outbox);
         assert_eq!(loaded.outbox.next_batch().events.len(), 1);
         assert_eq!(loaded.grant_uses, GrantUses::default());
+        assert_eq!(loaded.app_limits, AppLimitTracker::default());
 
         store.save(&loaded).expect("save");
         let again = store.load().expect("load").expect("state");

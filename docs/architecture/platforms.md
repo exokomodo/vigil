@@ -101,13 +101,18 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | No | No | No |
+| `apps` | Decided for sessions it is told about; nothing tells it yet | No | No |
 
 - The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
   Linux today.
-- `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app`, but no
-  client calls it. The `focus` profile's curfew and every starter profile's app limit are therefore not
-  enforced.
+- `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
+  The daemon calls it through `DaemonAgent::open_app`, `close_app` and `recheck_apps`
+  (`crates/vigil-daemon/src/app_limits.rs`). These count each app's foreground time, opens and the end of its
+  last session since local midnight, keep the counts across restarts, honor `allow_app` grants (single-use ones
+  once), and queue `vigil.limit.reached` and `vigil.limit.overridden` [usage events](./protocol.md#usage) for the
+  next heartbeat. The foreground sampler of [usage](#linux) counts focus time for reporting and does not open or
+  close sessions, so nothing in `vigil-daemon run` calls these yet, and it stops no app, so the `focus` profile's curfew and every starter profile's app limit are still not enforced on any
+  device. The Apple and Android shims do not call it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage, not from a signed policy.
 
