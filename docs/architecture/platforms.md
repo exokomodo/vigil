@@ -149,7 +149,9 @@ heartbeat, every 15 seconds if something happened, and when the use of a single-
 
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
-daemon does not start, because enrolling again would leave the old device looking as if it went silent.
+daemon does not start, because enrolling again would leave the old device looking as if it went silent. A file
+whose `format` is newer than the daemon's is refused with its own message, which says to run the newer daemon and
+not to remove the file. The firewall rules stay in the kernel while the daemon is stopped.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state

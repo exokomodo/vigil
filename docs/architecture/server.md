@@ -58,8 +58,12 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 ## Data model
 
 The schema is created in `Database::init_connection` in `db.rs` with `CREATE TABLE IF NOT EXISTS`.
-There is no migration framework. `log_chain::upgrade` in `db/log_chain.rs` adds the chain columns, to old and new
-databases alike. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
+`PRAGMA user_version` holds the schema version, and `UPGRADES` in `db.rs` lists the steps that move a database from
+one version to the next. At each start the server runs the `CREATE` statements and the steps the database still
+needs, then sets the version, all in one transaction: an upgrade that fails leaves the database as it was, and the
+server does not start. A database with a newer version than the binary knows is refused and not changed. Releases
+from before the schema version do not check it. Step 1 is `log_chain::upgrade` in `db/log_chain.rs`, which adds
+the chain columns. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
 it begins.
 
 | Table | Holds |
@@ -1007,7 +1011,7 @@ The code only ever inserts rows into `audit_log` and `tamper_events`. Both are l
   records how many there were, so adding or deleting one is found, but editing one is not.
 - **The server does not start** if the rows are chained and the `log_chain` row is gone. Restore the database.
 - **Do not run an older version on an upgraded database.** The rows it writes are outside the chain, and
-  `verify-log` reports them.
+  `verify-log` reports them. Releases with a schema version refuse a newer database; older ones do not.
 - `heartbeats`, and every other table, are not in the chain.
 
 To check a database, run this on a machine that can read it. The server may keep running.

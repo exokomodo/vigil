@@ -110,8 +110,7 @@ fn is_due(latest: &LogCheckpoint, head: &Head, now: u64) -> bool {
 
 /// Add the chain to a database that has none. Rows that are already there stay outside it, and the
 /// start of the chain records how many they are.
-pub(super) fn upgrade(conn: &mut Connection) -> Result<(), DbError> {
-    let tx = conn.transaction()?;
+pub(super) fn upgrade(tx: &Transaction<'_>) -> Result<(), DbError> {
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS log_chain (
             id                INTEGER PRIMARY KEY CHECK (id = 1),
@@ -128,9 +127,7 @@ pub(super) fn upgrade(conn: &mut Connection) -> Result<(), DbError> {
             signature_ed25519  TEXT NOT NULL
          );",
     )?;
-    if tx.column_exists(None, "audit_log", "chain_number")? {
-        read_head(&tx)?;
-    } else {
+    if !tx.column_exists(None, "audit_log", "chain_number")? {
         tx.execute_batch(
             "ALTER TABLE audit_log ADD COLUMN chain_number INTEGER;
              ALTER TABLE audit_log ADD COLUMN prev_hash TEXT;
@@ -141,10 +138,17 @@ pub(super) fn upgrade(conn: &mut Connection) -> Result<(), DbError> {
              ALTER TABLE tamper_events ADD COLUMN entry_hash TEXT;
              CREATE UNIQUE INDEX idx_tamper_events_chain_number ON tamper_events (chain_number);",
         )?;
-        start_chain(&tx)?;
+        start_chain(tx)?;
     }
-    tx.commit()?;
     Ok(())
+}
+
+/// Refuse a database whose rows are chained but whose record of the chain is gone.
+pub(super) fn check(conn: &Connection) -> Result<(), DbError> {
+    if !conn.table_exists(None, "log_chain")? {
+        return Err(DbError::LogChainLost);
+    }
+    read_head(conn).map(drop)
 }
 
 fn start_chain(tx: &Transaction<'_>) -> Result<(), DbError> {
