@@ -405,7 +405,7 @@ impl Database {
         })
     }
 
-    /// Add up the gaps of a user's devices from `window_start` until `now`.
+    /// Add up the gaps of a user's devices from `window_start` until `now`, which may be in the past.
     ///
     /// # Errors
     ///
@@ -427,13 +427,13 @@ impl Database {
         )?;
         let outages = outages_within(&conn, (window_start, now))?;
         let mut summary = SilenceSummary::default();
-        for gap in gaps {
+        for gap in gaps.into_iter().filter(|gap| gap.started_at < now) {
             if gap.kind == GapKind::Sequence {
                 summary.sequence_gap_count += 1;
                 continue;
             }
             let from = gap.started_at.max(window_start);
-            let to = gap.ended_at.unwrap_or(now).max(from);
+            let to = gap.ended_at.unwrap_or(now).min(now).max(from);
             let server_down = covered_secs(&outages, (from, to));
             summary.gap_count += 1;
             summary.open_gap_count += u64::from(gap.ended_at.is_none());

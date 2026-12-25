@@ -318,7 +318,7 @@ This has effects that are not faults:
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
 `crates/vigil-core/src/usage.rs` defines and checks it. **No client collects or sends it yet** (#31, #32, #33),
-nothing enforces a limit (#34), and there is no weekly digest of it (#35).
+and nothing enforces a limit (#34). The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
 
 ```json
 {

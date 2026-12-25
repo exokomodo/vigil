@@ -74,7 +74,7 @@ the crate named in the section heading.
 | F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. Names the grants that covered a part of a gap. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`, `web/src/answer-request.ts`, `web/src/grant-text.ts`. To approve one in the console, a moderator pastes a grant signed with `vigilctl`. The daemon has no command to send one |
 | F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
-| F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule |
+| F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule. Its time-use part, F-112, is sent weekly |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
 | F-072 | Tamper-evident audit log | Implemented | `src/db/log_chain.rs`, `src/deadman.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. The sweep signs the head at most hourly, and every digest and user summary carries the latest one. Audit and event rows only, not heartbeats. Shows changes only against a checkpoint that someone saved: digests are fetched, not pushed |
@@ -110,9 +110,9 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. No client reports any, and the console does not show it |
+| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. No client reports any. The console shows it only as the weekly totals of F-112 |
 | F-111 | Usage collectors | Planned | #31, #32, #33 |
-| F-112 | Weekly time-use digest | Planned | #35 |
+| F-112 | Weekly time-use digest | Partial | `crates/vigil-server/src/time_use.rs`, `web/src/time-use.ts`. Hours per day by category over all devices, outliers in plain words, gaps and pauses, for the user and their moderators, and sent weekly to moderators' alert channels set to `INFO`. No client reports usage yet (#31, #32, #33), so every day shows as unknown. Limits reached and overrides used show as unknown until limits exist (#34). Users have no alert channel, so only moderators get the alert |
 | F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |
 | F-114 | Label-only reporting contract | Implemented | `crates/vigil-core/src/content.rs`, enforced by the server. The state of content analysis in each heartbeat goes into the [gap ledger](server.md#content-analysis). No client sends findings yet, and the daemon always reports the state `disabled` (F-115). Whether an ally can see more than a label is open in #36 |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |

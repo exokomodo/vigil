@@ -176,6 +176,18 @@
       </div>
 
       <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, for the user selected under Daily Ally Check-In. Each week's summary is also sent to your alert channels set to Info.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Time use of the selected user by day">
+            <table id="mod-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="mod-time-use-notes"><p class="muted">Select a protected user to see their week of time use.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="mod-gaps-list"><p class="muted">Sign in to view silent periods.</p></div>
@@ -292,6 +304,18 @@
           <div id="user-triage-list"><p class="muted">Sign in above to see plain-English device posture.</p></div>
           <div id="user-devices-list"></div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, from all your devices. Your ally sees the same week.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Your time use by day">
+            <table id="user-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="user-time-use-notes"><p class="muted">Sign in above to see your week of time use.</p></div>
       </div>
 
       <div class="card">
