@@ -221,3 +221,29 @@ async fn one_grant_approves_one_request() {
     assert_eq!(h.status("req_second"), "pending");
     assert_eq!(h.stored_grants(), 1);
 }
+
+#[tokio::test]
+async fn concurrent_answers_resolve_a_request_once() {
+    let h = harness().await;
+    let grant = signed(&h.key, LAPTOP, "grt_race", (T0, T0 + 600));
+    let deny = json!({ "approve": false });
+    let (first, second, third) = tokio::join!(
+        h.resolve(REQUEST, &grant),
+        h.resolve(REQUEST, &deny),
+        h.resolve(REQUEST, &grant),
+    );
+    let mut statuses = [first, second, third];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT, StatusCode::CONFLICT]
+    );
+    let approved = h.status(REQUEST) == "approved";
+    assert_eq!(h.stored_grants(), usize::from(approved));
+    let log = h.state.db.list_audit_log(100).expect("audit");
+    let outcomes = log
+        .iter()
+        .filter(|e| e.action == "ACCESS_REQUEST_APPROVED" || e.action == "ACCESS_REQUEST_DENIED")
+        .count();
+    assert_eq!(outcomes, 1);
+}
