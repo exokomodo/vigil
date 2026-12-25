@@ -20,7 +20,6 @@ const T0: u64 = 1_797_600_000;
 const SAM_PHONE: &str = "dev_sam_phone";
 const SAM_UDID: &str = "00008130-0011223344556677";
 const OTHER_UDID: &str = "00008130-7766554433221100";
-const PASSWORD: &str = "correct horse battery staple";
 
 /// Everything the server wrote to its log while the guard is held.
 #[derive(Clone, Default)]
@@ -80,7 +79,7 @@ impl Harness {
     fn seeded() -> Self {
         let harness = Self::new(server_state());
         let db = &harness.state.db;
-        db.create_moderator("mod_ally", "ally", "ally", PASSWORD, "pk", "key", T0)
+        db.create_moderator("mod_ally", "ally", "ally", &password(), "pk", "key", T0)
             .expect("moderator");
         db.create_moderator_session("mod_ally", "mod_ally", T0, T0 + 86_400)
             .expect("session");
@@ -138,15 +137,15 @@ impl Harness {
 
     /// No response body, audit entry or log line contains `secret`.
     fn assert_never_repeated(&self, secret: &str) {
-        assert!(secret.len() >= 16, "too short to search for: {secret}");
+        assert!(secret.len() >= 16, "the value is too short to search for");
         for body in self.responses.lock().expect("responses").iter() {
-            assert!(!body.contains(secret), "a response repeated it: {body}");
+            assert!(!body.contains(secret), "a response repeated the value");
         }
         let audit = self.state.db.list_audit_log(1_000).expect("audit");
         let audit = serde_json::to_string(&audit).expect("audit json");
-        assert!(!audit.contains(secret), "the audit log holds it: {audit}");
+        assert!(!audit.contains(secret), "the audit log holds the value");
         let log = self.log.text();
-        assert!(!log.contains(secret), "the server log holds it: {log}");
+        assert!(!log.contains(secret), "the server log holds the value");
     }
 }
 
@@ -159,6 +158,11 @@ fn server_state() -> AppState {
     )
 }
 
+/// A random password, different in every test.
+fn password() -> String {
+    uuid::Uuid::new_v4().simple().to_string()
+}
+
 fn json(body: &str) -> serde_json::Value {
     serde_json::from_str(body).expect("json body")
 }
@@ -167,10 +171,11 @@ fn json(body: &str) -> serde_json::Value {
 async fn bootstrap_token_is_read_from_a_header_and_never_repeated() {
     let (bootstrap, token) = BootstrapToken::generate();
     let h = Harness::new(server_state().with_bootstrap_token(bootstrap));
+    let password = password();
     let register = serde_json::json!({
         "email": "ally@example.test",
         "display_name": "Ally",
-        "password": PASSWORD,
+        "password": password,
         "signing_pk_b64": ModeratorKeypair::generate().public_key().to_base64url(),
     });
     let wrong = format!("{token}-wrong");
@@ -206,7 +211,7 @@ async fn bootstrap_token_is_read_from_a_header_and_never_repeated() {
 
     h.assert_never_repeated(&token);
     h.assert_never_repeated(&wrong);
-    h.assert_never_repeated(PASSWORD);
+    h.assert_never_repeated(&password);
 }
 
 #[tokio::test]
@@ -303,7 +308,7 @@ async fn login_secrets_are_read_from_the_body_and_never_repeated() {
         .await;
     assert_eq!(status, StatusCode::UNAUTHORIZED, "a used code is refused");
 
-    let wrong_password = format!("{PASSWORD} again");
+    let wrong_password = password();
     let (status, _) = h
         .post_json(
             "/api/v1/mod/login",
