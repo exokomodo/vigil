@@ -23,6 +23,7 @@ use vigil_core::{
 };
 
 use crate::AppState;
+use crate::access_requests::{self, CreateAccessRequestReq};
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::content_reports;
 use crate::db::{
@@ -128,6 +129,10 @@ pub enum ApiError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// The body is larger than the route accepts.
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
+
     /// Request budget exhausted for the current window.
     #[error("too many requests: {0}")]
     TooManyRequests(String),
@@ -163,6 +168,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::PayloadTooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => {
                 tracing::error!(error = m, "a request failed");
@@ -200,6 +206,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/pauses.js", get(web::pauses_js))
         .route("/assets/record-views.js", get(web::record_views_js))
         .route("/assets/time-use.js", get(web::time_use_js))
+        .route("/assets/ask-access.js", get(web::ask_access_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
@@ -337,6 +344,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         )
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
+        .merge(access_requests::routes())
         .merge(held_passcodes::routes())
         .merge(release::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
@@ -2306,13 +2314,6 @@ async fn device_submit_events(
     }))
 }
 
-#[derive(Debug, Deserialize)]
-struct CreateAccessRequestReq {
-    requested_scope: String,
-    requested_ttl_s: u64,
-    user_reason: String,
-}
-
 async fn device_create_access_request(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
@@ -2322,57 +2323,7 @@ async fn device_create_access_request(
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
     let req: CreateAccessRequestReq =
         serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    refuse_binary_data("requested_scope", &req.requested_scope)?;
-    refuse_binary_data("user_reason", &req.user_reason)?;
-    let now = state.clock.now_unix_ts();
-
-    let record = AccessRequestRecord {
-        id: format!("req_{}", Uuid::new_v4().simple()),
-        device_id: device.id.clone(),
-        user_id: device.user_id.clone(),
-        requested_scope: req.requested_scope,
-        requested_ttl_s: req.requested_ttl_s,
-        user_reason: req.user_reason,
-        status: "pending".to_owned(),
-        resolved_by: None,
-        grant_id: None,
-        created_at: now,
-        resolved_at: None,
-    };
-
-    state.db.create_access_request(&record)?;
-    state.db.append_audit_log(
-        "user",
-        &device.user_id,
-        "ACCESS_REQUEST_SUBMITTED",
-        Some(&record.id),
-        &serde_json::json!({
-            "device_id": device.id,
-            "ttl_s": record.requested_ttl_s,
-        }),
-        now,
-    )?;
-
-    let alert_user_id = device.user_id.clone();
-    let _ = state
-        .dispatcher
-        .dispatch_for_user(
-            &state.db,
-            &alert_user_id,
-            &AlertMessage::new(
-                TelemetrySeverity::Info,
-                NoticeKind::AccessRequestSubmitted,
-                device.id,
-                device.user_id,
-                now,
-                &AlertDetails::AccessRequest {
-                    request_id: record.id.clone(),
-                },
-            ),
-        )
-        .await;
-
-    Ok((StatusCode::CREATED, Json(record)))
+    access_requests::submit(&state, device, req).await
 }
 
 #[derive(Debug, Serialize)]

@@ -102,6 +102,17 @@ const WORDINGS = {
       429: "Your check-in was not saved, because there were too many in the last hour. Try again later.",
     },
   },
+  ask_access: {
+    failed: "Your request was not sent.",
+    view: "user",
+    unsure: "your request was sent",
+    byStatus: {
+      400: "Your request was not sent. Check the website address, and keep the reason under 2000 characters without a picture or a file.",
+      404: "Your request was not sent, because that device is not one of yours. Press Refresh Summary, then choose again.",
+      409: "Your request was not sent, because that device was released. Press Refresh Summary, then choose another one.",
+      429: "Your request was not sent, because there were too many in the last hour. Try again later.",
+    },
+  },
   deny_request: {
     failed: "The request was not denied.",
     view: "mod",

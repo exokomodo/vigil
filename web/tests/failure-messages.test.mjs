@@ -48,7 +48,7 @@ for (const [label, failures] of [
   });
 
   test(`[${label}] a change without an answer is reported as unknown, not as failed`, () => {
-    for (const action of ["send_ally_note", "save_check_in", "deny_request", "approve_request", "change_held_passcode"]) {
+    for (const action of ["send_ally_note", "save_check_in", "ask_access", "deny_request", "approve_request", "change_held_passcode"]) {
       const message = failureMessage(action, new NoAnswerError());
       assert.match(message, /it is not known whether/);
       assert.doesNotMatch(message, /was not/);

@@ -3,6 +3,7 @@
 
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
+import { setupAskAccess } from "./ask-access.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
@@ -73,6 +74,7 @@ interface AccessRequestSummary {
   user_reason: string;
   status: string;
   created_at: number;
+  resolved_at: number | null;
 }
 
 interface EventSummary {
@@ -361,6 +363,17 @@ const answerConsole = {
   reload: loadDashboard,
 };
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
+const askAccess = setupAskAccess({
+  request: userFetch,
+  setStatus: setUserStatus,
+  reload: async (userId, notice) => {
+    try {
+      await fetchUserSummary(userId, notice);
+    } catch (err) {
+      setUserStatus(`${notice}. ${reportFailure("user_summary", err)}`, true);
+    }
+  },
+});
 
 async function loadProfiles(): Promise<void> {
   const grid = byId<HTMLDivElement>("profiles-grid");
@@ -1009,6 +1022,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
 
   renderTriage(byId<HTMLDivElement>("user-triage-list"), summary.triage, summary.devices);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
+  askAccess.show(summary);
   renderModeratorViews(summary.moderator_views);
   renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
 
@@ -1048,6 +1062,7 @@ function renderUserUnavailable(): void {
   }
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
+  askAccess.showUnavailable();
   renderModeratorViews(undefined);
   renderGapsUnknown("user");
   renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
@@ -1225,6 +1240,7 @@ async function handleUserLogin(): Promise<void> {
     if (signedInUserId !== null && signedInUserId !== res.user_id) {
       byId<HTMLTextAreaElement>("user-checkin-note").value = "";
       byId<HTMLParagraphElement>("user-checkin-saved").hidden = true;
+      askAccess.clear();
     }
     signedInUserId = res.user_id;
     codeEl.value = "";
@@ -1373,6 +1389,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(loginForm, handleLogin);
   onSubmit(byId<HTMLFormElement>("offline-form"), handleOfflineCalc);
   onSubmit(byId<HTMLFormElement>("user-login-form"), handleUserLogin);
+  onSubmit(askAccess.form, askAccess.submit);
   byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
     "click",
     () => void handleCreateLoginCode()

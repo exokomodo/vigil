@@ -1,0 +1,211 @@
+// The part of the user view in which someone asks their ally for access to a site and sees what became of
+// earlier requests. The server decides who is asking from the session.
+
+import { reportFailure } from "./failure-messages.js";
+import { escapeHtml, formatDuration, namedHtml, scopeHtml, timeHtml } from "./readable.js";
+
+export interface OwnDevice {
+  id: string;
+  name: string;
+  platform: string;
+  deadman_state: string;
+}
+
+export interface OwnRequest {
+  id: string;
+  device_id: string;
+  requested_scope: string;
+  requested_ttl_s: number;
+  user_reason: string;
+  status: string;
+  created_at: number;
+  resolved_at: number | null;
+}
+
+export interface OwnSummary {
+  user_id: string;
+  devices: OwnDevice[];
+  recent_requests: OwnRequest[];
+}
+
+export interface AskConsole {
+  request: <T>(path: string, init?: RequestInit) => Promise<T>;
+  setStatus: (message: string, isError?: boolean) => void;
+  // Loads the summary and shows the notice once it is loaded, so the result stays visible.
+  reload: (userId: string, notice: string) => Promise<void>;
+}
+
+export interface Ask {
+  deviceId: string;
+  site: string;
+  seconds: number;
+  reason: string;
+}
+
+export interface AskResult {
+  sent: boolean;
+  text: string;
+}
+
+const STATUSES: Record<string, [string, string]> = {
+  pending: ["Waiting for an answer", "badge-info"],
+  approved: ["Approved", "badge-ok"],
+  denied: ["Denied", "badge-bad"],
+  expired: ["Expired", "badge-warn"],
+};
+
+const NOT_A_SITE = "That is not the address of a website. Write it like example.com. Nothing was sent.";
+const NO_REASON = "Write why you need it, so that your ally can decide. Nothing was sent.";
+const NO_DEVICE = "Choose the device you need it on. Nothing was sent.";
+
+// People paste whole addresses. Everything but the host name is dropped here, before anything is sent.
+export function readDomain(typed: string): string | null {
+  const text = typed.trim();
+  const address = /^[a-z][a-z0-9+.-]*:\/\//i.test(text) ? text : `https://${text}`;
+  if (!URL.canParse(address)) return null;
+  const host = new URL(address).hostname.replace(/\.$/, "").toLowerCase();
+  return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+$/.test(host) ? host : null;
+}
+
+export function usableDevices(devices: OwnDevice[]): OwnDevice[] {
+  return devices.filter((device) => device.deadman_state !== "unenrolled");
+}
+
+export function deviceOptionsHtml(devices: OwnDevice[]): string {
+  return devices
+    .map(
+      (device) =>
+        `<option value="${escapeHtml(device.id)}">${escapeHtml(device.name)} (${escapeHtml(device.platform)})</option>`
+    )
+    .join("");
+}
+
+function statusBadgeHtml(status: string): string {
+  const [label, tone] = Object.hasOwn(STATUSES, status) ? STATUSES[status] : [status, "badge-bad"];
+  return `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
+}
+
+export function requestsHtml(requests: OwnRequest[], devices: OwnDevice[]): string {
+  if (requests.length === 0) return `<p class="muted">You have not asked for anything yet.</p>`;
+  const names = new Map(devices.map((device) => [device.id, device.name]));
+  return requests
+    .map((request) => {
+      const answered =
+        request.resolved_at === null ? "" : ` · Answered ${timeHtml(request.resolved_at)}`;
+      return `
+      <div class="card-row">
+        <div>
+          ${scopeHtml(request.requested_scope)}
+          <span class="muted">for ${formatDuration(request.requested_ttl_s)} on</span>
+          ${namedHtml(names.get(request.device_id), request.device_id)}
+          <p>${escapeHtml(request.user_reason)}</p>
+          <p class="muted">Asked ${timeHtml(request.created_at)}${answered}</p>
+        </div>
+        ${statusBadgeHtml(request.status)}
+      </div>`;
+    })
+    .join("");
+}
+
+export async function askForAccess(
+  userId: string,
+  ask: Ask,
+  page: AskConsole
+): Promise<AskResult> {
+  const domain = readDomain(ask.site);
+  const reason = ask.reason.trim();
+  const problem = !ask.deviceId ? NO_DEVICE : domain === null ? NOT_A_SITE : !reason ? NO_REASON : null;
+  if (problem !== null) {
+    page.setStatus(problem, true);
+    return { sent: false, text: problem };
+  }
+  try {
+    await page.request(`/api/v1/user/${encodeURIComponent(userId)}/access-requests`, {
+      method: "POST",
+      body: JSON.stringify({
+        device_id: ask.deviceId,
+        domain,
+        requested_ttl_s: ask.seconds,
+        user_reason: reason,
+      }),
+    });
+  } catch (err) {
+    const text = reportFailure("ask_access", err);
+    page.setStatus(text, true);
+    return { sent: false, text };
+  }
+  return { sent: true, text: `Your request for ${domain} was saved, and your ally can answer it` };
+}
+
+function find<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing required element #${id}`);
+  return el as T;
+}
+
+export function setupAskAccess(page: AskConsole) {
+  const form = find<HTMLFormElement>("user-ask-form");
+  const site = find<HTMLInputElement>("user-ask-site");
+  const device = find<HTMLSelectElement>("user-ask-device");
+  const duration = find<HTMLSelectElement>("user-ask-duration");
+  const reason = find<HTMLTextAreaElement>("user-ask-reason");
+  const submitButton = find<HTMLButtonElement>("user-ask-btn");
+  const result = find<HTMLParagraphElement>("user-ask-result");
+  const list = find<HTMLDivElement>("user-requests-list");
+  let userId: string | null = null;
+
+  function setDevices(devices: OwnDevice[], whenNone: string): void {
+    const previous = device.value;
+    device.innerHTML =
+      deviceOptionsHtml(devices) || `<option value="">${escapeHtml(whenNone)}</option>`;
+    if (devices.some(({ id }) => id === previous)) device.value = previous;
+    submitButton.disabled = devices.length === 0;
+  }
+
+  function show(summary: OwnSummary): void {
+    userId = summary.user_id;
+    setDevices(usableDevices(summary.devices), "No device to ask for");
+    list.innerHTML = requestsHtml(summary.recent_requests, summary.devices);
+  }
+
+  function showUnavailable(): void {
+    userId = null;
+    result.hidden = true;
+    setDevices([], "Devices not loaded");
+    list.innerHTML = `<p class="muted">Not loaded, so the state of your requests is unknown.</p>`;
+  }
+
+  function clear(): void {
+    form.reset();
+    result.hidden = true;
+  }
+
+  async function submit(): Promise<void> {
+    if (userId === null) return;
+    const asker = userId;
+    result.hidden = true;
+    const answer = await askForAccess(
+      asker,
+      {
+        deviceId: device.value,
+        site: site.value,
+        seconds: Number(duration.value),
+        reason: reason.value,
+      },
+      page
+    );
+    if (userId !== asker) return;
+    if (answer.sent) {
+      site.value = "";
+      reason.value = "";
+      result.textContent = `${answer.text}.`;
+      result.hidden = false;
+      await page.reload(asker, answer.text);
+      return;
+    }
+    result.textContent = answer.text;
+    result.hidden = false;
+  }
+
+  return { form, show, showUnavailable, clear, submit };
+}
