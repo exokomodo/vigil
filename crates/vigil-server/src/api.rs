@@ -1093,17 +1093,19 @@ async fn mod_resolve_request(
     let now = state.clock.now_unix_ts();
 
     if !req.approve {
-        state
-            .db
-            .resolve_access_request(&request_id, "denied", &moderator.id, None, now)?;
-        state.db.append_audit_log(
-            "moderator",
-            &moderator.id,
-            "ACCESS_REQUEST_DENIED",
-            Some(&request_id),
-            &serde_json::json!({ "device_id": access_req.device_id }),
-            now,
-        )?;
+        state.db.in_transaction(|tx| {
+            ensure_may_still_act(tx, &moderator.id, &access_req.user_id)?;
+            tx.deny_access_request(&request_id, &moderator.id, now)?;
+            tx.append_audit_log(
+                "moderator",
+                &moderator.id,
+                "ACCESS_REQUEST_DENIED",
+                Some(&request_id),
+                &serde_json::json!({ "device_id": access_req.device_id }),
+                now,
+            )?;
+            Ok::<_, ApiError>(())
+        })?;
         return Ok(Json(ResolveRequestResp {
             request_id,
             status: "denied".to_owned(),
@@ -1124,20 +1126,22 @@ async fn mod_resolve_request(
         ));
     }
 
-    state
-        .db
-        .approve_access_request(&request_id, &grant_record, now)?;
-    if !pin_known {
-        audit_unknown_pin(&state, &moderator.id, &grant_record, now)?;
-    }
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "ACCESS_REQUEST_APPROVED",
-        Some(&request_id),
-        &serde_json::json!({ "device_id": access_req.device_id, "grant_id": grant_record.id }),
-        now,
-    )?;
+    state.db.in_transaction(|tx| {
+        ensure_may_still_act(tx, &moderator.id, &access_req.user_id)?;
+        tx.approve_access_request(&request_id, &grant_record, now)?;
+        if !pin_known {
+            audit_unknown_pin(tx, &moderator.id, &grant_record, now)?;
+        }
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "ACCESS_REQUEST_APPROVED",
+            Some(&request_id),
+            &serde_json::json!({ "device_id": access_req.device_id, "grant_id": grant_record.id }),
+            now,
+        )?;
+        Ok::<_, ApiError>(())
+    })?;
 
     Ok(Json(ResolveRequestResp {
         request_id,
@@ -1292,27 +1296,30 @@ async fn mod_create_unenroll_quorum(
         resolved_at: None,
     };
 
-    state.db.create_quorum_request(&quorum)?;
-    let approvals = state.db.add_quorum_approval(&QuorumApprovalRecord {
-        quorum_id: quorum.id.clone(),
-        moderator_id: moderator.id.clone(),
-        moderator_key_id: moderator.signing_key_id.clone(),
-        grant_payload_jcs,
-        signature_b64,
-        approved_at: now,
+    let approvals = state.db.in_transaction(|tx| {
+        ensure_may_still_act(tx, &moderator.id, &device.user_id)?;
+        tx.create_quorum_request(&quorum)?;
+        let approvals = tx.add_quorum_approval(&QuorumApprovalRecord {
+            quorum_id: quorum.id.clone(),
+            moderator_id: moderator.id.clone(),
+            moderator_key_id: moderator.signing_key_id.clone(),
+            grant_payload_jcs,
+            signature_b64,
+            approved_at: now,
+        })?;
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "UNENROLL_QUORUM_REQUESTED",
+            Some(&quorum.id),
+            &serde_json::json!({
+                "device_id": device.id,
+                "required_approvals": quorum.required_approvals,
+            }),
+            now,
+        )?;
+        Ok::<_, ApiError>(approvals)
     })?;
-
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "UNENROLL_QUORUM_REQUESTED",
-        Some(&quorum.id),
-        &serde_json::json!({
-            "device_id": device.id,
-            "required_approvals": quorum.required_approvals,
-        }),
-        now,
-    )?;
 
     Ok((
         StatusCode::CREATED,
@@ -1386,21 +1393,14 @@ async fn mod_approve_quorum(
         .map(|a| a.moderator_id.as_str())
         .chain([moderator.id.as_str()])
         .collect();
-    let log_not_completed = |reason: &str| {
+    let not_completed = |reason: &str| {
         let lapsed_ids: Vec<&str> = lapsed.iter().map(|a| a.moderator_id.as_str()).collect();
-        state.db.append_audit_log(
-            "moderator",
-            &moderator.id,
-            "UNENROLL_QUORUM_NOT_COMPLETED",
-            Some(&quorum.device_id),
-            &serde_json::json!({
-                "quorum_id": quorum_id,
-                "reason": reason,
-                "counted_approvers": counted_ids,
-                "lapsed_approvers": lapsed_ids,
-            }),
-            now,
-        )
+        serde_json::json!({
+            "quorum_id": quorum_id,
+            "reason": reason,
+            "counted_approvers": counted_ids,
+            "lapsed_approvers": lapsed_ids,
+        })
     };
 
     let pin = state.db.get_device_pin(&quorum.device_id)?;
@@ -1421,11 +1421,18 @@ async fn mod_approve_quorum(
     let pinned_grant_missing = req.grant_envelope.is_none()
         && pin.as_ref().is_some_and(|p| p.moderator_id == moderator.id);
     if pinned_grant_missing || (will_satisfy && release_grant.is_none()) {
-        log_not_completed(if pin.is_some() {
-            "no release grant signed by the pinned key"
-        } else {
-            "no signed release grant"
-        })?;
+        state.db.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "UNENROLL_QUORUM_NOT_COMPLETED",
+            Some(&quorum.device_id),
+            &not_completed(if pin.is_some() {
+                "no release grant signed by the pinned key"
+            } else {
+                "no signed release grant"
+            }),
+            now,
+        )?;
         return Err(unusable_release_grant(
             &quorum.device_id,
             pin.as_ref(),
@@ -1451,20 +1458,47 @@ async fn mod_approve_quorum(
         signature_b64,
         approved_at: now,
     };
-    let approvals = match &release_grant {
-        Some(grant) => state.db.finalize_quorum_request(&approval, grant)?,
-        None => state.db.add_quorum_approval(&approval)?,
-    };
-
-    if let Some(ref grant_record) = release_grant {
-        if pin.is_none() {
-            audit_unknown_pin(&state, &moderator.id, grant_record, now)?;
+    // Everything above was read outside this transaction. Check that it still holds, so that two
+    // approvals racing each other, or a role removed meanwhile, cannot leave a partial or doubled result.
+    let approvals = state.db.in_transaction(|tx| {
+        let mut read_before: Vec<&str> = existing_approvals
+            .iter()
+            .map(|a| a.moderator_id.as_str())
+            .collect();
+        read_before.sort_unstable();
+        if tx.open_quorum_approvers(&quorum_id, now)? != read_before {
+            return Err(ApiError::Conflict(format!(
+                "quorum request {quorum_id} changed while this approval was checked; try again"
+            )));
         }
-        "approved".clone_into(&mut quorum.status);
-        quorum.grant_id = Some(grant_record.id.clone());
-        quorum.resolved_at = Some(now);
+        ensure_may_still_act(tx, &moderator.id, &quorum.user_id)?;
+        for approval in &existing_approvals {
+            let was_counted = counted_ids.contains(&approval.moderator_id.as_str());
+            if tx.moderator_may_act(&approval.moderator_id, &quorum.user_id)? != was_counted {
+                return Err(ApiError::Conflict(format!(
+                    "the roles of the moderators who approved quorum request {quorum_id} changed \
+                     while this approval was checked; try again"
+                )));
+            }
+        }
 
-        state.db.append_audit_log(
+        let Some(grant_record) = &release_grant else {
+            let approvals = tx.add_quorum_approval(&approval)?;
+            tx.append_audit_log(
+                "moderator",
+                &moderator.id,
+                "UNENROLL_QUORUM_NOT_COMPLETED",
+                Some(&quorum.device_id),
+                &not_completed("too few approvals from moderators who may act"),
+                now,
+            )?;
+            return Ok(approvals);
+        };
+        let approvals = tx.finalize_quorum_request(&approval, grant_record)?;
+        if pin.is_none() {
+            audit_unknown_pin(tx, &moderator.id, grant_record, now)?;
+        }
+        tx.append_audit_log(
             "moderator",
             &moderator.id,
             "UNENROLL_QUORUM_APPROVED",
@@ -1476,8 +1510,13 @@ async fn mod_approve_quorum(
             }),
             now,
         )?;
-    } else {
-        log_not_completed("too few approvals from moderators who may act")?;
+        Ok(approvals)
+    })?;
+
+    if let Some(ref grant_record) = release_grant {
+        "approved".clone_into(&mut quorum.status);
+        quorum.grant_id = Some(grant_record.id.clone());
+        quorum.resolved_at = Some(now);
     }
 
     Ok(Json(QuorumActionResp {
@@ -3063,10 +3102,13 @@ fn verify_and_store_grant(
 ) -> Result<UnlockGrantRecord, ApiError> {
     let (record, pin_known) =
         verify_grant_for_device(state, moderator, expected_device_id, envelope, now)?;
-    state.db.insert_unlock_grant(&record)?;
-    if !pin_known {
-        audit_unknown_pin(state, &moderator.id, &record, now)?;
-    }
+    state.db.in_transaction(|tx| {
+        tx.insert_unlock_grant(&record)?;
+        if !pin_known {
+            audit_unknown_pin(tx, &moderator.id, &record, now)?;
+        }
+        Ok::<_, DbError>(())
+    })?;
     Ok(record)
 }
 
@@ -3094,12 +3136,12 @@ fn verify_grant_for_device(
 
 /// Record that a grant was stored for a device whose pinned key the server does not know.
 fn audit_unknown_pin(
-    state: &AppState,
+    tx: &WriteTransaction<'_>,
     moderator_id: &str,
     grant: &UnlockGrantRecord,
     now: u64,
-) -> Result<(), ApiError> {
-    state.db.append_audit_log(
+) -> Result<(), DbError> {
+    tx.append_audit_log(
         "moderator",
         moderator_id,
         "GRANT_PINNED_KEY_UNKNOWN",
@@ -3109,8 +3151,7 @@ fn audit_unknown_pin(
             "moderator_key_id": grant.moderator_key_id,
         }),
         now,
-    )?;
-    Ok(())
+    )
 }
 
 fn verify_grant_record(
@@ -3284,6 +3325,21 @@ pub(crate) fn ensure_moderator_signing_role(
         )));
     }
     Ok(())
+}
+
+/// Repeat [`ensure_moderator_signing_role`] inside the transaction that makes the change, so that an
+/// assignment removed in the meantime is not acted on.
+fn ensure_may_still_act(
+    tx: &WriteTransaction<'_>,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    if tx.moderator_may_act(moderator_id, user_id)? {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden(format!(
+        "moderator {moderator_id} no longer has a role that may act for user {user_id}"
+    )))
 }
 
 fn authenticate_device_request(

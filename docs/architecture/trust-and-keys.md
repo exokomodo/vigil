@@ -315,6 +315,12 @@ An approval, and the grant attached to it, counts only if its moderator still ha
 user when the request is completed. If too few approvals count, the new one is recorded, the request stays
 pending, and another moderator with an acting role can complete it before it expires.
 
+The server checks and records an approval in one database transaction: that the request is still pending
+and unexpired, that nobody approved or lost a role since the approval was checked, the approval itself, the
+grant, the new status and the audit entries. When two approvals race, one completes the request and the
+other is refused with a conflict and leaves nothing behind. Database triggers also refuse an approval of a
+request that is no longer pending, and any change to a request once it has been answered.
+
 Three situations need more than another approval:
 
 - **The pinned moderator has no acting role.** No release through the server can complete until they have

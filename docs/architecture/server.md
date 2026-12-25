@@ -238,7 +238,9 @@ working. No route changes a password. Registration is only in the API: the conso
 `/api/v1/mod/requests/{id}/resolve` denies a request, or approves it together with a grant that the moderator signed.
 It refuses an approval without a grant, and a grant that is for another device, is signed with another key, breaks
 [the grant limits](#lifetimes-a-moderator-can-choose) or has expired. The grant is stored and the request marked as
-approved in one step, so a request that was already answered stores no grant, and one grant approves one request.
+approved in one transaction with the audit entry, after checking again that the moderator may still act for the
+user, so a request that was already answered stores no grant, and one grant approves one request. A trigger refuses
+any change to an access request once it has been answered.
 **The server does not compare the scope of the grant with the request**, because the request is free text. The console
 does.
 

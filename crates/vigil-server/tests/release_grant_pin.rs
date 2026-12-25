@@ -12,7 +12,7 @@ use vigil_core::{
     sign_grant, verify_grant,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{AccessRequestRecord, Database, NewDevice, QuorumApprovalRecord};
+use vigil_server::db::{AccessRequestRecord, Database, DbError, NewDevice, QuorumApprovalRecord};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
@@ -610,4 +610,111 @@ async fn upgrade_leaves_the_pin_unknown_when_the_tokens_disagree() {
     let (status, body) = h.approve(BACKUP, &quorum, Some(h.release(BACKUP))).await;
     assert_eq!(status, StatusCode::OK, "{body}");
     assert_eq!(body["pinned_key_known"], false);
+}
+
+fn audit_entries(h: &Harness, action: &str) -> usize {
+    let log = h.state.db.list_audit_log(100).expect("audit");
+    log.iter().filter(|e| e.action == action).count()
+}
+
+#[tokio::test]
+async fn concurrent_final_approvals_release_the_device_once() {
+    let h = enrolled().await;
+    let quorum = h.open(PINNED, Some(h.release(PINNED))).await;
+    let (backup, cosigner) = tokio::join!(
+        h.approve(BACKUP, &quorum, None),
+        h.approve(COSIGNER, &quorum, None),
+    );
+    let mut statuses = [backup.0, cosigner.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{backup:?} {cosigner:?}"
+    );
+    let approvals = h.state.db.list_quorum_approvals(&quorum).expect("list");
+    assert_eq!(approvals.len(), 2);
+    assert_eq!(h.stored_grants(), 1);
+    assert_eq!(audit_entries(&h, "UNENROLL_QUORUM_APPROVED"), 1);
+    assert_eq!(audit_entries(&h, "UNENROLL_QUORUM_NOT_COMPLETED"), 0);
+}
+
+#[tokio::test]
+async fn a_resolved_request_takes_no_further_approval() {
+    let h = enrolled().await;
+    let quorum = h.open(PINNED, Some(h.release(PINNED))).await;
+    let (status, body) = h.approve(BACKUP, &quorum, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+
+    let late = h.state.db.add_quorum_approval(&QuorumApprovalRecord {
+        quorum_id: quorum.clone(),
+        moderator_id: COSIGNER.to_owned(),
+        moderator_key_id: h.moderator(COSIGNER).keypair.key_id().to_owned(),
+        grant_payload_jcs: None,
+        signature_b64: None,
+        approved_at: T0,
+    });
+    assert!(matches!(late, Err(DbError::Conflict(_))), "{late:?}");
+    let approvals = h.state.db.list_quorum_approvals(&quorum).expect("list");
+    assert_eq!(approvals.len(), 2);
+}
+
+#[tokio::test]
+async fn the_schema_refuses_changes_to_resolved_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let h = harness_at(&path).await;
+    let quorum = h.open(PINNED, Some(h.release(PINNED))).await;
+    let (status, body) = h.approve(BACKUP, &quorum, None).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    h.state
+        .db
+        .create_access_request(&AccessRequestRecord {
+            id: "req_answered".to_owned(),
+            device_id: h.device.clone(),
+            user_id: SAM.to_owned(),
+            requested_scope: "pause_filtering".to_owned(),
+            requested_ttl_s: 600,
+            user_reason: "test".to_owned(),
+            status: "pending".to_owned(),
+            resolved_by: None,
+            grant_id: None,
+            created_at: T0,
+            resolved_at: None,
+        })
+        .expect("access request");
+
+    let raw = rusqlite::Connection::open(&path).expect("open");
+    raw.execute(
+        "UPDATE access_requests SET status = 'denied', resolved_at = 1 WHERE id = 'req_answered'",
+        [],
+    )
+    .expect("a pending request can be answered");
+    for (case, sql) in [
+        (
+            "approval on an approved request",
+            format!(
+                "INSERT INTO quorum_approvals (quorum_id, moderator_id, moderator_key_id, approved_at)
+                 VALUES ('{quorum}', '{COSIGNER}', 'key', {T0})"
+            ),
+        ),
+        (
+            "reopening a quorum request",
+            format!("UPDATE quorum_requests SET status = 'pending' WHERE id = '{quorum}'"),
+        ),
+        (
+            "answering an access request twice",
+            "UPDATE access_requests SET status = 'approved' WHERE id = 'req_answered'".to_owned(),
+        ),
+    ] {
+        assert!(raw.execute(&sql, []).is_err(), "{case}");
+    }
+    drop(raw);
+
+    let db = &h.state.db;
+    assert_eq!(db.list_quorum_approvals(&quorum).expect("list").len(), 2);
+    let request = db.get_quorum_request(&quorum).expect("query");
+    assert_eq!(request.expect("request").status, "approved");
+    let answered = db.get_access_request("req_answered").expect("query");
+    assert_eq!(answered.expect("request").status, "denied");
 }
