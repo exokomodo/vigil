@@ -9,6 +9,9 @@
 //!   `SQLite` `tamper_events`, `MemoryNotifier`, signed HMAC Webhook, and `ntfy`!
 //! - Moderator RBAC: unassigned moderator receives `403 Forbidden` on MDM routes.
 
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
+
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
@@ -32,6 +35,8 @@ use vigil_server::notify::{
     AlertDispatcher, MemoryNotifier, NtfyNotifier, WebhookNotifier, verify_webhook_signature,
 };
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
+
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 
 #[derive(Debug, Clone)]
 struct CapturedWebhook {
@@ -286,6 +291,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
         xml_unescape(url).replace("https://vigil.example.test", &base_url)
     };
     let checkin_url = profile_url("CheckInURL");
+    let signer = MdmSigner::new();
     let connect_url = profile_url("ServerURL");
     assert!(enroll_profile_xml.contains(topic));
     assert!(enroll_profile_xml.contains("<key>AccessRights</key>\n\t\t\t<integer>8191</integer>"));
@@ -336,6 +342,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let auth_resp = http
         .put(&checkin_url)
         .header("Content-Type", "application/xml")
+        .header(MDM_SIGNATURE, signer.sign(auth_plist.as_bytes()))
         .body(auth_plist)
         .send()
         .await
@@ -367,6 +374,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let tok_resp = http
         .put(&checkin_url)
         .header("Content-Type", "application/xml")
+        .header(MDM_SIGNATURE, signer.sign(token_update_plist.as_bytes()))
         .body(token_update_plist)
         .send()
         .await
@@ -449,6 +457,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let connect_resp = http
         .put(&connect_url)
         .header("Content-Type", "application/xml")
+        .header(MDM_SIGNATURE, signer.sign(idle_plist.as_bytes()))
         .body(idle_plist)
         .send()
         .await
@@ -483,6 +492,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let ack_resp = http
         .put(&connect_url)
         .header("Content-Type", "application/xml")
+        .header(MDM_SIGNATURE, signer.sign(ack_plist.as_bytes()))
         .body(ack_plist)
         .send()
         .await
@@ -525,6 +535,7 @@ async fn full_apple_mdm_lifecycle_and_checkout_tamper_alerts() {
     let checkout_resp = http
         .put(&checkin_url)
         .header("Content-Type", "application/xml")
+        .header(MDM_SIGNATURE, signer.sign(checkout_plist.as_bytes()))
         .body(checkout_plist)
         .send()
         .await

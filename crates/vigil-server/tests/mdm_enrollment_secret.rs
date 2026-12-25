@@ -1,4 +1,8 @@
-//! Authentication of the Apple MDM check-in and connect routes by the enrollment secret in the profile.
+//! Authentication of the Apple MDM check-in and connect routes by the enrollment secret in the profile and
+//! the device's `Mdm-Signature`.
+
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
 
 use std::path::Path;
 use std::sync::Arc;
@@ -6,6 +10,7 @@ use std::sync::Arc;
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use base64::Engine as _;
 use tower::ServiceExt;
 use vigil_core::{
     DeviceKeypair, OfflineSecret, ServerKeypair, TamperEventKind, TelemetrySeverity, xml_unescape,
@@ -15,6 +20,8 @@ use vigil_server::db::{Database, NewDevice};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::refusals::WINDOW_SECS;
 use vigil_server::{AppState, build_app, generate_master_key};
+
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 
 const T0: u64 = 1_797_600_000;
 const SAM_PHONE: &str = "dev_sam_phone";
@@ -29,6 +36,16 @@ struct Harness {
     notifier: Arc<MemoryNotifier>,
     base_url: String,
     app: Router,
+    signer: MdmSigner,
+}
+
+/// How a test request is signed.
+#[derive(Clone, Copy)]
+enum Signing<'a> {
+    By(&'a MdmSigner),
+    Unsigned,
+    Header(&'a str),
+    OverAnotherBody,
 }
 
 impl Harness {
@@ -79,6 +96,7 @@ fn serve(db: Database) -> Harness {
         notifier,
         base_url: String::new(),
         app,
+        signer: MdmSigner::new(),
     }
 }
 
@@ -131,6 +149,16 @@ impl Harness {
     }
 
     async fn put(&self, url: &str, fields: &[(&str, &str)]) -> (StatusCode, String) {
+        self.put_signed(url, fields, Signing::By(&self.signer))
+            .await
+    }
+
+    async fn put_signed(
+        &self,
+        url: &str,
+        fields: &[(&str, &str)],
+        signing: Signing<'_>,
+    ) -> (StatusCode, String) {
         let mut body = "<plist version=\"1.0\"><dict>".to_owned();
         for (key, value) in fields {
             body.push_str("<key>");
@@ -140,11 +168,17 @@ impl Harness {
             body.push_str("</string>");
         }
         body.push_str("</dict></plist>");
-        let request = Request::builder()
-            .method("PUT")
-            .uri(url)
-            .body(Body::from(body))
-            .expect("request");
+        let signature = match signing {
+            Signing::By(signer) => Some(signer.sign(body.as_bytes())),
+            Signing::Unsigned => None,
+            Signing::Header(header) => Some(header.to_owned()),
+            Signing::OverAnotherBody => Some(self.signer.sign(b"<plist/>")),
+        };
+        let mut request = Request::builder().method("PUT").uri(url);
+        if let Some(signature) = signature {
+            request = request.header(MDM_SIGNATURE, signature);
+        }
+        let request = request.body(Body::from(body)).expect("request");
         let response = self.send(request).await;
         let status = response.status();
         let bytes = to_bytes(response.into_body(), usize::MAX)
@@ -154,7 +188,18 @@ impl Harness {
     }
 
     async fn checkin(&self, url: &str, message_type: &str, udid: &str) -> StatusCode {
-        self.put(
+        self.checkin_signed(url, message_type, udid, Signing::By(&self.signer))
+            .await
+    }
+
+    async fn checkin_signed(
+        &self,
+        url: &str,
+        message_type: &str,
+        udid: &str,
+        signing: Signing<'_>,
+    ) -> StatusCode {
+        self.put_signed(
             url,
             &[
                 ("MessageType", message_type),
@@ -163,13 +208,25 @@ impl Harness {
                 ("PushMagic", "magic"),
                 ("Token", "dG9rZW4="),
             ],
+            signing,
         )
         .await
         .0
     }
 
     async fn connect(&self, url: &str, udid: &str) -> (StatusCode, String) {
-        self.put(url, &[("Status", "Idle"), ("UDID", udid)]).await
+        self.connect_signed(url, udid, Signing::By(&self.signer))
+            .await
+    }
+
+    async fn connect_signed(
+        &self,
+        url: &str,
+        udid: &str,
+        signing: Signing<'_>,
+    ) -> (StatusCode, String) {
+        self.put_signed(url, &[("Status", "Idle"), ("UDID", udid)], signing)
+            .await
     }
 
     async fn enroll(&self, device_id: &str, udid: &str) -> Profile {
@@ -192,14 +249,26 @@ impl Harness {
 
     /// Every message must be refused with `403`, and with no command in the response.
     async fn assert_all_refused(&self, checkin_url: &str, connect_url: &str, udid: &str) {
+        self.assert_all_refused_signed(checkin_url, connect_url, udid, Signing::By(&self.signer))
+            .await;
+    }
+
+    async fn assert_all_refused_signed(
+        &self,
+        checkin_url: &str,
+        connect_url: &str,
+        udid: &str,
+        signing: Signing<'_>,
+    ) {
         for message_type in ["Authenticate", "TokenUpdate", "CheckOut"] {
             assert_eq!(
-                self.checkin(checkin_url, message_type, udid).await,
+                self.checkin_signed(checkin_url, message_type, udid, signing)
+                    .await,
                 StatusCode::FORBIDDEN,
                 "{message_type}"
             );
         }
-        let (status, body) = self.connect(connect_url, udid).await;
+        let (status, body) = self.connect_signed(connect_url, udid, signing).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
         assert!(!body.contains("<queued/>"));
     }
@@ -507,4 +576,140 @@ async fn refusals_for_one_device_do_not_use_up_the_records_of_another() {
     h.assert_all_refused(&alex.checkin_url, &alex.connect_url, OTHER_UDID)
         .await;
     assert_eq!(h.refusal_reasons().len(), 5 + 4);
+}
+
+#[tokio::test]
+async fn requests_without_a_valid_signature_are_refused_and_recorded() {
+    let cases = [
+        (Signing::Unsigned, "signature_missing"),
+        (Signing::Header(""), "signature_missing"),
+        (Signing::Header("not base64!"), "signature_invalid"),
+        (Signing::Header("MAA="), "signature_invalid"),
+        (Signing::OverAnotherBody, "signature_invalid"),
+    ];
+    for (signing, reason) in cases {
+        let h = harness();
+        let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+        h.queue_command(SAM_UDID);
+        h.assert_all_refused_signed(&sam.checkin_url, &sam.connect_url, SAM_UDID, signing)
+            .await;
+        h.assert_enrollment_untouched();
+        assert_eq!(
+            h.refusal_reasons(),
+            vec![format!(r#"{{"reason":"{reason}"}}"#); 4]
+        );
+    }
+}
+
+#[tokio::test]
+async fn unsigned_authenticate_does_not_bind_the_secret() {
+    let h = harness();
+    let sam = h.download_profile(SAM_PHONE).await;
+    assert_eq!(
+        h.checkin_signed(
+            &sam.checkin_url,
+            "Authenticate",
+            SAM_UDID,
+            Signing::Unsigned
+        )
+        .await,
+        StatusCode::FORBIDDEN
+    );
+    let enrollment = h.state.db.get_mdm_enrollment(SAM_UDID).expect("query");
+    assert!(enrollment.is_none());
+    h.enroll(SAM_PHONE, SAM_UDID).await;
+}
+
+#[tokio::test]
+async fn secret_is_pinned_to_the_certificate_that_authenticated() {
+    let h = harness();
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    h.queue_command(SAM_UDID);
+
+    let impostor = MdmSigner::new();
+    h.assert_all_refused_signed(
+        &sam.checkin_url,
+        &sam.connect_url,
+        SAM_UDID,
+        Signing::By(&impostor),
+    )
+    .await;
+    h.assert_enrollment_untouched();
+    assert_eq!(
+        h.refusal_reasons(),
+        vec![r#"{"reason":"certificate_mismatch"}"#; 4]
+    );
+
+    // A new identity needs a new profile, whose secret is pinned to it.
+    let next = h.download_profile(SAM_PHONE).await;
+    assert_eq!(
+        h.checkin_signed(
+            &next.checkin_url,
+            "Authenticate",
+            SAM_UDID,
+            Signing::By(&impostor)
+        )
+        .await,
+        StatusCode::OK
+    );
+    let (status, _) = h
+        .connect_signed(&next.connect_url, SAM_UDID, Signing::By(&impostor))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = h.connect(&next.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn secret_bound_before_pinning_is_pinned_by_its_next_signed_request() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let db = Database::open(&path, generate_master_key()).expect("db");
+    seed(&db);
+    let h = serve(db);
+    let sam = h.enroll(SAM_PHONE, SAM_UDID).await;
+    rusqlite::Connection::open(&path)
+        .expect("open")
+        .execute_batch("DELETE FROM mdm_signing_certificates")
+        .expect("forget pins");
+    let (status, _) = h.connect(&sam.connect_url, SAM_UDID).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _) = h
+        .connect_signed(&sam.connect_url, SAM_UDID, Signing::By(&MdmSigner::new()))
+        .await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+}
+
+#[tokio::test]
+async fn indefinite_length_signature_is_accepted() {
+    let h = harness();
+    let sam = h.download_profile(SAM_PHONE).await;
+    let body = "<plist version=\"1.0\"><dict><key>MessageType</key><string>Authenticate</string>\
+                <key>Topic</key><string>topic</string><key>UDID</key><string>00008130-0011223344556677</string>\
+                </dict></plist>";
+    // Rewrite the outer SEQUENCE with an indefinite length, as Apple's encoder writes it.
+    let der = h.signer.signature_der(body.as_bytes());
+    assert_eq!(der[..2], [0x30, 0x82]);
+    let ber = [&[0x30, 0x80][..], &der[4..], &[0, 0]].concat();
+    let header = base64::engine::general_purpose::STANDARD.encode(ber);
+    let request = Request::builder()
+        .method("PUT")
+        .uri(&sam.checkin_url)
+        .header(MDM_SIGNATURE, header)
+        .body(Body::from(body))
+        .expect("request");
+    assert_eq!(h.send(request).await.status(), StatusCode::OK);
+}
+
+#[tokio::test]
+async fn profile_without_request_signing_is_refused() {
+    let h = harness();
+    let request = Request::builder()
+        .uri(format!(
+            "/api/v1/mdm/enroll-profile/{SAM_PHONE}?server_url={PUBLIC_URL}&sign_message=false"
+        ))
+        .header(header::AUTHORIZATION, "Bearer mod_ally")
+        .body(Body::empty())
+        .expect("request");
+    assert_eq!(h.send(request).await.status(), StatusCode::BAD_REQUEST);
 }

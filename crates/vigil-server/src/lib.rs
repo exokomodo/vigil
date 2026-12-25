@@ -18,6 +18,7 @@ pub mod held_passcodes;
 pub mod keys;
 pub mod login;
 pub mod mdm;
+pub mod mdm_signature;
 pub mod notify;
 pub mod pauses;
 pub mod rate_limit;
