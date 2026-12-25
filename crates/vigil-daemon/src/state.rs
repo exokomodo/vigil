@@ -6,9 +6,10 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{GrantUses, SignedEnvelope, UsageAggregator};
+use vigil_core::{DevicePublicKey, GrantUses, JournalError, SignedEnvelope, UsageAggregator};
 
 use crate::app_limits::AppLimitTracker;
+use crate::journal::{JOURNAL_FILE, Journal};
 use crate::outbox::Outbox;
 
 /// Version of the file layout. A daemon refuses a file with any other number, and says so apart
@@ -43,6 +44,10 @@ pub enum StateError {
         /// Why it was refused.
         reason: String,
     },
+
+    /// A journal entry could not be signed.
+    #[error("could not sign a journal entry: {0}")]
+    Journal(#[from] JournalError),
 
     /// A newer vigil-daemon wrote the file. Removing it would enroll this device again as a new one.
     #[error(
@@ -201,21 +206,24 @@ impl StateStore {
     ///
     /// Returns [`StateError::Io`] if the file cannot be written.
     pub fn save(&self, state: &DaemonState) -> Result<(), StateError> {
-        let temporary = self.dir.join(TEMPORARY_FILE);
-        let write = || -> io::Result<()> {
-            // Created anew each time, so that the file has these permissions and not those of a
-            // leftover.
-            match fs::remove_file(&temporary) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            let mut file = private_file().create_new(true).open(&temporary)?;
-            file.write_all(&serde_json::to_vec(state)?)?;
-            file.sync_all()?;
-            fs::rename(&temporary, self.dir.join(STATE_FILE))?;
-            self.sync_dir()
-        };
-        write().map_err(|e| io_error(&temporary, e))
+        let bytes = serde_json::to_vec(state).map_err(io::Error::from);
+        bytes
+            .and_then(|bytes| replace_file(&self.dir, STATE_FILE, TEMPORARY_FILE, &bytes))
+            .map_err(|e| io_error(&self.dir.join(TEMPORARY_FILE), e))
+    }
+
+    /// Open the device's journal in this directory, creating it if there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError`] if the file cannot be read or written, or does not verify.
+    pub fn journal(
+        &self,
+        device_id: &str,
+        public_key: &DevicePublicKey,
+        max_bytes: u64,
+    ) -> Result<Journal, StateError> {
+        Journal::open(&self.dir, device_id, public_key, max_bytes)
     }
 
     /// Forget the device after its release was reported.
@@ -224,20 +232,44 @@ impl StateStore {
     ///
     /// Returns [`StateError::Io`] if the file cannot be removed.
     pub fn clear(&self) -> Result<(), StateError> {
-        let path = self.dir.join(STATE_FILE);
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(&path, e)),
-            _ => self.sync_dir().map_err(|e| io_error(&self.dir, e)),
+        for name in [STATE_FILE, JOURNAL_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
+                _ => {}
+            }
         }
+        sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }
+}
 
-    /// Make a rename or removal survive a power cut. Windows has no equivalent.
-    fn sync_dir(&self) -> io::Result<()> {
-        if cfg!(unix) {
-            File::open(&self.dir)?.sync_all()?;
-        }
-        Ok(())
+/// Replace `name` in `dir` with `bytes` in one step, through `temporary`. A crash leaves either the old or
+/// the new file.
+pub(crate) fn replace_file(
+    dir: &Path,
+    name: &str,
+    temporary: &str,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let temporary = dir.join(temporary);
+    // Created anew each time, so that the file has these permissions and not those of a leftover.
+    match fs::remove_file(&temporary) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
     }
+    let mut file = private_file().create_new(true).open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&temporary, dir.join(name))?;
+    sync_dir(dir)
+}
+
+/// Make a rename or removal survive a power cut. Windows has no equivalent.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
 }
 
 /// Read the state saved in `dir` without holding the directory, as `vigil-daemon status` does while a
@@ -273,7 +305,7 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
 }
 
 /// Options for a file that only the current user can read.
-fn private_file() -> OpenOptions {
+pub(crate) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
@@ -281,7 +313,7 @@ fn private_file() -> OpenOptions {
     options
 }
 
-fn io_error(path: &Path, source: io::Error) -> StateError {
+pub(crate) fn io_error(path: &Path, source: io::Error) -> StateError {
     StateError::Io {
         path: path.to_owned(),
         source,

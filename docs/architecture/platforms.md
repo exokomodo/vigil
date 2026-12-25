@@ -161,6 +161,16 @@ time, the [uses of single-use grants](./protocol.md#single-use-grants), usage no
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
 
+**Journal.** `journal.rs` keeps the [device journal](./protocol.md#device-journal) in `journal.jsonl` in the same
+directory. Before each heartbeat is sent, the daemon appends the events queued since the last one, the usage if it
+changed, and a heartbeat tick, each signed with the device key, and syncs the file. After an acknowledged heartbeat
+it sends the entries the server has not acknowledged, oldest first, and removes them once the server acknowledges
+them. The first line of the file records the last acknowledged entry and the last entry ever sent. Above 8 MiB, the
+usage samples that were never sent are merged into one and the entries after them are signed again. Ticks and
+events are never merged or dropped, so the file can grow past that. A server without the journal route answers
+404, and the daemon starts the journal again from entry 1. A journal that cannot be read or does not verify is
+logged and not used, and the server's gaps then stay unexplained.
+
 A restart continues as the same device. It enforces the saved policy before it reaches the server, and queues a
 `DAEMON_KILLED_RESTARTED` event that says whether the daemon was asked to stop. If the file cannot be read, the
 daemon does not start, because enrolling again would leave the old device looking as if it went silent. A file

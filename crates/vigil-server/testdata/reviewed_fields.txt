@@ -351,6 +351,7 @@ field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
 field GrantUses.0: BTreeMap<String, u64>
 field HandOverReq.to_moderator_id: String
+field Header.acked_hash: String
 field HeartbeatPayload.active_policy_sha256: String
 field HeartbeatPayload.client_version: String
 field HeartbeatPayload.device_id: String
