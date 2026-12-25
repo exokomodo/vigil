@@ -28,7 +28,7 @@ the crate named in the section heading.
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. The Linux daemon saves the latest trusted time |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
 | F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
-| F-013 | Configurable limits for any app or category | Planned | #34 |
+| F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. No client evaluates them yet |
 
 ## Linux client (`crates/vigil-daemon`)
 

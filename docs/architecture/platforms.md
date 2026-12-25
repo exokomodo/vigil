@@ -105,8 +105,9 @@ do not notice that the wall clock was changed.
 
 - The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
   Linux today.
-- `apps.deny` and curfew schedules are evaluated by `PolicyEvaluator::evaluate_app`, but no client calls
-  it. The `focus` profile's curfew is therefore not enforced. Configurable limits are planned in #34.
+- `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app`, but no
+  client calls it. The `focus` profile's curfew and every starter profile's app limit are therefore not
+  enforced.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage, not from a signed policy.
 

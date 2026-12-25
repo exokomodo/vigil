@@ -332,7 +332,8 @@ still sends the former `auto_assign_primary` option has it ignored.
 the change and 409 when it would leave nobody who may act for the user. No route removes an assignment,
 and no route can assign a moderator to a user who has none with an acting role.
 
-`POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user.
+`POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
+whose [app limits](./protocol.md#app-limits) are outside the bounds.
 
 #### Fields withheld from a viewer
 

@@ -3,6 +3,7 @@
 //! verification primitives for Vigil.
 
 pub mod antibypass;
+pub mod app_limits;
 pub mod blocklist;
 pub mod clock;
 pub mod content;
@@ -31,6 +32,11 @@ pub use antibypass::{
     EventReportRule, FIREFOX_DOH_CANARY_DOMAIN, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_TOR_PORTS,
     KNOWN_VPN_PORTS, TamperEventKind, TelemetrySeverity, is_known_doh_ip, known_doh_domains,
     known_doh_ipv4, known_doh_ipv6,
+};
+pub use app_limits::{
+    LimitProblem, MAX_APP_LIMITS, MAX_COOL_DOWN_MINUTES, MAX_DAILY_BUDGET_MINUTES, MAX_LIMIT_APPS,
+    MAX_LIMIT_ID_LEN, MAX_LIMIT_SCHEDULES, MAX_OPENS_PER_DAY, PolicyLimitError,
+    check_policy_limits,
 };
 pub use blocklist::{
     BLOCKLIST_ENTRY_LEN, BLOCKLIST_HEADER_LEN, BLOCKLIST_MAGIC, BlocklistBuilder, BlocklistError,
@@ -95,10 +101,11 @@ pub use offline::{
     derive_offline_secret, device_short_id,
 };
 pub use policy::{
-    AntiBypassConfig, AppSchedule, AppsConfig, CategoriesConfig, Decision, DecisionReason,
-    DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, LocalTimeContext,
-    PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
-    UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
+    AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, Decision,
+    DecisionReason, DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LimitKind,
+    LimitMode, LimitSchedule, LimitUsage, LocalAiConfig, LocalTimeContext, PolicyBundle,
+    PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel, UnlockGrant,
+    Weekday, merge_policy_layers, normalize_domain,
 };
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
