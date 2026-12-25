@@ -7,7 +7,8 @@ use serde::Serialize;
 use vigil_core::content::RegistrableDomain;
 use vigil_core::usage::{USAGE_BUCKET_SECS, local_day};
 use vigil_core::{
-    AppCategory, AppId, UsageAttributes, UsageEvent, UsageEventName, UsageRecord, UsageReport,
+    AppCategory, AppId, AppLimit, PolicyBundle, UsageAttributes, UsageEvent, UsageEventName,
+    UsageRecord, UsageReport,
 };
 
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
@@ -190,6 +191,19 @@ pub struct TimeUseDay {
     pub incomplete: bool,
 }
 
+/// The app limits in the latest policy that one device can verify.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct DeviceLimits {
+    /// The device.
+    pub device_id: String,
+    /// Its name.
+    pub device_name: String,
+    /// The version of that policy, or null if there is none.
+    pub policy_version: Option<u64>,
+    /// The limits in it, or null if there is no such policy or the server cannot read it.
+    pub limits: Option<Vec<AppLimit>>,
+}
+
 /// A user's week of time use: seven days on their calendar, with the gaps and pauses in them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WeeklyTimeUse {
@@ -211,6 +225,8 @@ pub struct WeeklyTimeUse {
     pub usual: Option<BTreeMap<String, u64>>,
     /// Days on which a category took far more time than usual, in plain words.
     pub outliers: Vec<String>,
+    /// The limits signed for each enrolled device, as they are now and not as they were in the week.
+    pub signed_limits: Vec<DeviceLimits>,
     /// Limits that devices reported as reached, or null if none was reported. Null does not mean none:
     /// no client enforces limits yet (#34).
     pub limits_reached: Option<u64>,
@@ -435,7 +451,26 @@ impl Database {
         week.1.silence = self.summarize_gaps(user_id, start, until)?;
         week.1.pauses = self.summarize_pauses(user_id, start, until)?;
         week.1.findings = self.findings_between(user_id, start, until)?;
+        week.1.signed_limits = self.signed_limits(user_id)?;
         Ok(Some(week.1))
+    }
+
+    fn signed_limits(&self, user_id: &str) -> Result<Vec<DeviceLimits>, DbError> {
+        self.list_devices_for_user(user_id)?
+            .into_iter()
+            .filter(|device| device.unenrolled_at.is_none())
+            .map(|device| {
+                let policy = self.get_latest_policy(user_id, Some(&device.id))?;
+                Ok(DeviceLimits {
+                    policy_version: policy.as_ref().map(|policy| policy.version),
+                    limits: policy
+                        .and_then(|p| serde_json::from_str::<PolicyBundle>(&p.payload_jcs).ok())
+                        .map(|bundle| bundle.apps.limits),
+                    device_id: device.id,
+                    device_name: device.name,
+                })
+            })
+            .collect()
     }
 
     /// Schedule the latest full week of every user who had a device in it, and earlier weeks the server
@@ -814,6 +849,7 @@ fn read_week(
             days,
             baseline_days: baseline.iter().flatten().count() as u64,
             usual,
+            signed_limits: Vec::new(),
             limits_reached: limit_count(UsageEventName::LimitReached)?,
             limits_overridden: limit_count(UsageEventName::LimitOverridden)?,
             devices: read_devices(conn, user_id, None)?,

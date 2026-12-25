@@ -919,6 +919,8 @@ by the UTC offset of their latest usage.
   times your usual".
 - **Limits.** `limits_reached` and `limits_overridden` count the stored `vigil.limit.*` events of the week, or are
   `null` if there are none, because no device enforces limits yet (F-013 in [features](./features.md)).
+  `signed_limits` has the `apps.limits` of the latest policy that each enrolled device can verify, as it is now. It is
+  `null` for a device without a policy, or with one that the server cannot read. The alert leaves it out.
 - **Gaps and pauses.** `silence` and `pauses` for the same week, as in the digest.
 - **Findings.** `findings` holds the [cross-check findings](#cross-checks) about time that starts in the week, with
   their evidence, oldest first.
