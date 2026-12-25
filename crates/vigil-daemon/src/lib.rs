@@ -18,7 +18,7 @@
 //! - The check whether people on the device can become root (`health`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
-//! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
+//! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
 pub mod agent;
 pub mod app_limits;

@@ -19,8 +19,7 @@ use vigil_daemon::status::{
     saved_policy_version,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_DOH_POLICY_TEMPLATE, FIREFOX_DOH_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
-    SYSTEMD_UNIT_TEMPLATE,
+    CHROMIUM_BROWSERS, FIREFOX_DOH_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE,
 };
 use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, sample_foreground};
 use vigil_daemon::{
@@ -72,9 +71,10 @@ fn default_device_name() -> String {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Print Linux hardening templates (systemd unit, Polkit rule, Chromium/Firefox `DoH` policies).
+    /// Print Linux hardening templates (systemd unit, Polkit rule, managed browser policies).
     PrintTemplates {
-        /// Template name: `systemd`, `polkit`, `chromium`, `firefox`, or `all`.
+        /// Template name: `systemd`, `polkit`, `chromium`, `chrome`, `brave`, `edge`, `vivaldi`, `opera`,
+        /// `firefox`, or `all`.
         #[arg(long, default_value = "all")]
         kind: String,
     },
@@ -228,7 +228,6 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             match kind.as_str() {
                 "systemd" => println!("{SYSTEMD_UNIT_TEMPLATE}"),
                 "polkit" => println!("{POLKIT_RULE_TEMPLATE}"),
-                "chromium" => println!("{CHROMIUM_DOH_POLICY_TEMPLATE}"),
                 "firefox" => println!("{FIREFOX_DOH_POLICY_TEMPLATE}"),
                 "all" => {
                     println!(
@@ -237,17 +236,22 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     println!(
                         "=== /etc/polkit-1/rules.d/50-vigil-lockdown.rules ===\n{POLKIT_RULE_TEMPLATE}"
                     );
-                    println!(
-                        "=== /etc/chromium/policies/managed/vigil.json ===\n{CHROMIUM_DOH_POLICY_TEMPLATE}"
-                    );
+                    for browser in &CHROMIUM_BROWSERS {
+                        let policy = browser.policy().map_err(|e| e.to_string())?;
+                        println!("=== {} ===\n{policy}", browser.path);
+                    }
                     println!(
                         "=== /etc/firefox/policies/policies.json ===\n{FIREFOX_DOH_POLICY_TEMPLATE}"
                     );
                 }
                 other => {
-                    return Err(format!(
-                        "unknown template '{other}' (expected systemd, polkit, chromium, firefox, or all)"
-                    ));
+                    let Some(browser) = CHROMIUM_BROWSERS.iter().find(|b| b.kind == other) else {
+                        let browsers = CHROMIUM_BROWSERS.map(|b| b.kind).join(", ");
+                        return Err(format!(
+                            "unknown template '{other}' (expected systemd, polkit, {browsers}, firefox, or all)"
+                        ));
+                    };
+                    println!("{}", browser.policy().map_err(|e| e.to_string())?);
                 }
             }
             Ok(ExitCode::SUCCESS)

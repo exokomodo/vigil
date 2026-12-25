@@ -88,15 +88,23 @@ printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
 sudo chattr +i /etc/resolv.conf
 ```
 
-### Managed Browser Policies (Disable Built-In DoH)
+### Managed Browser Policies
 
-Install the bundled managed policies so Chromium, Google Chrome, and Firefox cannot silently bypass the local DNS resolver via built-in DNS-over-HTTPS:
+Install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
 
 ```sh
-# Chromium & Google Chrome
-sudo install -d -m 0755 /etc/chromium/policies/managed /etc/opt/chrome/policies/managed
-vigil-daemon print-templates --kind chromium | sudo tee /etc/chromium/policies/managed/vigil.json
-vigil-daemon print-templates --kind chromium | sudo tee /etc/opt/chrome/policies/managed/vigil.json
+# Browsers built on Chromium. Each reads its own directory only.
+while read -r kind dir; do
+  sudo install -d -m 0755 "$dir/policies/managed"
+  vigil-daemon print-templates --kind "$kind" | sudo tee "$dir/policies/managed/vigil.json"
+done <<'LIST'
+chromium /etc/chromium
+chrome   /etc/opt/chrome
+brave    /etc/brave
+edge     /etc/opt/edge
+vivaldi  /etc/vivaldi
+opera    /etc/opt/opera
+LIST
 
 # Firefox
 sudo install -d -m 0755 /etc/firefox/policies
@@ -105,7 +113,8 @@ vigil-daemon print-templates --kind firefox | sudo tee /etc/firefox/policies/pol
 
 Verify inside browsers:
 
-- Chrome / Chromium: navigate to `chrome://policy` and confirm `DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false` and `IncognitoModeAvailability = 1`.
+- Chromium, Chrome, Brave, Vivaldi and Edge: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
+- Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
 - Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`) and `DisablePrivateBrowsing = true`.
 
 ---

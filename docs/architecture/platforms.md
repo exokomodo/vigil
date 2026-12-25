@@ -377,6 +377,27 @@ one needs the same change in the other.
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
 
+### Managed policies on Linux
+
+`vigil-daemon print-templates` prints a policy for each browser. The Chromium browsers share one base in
+`crates/vigil-daemon/templates/`, and `CHROMIUM_BROWSERS` in `templates.rs` holds what differs. The base turns off
+DNS over HTTPS, the built-in DNS client, and private and guest windows, and turns on SafeSearch for Google and the
+restricted mode of YouTube. Nothing installs the files yet (#263), and they do not install the extension (#202).
+
+These were tried by hand, headless, with the packages for Debian. Each browser read only the directory listed, and
+the extension passed the checks of page loads, changed addresses, frames, searches and a stopped service worker.
+
+| Browser | Version tried | Directory | Added to the base | Not covered |
+| --- | --- | --- | --- | --- |
+| Brave | 1.101.68 | `/etc/brave/policies/managed` | Tor windows and VPN off | |
+| Edge | 159.0.4402.72 | `/etc/opt/edge/policies/managed` | SafeSearch for Bing | No policy for its built-in VPN was found |
+| Vivaldi | 8.3.4191.64 | `/etc/vivaldi/policies/managed` | VPN off | |
+| Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | No policy for its built-in VPN was found. It has no page that lists policies. Of the policies, only DNS over HTTPS was seen to apply |
+
+The Chromium and Chrome policies were not tried this way. Neither were Snap and Flatpak packages, time per website,
+and whether the VPN and Tor features are really gone: the browsers accepted those policies, which is all that was
+checked. A browser that Vigil does not manage is not reported.
+
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:
 
