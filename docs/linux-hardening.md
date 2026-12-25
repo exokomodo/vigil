@@ -80,6 +80,17 @@ sudo systemctl enable --now nftables.service
 sudo systemctl enable --now vigil-daemon.service
 ```
 
+### After a Release
+
+Once a release is reported, the daemon deletes the device's state, leaves the file `/var/lib/vigil/released` and exits. The unit stays enabled, but systemd skips it at every boot while that file is there without a `state.json`. `systemctl status vigil-daemon` then shows the unit as inactive, with an unmet start condition. A state that went missing without a release has no such file, so the service keeps failing where everybody can see it.
+
+To enroll the computer again, put a new `VIGIL_ENROLLMENT_TOKEN` in `/etc/vigil/daemon.env` and remove the file:
+
+```sh
+sudo rm /var/lib/vigil/released
+sudo systemctl start vigil-daemon.service
+```
+
 ---
 
 ## 4. Point System DNS to `127.0.0.1` & Lock Browser DoH

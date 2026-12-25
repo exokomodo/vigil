@@ -368,6 +368,41 @@ async fn a_release_that_cannot_be_reported_is_reported_after_a_restart() {
 }
 
 #[tokio::test]
+async fn only_a_reported_release_leaves_a_note_and_enrolling_again_removes_it() {
+    let mut world = World::new().await;
+    world.publish_policy(1);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let note = tmp.path().join("released");
+    let state = tmp.path().join("state.json");
+    let mut agent = world.enroll(tmp.path()).await;
+    world.release(agent.device_id());
+
+    world.set_link(Link::LosesEvents).await;
+    let now = world.clock.advance(60);
+    let report = agent.send_heartbeat(UPTIME + 60, now).await;
+    assert!(report.expect("heartbeat").unenrolled);
+    assert!(state.exists() && !note.exists(), "the report is still due");
+    world.set_link(Link::Up).await;
+    agent.finish_release(now).await.expect("reported");
+    assert!(!state.exists() && note.exists());
+    drop(agent);
+
+    // A start without a token enrolls nothing, so the note still holds.
+    let result = world.restart(tmp.path(), now).await;
+    assert!(matches!(result, Err(DaemonError::InvalidState(_))));
+    assert!(note.exists());
+
+    drop(world.enroll(tmp.path()).await);
+    assert!(state.exists() && !note.exists());
+
+    // Losing the state of the new device is not a release.
+    std::fs::remove_file(&state).expect("remove");
+    let result = world.restart(tmp.path(), now).await;
+    assert!(matches!(result, Err(DaemonError::InvalidState(_))));
+    assert!(!note.exists());
+}
+
+#[tokio::test]
 async fn a_release_whose_answer_was_lost_is_not_reported_forever() {
     let mut world = World::new().await;
     world.publish_policy(1);
