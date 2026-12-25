@@ -307,7 +307,8 @@ async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
     }))
 }
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct RegisterModeratorReq {
     email: String,
     display_name: String,
@@ -371,13 +372,15 @@ async fn mod_register(
     ))
 }
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct LoginReq {
     email: String,
     password: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct LoginResp {
     token: String,
     moderator_id: String,
@@ -656,7 +659,8 @@ struct CreateEnrollmentTokenReq {
     ttl_secs: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct CreateEnrollmentTokenResp {
     enrollment_token: String,
     user_id: String,
@@ -1653,7 +1657,8 @@ struct OfflineCodeReq {
     action: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct OfflineCodeResp {
     device_id: String,
     action: String,
@@ -1935,7 +1940,8 @@ struct UserSummaryResp {
     log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct UserLoginCodeResp {
     login_code: String,
     user_id: String,
@@ -1975,12 +1981,14 @@ async fn mod_create_user_login_code(
     ))
 }
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct UserLoginReq {
     login_code: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct UserLoginResp {
     token: String,
     user_id: String,
@@ -2266,7 +2274,8 @@ async fn user_create_check_in(
 // Device Endpoints
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct EnrollReq {
     enrollment_token: String,
     device_name: String,
@@ -2278,7 +2287,8 @@ struct EnrollReq {
     offline_ikm_b64: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct EnrollResp {
     device_id: String,
     user_id: String,
