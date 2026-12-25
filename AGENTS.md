@@ -80,7 +80,7 @@ these matter day to day.
 | `make fix` | Safe clippy fixes, then `cargo fmt` |
 | `make check/spelling` | Spelling in Markdown and the TypeScript sources |
 | `make check/markdown` | Markdown lint (`make fix/markdown` applies the safe fixes) |
-| `make test` | Unit, documentation, web console, browser extension and integration tests |
+| `make test` | Unit, documentation, web console, browser extension and integration tests, without the Swift ones |
 | `make test/unit/rust` | Workspace unit and documentation tests |
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
@@ -90,6 +90,7 @@ these matter day to day.
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
 | `make demo/device` | A simulated device sending heartbeats to that server (`TAMPER=1` reports tampering) |
 | `make serve/site` | The homepage on loopback (`SITE_PORT=8000`) |
+| `make test/unit/shims/apple` | The Swift shim tests. Needs a Mac with Xcode |
 | `make check/browser-ext/package` | Whether Firefox and Chrome accept the extension as shipped |
 | `make build/shims/apple/ios` | The Apple shim library, built for iOS. Needs a Mac with Xcode |
 | `make build/shims/android` | The Android shim's debug app. Needs JDK 17 and an Android SDK |
@@ -125,7 +126,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Browser WebExtension Tests | `test/unit/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
-| Swift Package Build | `build/shims/apple` and `build/shims/apple/ios`, on macOS |
+| Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` |
 | Release Build | The release binaries for macOS, Linux and Windows |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
@@ -136,7 +137,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 - **Only CI covers** the Windows build and tests, CodeQL, the check that generated files are committed, and, unless
   you are on a Mac, anything Swift. `make check` prints a skip message for the Swift package off macOS. That is not
   a pass. It never compiles the Kotlin, for which you need `make build/shims/android` or CI.
-- **Nothing runs** the shims or the packaged extension. CI proves that they build.
+- **Nothing runs** the shims or the packaged extension. CI proves that they build, and tests a few Swift helpers.
   [`platforms.md`](docs/architecture/platforms.md#what-ci-covers) lists the gaps for each platform.
 - **Jobs are filtered by path.** `.github/path-filters.yml` lists what each job in `ci.yml` reads. When a job
   starts reading a new path, for example through `include_str!`, add the path there. Otherwise a pull request that
@@ -191,8 +192,10 @@ same change that alters the behaviour.
 
 In code, when every branch of an `if` or `match` ends with the same statements, move them after the branch.
 
-One known duplicate exists. `browser-ext/src/filter.ts` reimplements `crates/vigil-core/src/url_filter.rs` and
-copies the terms in `data/explicit-terms.toml`, because the extension does not call Rust. Change them together.
+Two known duplicates exist, because the extension does not call Rust. `browser-ext/src/filter.ts` reimplements
+`crates/vigil-core/src/url_filter.rs` and copies the terms in `data/explicit-terms.toml`. `browser-ext/src/usage.ts`
+reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs` and the record shape in
+`crates/vigil-core/src/usage.rs`. Change each pair together.
 
 ### Verification before claiming done
 

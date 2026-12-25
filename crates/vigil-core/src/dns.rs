@@ -18,6 +18,15 @@ pub const MAX_DOMAIN_LEN: usize = 253;
 /// Maximum DNS label length in bytes.
 pub const MAX_LABEL_LEN: usize = 63;
 
+/// Maximum raw DNS wire message length accepted by [`DnsMessage::parse`].
+pub const MAX_DNS_MESSAGE_LEN: usize = 4096;
+
+/// Maximum question entries accepted in a single DNS message.
+pub const MAX_DNS_QUESTIONS: u16 = 16;
+
+/// Maximum resource records accepted per answer, authority, or additional section.
+pub const MAX_DNS_RECORDS_PER_SECTION: u16 = 256;
+
 /// Maximum number of compression pointer hops tolerated during parsing.
 const MAX_POINTER_HOPS: usize = 16;
 
@@ -52,6 +61,10 @@ pub enum DnsError {
     /// Packet ended before expected header, name, or record bytes were available.
     #[error("truncated DNS packet: {0}")]
     Truncated(&'static str),
+
+    /// Message size or section record count exceeded safety bounds.
+    #[error("DNS message exceeded resource limit: {0}")]
+    LimitExceeded(&'static str),
 
     /// Compression pointer exceeded hop limit or pointed out of bounds / forward.
     #[error("invalid DNS compression pointer: {0}")]
@@ -167,6 +180,9 @@ impl DnsMessage {
         if packet.len() < DNS_HEADER_LEN {
             return Err(DnsError::Truncated("packet shorter than 12-byte header"));
         }
+        if packet.len() > MAX_DNS_MESSAGE_LEN {
+            return Err(DnsError::LimitExceeded("packet exceeds 4096-byte bound"));
+        }
 
         let header = DnsHeader {
             id: read_u16(packet, 0)?,
@@ -176,6 +192,17 @@ impl DnsMessage {
             nscount: read_u16(packet, 8)?,
             arcount: read_u16(packet, 10)?,
         };
+        if header.qdcount > MAX_DNS_QUESTIONS {
+            return Err(DnsError::LimitExceeded("too many question entries"));
+        }
+        if header.ancount > MAX_DNS_RECORDS_PER_SECTION
+            || header.nscount > MAX_DNS_RECORDS_PER_SECTION
+            || header.arcount > MAX_DNS_RECORDS_PER_SECTION
+        {
+            return Err(DnsError::LimitExceeded(
+                "too many resource records in section",
+            ));
+        }
 
         let mut offset = DNS_HEADER_LEN;
 
@@ -1047,6 +1074,24 @@ mod tests {
         assert!(matches!(
             DnsMessage::parse(&[0x00, 0x01, 0x02]),
             Err(DnsError::Truncated(_))
+        ));
+
+        // Oversized packet and excessive section counts are bounded.
+        assert!(matches!(
+            DnsMessage::parse(&vec![0u8; MAX_DNS_MESSAGE_LEN + 1]),
+            Err(DnsError::LimitExceeded(_))
+        ));
+        let mut excessive_qd = vec![0u8; DNS_HEADER_LEN];
+        excessive_qd[4..6].copy_from_slice(&(MAX_DNS_QUESTIONS + 1).to_be_bytes());
+        assert!(matches!(
+            DnsMessage::parse(&excessive_qd),
+            Err(DnsError::LimitExceeded(_))
+        ));
+        let mut excessive_an = vec![0u8; DNS_HEADER_LEN];
+        excessive_an[6..8].copy_from_slice(&(MAX_DNS_RECORDS_PER_SECTION + 1).to_be_bytes());
+        assert!(matches!(
+            DnsMessage::parse(&excessive_an),
+            Err(DnsError::LimitExceeded(_))
         ));
     }
 }

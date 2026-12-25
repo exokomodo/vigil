@@ -62,15 +62,15 @@ Two of the key holders together, the Moderator included, can release the device.
 lost key does not make the device impossible to release. Without any, it cannot be released until one is added. See
 [Who can release a device](./architecture/trust-and-keys.md#who-can-release-a-device).
 
-The enrollment token is used once, on the first start. The daemon then continues from `/var/lib/vigil`, so remove
-that line afterwards.
+The enrollment token is read from the environment once, on the first start, without appearing on the daemon's
+command line. The daemon then continues from `/var/lib/vigil`, so remove that line afterwards.
 
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 
 - Runs as `_vigil` with minimal ambient capabilities (`CAP_NET_ADMIN`, `CAP_NET_BIND_SERVICE`) instead of full root.
 - `Restart=always`, `RestartSec=2`, and `WatchdogSec=30` automatically recover from crashes, kills and a frozen process, and the daemon emits `DAEMON_KILLED_RESTARTED`. Only a release that enough key holders signed ends it for good.
 - `ProtectSystem=strict`, `NoNewPrivileges=true`, `ProtectHome=true`, and `StateDirectoryMode=0700` isolate device identity keys and anti-rollback state in `/var/lib/vigil`.
-- [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from managing `vigil-daemon.service`, `nftables.service`, NetworkManager DNS overrides, or `timedatectl` clock edits.
+- [`50-vigil-lockdown.rules`](../crates/vigil-daemon/templates/50-vigil-lockdown.rules) blocks non-root users from stopping, restarting, disabling or masking `vigil-daemon.service` and `nftables.service`, overriding NetworkManager DNS, or editing the system clock via `timedatectl`.
 
 Reload and enable the service:
 
@@ -110,8 +110,8 @@ vigil-daemon print-templates --kind firefox | sudo tee /etc/firefox/policies/pol
 
 Verify inside browsers:
 
-- Chrome / Chromium: navigate to `chrome://policy` and confirm `DnsOverHttpsMode = off` and `BuiltInDnsClientEnabled = false`.
-- Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`).
+- Chrome / Chromium: navigate to `chrome://policy` and confirm `DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false` and `IncognitoModeAvailability = 1`.
+- Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`) and `DisablePrivateBrowsing = true`.
 
 ---
 
@@ -159,7 +159,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | DoH domain blocked | `dig @127.0.0.1 dns.google` | `NXDOMAIN` + `BYPASS_DOH_ATTEMPT` telemetry |
 | SafeSearch enforced | `dig @127.0.0.1 www.google.com` | CNAME `forcesafesearch.google.com` |
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |
-| Daemon stop denied | `systemctl stop vigil-daemon` | Polkit access denied |
+| Daemon stop or disable denied | `systemctl stop vigil-daemon` and `systemctl disable vigil-daemon` | Polkit access denied |
 | Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
 | Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
 | Release with one signature | Moderator signs alone | Refused by the server and the daemon |

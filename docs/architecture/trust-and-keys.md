@@ -285,6 +285,11 @@ unknown. For such a device the server stores a grant from any moderator with an 
 before, and writes `GRANT_PINNED_KEY_UNKNOWN` to the audit log. If the device then rejects the grant, it
 reports that, and the pinned moderator has to sign one.
 
+Policies follow the same record. The server refuses a policy with 409 if the device it names pinned another key, or,
+for a policy without a device, if none of the user's enrolled devices pinned the signer's key. A user without devices
+can be given a policy in advance, and an unknown pin counts as a match. A device is given only policies signed with the
+key it pinned, also at enrollment, whatever an earlier version stored.
+
 The tier in the token (`expected_tier`) is stored but not compared with the tier the device reports.
 
 ## Release
@@ -316,6 +321,11 @@ device or for an earlier set of holders. To sign through the server, a holder ne
 acting role for the user. A signature counts there only while they have that role, even after the request was
 approved. Nobody can sign the same request twice. If all of them signed while the role of one had lapsed, open a new
 request.
+
+The server checks and records a signature in one database transaction, together with the new status and the audit
+entries. When two last signatures race, one completes the request, and the other is refused with a conflict.
+Database triggers also refuse a signature on a request that is no longer pending, and any change to a request once it
+has been answered.
 
 ### Changing the key holders
 

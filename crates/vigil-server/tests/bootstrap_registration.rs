@@ -144,6 +144,16 @@ async fn the_token_registers_one_moderator_and_then_stops_working() {
     assert_eq!(h.moderators(), 2);
 
     let audit = h.state.db.list_audit_log(100).expect("audit");
+    // Newest first. The first moderator registered themselves, and then registered the second.
+    let registered: Vec<_> = audit
+        .iter()
+        .filter(|entry| entry.action == "MODERATOR_REGISTERED")
+        .collect();
+    assert_eq!(registered.len(), 2);
+    let first = &registered[1].actor_id;
+    assert_eq!(registered[1].target_id.as_ref(), Some(first));
+    assert_eq!(&registered[0].actor_id, first);
+    assert_ne!(registered[0].target_id.as_ref(), Some(first));
     let audit = serde_json::to_string(&audit).expect("json");
     assert!(audit.contains("MODERATOR_REGISTERED"));
     assert!(!audit.contains(&h.token));

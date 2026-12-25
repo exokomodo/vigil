@@ -2,13 +2,16 @@
 //! and what it refuses.
 
 mod cosigned;
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
 
 use std::collections::HashMap;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Method, Request, StatusCode, header};
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -19,7 +22,7 @@ use vigil_core::{
     verify_release,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
-use vigil_server::db::{Database, NewDevice};
+use vigil_server::db::{AccessRequestRecord, Database, DbError, NewDevice, QuorumApprovalRecord};
 use vigil_server::notify::{AlertDispatcher, AlertKind, MemoryNotifier, NoticeKind};
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -34,6 +37,8 @@ const BEN: &str = "mod_ben";
 const CLEO: &str = "mod_cleo";
 /// May act for Sam, and no device pinned the key.
 const DAN: &str = "mod_dan";
+
+static DEVICE_IDENTITY: LazyLock<MdmSigner> = LazyLock::new(MdmSigner::new);
 
 struct Harness {
     state: Arc<AppState>,
@@ -50,7 +55,10 @@ fn random() -> String {
 
 /// No device has reported its key holders yet.
 fn harness() -> Harness {
-    let db = Database::open_in_memory(generate_master_key()).expect("db");
+    harness_on(Database::open_in_memory(generate_master_key()).expect("db"))
+}
+
+fn harness_on(db: Database) -> Harness {
     let device = DeviceKeypair::generate();
     db.create_user(SAM, SAM, None, T0).expect("user");
     let mut moderators = HashMap::new();
@@ -106,7 +114,10 @@ fn harness() -> Harness {
 
 /// The laptop pinned the keys of Ann, Ben and Cleo, and needs two of them.
 async fn reported() -> Harness {
-    let h = harness();
+    reported_on(harness()).await
+}
+
+async fn reported_on(h: Harness) -> Harness {
     let (status, _) = h.sync(LAPTOP, &h.holders(&[ANN, BEN, CLEO])).await;
     assert_eq!(status, StatusCode::OK);
     h
@@ -278,6 +289,7 @@ impl Harness {
         let request = Request::builder()
             .method(Method::PUT)
             .uri(format!("/api/v1/mdm/connect?{query}"))
+            .header(MDM_SIGNATURE, DEVICE_IDENTITY.sign(body.as_bytes()))
             .body(Body::from(body))
             .expect("request");
         let response = self.app.clone().oneshot(request).await.expect("response");
@@ -651,4 +663,98 @@ async fn a_device_that_only_mdm_manages_needs_two_acting_moderators() {
         .assign_moderator(DAN, SAM, "viewer", T0)
         .expect("assign");
     assert_eq!(h.remove_profile().await, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn concurrent_last_signatures_complete_a_request_once() {
+    let h = reported().await;
+    let (_, opened) = h.open(ANN, &h.signed(&release(), &[ANN])).await;
+    let (ben, cleo) = tokio::join!(
+        h.approve(BEN, CosignedKind::Release, &opened),
+        h.approve(CLEO, CosignedKind::Release, &opened),
+    );
+    let mut statuses = [ben.0, cleo.0];
+    statuses.sort();
+    assert_eq!(
+        statuses,
+        [StatusCode::OK, StatusCode::CONFLICT],
+        "{ben:?} {cleo:?}"
+    );
+    let quorum = opened["quorum"]["id"].as_str().expect("id");
+    let approvals = h.state.db.list_quorum_approvals(quorum).expect("list");
+    assert_eq!(approvals.len(), 2);
+    let audit = h.state.db.list_audit_log(100).expect("audit");
+    let entries = |action| audit.iter().filter(|e| e.action == action).count();
+    assert_eq!(entries("UNENROLL_QUORUM_APPROVED"), 1);
+    assert_eq!(entries("UNENROLL_QUORUM_NOT_COMPLETED"), 0);
+
+    let late = h.state.db.add_quorum_approval(&QuorumApprovalRecord {
+        quorum_id: quorum.to_owned(),
+        moderator_id: DAN.to_owned(),
+        moderator_key_id: h.key(DAN).key_id().to_owned(),
+        grant_payload_jcs: None,
+        signature_b64: None,
+        approved_at: T0,
+    });
+    assert!(matches!(late, Err(DbError::Conflict(_))), "{late:?}");
+}
+
+#[tokio::test]
+async fn the_schema_refuses_changes_to_resolved_requests() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let db = Database::open(&path, generate_master_key()).expect("db");
+    let h = reported_on(harness_on(db)).await;
+    let (_, opened) = h.open(ANN, &h.signed(&release(), &[ANN])).await;
+    let (status, body) = h.approve(BEN, CosignedKind::Release, &opened).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    let quorum = opened["quorum"]["id"].as_str().expect("id");
+    let db = &h.state.db;
+    db.create_access_request(&AccessRequestRecord {
+        id: "req_answered".to_owned(),
+        device_id: LAPTOP.to_owned(),
+        user_id: SAM.to_owned(),
+        requested_scope: "pause_filtering".to_owned(),
+        requested_ttl_s: 600,
+        user_reason: "test".to_owned(),
+        status: "pending".to_owned(),
+        resolved_by: None,
+        grant_id: None,
+        created_at: T0,
+        resolved_at: None,
+    })
+    .expect("access request");
+
+    let raw = rusqlite::Connection::open(&path).expect("open");
+    raw.execute(
+        "UPDATE access_requests SET status = 'denied', resolved_at = 1 WHERE id = 'req_answered'",
+        [],
+    )
+    .expect("a pending request can be answered");
+    for (case, sql) in [
+        (
+            "signature on an approved request",
+            format!(
+                "INSERT INTO quorum_approvals (quorum_id, moderator_id, moderator_key_id, approved_at)
+                 VALUES ('{quorum}', '{CLEO}', 'key', {T0})"
+            ),
+        ),
+        (
+            "reopening a quorum request",
+            format!("UPDATE quorum_requests SET status = 'pending' WHERE id = '{quorum}'"),
+        ),
+        (
+            "answering an access request twice",
+            "UPDATE access_requests SET status = 'approved' WHERE id = 'req_answered'".to_owned(),
+        ),
+    ] {
+        assert!(raw.execute(&sql, []).is_err(), "{case}");
+    }
+    drop(raw);
+
+    assert_eq!(db.list_quorum_approvals(quorum).expect("list").len(), 2);
+    let request = db.get_quorum_request(quorum).expect("query");
+    assert_eq!(request.expect("request").status, "approved");
+    let answered = db.get_access_request("req_answered").expect("query");
+    assert_eq!(answered.expect("request").status, "denied");
 }

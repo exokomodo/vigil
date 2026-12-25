@@ -2,15 +2,18 @@
 //! still recorded.
 
 mod cosigned;
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
 
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 use rusqlite::Connection;
 use rusqlite::types::ValueRef;
 use serde_json::{Value, json};
@@ -26,6 +29,8 @@ use vigil_server::db::{Database, NewDevice, TamperEventRecord};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, build_app, generate_master_key};
 
+/// The Apple device identity that signs every MDM request in these tests.
+static DEVICE_IDENTITY: LazyLock<MdmSigner> = LazyLock::new(MdmSigner::new);
 const T0: u64 = 1_797_600_000;
 const ALLY: &str = "mod_ally";
 const SAM: &str = "usr_sam";
@@ -240,6 +245,7 @@ impl Harness {
             "/api/v1/mdm/{route}?device_id={LAPTOP}&secret={}",
             self.mdm_secret
         ))
+        .header(MDM_SIGNATURE, DEVICE_IDENTITY.sign(xml.as_bytes()))
         .body(Body::from(xml))
         .expect("request");
         self.send(request).await

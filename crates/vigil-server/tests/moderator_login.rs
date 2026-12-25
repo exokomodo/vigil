@@ -127,12 +127,20 @@ async fn attempts_are_limited_per_account_until_the_window_ends() {
 }
 
 #[tokio::test]
-async fn successful_sign_ins_do_not_use_up_the_limit() {
+async fn successful_sign_ins_are_recorded_and_do_not_use_up_the_limit() {
     let h = harness();
     for _ in 0..=ATTEMPTS {
         assert_eq!(h.status(ALLY, &h.password).await, StatusCode::OK);
     }
-    assert_eq!(h.audit().len(), 0);
+    let audit = h.audit();
+    assert_eq!(audit.len(), ATTEMPTS + 1);
+    let ally = h.state.db.get_moderator_by_email(ALLY).expect("query");
+    let ally = ally.expect("moderator").id;
+    for entry in audit {
+        assert_eq!(entry.action, "MODERATOR_LOGIN");
+        assert_eq!(entry.actor_type, "moderator");
+        assert_eq!(entry.actor_id, ally);
+    }
 }
 
 #[tokio::test]

@@ -42,6 +42,10 @@ pub enum WfpError {
     /// Failed to register a WFP filter change subscription.
     #[error("WFP change subscription failed: {0}")]
     Subscription(String),
+
+    /// Configuration or template parameter failed validation.
+    #[error("invalid Windows enforcement configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// Target WFP filtering layer (Win32 `FWPM_LAYER_*` constants).
@@ -704,13 +708,15 @@ impl WfpWatchdog {
     ///
     /// # Errors
     ///
-    /// Returns [`WfpError`] if WFP transaction commit fails.
+    /// Returns [`WfpError`] if `cfg` is invalid or the WFP transaction commit fails.
     #[allow(clippy::missing_panics_doc)]
     pub fn apply_policy(
         &self,
         policy: &PolicyBundle,
         cfg: &WfpConfig,
     ) -> Result<WfpRuleset, WfpError> {
+        validate_wfp_config(cfg)?;
+        crate::firewall::warn_about_unusable_endpoints(policy);
         let ruleset = compile_wfp_ruleset(policy, cfg);
         let fp = ruleset.fingerprint();
         self.backend.apply_ruleset(&ruleset)?;
@@ -778,6 +784,51 @@ impl WfpWatchdog {
 #[must_use]
 pub fn render_service_dacl_sddl() -> &'static str {
     "D:(D;;WPDTSDWD;;;WD)(D;;WPDTSDWD;;;BU)(D;;WPDTSDWD;;;BA)(A;;CCDCLCSWRPWPDTLOCRSDRCWDWO;;;SY)(A;;CCLCSWRPLO;;;BU)(A;;CCLCSWRPLOCR;;;BA)"
+}
+
+/// Validate [`WfpConfig`] before compiling WFP filters.
+///
+/// # Errors
+///
+/// Returns [`WfpError::InvalidConfig`] if `cfg.service_sid` is invalid.
+pub fn validate_wfp_config(cfg: &WfpConfig) -> Result<(), WfpError> {
+    if cfg.service_sid.trim().is_empty() || cfg.service_sid.chars().any(char::is_control) {
+        return Err(WfpError::InvalidConfig(
+            "service_sid must be non-empty and contain no control characters".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
+/// Validate `service_name` and `binary_path` and render hardened Windows Service installation commands.
+///
+/// # Errors
+///
+/// Returns [`WfpError::InvalidConfig`] if `service_name` or `binary_path` contains invalid characters.
+pub fn try_render_service_hardening_commands(
+    service_name: &str,
+    binary_path: &str,
+) -> Result<String, WfpError> {
+    if service_name.is_empty()
+        || service_name.len() > 256
+        || !service_name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-')
+    {
+        return Err(WfpError::InvalidConfig(
+            "service_name must contain only ASCII letters, digits, '_' or '-'".to_owned(),
+        ));
+    }
+    if binary_path.trim().is_empty()
+        || binary_path
+            .chars()
+            .any(|c| c.is_control() || matches!(c, '"' | '%' | '&' | '|' | '<' | '>'))
+    {
+        return Err(WfpError::InvalidConfig(
+            "binary_path contains characters unsafe in Windows service commands".to_owned(),
+        ));
+    }
+    Ok(render_service_hardening_commands(service_name, binary_path))
 }
 
 /// Render hardened Windows Service installation, crash-recovery (`sc failure`), and DACL
@@ -1239,5 +1290,28 @@ mod tests {
             ruleset.fingerprint(),
             "501f1108b675ffd56a2348776b408c73bb920840eda6dcfa59d6f101e95d6997"
         );
+    }
+
+    #[test]
+    fn windows_template_and_wfp_validation_reject_malformed_inputs() {
+        assert!(
+            try_render_service_hardening_commands(
+                WINDOWS_SERVICE_NAME,
+                r"C:\Program Files\Vigil\vigil-daemon.exe",
+            )
+            .is_ok()
+        );
+        for bad_service in ["", "Vigil Daemon", "Vigil&calc", "Vigil\nNext"] {
+            assert!(matches!(
+                try_render_service_hardening_commands(bad_service, r"C:\Vigil\vigil-daemon.exe"),
+                Err(WfpError::InvalidConfig(_))
+            ));
+        }
+        for bad_bin in ["", "C:\\Vigil\\\"bad.exe", "C:\\Vigil\\%PATH%\\vigil.exe"] {
+            assert!(matches!(
+                try_render_service_hardening_commands(WINDOWS_SERVICE_NAME, bad_bin),
+                Err(WfpError::InvalidConfig(_))
+            ));
+        }
     }
 }

@@ -69,6 +69,7 @@ The server can store time spent in apps, but no client reports it yet (#20).
 | A signed or canonicalized format | `crates/vigil-core/src/protocol.rs`, `crypto.rs` |
 | A policy field or filtering decision | `crates/vigil-core/src/policy.rs` |
 | An HTTP route or a table | `crates/vigil-server/src/api.rs`, `db.rs` |
+| Anything an upgrade from the previous release must survive | [`docs/upgrades.md`](docs/upgrades.md) |
 | Linux enforcement | `crates/vigil-daemon/src/firewall.rs`, `dns_proxy.rs` |
 | An Apple or Android decision | `crates/vigil-core`, exposed in `crates/vigil-ffi/src/lib.rs` |
 | An Apple or Android OS integration | `shims/apple`, `shims/android` |

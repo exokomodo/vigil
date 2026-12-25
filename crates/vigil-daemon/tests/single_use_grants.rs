@@ -1,5 +1,6 @@
 //! What one use of a single-use grant is, across heartbeats, restarts and failures to save.
 
+#[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
 use std::path::Path;

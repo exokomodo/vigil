@@ -1,5 +1,6 @@
 //! A pause opens the filter and nothing else: heartbeats, events and the gap ledger go on.
 
+#[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
 use common::{Link, T0, UPTIME, World};

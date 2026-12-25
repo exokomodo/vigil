@@ -38,6 +38,11 @@ deny = []
 [apps]
 deny = []
 schedules = []
+[[apps.limits]]
+id = "social-video-budget"
+apps = ["category:social", "category:video"]
+daily_budget_minutes = 120
+mode = "soft"
 
 [keywords]
 url_path_deny = []

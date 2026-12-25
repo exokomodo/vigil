@@ -13,20 +13,26 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, DeviceKeypair,
-    GrantScope, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey,
-    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard,
-    ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind,
-    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, VerifiedGrant,
-    VerifiedPolicy, device_short_id, sign_device_request, sign_heartbeat, verify_grant,
+    AppId, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, Decision,
+    DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
+    HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
+    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
+    PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION,
+    UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id,
+    records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
     verify_server_time,
 };
 
+use crate::app_limits::{AppLimitTracker, Moment};
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
+use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
+use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
+use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 
 /// Longest wait for a connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -46,7 +52,7 @@ const FIRST_RETRY_DELAY: Duration = Duration::from_secs(5);
 
 /// Longest wait between attempts to send a heartbeat. The shortest grace window of the starter profiles
 /// is 30 minutes.
-const MAX_RETRY_DELAY: Duration = Duration::from_secs(300);
+const MAX_RETRY_DELAY: Duration = Duration::from_mins(5);
 
 /// How long to wait before the next heartbeat after `failures` in a row, for a device that normally
 /// sends one every `interval`.
@@ -126,7 +132,6 @@ pub struct EnrollOptions {
 #[derive(Debug, Deserialize)]
 struct EnrollApiResponse {
     device_id: String,
-    #[allow(dead_code)]
     user_id: String,
     moderator_pk_b64: String,
     server_pk_b64: String,
@@ -194,6 +199,7 @@ impl From<DaemonError> for SendFailure {
 /// What makes an agent one particular device.
 struct Identity {
     device_id: String,
+    user_id: Option<String>,
     device_keypair: DeviceKeypair,
     offline_secret: OfflineSecret,
     server_pk: ServerPublicKey,
@@ -218,6 +224,9 @@ pub struct DaemonAgent {
     server_url: String,
     http: Client,
     device_id: String,
+    /// The user this device belongs to. A state file from before it was recorded does not name one, and
+    /// the first policy that is applied does.
+    user_id: Option<String>,
     platform: String,
     os_version: String,
     protection_tier: ProtectionTier,
@@ -246,6 +255,8 @@ pub struct DaemonAgent {
     unreadable_grants: BTreeSet<String>,
     /// Hashes of the releases and key holder changes last seen that were refused.
     refused_releases: BTreeSet<String>,
+    /// Hash of the policy last refused, so that it is reported once.
+    refused_policy: Option<String>,
     /// Highest sequence number the server may have seen.
     heartbeat_seq: u64,
     offline_counter: u32,
@@ -254,6 +265,28 @@ pub struct DaemonAgent {
     released: bool,
     unenrolled: bool,
     firewall_unreadable: bool,
+    /// When the server last acknowledged a heartbeat, by the device's wall clock.
+    last_heartbeat_ack_at: Option<u64>,
+    /// Whether the firewall rules were in force at the last heartbeat. `None` if nobody could tell.
+    last_firewall_check: Option<bool>,
+    /// Today's app sessions, and the limit events the server has not stored.
+    app_limits: AppLimitTracker,
+    /// Foreground time not yet acknowledged.
+    usage: UsageAggregator,
+    /// Whether a sample of the foreground worked since usage was last acknowledged. Without one, no report
+    /// is sent, because an empty one would say that nothing happened.
+    usage_measured: bool,
+    /// Whether usage changed since the state was last saved.
+    usage_unsaved: bool,
+    /// Reading of the monotonic clock at the last sample of the foreground.
+    usage_sampled_at: u64,
+    /// Whether the server's last answer said that it reads usage.
+    server_reads_usage: bool,
+    /// Whether usage changed since it was last written to the journal.
+    usage_unjournaled: bool,
+    /// What happened that the server has not acknowledged, signed and chained. `None` without a state
+    /// directory, or if the journal there could not be opened.
+    journal: Option<Journal>,
 }
 
 impl DaemonAgent {
@@ -355,6 +388,7 @@ impl DaemonAgent {
             },
             Identity {
                 device_id: state.device_id,
+                user_id: state.user_id,
                 device_keypair: DeviceKeypair::from_secret_base64url(&state.device_key_b64)?,
                 offline_secret: OfflineSecret::parse_encoded(&state.offline_secret_b64)?,
                 server_pk: ServerPublicKey::from_base64url(&state.server_pk_b64)?,
@@ -371,22 +405,17 @@ impl DaemonAgent {
         agent.pending_events = state.outbox;
         agent.unreadable_grants = state.unreadable_grants;
         agent.refused_releases = state.refused_releases;
+        agent.refused_policy = state.refused_policy;
+        agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
+        agent.app_limits = state.app_limits;
+        agent.usage = state.usage;
         agent.released = released;
         if released {
             return Ok(agent);
         }
 
         if let Some(envelope) = policy {
-            // Verified again, because the file is only as trustworthy as the disk. A policy whose
-            // validity ended stays in force until the next one, as it does without a restart.
-            let verified =
-                agent
-                    .policy_guard
-                    .verify_and_apply(&envelope, &agent.pinned_moderator_pk, None)?;
-            if let Err(err) = agent.adopt_policy(envelope, verified) {
-                // The watchdog reports this with the first heartbeat, and keeps trying.
-                tracing::error!(error = %err, "could not load the firewall rules");
-            }
+            agent.restore_policy(envelope, wall_now_unix_ts)?;
         }
         let health = agent
             .clock_guard
@@ -404,6 +433,30 @@ impl DaemonAgent {
         });
         agent.save(false);
         Ok(agent)
+    }
+
+    /// Put the saved policy in force after a restart.
+    fn restore_policy(
+        &mut self,
+        envelope: SignedEnvelope,
+        wall_now_unix_ts: u64,
+    ) -> Result<(), DaemonError> {
+        // Verified again, because the file is only as trustworthy as the disk. A policy whose
+        // validity ended stays in force until the next one, as it does without a restart.
+        let verified = match self.check_policy(&envelope, None) {
+            Err(err @ CryptoError::PolicyForAnotherTarget { .. }) => {
+                self.report_refused_policy(&envelope, &err, wall_now_unix_ts);
+                // Any policy is better than none until the right one arrives. The guard does not
+                // count this one, so that its version does not keep the right one out.
+                verify_policy(&envelope, &self.pinned_moderator_pk)?
+            }
+            result => result?,
+        };
+        if let Err(err) = self.adopt_policy(envelope, verified) {
+            // The watchdog reports this with the first heartbeat, and keeps trying.
+            tracing::error!(error = %err, "could not load the firewall rules");
+        }
+        Ok(())
     }
 
     async fn enroll_with_store(
@@ -484,6 +537,7 @@ impl DaemonAgent {
             opts,
             Identity {
                 device_id: enrolled.device_id,
+                user_id: Some(enrolled.user_id),
                 device_keypair,
                 offline_secret: OfflineSecret::parse_encoded(&enrolled.offline_secret_b64)?,
                 server_pk,
@@ -504,11 +558,10 @@ impl DaemonAgent {
         agent.try_save(false)?;
 
         if let Some(env) = enrolled.initial_policy {
-            let verified = agent.policy_guard.verify_and_apply(
-                &env,
-                &agent.pinned_moderator_pk,
-                Some(clock_health.trusted_now()),
-            )?;
+            let now = clock_health.trusted_now();
+            let verified = agent.check_policy(&env, Some(now)).inspect_err(|err| {
+                agent.report_refused_policy(&env, err, now);
+            })?;
             agent.adopt_policy(env, verified)?;
         }
         Ok(agent)
@@ -553,12 +606,14 @@ impl DaemonAgent {
                 upstream_resolver,
             )),
             device_id: identity.device_id,
+            user_id: identity.user_id,
             active_policy: None,
             active_policy_sha256: String::new(),
             policy_envelope: None,
             active_grants: Vec::new(),
             unreadable_grants: BTreeSet::new(),
             refused_releases: BTreeSet::new(),
+            refused_policy: None,
             heartbeat_seq: 0,
             offline_counter: 0,
             pending_events: Outbox::default(),
@@ -566,7 +621,38 @@ impl DaemonAgent {
             released: false,
             unenrolled: false,
             firewall_unreadable: false,
+            last_heartbeat_ack_at: None,
+            last_firewall_check: None,
+            app_limits: AppLimitTracker::default(),
+            usage: UsageAggregator::default(),
+            usage_measured: false,
+            usage_unsaved: false,
+            usage_sampled_at: monotonic_now_secs,
+            server_reads_usage: false,
+            usage_unjournaled: false,
+            journal: None,
         }
+    }
+
+    /// Verify a policy and check that this device may apply it.
+    fn check_policy(
+        &mut self,
+        envelope: &SignedEnvelope,
+        trusted_now: Option<u64>,
+    ) -> Result<VerifiedPolicy, CryptoError> {
+        let target = PolicyTarget {
+            user_id: self.user_id.as_deref(),
+            device_id: Some(&self.device_id),
+        };
+        let verified = self.policy_guard.verify_and_apply(
+            envelope,
+            &self.pinned_moderator_pk,
+            target,
+            trusted_now,
+        )?;
+        self.user_id
+            .get_or_insert_with(|| verified.policy.user_id.clone());
+        Ok(verified)
     }
 
     /// Enforce `verified` and remember `envelope`, which it was read from.
@@ -618,6 +704,18 @@ impl DaemonAgent {
     }
 
     fn use_store(&mut self, store: Option<StateStore>, uses: GrantUses) {
+        self.journal = store.as_ref().and_then(|store| {
+            let public_key = self.device_keypair.public_key();
+            store
+                .journal(&self.device_id, public_key, MAX_JOURNAL_BYTES)
+                .inspect_err(|err| {
+                    tracing::error!(
+                        error = %err,
+                        "could not open the journal; gaps from now on cannot be explained"
+                    );
+                })
+                .ok()
+        });
         self.store = store.map(Arc::new);
         self.dns_proxy
             .grant_ledger()
@@ -641,6 +739,7 @@ impl DaemonAgent {
             self.server_pk.to_base64url(),
             self.release_holders.clone(),
         );
+        state.user_id.clone_from(&self.user_id);
         state.last_seq = self.heartbeat_seq;
         state.offline_counter = self.offline_counter;
         state.clock_high_water = self.clock_guard.high_water_unix_ts();
@@ -648,6 +747,10 @@ impl DaemonAgent {
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.refused_releases.clone_from(&self.refused_releases);
+        state.refused_policy.clone_from(&self.refused_policy);
+        state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
+        state.app_limits.clone_from(&self.app_limits);
+        state.usage.clone_from(&self.usage);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -674,9 +777,39 @@ impl DaemonAgent {
 
     /// Save what happened since the last heartbeat, so that a sudden end loses little of it.
     pub fn checkpoint(&mut self) {
-        if self.collect_telemetry() {
+        if self.collect_telemetry() || self.usage_unsaved {
+            self.usage_unsaved = false;
             self.save(false);
         }
+    }
+
+    /// Count the time since the last sample, by the monotonic clock at `monotonic_secs`, for what
+    /// `sample` found, or nothing if the foreground could not be read. More than twice
+    /// [`USAGE_SAMPLE_INTERVAL`] is not counted, because a longer wait means the device was asleep or the
+    /// daemon stalled.
+    pub fn record_usage(
+        &mut self,
+        sample: Option<&ForegroundSample>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        let elapsed = monotonic_secs
+            .saturating_sub(self.usage_sampled_at)
+            .min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
+        self.usage_sampled_at = monotonic_secs;
+        let Some(sample) = sample else {
+            return;
+        };
+        self.usage.record(
+            wall_unix_ts,
+            sample.utc_offset_min,
+            u32::try_from(elapsed).unwrap_or(u32::MAX),
+            sample.app.as_ref(),
+            sample.idle,
+        );
+        self.usage_measured = true;
+        self.usage_unsaved = true;
+        self.usage_unjournaled = true;
     }
 
     /// Save everything because the daemon was asked to stop.
@@ -695,6 +828,7 @@ impl DaemonAgent {
     #[must_use]
     pub fn has_unsent_events(&self) -> bool {
         !self.pending_events.is_empty()
+            || (self.server_reads_usage && !self.app_limits.pending_events().is_empty())
     }
 
     /// Enrolled device identifier (`dev_...`).
@@ -727,10 +861,121 @@ impl DaemonAgent {
         self.unenrolled
     }
 
+    /// When the server last acknowledged a heartbeat, by the device's wall clock. Kept across restarts.
+    #[must_use]
+    pub const fn last_heartbeat_ack_at(&self) -> Option<u64> {
+        self.last_heartbeat_ack_at
+    }
+
+    /// Whether the firewall rules were in force at the last heartbeat. `None` before the first check,
+    /// without a policy, or when the rules could not be read.
+    #[must_use]
+    pub const fn last_firewall_check(&self) -> Option<bool> {
+        self.last_firewall_check
+    }
+
+    /// Check the firewall rules now and remember the answer for [`Self::last_firewall_check`].
+    fn firewall_enforced(&mut self) -> bool {
+        self.last_firewall_check = self.firewall.enforcement();
+        self.last_firewall_check == Some(true)
+    }
+
     /// Current persisted high-water policy version.
     #[must_use]
     pub const fn active_policy_version(&self) -> u64 {
         self.policy_guard.last_applied_version()
+    }
+
+    /// Decide whether `app`, in `categories`, may open now under the signed policy and the moderator's
+    /// grants, and start its session if it may. A `soft` limit that is reached allows, with
+    /// [`DecisionReason::LimitReached`] so that the caller can warn; the limit and the override are
+    /// reported with the next heartbeat. `utc_offset_min` is how far local time is ahead of UTC, or
+    /// `None` if unknown, which leaves any limit on the app reached.
+    pub fn open_app(
+        &mut self,
+        app: &AppId,
+        categories: &[&str],
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Decision {
+        if self.released || self.unenrolled {
+            return Decision::Allow(DecisionReason::DefaultAllow);
+        }
+        let at = self.moment(utc_offset_min, monotonic_secs, wall_unix_ts);
+        let (evaluator, single_use) = self.app_evaluators();
+        let ledger = self.dns_proxy.grant_ledger();
+        let decision = self.app_limits.launch(
+            &evaluator,
+            || first_permitted(&single_use, ledger, app, at),
+            app,
+            categories,
+            at,
+        );
+        self.save(false);
+        decision
+    }
+
+    /// End the session of `app`, which counts its time against its limits.
+    pub fn close_app(
+        &mut self,
+        app: &AppId,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        let at = self.moment(utc_offset_min, monotonic_secs, wall_unix_ts);
+        self.app_limits.close(app, at);
+        self.save(false);
+    }
+
+    /// Decide again for every open app session. Returns the apps whose sessions a limit, a schedule or
+    /// a grant running out has ended, for the caller to stop.
+    pub fn recheck_apps(
+        &mut self,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Vec<(AppId, Decision)> {
+        if self.released || self.unenrolled {
+            return Vec::new();
+        }
+        let at = self.moment(utc_offset_min, monotonic_secs, wall_unix_ts);
+        let (evaluator, single_use) = self.app_evaluators();
+        let ledger = self.dns_proxy.grant_ledger();
+        let stopped = self.app_limits.recheck(
+            &evaluator,
+            |app| first_permitted(&single_use, ledger, app, at),
+            at,
+        );
+        self.save(false);
+        stopped
+    }
+
+    fn moment(
+        &mut self,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Moment {
+        Moment {
+            clock: self.check_clock(monotonic_secs, wall_unix_ts),
+            utc_offset_min,
+        }
+    }
+
+    /// The policy with every grant except the single-use ones, and with only those.
+    fn app_evaluators(&self) -> (PolicyEvaluator, PolicyEvaluator) {
+        let policy = self
+            .active_policy
+            .clone()
+            .unwrap_or_else(|| default_placeholder_policy(&self.device_id));
+        let (single_use, others): (Vec<_>, Vec<_>) =
+            self.active_grants.iter().cloned().partition(records_use);
+        (
+            PolicyEvaluator::new(policy.clone()).with_grants(others),
+            PolicyEvaluator::new(policy).with_grants(single_use),
+        )
     }
 
     /// Sample [`ClockGuard`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
@@ -828,11 +1073,7 @@ impl DaemonAgent {
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
         let trusted_now = self.clock_guard.high_water_unix_ts().max(wall_unix_ts);
-        let verified = match self.policy_guard.verify_and_apply(
-            &envelope,
-            &self.pinned_moderator_pk,
-            Some(trusted_now),
-        ) {
+        let verified = match self.check_policy(&envelope, Some(trusted_now)) {
             Ok(v) => v,
             Err(CryptoError::PolicyRollback(rb)) => {
                 self.pending_events.push(TelemetryEvent {
@@ -847,7 +1088,10 @@ impl DaemonAgent {
                 });
                 return Err(DaemonError::Crypto(CryptoError::PolicyRollback(rb)));
             }
-            Err(err) => return Err(DaemonError::Crypto(err)),
+            Err(err) => {
+                self.report_refused_policy(&envelope, &err, trusted_now);
+                return Err(DaemonError::Crypto(err));
+            }
         };
 
         self.adopt_policy(envelope, verified)?;
@@ -900,7 +1144,10 @@ impl DaemonAgent {
         let seq = self.heartbeat_seq.saturating_add(1);
         // Saved before it is used, so that a restart never uses it a second time.
         self.heartbeat_seq = seq;
+        self.write_journal(monotonic_secs, wall_unix_ts);
         self.save(false);
+        let records_sent = self.usage_measured;
+        let usage = self.usage_to_send(wall_unix_ts);
 
         let payload = HeartbeatPayload {
             device_id: self.device_id.clone(),
@@ -916,13 +1163,15 @@ impl DaemonAgent {
             health_flags,
             counters_since_last: self.pending_events.counters().clone(),
             events: batch.events.clone(),
-            usage: None,
+            usage: usage.clone(),
         };
 
         let asked = Instant::now();
         let hb_resp = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
+                // The server may have been replaced by one that refuses usage.
+                self.server_reads_usage = false;
                 if !failure.maybe_recorded {
                     self.heartbeat_seq = seq - 1;
                     self.save(false);
@@ -932,6 +1181,8 @@ impl DaemonAgent {
         };
         self.pending_events.acknowledge(&batch);
         self.pending_events.acknowledge_counters();
+        self.last_heartbeat_ack_at = Some(wall_unix_ts);
+        self.acknowledge_usage(&hb_resp, usage.as_ref(), records_sent, wall_unix_ts);
         self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,
@@ -939,6 +1190,9 @@ impl DaemonAgent {
             wall_unix_ts,
         );
         self.save(false);
+        if let Err(err) = self.upload_journal(wall_unix_ts).await {
+            tracing::warn!(error = %err, "could not send the journal; it stays on disk");
+        }
 
         // A policy that cannot be applied must not hold back the grants, so its error waits.
         let policy_updated =
@@ -949,15 +1203,12 @@ impl DaemonAgent {
                 Ok(false)
             };
 
-        let grants = if hb_resp.pending_grant_ids.is_empty() {
-            Ok(())
-        } else {
-            self.sync_active_grants(hb_resp.server_unix_ts).await
-        };
-        let unenrolled = self.sync_release(hb_resp.server_unix_ts).await?;
-        if !unenrolled {
-            grants?;
-        }
+        let unenrolled = self
+            .sync_grants_and_release(
+                !hb_resp.pending_grant_ids.is_empty(),
+                hb_resp.server_unix_ts,
+            )
+            .await?;
 
         Ok(HeartbeatTickReport {
             seq,
@@ -977,6 +1228,144 @@ impl DaemonAgent {
         })
     }
 
+    /// Forget the usage in `sent` if `answer` confirms that the server stored it. `records_sent` says
+    /// whether `sent` carried the foreground time.
+    fn acknowledge_usage(
+        &mut self,
+        answer: &HeartbeatResponse,
+        sent: Option<&UsageReport>,
+        records_sent: bool,
+        now: u64,
+    ) {
+        // The version in the answer also confirms that the usage in the heartbeat was stored. Without
+        // it, the usage is sent again.
+        self.server_reads_usage = answer
+            .usage_schema_version
+            .is_some_and(|version| version >= USAGE_SCHEMA_VERSION);
+        if let (Some(sent), true) = (sent, self.server_reads_usage) {
+            if records_sent {
+                self.usage.acknowledge(sent, now);
+                self.usage_measured = false;
+            }
+            self.app_limits.acknowledge(sent.events.len());
+        }
+    }
+
+    /// The usage for the next heartbeat, if the server reads it: the foreground time if a sample worked
+    /// since the last report, and the limit events waiting. Nothing when neither is there, because an
+    /// empty report would say that the device measured usage and nothing was used.
+    fn usage_to_send(&self, now: u64) -> Option<UsageReport> {
+        let events = self.app_limits.pending_events();
+        if !self.server_reads_usage || (!self.usage_measured && events.is_empty()) {
+            return None;
+        }
+        let records = if self.usage_measured {
+            self.usage.report(now).records
+        } else {
+            Vec::new()
+        };
+        Some(UsageReport {
+            records,
+            events: events.to_vec(),
+        })
+    }
+
+    /// Append the events queued since the last heartbeat, the usage if it changed, and a heartbeat tick to
+    /// the journal, synced to disk. A failure is logged and the events wait for the next heartbeat.
+    fn write_journal(&mut self, monotonic_secs: u64, wall_unix_ts: u64) {
+        let events = self.pending_events.unjournaled().len();
+        let Some(journal) = &mut self.journal else {
+            self.pending_events.mark_journaled(events);
+            return;
+        };
+        let mut records: Vec<JournalRecord> = self
+            .pending_events
+            .unjournaled()
+            .iter()
+            .map(|event| JournalRecord::TamperEvent {
+                event: event.clone(),
+            })
+            .collect();
+        if self.usage_unjournaled {
+            records.push(JournalRecord::UsageSample {
+                usage: self.usage.report(wall_unix_ts),
+            });
+        }
+        records.push(JournalRecord::HeartbeatTick {
+            monotonic_uptime_sec: monotonic_secs,
+        });
+        match journal.append(records, wall_unix_ts, &self.device_keypair) {
+            Ok(()) => {
+                self.pending_events.mark_journaled(events);
+                self.usage_unjournaled = false;
+            }
+            Err(err) => tracing::error!(error = %err, "could not write the journal"),
+        }
+    }
+
+    /// Send the journal entries the server has not acknowledged, oldest first, to `POST /api/v1/journal`.
+    /// The server forgets nothing it acknowledged, so each acknowledged entry is removed from the disk.
+    /// Returns how many entries were acknowledged.
+    ///
+    /// A server without the route kept none of the journal, so it starts again from its first entry.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DaemonError`] if the server cannot be reached or refuses the entries, or the file cannot
+    /// be written. Entries that were not acknowledged stay on disk.
+    pub async fn upload_journal(&mut self, wall_unix_ts: u64) -> Result<usize, DaemonError> {
+        let mut acknowledged = 0;
+        loop {
+            let Some(journal) = &mut self.journal else {
+                return Ok(acknowledged);
+            };
+            let batch = journal.next_upload();
+            let Some(last_seq) = batch.last().map(|entry| entry.body.seq) else {
+                return Ok(acknowledged);
+            };
+            let body = serde_json::to_vec(&serde_json::json!({ "entries": batch }))?;
+            journal.mark_sent(last_seq)?;
+            let resp = self
+                .signed_post("/api/v1/journal", wall_unix_ts, body)
+                .await
+                .map_err(|e| DaemonError::Http(e.to_string()))?;
+            let status = resp.status();
+            if status == StatusCode::NOT_FOUND {
+                tracing::warn!("the server keeps no journal; starting it again");
+                if let Some(journal) = &mut self.journal {
+                    journal.start_over()?;
+                }
+                return Ok(acknowledged);
+            }
+            if !status.is_success() {
+                let text = resp.text().await.unwrap_or_default();
+                return Err(DaemonError::Http(format!(
+                    "POST /api/v1/journal failed ({status}): {text}"
+                )));
+            }
+            let answer: serde_json::Value = resp
+                .json()
+                .await
+                .map_err(|e| DaemonError::Http(e.to_string()))?;
+            let stored = answer
+                .get("last_seq")
+                .and_then(serde_json::Value::as_u64)
+                .ok_or_else(|| {
+                    DaemonError::Http("the journal answer has no `last_seq`".to_owned())
+                })?;
+            if let Some(journal) = &mut self.journal {
+                let before = journal.entries().len();
+                journal.acknowledge(stored)?;
+                acknowledged += before - journal.entries().len();
+            }
+            if stored < last_seq {
+                return Err(DaemonError::Http(format!(
+                    "the server stored the journal up to entry {stored} of {last_seq}"
+                )));
+            }
+        }
+    }
+
     /// Probe what this device enforces at this moment.
     ///
     /// Whatever cannot be measured is false, and the server treats the device as degraded. Leaving a flag
@@ -984,7 +1373,7 @@ impl DaemonAgent {
     async fn measure_health(&mut self, clock_tamper_detected: bool) -> HealthFlags {
         HealthFlags {
             dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
-            network_filter_active: Some(self.firewall.is_enforced()),
+            network_filter_active: Some(self.firewall_enforced()),
             device_owner_or_mdm_active: Some(people_lack_root()),
             // After a restart, the time is only what the wall clock says until the server confirms it.
             clock_verified: Some(self.server_time_known && !clock_tamper_detected),
@@ -1113,6 +1502,27 @@ impl DaemonAgent {
         Ok(parsed.id)
     }
 
+    /// Fetch the grants if there are any, then a release. Returns whether the device was released.
+    ///
+    /// Grants that cannot be fetched must not hold back a release, so their error waits. After a release
+    /// they do not matter any more.
+    async fn sync_grants_and_release(
+        &mut self,
+        grants_pending: bool,
+        now_ts: u64,
+    ) -> Result<bool, DaemonError> {
+        let grants = if grants_pending {
+            self.sync_active_grants(now_ts).await
+        } else {
+            Ok(())
+        };
+        let unenrolled = self.sync_release(now_ts).await?;
+        if !unenrolled {
+            grants?;
+        }
+        Ok(unenrolled)
+    }
+
     /// Pull active Moderator-signed [`UnlockGrant`] envelopes from `GET /api/v1/grants/active`,
     /// verify every signature against the pinned Moderator public key, install valid grants and report
     /// once each grant that cannot be verified or read. That includes a grant with
@@ -1172,6 +1582,43 @@ impl DaemonAgent {
         self.dns_proxy.update_grants(verified_grants);
 
         Ok(())
+    }
+
+    /// Record once that the server handed over a policy that this device does not apply.
+    ///
+    /// One outside its validity window is not reported, because a moderator may publish a policy early.
+    fn report_refused_policy(
+        &mut self,
+        envelope: &SignedEnvelope,
+        error: &CryptoError,
+        now_ts: u64,
+    ) {
+        let reason = match error {
+            CryptoError::PolicyExpiredOrNotYetValid { .. } => return,
+            CryptoError::PolicyForAnotherTarget { .. } => "policy_for_another_device",
+            _ => "policy_not_applied",
+        };
+        let fingerprint = sha256_hex(
+            format!(
+                "{}\n{}\n{}",
+                envelope.moderator_key_id, envelope.signature_ed25519, envelope.payload_jcs
+            )
+            .as_bytes(),
+        );
+        if self.refused_policy.as_ref() == Some(&fingerprint) {
+            return;
+        }
+        self.refused_policy = Some(fingerprint);
+        // The other user's ID stays out of this user's record.
+        tracing::warn!(reason, "refused a policy");
+        self.pending_events.push(TelemetryEvent {
+            event_id: format!("evt_{}", Uuid::new_v4().simple()),
+            ts: now_ts,
+            severity: TelemetrySeverity::HighTamper,
+            kind: TamperEventKind::PolicyRollbackAttempt,
+            metadata: serde_json::json!({ "reason": reason }),
+        });
+        self.save(false);
     }
 
     /// Record that the server handed over a grant that this device does not apply.
@@ -1343,6 +1790,19 @@ impl DaemonAgent {
             .send()
             .await
     }
+}
+
+/// The first single-use grant for `app` whose use begins or runs, recorded in `ledger`.
+fn first_permitted(
+    single_use: &PolicyEvaluator,
+    ledger: &GrantLedger,
+    app: &AppId,
+    at: Moment,
+) -> Option<String> {
+    single_use
+        .active_app_grants(app.as_str(), at.clock)
+        .find(|grant| ledger.permits(grant, at.clock.trusted_now()))
+        .map(|grant| grant.grant_id.clone())
 }
 
 /// ID of a grant that the moderator signed and this version cannot read, such as one with a new scope.

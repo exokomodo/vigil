@@ -152,8 +152,8 @@ sudo launchctl bootstrap system /Library/LaunchDaemons/com.exokomodo.vigil.daemo
 
 Install the managed browser policies into `/Library/Managed Preferences/` (root-owned `0644`) so browsers cannot bypass system DNS via built-in DoH or HTTP/3 QUIC:
 
-- `/Library/Managed Preferences/com.google.Chrome.plist` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`, `QuicAllowed = false`, `BrowserGuestModeEnabled = false`)
-- `/Library/Managed Preferences/org.mozilla.firefox.plist` (`EnterprisePoliciesEnabled = true`, `DNSOverHTTPS.Enabled = false`, `Locked = true`)
+- `/Library/Managed Preferences/com.google.Chrome.plist` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`, `QuicAllowed = false`, `BrowserGuestModeEnabled = false`, `IncognitoModeAvailability = 1`)
+- `/Library/Managed Preferences/org.mozilla.firefox.plist` (`EnterprisePoliciesEnabled = true`, `DNSOverHTTPS.Enabled = false`, `Locked = true`, `DisablePrivateBrowsing = true`)
 - `/Library/Managed Preferences/com.apple.Safari.plist` (`PrivacyProxyEnabled = false`, `WebKitPreferences.http3Enabled = false`)
 
 Optionally force-install the Vigil WebExtension (`browser-ext/`) via Chrome's `ExtensionInstallForcelist` or Firefox's `ExtensionSettings` for Layer 3 URL-path and search-query keyword filtering without TLS MITM.

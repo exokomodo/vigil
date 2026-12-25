@@ -44,8 +44,13 @@ const sheetKey = byId("sheet-key");
 let created = null;
 let keyIsOnClipboard = false;
 function setStatus(message, tone = "info") {
-    status.textContent = message;
     status.className = `banner banner-${tone}`;
+    const polite = status.querySelector('[role="status"]');
+    const assertive = status.querySelector('[role="alert"]');
+    if (!polite || !assertive)
+        throw new Error("Missing live regions of #key-status");
+    polite.textContent = tone === "error" ? "" : message;
+    assertive.textContent = tone === "error" ? message : "";
 }
 function showStep(step) {
     step.hidden = false;
@@ -62,12 +67,15 @@ function showPasswordAsTyped(shown) {
     confirmShow.checked = shown;
     confirmPassword.type = shown ? "text" : "password";
 }
-function startAgain() {
+function startAgain(focusHeading = false) {
     forgetKeyText();
     created = null;
     showPasswordAsTyped(false);
     setStatus("Nothing is created until you press the button.");
     showStep(nameStep);
+    if (focusHeading) {
+        nameStep.querySelector("h2")?.focus();
+    }
 }
 function goToStep(step) {
     showStep(step);
@@ -168,11 +176,11 @@ copyKeyButton.addEventListener("click", () => run(async () => {
 }));
 printButton.addEventListener("click", () => window.print());
 confirmShow.addEventListener("change", () => showPasswordAsTyped(confirmShow.checked));
-restartButton.addEventListener("click", startAgain);
+restartButton.addEventListener("click", () => startAgain(true));
 copyPublicButton.addEventListener("click", () => run(async () => {
     await copyText(publicKeyText.textContent ?? "", "Public key copied.");
 }));
-window.addEventListener("pagehide", startAgain);
+window.addEventListener("pagehide", () => startAgain(false));
 if (window.isSecureContext) {
     startAgain();
 }

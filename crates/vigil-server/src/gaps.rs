@@ -6,13 +6,14 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use vigil_core::PolicyBundle;
+use vigil_core::{MAX_HEARTBEAT_INTERVAL_SECS, PolicyBundle};
 
 use crate::AppState;
 use crate::api::{
     ApiError, USER_SUMMARY_LIMIT, authenticate_moderator_to_read, authenticate_user,
     enforce_user_rate_limit, ensure_moderator_assigned,
 };
+use crate::cross_check::CrossCheckFinding;
 
 /// Longest delay of a heartbeat that does not count as silence, in seconds.
 const MAX_LATENESS_SECS: u64 = 60;
@@ -65,10 +66,13 @@ pub enum GapCause {
     TravelWindow,
     /// As [`Self::Disconnected`], and a pause of filtering covered all of it.
     Pause,
+    /// The device sent a signed journal that covers the gap without a break: it was running but could
+    /// not reach this server. Set when the journal is verified, never by [`classify`].
+    OfflineJournalIntact,
 }
 
 impl GapCause {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Unknown,
         Self::ServerDown,
         Self::Restarted,
@@ -76,6 +80,7 @@ impl GapCause {
         Self::Disconnected,
         Self::TravelWindow,
         Self::Pause,
+        Self::OfflineJournalIntact,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -87,6 +92,7 @@ impl GapCause {
             Self::Disconnected => "disconnected",
             Self::TravelWindow => "travel_window",
             Self::Pause => "pause",
+            Self::OfflineJournalIntact => "offline_journal_intact",
         }
     }
 
@@ -165,6 +171,28 @@ pub struct Gap {
     pub uptime_before_sec: Option<u64>,
     /// Uptime that the device reported after the gap.
     pub uptime_after_sec: Option<u64>,
+    /// Disagreements between signals that help explain the gap. Without one, the cause is all there is.
+    pub findings: Vec<CrossCheckFinding>,
+}
+
+/// A period in which a device reported that content analysis did not run.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AnalysisGap {
+    /// Position in the ledger.
+    pub id: u64,
+    /// The device that reported it.
+    pub device_id: String,
+    /// The reported state, `unrecognized` for one this server does not know, or `missing` when the
+    /// heartbeat had none.
+    pub state: String,
+    /// When the last heartbeat before the state was reported arrived, or when the state before it ended.
+    pub started_at: u64,
+    /// When a heartbeat reported another state, or the device was released. `None` while it lasts.
+    pub ended_at: Option<u64>,
+    /// Seconds from the start to the end, or until now.
+    pub duration_sec: u64,
+    /// Whether it ended with the release of the device and not with a heartbeat.
+    pub ended_by_release: bool,
 }
 
 /// Part of a user's ledger: on the first page every open gap, then closed ones, latest first.
@@ -172,10 +200,15 @@ pub struct Gap {
 pub struct GapPage {
     /// The gaps.
     pub gaps: Vec<Gap>,
+    /// On the first page, every period without content analysis that has not ended, then the latest
+    /// ended ones. Empty on later pages.
+    pub analysis: Vec<AnalysisGap>,
     /// How many older ones there are.
     pub older: u64,
     /// The `before` value that lists them.
     pub next_before: Option<u64>,
+    /// On the first page, the latest findings of the user's devices that explain no gap.
+    pub findings: Vec<CrossCheckFinding>,
 }
 
 /// The gaps of all of a user's devices within a window.
@@ -207,7 +240,12 @@ pub(crate) fn policy_interval(policy: Option<&PolicyBundle>) -> u64 {
             || vigil_core::EnforcementConfig::default().heartbeat_interval_sec,
             |p| p.enforcement.heartbeat_interval_sec,
         )
-        .max(1)
+        .clamp(1, MAX_HEARTBEAT_INTERVAL_SECS)
+}
+
+/// An interval read from the database, where an earlier version may have stored a longer one.
+pub(crate) fn stored_interval(interval_sec: u64) -> u64 {
+    interval_sec.min(MAX_HEARTBEAT_INTERVAL_SECS)
 }
 
 /// Longest time between two heartbeats that is not silence.

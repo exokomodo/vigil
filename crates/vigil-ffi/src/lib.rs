@@ -21,9 +21,9 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, CosignedEnvelope,
     Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
-    PolicyBundle, PolicyEvaluator, PolicyVersionGuard, QuicInspectResult, ReleaseGrant,
-    ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult, TamperEventKind,
-    TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
+    PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard, QuicInspectResult,
+    ReleaseGrant, ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult,
+    TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
     build_safesearch_cname_response, extract_client_hello_sni, extract_cname_targets,
     inspect_quic_initial, parse_query, strip_ech_from_response, verify_key_holder_change,
     verify_release,
@@ -46,6 +46,12 @@ struct FfiErrEnvelope {
 struct VerifyPolicyRequest {
     envelope: SignedEnvelope,
     moderator_pk_b64: String,
+    /// The device's user. Without it, the policy's user is not checked.
+    #[serde(default)]
+    user_id: Option<String>,
+    /// This device. Without it, a policy for a single device is refused.
+    #[serde(default)]
+    device_id: Option<String>,
     #[serde(default)]
     last_applied_version: u64,
     #[serde(default)]
@@ -375,6 +381,9 @@ fn decision_reason_label(reason: &DecisionReason) -> String {
         DecisionReason::ExplicitAllow => "explicit_allow".to_owned(),
         DecisionReason::CategoryDeny { category } => format!("category_deny:{category}"),
         DecisionReason::ScheduleCurfew { schedule_id } => format!("schedule_curfew:{schedule_id}"),
+        DecisionReason::LimitReached { limit_id, kind } => {
+            format!("limit_reached:{}:{limit_id}", kind.as_str())
+        }
         DecisionReason::ClockTamperFailClosed => "clock_tamper_fail_closed".to_owned(),
         DecisionReason::BlocklistMissing => "blocklist_missing".to_owned(),
         DecisionReason::DefaultAllow => "default_allow".to_owned(),
@@ -385,8 +394,12 @@ fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse
     let mod_pk = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)
         .map_err(|e| format!("invalid moderator public key: {e}"))?;
     let mut guard = PolicyVersionGuard::new(req.last_applied_version, req.last_applied_sha256);
+    let target = PolicyTarget {
+        user_id: req.user_id.as_deref(),
+        device_id: req.device_id.as_deref(),
+    };
     let verified = guard
-        .verify_and_apply(&req.envelope, &mod_pk, req.trusted_now)
+        .verify_and_apply(&req.envelope, &mod_pk, target, req.trusted_now)
         .map_err(|e| e.to_string())?;
     Ok(VerifyPolicyResponse {
         policy: verified.policy,
@@ -1212,6 +1225,8 @@ mod tests {
             &serde_json::json!({
                 "envelope": env,
                 "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                "user_id": "usr_1",
+                "device_id": "dev_ffi_1",
                 "last_applied_version": 4,
                 "trusted_now": 2_000,
             }),
@@ -1225,6 +1240,8 @@ mod tests {
             &serde_json::json!({
                 "envelope": env,
                 "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                "user_id": "usr_1",
+                "device_id": "dev_ffi_1",
                 "last_applied_version": 6,
                 "trusted_now": 2_000,
             }),
@@ -1236,6 +1253,37 @@ mod tests {
                 .expect("err")
                 .contains("rollback")
         );
+    }
+
+    #[test]
+    fn ffi_verify_policy_refuses_a_policy_for_another_user_or_device() {
+        let mod_kp = ModeratorKeypair::generate();
+        let one_device = sample_policy();
+        let mut all_devices = sample_policy();
+        all_devices.device_id = None;
+        for (case, (policy, user_id, device_id, accepted)) in [
+            (&one_device, Some("usr_1"), Some("dev_ffi_1"), true),
+            (&one_device, Some("usr_2"), Some("dev_ffi_1"), false),
+            (&one_device, Some("usr_1"), Some("dev_ffi_2"), false),
+            (&one_device, None, None, false),
+            (&all_devices, Some("usr_1"), Some("dev_ffi_2"), true),
+            (&all_devices, Some("usr_2"), Some("dev_ffi_2"), false),
+            (&all_devices, None, None, true),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let answer = call_ffi(
+                vigil_ffi_verify_policy,
+                &serde_json::json!({
+                    "envelope": sign_policy(policy, &mod_kp).expect("sign policy"),
+                    "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                    "user_id": user_id,
+                    "device_id": device_id,
+                }),
+            );
+            assert_eq!(answer["ok"], accepted, "case {case}");
+        }
     }
 
     #[test]

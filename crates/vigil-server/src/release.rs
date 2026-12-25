@@ -21,7 +21,8 @@ use vigil_core::{
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_device_request, authenticate_moderator, authenticate_moderator_to_read,
-    ensure_moderator_assigned, ensure_moderator_signing_role, moderator_may_act, requested_ttl,
+    ensure_may_still_act, ensure_moderator_assigned, ensure_moderator_signing_role,
+    moderator_may_act, requested_ttl,
 };
 use crate::db::{
     DeviceRecord, KEY_HOLDERS_ACTION, ModeratorRecord, QuorumApprovalRecord, QuorumRequestRecord,
@@ -238,6 +239,7 @@ fn open_request(
     let ttl = requested_ttl(req.ttl_secs, DEFAULT_QUORUM_TTL_SECS, MAX_QUORUM_TTL_SECS)?.max(60);
     let now = state.clock.now_unix_ts();
     let resp = state.db.in_transaction(|tx| {
+        ensure_may_still_act(tx, &moderator.id, &device.user_id)?;
         let holders = tx.key_holders(&device.id)?.ok_or_else(unknown_holders)?;
         let checked = check_message(kind, &req.envelope, &holders, &device.id, moderator, now)?;
         let quorum = QuorumRequestRecord {
@@ -315,6 +317,7 @@ async fn mod_approve_quorum(
     })?;
 
     let resp = state.db.in_transaction(|tx| {
+        ensure_may_still_act(tx, &moderator.id, &device.user_id)?;
         let holders = tx.key_holders(&device.id)?.ok_or_else(unknown_holders)?;
         let Some(before) = tx.collected_signatures(&quorum)? else {
             return Err(ApiError::Conflict(format!(

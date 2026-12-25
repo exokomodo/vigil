@@ -216,32 +216,38 @@ export function setupHeldPasscodes({ request, setStatus }) {
         }
         const path = passcodePath(held.device_id, held.kind);
         if (isHolder && partners.length > 0) {
-            actions.append(button("I Still Have It", () => change(`${path}/confirm`, { method: "POST" }, "Confirmed that you still hold the passcode")));
+            const confirmBtn = button("I Still Have It", () => change(`${path}/confirm`, { method: "POST" }, "Confirmed that you still hold the passcode"));
+            confirmBtn.setAttribute("aria-label", `I still have the passcode for ${deviceName}`);
+            actions.append(confirmBtn);
         }
         const others = partners.filter((partner) => partner.moderator_id !== held.holder_id);
         if (held.may_manage && others.length > 0) {
-            actions.append(...handoverControls(held, path, others));
+            actions.append(...handoverControls(held, deviceName, path, others));
         }
         if (held.may_manage) {
-            actions.append(button("Remove Record", async () => {
+            const removeBtn = button("Remove Record", async () => {
                 const question = `Remove this record? It does not change the passcode on ${deviceName}. Reminders stop.`;
                 if (window.confirm(question)) {
                     await change(path, { method: "DELETE" }, "Removed the record");
                 }
-            }));
+            });
+            removeBtn.setAttribute("aria-label", `Remove passcode record for ${deviceName}`);
+            actions.append(removeBtn);
         }
         const row = document.createElement("div");
         row.className = "card-row held-row";
         row.append(about, actions);
         return row;
     }
-    function handoverControls(held, path, others) {
+    function handoverControls(held, deviceName, path, others) {
         const send = (id, done) => change(`${path}/handover`, { method: "PUT", body: JSON.stringify({ to_moderator_id: id }) }, done);
         if (held.handover_to !== null) {
-            return [button("Cancel Handover", () => send(held.holder_id, "Cancelled the handover"))];
+            const cancelBtn = button("Cancel Handover", () => send(held.holder_id, "Cancelled the handover"));
+            cancelBtn.setAttribute("aria-label", `Cancel handover for ${deviceName}`);
+            return [cancelBtn];
         }
         const select = document.createElement("select");
-        select.setAttribute("aria-label", "Hand over to");
+        select.setAttribute("aria-label", `Hand over passcode for ${deviceName} to`);
         select.append(new Option("Hand over to…", ""), ...others.map((partner) => new Option(partner.display_name, partner.moderator_id)));
         const handOver = button("Hand Over", async () => {
             const name = select.selectedOptions[0]?.text;
@@ -251,6 +257,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
             }
             await send(select.value, `${name} can now take over. Give them the current passcode in person. The record stays as it is until they set a new one`);
         });
+        handOver.setAttribute("aria-label", `Hand over passcode for ${deviceName}`);
         return [select, handOver];
     }
     async function change(path, init, done) {
@@ -286,11 +293,14 @@ export function setupHeldPasscodes({ request, setStatus }) {
         form.hidden = true;
         renderFlow();
     }
-    function endFlow() {
+    function endFlow(restoreFocus = false) {
         flow = null;
         flowBox.replaceChildren();
         flowBox.hidden = true;
         form.hidden = false;
+        if (restoreFocus) {
+            (startButton.disabled ? deviceSelect : startButton).focus();
+        }
     }
     function goTo(step) {
         if (flow === null)
@@ -320,7 +330,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
         }
         actions.append(button("Cancel", () => {
             const wasCreated = flow !== null && flow.passcode !== "";
-            endFlow();
+            endFlow(true);
             setStatus(wasCreated
                 ? "Cancelled. The new passcode was discarded here and nothing was recorded. If you already set it on the device, keep your saved copy"
                 : "Cancelled. Nothing was recorded");
@@ -390,7 +400,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
                 return;
             }
             if (flow === current) {
-                endFlow();
+                endFlow(true);
             }
             setStatus(`Recorded that you hold the ${guide.noun} for ${device.name}`);
             await reload();
@@ -407,9 +417,12 @@ export function setupHeldPasscodes({ request, setStatus }) {
             shown = !shown;
             render();
         });
+        toggle.setAttribute("aria-controls", "held-passcode");
         const render = () => {
             code.textContent = shown ? current.passcode : "Hidden";
             toggle.textContent = shown ? "Hide" : "Show";
+            toggle.setAttribute("aria-expanded", String(shown));
+            toggle.setAttribute("aria-label", `${shown ? "Hide" : "Show"} ${current.guide.noun}`);
         };
         render();
         box.append(code, toggle);
@@ -431,7 +444,7 @@ export function setupHeldPasscodes({ request, setStatus }) {
         ev.preventDefault();
         start();
     });
-    window.addEventListener("pagehide", endFlow);
+    window.addEventListener("pagehide", () => endFlow(false));
     return { load, showUnavailable };
 }
 function find(id) {

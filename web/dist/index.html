@@ -29,7 +29,7 @@
         <div role="alert"></div>
       </div>
 
-      <div id="mod-kpi-strip" class="kpi-grid" aria-label="Moderator accountability overview">
+      <div id="mod-kpi-strip" class="kpi-grid" role="group" aria-label="Moderator accountability overview">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak (Best)</span>
           <strong id="mod-kpi-streak" class="kpi-value">—</strong>
@@ -68,6 +68,7 @@
 
         <div class="card">
           <h2>Offline Break-Glass Code</h2>
+          <p id="offline-role-note" class="muted" hidden>Your account has read-only viewer access, so offline break-glass codes cannot be generated here.</p>
           <form id="offline-form" method="post" class="form-stack">
             <label>Device ID <input id="offline-device-id" name="device_id" type="text" autocomplete="off" required placeholder="dev_..." /></label>
             <label>Challenge <input id="offline-challenge" name="challenge" type="text" autocomplete="off" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
@@ -79,7 +80,7 @@
                 <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
               </select>
             </label>
-            <button type="submit" class="btn btn-primary">Compute Response Code</button>
+            <button id="offline-submit-btn" type="submit" class="btn btn-primary">Compute Response Code</button>
           </form>
           <p class="code-result">Response: <code id="offline-result">—</code></p>
         </div>
@@ -99,6 +100,7 @@
                 <option value="">Sign in to load users…</option>
               </select>
             </label>
+            <p id="mod-user-role" class="muted" hidden></p>
             <label>Tag
               <select id="mod-checkin-mood">
                 <option value="note">Encouragement / Note</option>
@@ -108,7 +110,7 @@
             <label>Note
               <textarea id="mod-checkin-note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
             </label>
-            <button type="submit" class="btn btn-primary">Send Ally Note</button>
+            <button id="mod-checkin-submit-btn" type="submit" class="btn btn-primary">Send Ally Note</button>
           </form>
           <p class="muted">Portal access: create a single-use sign-in code for the selected user. It expires after 15 minutes.</p>
           <button id="mod-login-code-btn" type="button" class="btn">Create Sign-In Code</button>
@@ -141,13 +143,13 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Device</th>
-                  <th>Platform</th>
-                  <th>Protection Tier</th>
-                  <th>Dead-Man State</th>
-                  <th>Release</th>
-                  <th>Policy</th>
-                  <th>Last Heartbeat</th>
+                  <th scope="col">Device</th>
+                  <th scope="col">Platform</th>
+                  <th scope="col">Protection Tier</th>
+                  <th scope="col">Dead-Man State</th>
+                  <th scope="col">Release</th>
+                  <th scope="col">Policy</th>
+                  <th scope="col">Last Heartbeat</th>
                 </tr>
               </thead>
               <tbody id="devices-tbody">
@@ -174,6 +176,18 @@
       </div>
 
       <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, for the user selected under Daily Ally Check-In. Each week's summary is also sent to your alert channels set to Info.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Time use of the selected user by day">
+            <table id="mod-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="mod-time-use-notes"><p class="muted">Select a protected user to see their week of time use.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="mod-gaps-list"><p class="muted">Sign in to view silent periods.</p></div>
@@ -192,11 +206,11 @@
             <table class="data-table">
               <thead>
                 <tr>
-                  <th>Received</th>
-                  <th>Severity</th>
-                  <th>Kind</th>
-                  <th>Device</th>
-                  <th>Details</th>
+                  <th scope="col">Received</th>
+                  <th scope="col">Severity</th>
+                  <th scope="col">Kind</th>
+                  <th scope="col">Device</th>
+                  <th scope="col">Details</th>
                 </tr>
               </thead>
               <tbody id="events-tbody">
@@ -231,11 +245,12 @@
         <div id="user-session" hidden>
           <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
           <div class="actions">
+            <button id="user-refresh-btn" type="button" class="btn">Refresh Summary</button>
             <button id="user-logout-btn" type="button" class="btn">Sign Out</button>
             <button id="user-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
           </div>
         </div>
-        <details class="details-box user-id-box">
+        <details id="user-id-box" class="details-box user-id-box">
           <summary>Load a summary by user ID</summary>
           <p class="muted">You do not need this after signing in with a code. Use it to load your summary again.</p>
           <form id="user-portal-form" method="post" class="form-inline">
@@ -245,7 +260,7 @@
         </details>
       </div>
 
-      <div id="user-kpi-strip" class="kpi-grid">
+      <div id="user-kpi-strip" class="kpi-grid" role="group" aria-label="Your accountability overview">
         <div class="kpi-card">
           <span class="kpi-label">Clean Streak</span>
           <strong id="user-streak-days" class="kpi-value">—</strong>
@@ -289,6 +304,18 @@
           <div id="user-triage-list"><p class="muted">Sign in above to see plain-English device posture.</p></div>
           <div id="user-devices-list"></div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Week of Time Use</h2>
+        <p class="muted">Time by category over the last seven days, from all your devices. Your ally sees the same week.</p>
+        <div class="table-box">
+          <p class="table-hint muted" hidden>Scroll sideways to see every column.</p>
+          <div class="table-scroll" role="region" aria-label="Your time use by day">
+            <table id="user-time-use-table" class="data-table"></table>
+          </div>
+        </div>
+        <div id="user-time-use-notes"><p class="muted">Sign in above to see your week of time use.</p></div>
       </div>
 
       <div class="card">

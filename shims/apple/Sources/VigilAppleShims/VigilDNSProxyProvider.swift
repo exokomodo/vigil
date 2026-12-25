@@ -8,12 +8,16 @@
 import Foundation
 import NetworkExtension
 
+/// How long an upstream resolver may take to answer. The Linux daemon waits as long.
+private let vigilUpstreamTimeout = DispatchTimeInterval.seconds(3)
+
 public final class VigilDNSProxyProvider: NEDNSProxyProvider {
     private let ffi = VigilFFI.shared
     private let store = VigilPolicyStore.shared
     private let missingPolicy = VigilMissingPolicySignal(provider: "NEDNSProxyProvider")
     private let findings = VigilFindingReporter(provider: "NEDNSProxyProvider")
     private let ffiErrors = VigilFFIErrorReporter(provider: "NEDNSProxyProvider")
+    private let upstreamFailures = VigilUpstreamFailureReporter(provider: "NEDNSProxyProvider")
 
     /// Optional hook to queue tamper telemetry to the container app / daemon.
     public var onTamperSignal: ((String, String) -> Void)?
@@ -122,39 +126,56 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
         // and filters the returned DNS response bytes through `vigil_ffi_evaluate_dns_packet`
         // (which enforces CNAME cloaking defense and strips RFC 9460 ECH parameters).
         let session = createUDPSession(to: remoteEndpoint, from: nil)
-        session.writeDatagram(queryPacket) { [weak self] writeErr in
-            guard writeErr == nil, let self else {
-                session.cancel()
+        let exchange = VigilUpstreamExchange(timeout: vigilUpstreamTimeout) { [weak self] outcome in
+            session.cancel()
+            guard let self else { return }
+            self.upstreamFailures.report(outcome)
+            // Without an answer the client gets none either. Its flow stays open for its other queries.
+            guard case .answered(let response) = outcome else { return }
+            self.filterResponse(response, remoteEndpoint: remoteEndpoint, snap: snap, flow: flow)
+        }
+        session.writeDatagram(queryPacket) { writeError in
+            if let writeError {
+                exchange.end(with: .failed(writeError.localizedDescription))
                 return
             }
-            session.setReadHandler({ datagrams, readErr in
-                defer { session.cancel() }
-                guard readErr == nil, let response = datagrams?.first else { return }
-                do {
-                    let filtered = try self.ffi.evaluateDNSPacket(
-                        policyJSON: snap.policyJSON,
-                        packet: response,
-                        listsBlkB64: snap.listsBlkB64,
-                        trustedNow: snap.trustedNow,
-                        clockTampered: snap.clockTampered
-                    )
-                    self.findings.report(
-                        kind: filtered.tamperKind,
-                        detail: filtered.reason,
-                        to: self.onTamperSignal
-                    )
-                    if let rewrittenB64 = filtered.responsePacketB64,
-                       let rewritten = Data(base64Encoded: rewrittenB64)
-                    {
-                        flow.writeDatagrams([rewritten], sentBy: [remoteEndpoint]) { _ in }
-                    } else if filtered.action == "allow" {
-                        flow.writeDatagrams([response], sentBy: [remoteEndpoint]) { _ in }
-                    }
-                } catch {
-                    // Fail closed: the client gets no answer.
-                    self.ffiErrors.report(error, during: .dnsResponse, to: self.onTamperSignal)
+            session.setReadHandler({ datagrams, readError in
+                if let readError {
+                    exchange.end(with: .failed(readError.localizedDescription))
+                } else if let response = datagrams?.first {
+                    exchange.end(with: .answered(response))
+                } else {
+                    exchange.end(with: .failed("the connection closed"))
                 }
             }, maxDatagrams: 1)
+        }
+    }
+
+    private func filterResponse(
+        _ response: Data,
+        remoteEndpoint: NWEndpoint,
+        snap: VigilPolicyStore.Snapshot,
+        flow: NEAppProxyUDPFlow
+    ) {
+        do {
+            let filtered = try ffi.evaluateDNSPacket(
+                policyJSON: snap.policyJSON,
+                packet: response,
+                listsBlkB64: snap.listsBlkB64,
+                trustedNow: snap.trustedNow,
+                clockTampered: snap.clockTampered
+            )
+            findings.report(kind: filtered.tamperKind, detail: filtered.reason, to: onTamperSignal)
+            if let rewrittenB64 = filtered.responsePacketB64,
+               let rewritten = Data(base64Encoded: rewrittenB64)
+            {
+                flow.writeDatagrams([rewritten], sentBy: [remoteEndpoint]) { _ in }
+            } else if filtered.action == "allow" {
+                flow.writeDatagrams([response], sentBy: [remoteEndpoint]) { _ in }
+            }
+        } catch {
+            // Fail closed: the client gets no answer.
+            ffiErrors.report(error, during: .dnsResponse, to: onTamperSignal)
         }
     }
 }

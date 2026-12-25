@@ -1,5 +1,6 @@
 //! A device is released only by enough of the key holders it pinned, whatever the server says.
 
+#[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
 use std::path::Path;

@@ -1,5 +1,6 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod cross_check;
 mod gaps;
 mod release;
 
@@ -13,7 +14,10 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vigil_core::{GrantScope, LogChainError, OfflineSecret, SignedEnvelope, SignedLogCheckpoint};
+use vigil_core::{
+    GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope,
+    SignedLogCheckpoint,
+};
 
 use crate::gaps::{GapPage, SilenceSummary};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
@@ -21,6 +25,7 @@ use crate::notify::constant_time_str_eq;
 use crate::pauses::PauseSummary;
 
 mod held_passcodes;
+mod journal;
 mod log_chain;
 
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
@@ -33,7 +38,10 @@ pub use release::{
 mod pauses;
 mod usage;
 
-pub use usage::{UsageQuery, UsageSummary};
+pub use usage::{
+    DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
+    WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -84,7 +92,29 @@ pub enum DbError {
         "the audit log is chained but its log_chain row is missing; the database was changed outside vigil-server"
     )]
     LogChainLost,
+
+    /// A newer vigil-server upgraded the database to a schema that this version does not know.
+    #[error(
+        "the database has schema version {found}, but this vigil-server reads up to version {supported}; it was upgraded by a newer vigil-server, so run that version or later. Nothing was changed"
+    )]
+    NewerSchema {
+        /// The version recorded in the database.
+        found: u32,
+        /// The newest version this build knows.
+        supported: u32,
+    },
 }
+
+/// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
+/// [`UPGRADES`].
+pub const SCHEMA_VERSION: u32 = 2;
+
+/// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
+/// also be safe on a new database, which starts at version 0 with the current tables.
+type Upgrade = fn(&Transaction<'_>) -> Result<(), DbError>;
+
+/// The upgrade steps, in order. Version 0 is every database from before the schema version existed.
+const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [log_chain::upgrade, cross_check::upgrade];
 
 /// Why a change to a user's moderator assignments was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -141,6 +171,23 @@ pub struct UserRecord {
     pub status: String,
     /// Creation timestamp (Unix seconds).
     pub created_at: u64,
+}
+
+/// Protected user record paired with a moderator's assignment role.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AssignedUserRecord {
+    /// Unique user ID (`usr_...`).
+    pub id: String,
+    /// Display name.
+    pub display_name: String,
+    /// Optional email.
+    pub email: Option<String>,
+    /// Account status (`active | paused | archived`).
+    pub status: String,
+    /// Creation timestamp (Unix seconds).
+    pub created_at: u64,
+    /// Moderator's assignment role for this user (`primary | backup | quorum_cosigner | viewer`).
+    pub role: String,
 }
 
 /// Stored moderator-to-user assignment row (`moderator_assignments`).
@@ -903,6 +950,87 @@ impl WriteTransaction<'_> {
         log_chain::append_event(&self.0, &evt.id, evt)
     }
 
+    /// Whether `moderator_id` holds a role for `user_id` that may act, as [`is_acting_role`] defines it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn moderator_may_act(&self, moderator_id: &str, user_id: &str) -> Result<bool, DbError> {
+        let role: Option<String> = self
+            .0
+            .query_row(
+                "SELECT role FROM moderator_assignments WHERE moderator_id = ?1 AND user_id = ?2",
+                params![moderator_id, user_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(role.is_some_and(|role| is_acting_role(&role)))
+    }
+
+    /// See [`Database::insert_unlock_grant`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
+        insert_grant(&self.0, grant)
+    }
+
+    /// Mark a pending access request as `denied` by `moderator_id`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the request is not pending or does not exist.
+    pub fn deny_access_request(
+        &self,
+        request_id: &str,
+        moderator_id: &str,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        resolve_request(
+            &self.0,
+            request_id,
+            "denied",
+            moderator_id,
+            None,
+            resolved_at,
+        )
+    }
+
+    /// Store `grant` and mark a pending access request as approved with it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Conflict`] if the request is not pending or the grant is already stored, or
+    /// [`DbError::Sqlite`] on failure. The caller's transaction must then be dropped, not committed.
+    pub fn approve_access_request(
+        &self,
+        request_id: &str,
+        grant: &UnlockGrantRecord,
+        resolved_at: u64,
+    ) -> Result<(), DbError> {
+        let is_stored: bool = self.0.query_row(
+            "SELECT EXISTS(SELECT 1 FROM unlock_grants WHERE id = ?1)",
+            [&grant.id],
+            |r| r.get(0),
+        )?;
+        if is_stored {
+            return Err(DbError::Conflict(format!(
+                "grant {} was already submitted",
+                grant.id
+            )));
+        }
+        insert_grant(&self.0, grant)?;
+        resolve_request(
+            &self.0,
+            request_id,
+            "approved",
+            &grant.moderator_id,
+            Some(&grant.id),
+            resolved_at,
+        )
+    }
+
     /// See [`Database::append_audit_log`].
     ///
     /// # Errors
@@ -946,13 +1074,24 @@ impl Database {
 
     #[allow(clippy::too_many_lines)]
     fn init_connection(mut conn: Connection, master_key: [u8; 32]) -> Result<Self, DbError> {
-        conn.execute_batch(gaps::SCHEMA)?;
         conn.execute_batch(
+            "PRAGMA journal_mode = WAL;
+             PRAGMA foreign_keys = ON;
+             PRAGMA synchronous = NORMAL;",
+        )?;
+        conn.set_transaction_behavior(TransactionBehavior::Immediate);
+        // One transaction, so that a step that fails leaves the database as it was.
+        let tx = conn.transaction()?;
+        let found: u32 = tx.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if found > SCHEMA_VERSION {
+            return Err(DbError::NewerSchema {
+                found,
+                supported: SCHEMA_VERSION,
+            });
+        }
+        tx.execute_batch(gaps::SCHEMA)?;
+        tx.execute_batch(
             "
-            PRAGMA journal_mode = WAL;
-            PRAGMA foreign_keys = ON;
-            PRAGMA synchronous = NORMAL;
-
             CREATE TABLE IF NOT EXISTS moderators (
                 id              TEXT PRIMARY KEY,
                 email           TEXT UNIQUE NOT NULL,
@@ -1079,6 +1218,11 @@ impl Database {
                 resolved_at     INTEGER
             );
 
+            CREATE TRIGGER IF NOT EXISTS access_requests_resolved_once
+            BEFORE UPDATE ON access_requests
+            WHEN OLD.status <> 'pending'
+            BEGIN SELECT RAISE(ABORT, 'access request is already resolved'); END;
+
             CREATE TABLE IF NOT EXISTS heartbeats (
                 id                    INTEGER PRIMARY KEY AUTOINCREMENT,
                 device_id             TEXT NOT NULL REFERENCES devices(id),
@@ -1150,6 +1294,12 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_mdm_enrollment_secrets_device
                 ON mdm_enrollment_secrets (device_id);
 
+            CREATE TABLE IF NOT EXISTS mdm_signing_certificates (
+                secret_hash         TEXT PRIMARY KEY REFERENCES mdm_enrollment_secrets(secret_hash),
+                certificate_sha256  TEXT NOT NULL,
+                pinned_at           INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS mdm_commands (
                 command_uuid      TEXT PRIMARY KEY,
                 udid              TEXT NOT NULL REFERENCES mdm_enrollments(udid),
@@ -1199,6 +1349,17 @@ impl Database {
                 PRIMARY KEY (quorum_id, moderator_id)
             );
 
+            -- A request is answered once, and takes approvals only while it is pending.
+            CREATE TRIGGER IF NOT EXISTS quorum_approvals_only_while_pending
+            BEFORE INSERT ON quorum_approvals
+            WHEN (SELECT status FROM quorum_requests WHERE id = NEW.quorum_id) IS NOT 'pending'
+            BEGIN SELECT RAISE(ABORT, 'quorum request is not pending'); END;
+
+            CREATE TRIGGER IF NOT EXISTS quorum_requests_resolved_once
+            BEFORE UPDATE ON quorum_requests
+            WHEN OLD.status <> 'pending'
+            BEGIN SELECT RAISE(ABORT, 'quorum request is already resolved'); END;
+
             CREATE TABLE IF NOT EXISTS check_ins (
                 id          TEXT PRIMARY KEY,
                 user_id     TEXT NOT NULL REFERENCES users(id),
@@ -1234,11 +1395,18 @@ impl Database {
              WHERE last_heartbeat_at IS NULL AND deadman_state = 'healthy';
             ",
         )?;
-        conn.execute_batch(usage::SCHEMA)?;
-        conn.execute_batch(held_passcodes::SCHEMA)?;
-        backfill_device_pins(&conn)?;
-        conn.set_transaction_behavior(TransactionBehavior::Immediate);
-        log_chain::upgrade(&mut conn)?;
+        tx.execute_batch(usage::SCHEMA)?;
+        tx.execute_batch(cross_check::SCHEMA)?;
+        tx.execute_batch(journal::SCHEMA)?;
+        tx.execute_batch(held_passcodes::SCHEMA)?;
+        backfill_device_pins(&tx)?;
+        for step in &UPGRADES[found as usize..] {
+            step(&tx)?;
+        }
+        log_chain::check(&tx)?;
+        // The version is a constant of this build, so formatting it into the statement is safe.
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION}"))?;
+        tx.commit()?;
 
         Ok(Self {
             conn: Arc::new(Mutex::new(conn)),
@@ -1388,6 +1556,27 @@ impl Database {
         let conn = self.conn.lock().expect("db lock");
         let count: i64 = conn.query_row("SELECT COUNT(*) FROM moderators", [], |r| r.get(0))?;
         Ok(u64::try_from(count).unwrap_or(0))
+    }
+
+    /// How many devices are in each dead-man's-switch state, sorted by state. States without a device
+    /// are left out.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn count_devices_by_deadman_state(&self) -> Result<Vec<(String, u64)>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT deadman_state, COUNT(*) FROM devices GROUP BY deadman_state ORDER BY deadman_state",
+        )?;
+        let rows = stmt.query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                u64::try_from(r.get::<_, i64>(1)?).unwrap_or(0),
+            ))
+        })?;
+        rows.collect::<Result<_, _>>().map_err(DbError::from)
     }
 
     /// Insert a new moderator account with an Argon2id password hash.
@@ -2249,20 +2438,32 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Conflict`] if `version <= latest_version` for the same scope.
+    /// Returns [`DbError::Conflict`] if `version <= latest_version` for the same scope and signing key, or
+    /// if another key already used `version`.
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_policy(&self, policy: &PolicyRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
         let max_ver: Option<i64> = if let Some(ref dev_id) = policy.device_id {
             conn.query_row(
-                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id = ?2",
-                params![policy.user_id, dev_id],
+                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id = ?2
+                     AND (moderator_key_id = ?3 OR version = ?4)",
+                params![
+                    policy.user_id,
+                    dev_id,
+                    policy.moderator_key_id,
+                    to_i64(policy.version)
+                ],
                 |r| r.get(0),
             )?
         } else {
             conn.query_row(
-                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id IS NULL",
-                params![policy.user_id],
+                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id IS NULL
+                     AND (moderator_key_id = ?2 OR version = ?3)",
+                params![
+                    policy.user_id,
+                    policy.moderator_key_id,
+                    to_i64(policy.version)
+                ],
                 |r| r.get(0),
             )?
         };
@@ -2299,7 +2500,8 @@ impl Database {
 
     /// Retrieve the latest signed policy applicable to `(user_id, device_id)`.
     ///
-    /// Selects the highest `version` among device-specific policies and user-wide policies.
+    /// Selects the highest `version` among device-specific policies and user-wide policies, without those
+    /// that no such device can verify, which an earlier version may have stored.
     ///
     /// # Errors
     ///
@@ -2311,30 +2513,88 @@ impl Database {
         device_id: Option<&str>,
     ) -> Result<Option<PolicyRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let query = if device_id.is_some() {
+        let Some(device_id) = device_id else {
+            let mut stmt = conn.prepare(
+                "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
+                        moderator_key_id, signature_b64, created_at
+                 FROM policies
+                 WHERE user_id = ?1 AND device_id IS NULL
+                 ORDER BY version DESC",
+            )?;
+            let mut policies = stmt.query_map(params![user_id], map_policy)?;
+            for policy in &mut policies {
+                let policy = policy?;
+                if key_serves_user(&conn, user_id, &policy.moderator_key_id)? {
+                    return Ok(Some(policy));
+                }
+            }
+            return Ok(None);
+        };
+        conn.query_row(
             "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
                     moderator_key_id, signature_b64, created_at
              FROM policies
              WHERE user_id = ?1 AND (device_id = ?2 OR device_id IS NULL)
+               AND NOT EXISTS (
+                   SELECT 1 FROM device_moderator_pins p
+                   WHERE p.device_id = ?2 AND p.moderator_key_id <> policies.moderator_key_id
+               )
              ORDER BY version DESC, (device_id IS NOT NULL) DESC
-             LIMIT 1"
-        } else {
+             LIMIT 1",
+            params![user_id, device_id],
+            map_policy,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// The latest policy for all of a user's devices that was signed with `moderator_key_id`: the one for
+    /// a device that is about to pin that key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_latest_policy_signed_by(
+        &self,
+        user_id: &str,
+        moderator_key_id: &str,
+    ) -> Result<Option<PolicyRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
             "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
                     moderator_key_id, signature_b64, created_at
              FROM policies
-             WHERE user_id = ?1 AND device_id IS NULL
+             WHERE user_id = ?1 AND device_id IS NULL AND moderator_key_id = ?2
              ORDER BY version DESC
-             LIMIT 1"
-        };
+             LIMIT 1",
+            params![user_id, moderator_key_id],
+            map_policy,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
 
-        let row = if let Some(dev_id) = device_id {
-            conn.query_row(query, params![user_id, dev_id], map_policy)
-                .optional()?
-        } else {
-            conn.query_row(query, params![user_id], map_policy)
-                .optional()?
+    /// Whether a device of the user can verify a policy signed with `moderator_key_id`: `device_id`, or
+    /// any device without it. A device whose pinned key is unknown counts. So does a user without
+    /// devices, whose policy waits for the first one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn accepts_policy_from(
+        &self,
+        user_id: &str,
+        device_id: Option<&str>,
+        moderator_key_id: &str,
+    ) -> Result<bool, DbError> {
+        let Some(device_id) = device_id else {
+            let conn = self.conn.lock().expect("db lock");
+            return Ok(key_serves_user(&conn, user_id, moderator_key_id)?);
         };
-        Ok(row)
+        let pin = self.get_device_pin(device_id)?;
+        Ok(pin.is_none_or(|pin| pin.moderator_key_id == moderator_key_id))
     }
 
     /// Persist a Moderator-signed [`UnlockGrantRecord`].
@@ -2442,70 +2702,6 @@ impl Database {
         )
         .optional()
         .map_err(DbError::from)
-    }
-
-    /// Resolve a pending access request as `approved` or `denied`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::NotFound`] or [`DbError::Conflict`] if already resolved.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn resolve_access_request(
-        &self,
-        request_id: &str,
-        status: &str,
-        moderator_id: &str,
-        grant_id: Option<&str>,
-        resolved_at: u64,
-    ) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        resolve_request(
-            &conn,
-            request_id,
-            status,
-            moderator_id,
-            grant_id,
-            resolved_at,
-        )
-    }
-
-    /// Store `grant` and mark a pending access request as approved with it, all or nothing.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if the request is not pending or the grant is already stored, or
-    /// [`DbError::Sqlite`] on database errors. Nothing is stored in either case.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn approve_access_request(
-        &self,
-        request_id: &str,
-        grant: &UnlockGrantRecord,
-        resolved_at: u64,
-    ) -> Result<(), DbError> {
-        let mut conn = self.conn.lock().expect("db lock");
-        let tx = conn.transaction()?;
-        let is_stored: bool = tx.query_row(
-            "SELECT EXISTS(SELECT 1 FROM unlock_grants WHERE id = ?1)",
-            [&grant.id],
-            |r| r.get(0),
-        )?;
-        if is_stored {
-            return Err(DbError::Conflict(format!(
-                "grant {} was already submitted",
-                grant.id
-            )));
-        }
-        insert_grant(&tx, grant)?;
-        resolve_request(
-            &tx,
-            request_id,
-            "approved",
-            &grant.moderator_id,
-            Some(&grant.id),
-            resolved_at,
-        )?;
-        tx.commit()?;
-        Ok(())
     }
 
     /// List pending access requests assigned to `moderator_id`.
@@ -2812,17 +3008,66 @@ impl Database {
             "SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log ORDER BY id DESC LIMIT ?1",
         )?;
-        let rows = stmt.query_map(params![to_i64(limit as u64)], |r| {
-            Ok(AuditLogRecord {
-                id: r.get(0)?,
-                actor_type: r.get(1)?,
-                actor_id: r.get(2)?,
-                action: r.get(3)?,
-                target_id: r.get(4)?,
-                details_json: r.get(5)?,
-                created_at: from_i64(r.get(6)?),
-            })
-        })?;
+        let rows = stmt.query_map(params![to_i64(limit as u64)], read_audit_row)?;
+        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
+    }
+
+    /// List the latest audit entries that concern `moderator_id`: what they did themselves, what
+    /// happened to their account or alert channels, and everything about a user assigned to them, with
+    /// that user's devices, requests, policies, grants and MDM commands. An entry about the server
+    /// itself names nobody and is visible to every moderator.
+    ///
+    /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
+    /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_audit_log_for_moderator(
+        &self,
+        moderator_id: &str,
+        limit: usize,
+    ) -> Result<Vec<AuditLogRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "WITH my_users AS (
+                 SELECT user_id AS id FROM moderator_assignments WHERE moderator_id = ?1
+             ), my_devices AS (
+                 SELECT id FROM devices WHERE user_id IN my_users
+             ), my_targets AS (
+                 SELECT ?1 AS id
+                 UNION SELECT id FROM my_users
+                 UNION SELECT id FROM my_devices
+                 UNION SELECT id FROM access_requests WHERE user_id IN my_users
+                 UNION SELECT id FROM quorum_requests WHERE user_id IN my_users
+                 UNION SELECT id FROM alert_channels WHERE moderator_id = ?1
+             )
+             SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
+             FROM audit_log
+             WHERE CASE actor_type
+                       WHEN 'moderator' THEN actor_id = ?1
+                       WHEN 'device' THEN actor_id IN my_devices
+                       WHEN 'user' THEN actor_id IN my_users
+                       ELSE target_id IS NULL
+                   END
+                OR CASE action
+                       WHEN 'POLICY_PUBLISHED' THEN target_id IN (
+                           SELECT id FROM policies WHERE user_id IN my_users
+                       )
+                       WHEN 'GRANT_ISSUED' THEN target_id IN (
+                           SELECT id FROM unlock_grants WHERE device_id IN my_devices
+                       )
+                       WHEN 'MDM_COMMAND_QUEUED' THEN target_id IN (
+                           SELECT c.command_uuid
+                           FROM mdm_commands c JOIN mdm_enrollments e ON e.udid = c.udid
+                           WHERE e.device_id IN my_devices
+                       )
+                       ELSE target_id IN my_targets
+                   END
+             ORDER BY id DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![moderator_id, to_i64(limit as u64)], read_audit_row)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
 
@@ -2902,6 +3147,32 @@ impl Database {
             }
         }
         Ok(found)
+    }
+
+    /// Pin `certificate_sha256` to the MDM enrollment secret `secret_hash` if it has no certificate yet, and
+    /// return the certificate pinned to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn pin_mdm_signing_certificate(
+        &self,
+        secret_hash: &str,
+        certificate_sha256: &str,
+        now_ts: u64,
+    ) -> Result<String, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO mdm_signing_certificates (secret_hash, certificate_sha256, pinned_at)
+             VALUES (?1, ?2, ?3) ON CONFLICT(secret_hash) DO NOTHING",
+            params![secret_hash, certificate_sha256, to_i64(now_ts)],
+        )?;
+        Ok(conn.query_row(
+            "SELECT certificate_sha256 FROM mdm_signing_certificates WHERE secret_hash = ?1",
+            params![secret_hash],
+            |r| r.get(0),
+        )?)
     }
 
     /// Record an Apple MDM `Authenticate` check-in: bind `secret` to `udid` and insert or refresh the
@@ -3376,8 +3647,7 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on persistence failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_quorum_request(&self, req: &QuorumRequestRecord) -> Result<(), DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        insert_quorum_request(&conn, req)
+        self.in_transaction(|tx| tx.create_quorum_request(req))
     }
 
     /// Fetch a quorum request by ID.
@@ -3415,8 +3685,7 @@ impl Database {
         &self,
         approval: &QuorumApprovalRecord,
     ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        insert_quorum_approval(&conn, approval)
+        self.in_transaction(|tx| tx.add_quorum_approval(approval))
     }
 
     /// List all recorded approvals for `quorum_id`.
@@ -3490,29 +3759,33 @@ impl Database {
         Ok(out)
     }
 
-    /// List protected users assigned to a moderator, ordered by creation time.
+    /// List protected users assigned to a moderator with that moderator's role, ordered by creation time.
     ///
     /// # Errors
     /// Returns [`DbError::Sqlite`] if the query fails.
     ///
     /// # Panics
     /// Panics if the internal `SQLite` mutex is poisoned.
-    pub fn list_users_for_moderator(&self, moderator_id: &str) -> Result<Vec<UserRecord>, DbError> {
+    pub fn list_users_for_moderator(
+        &self,
+        moderator_id: &str,
+    ) -> Result<Vec<AssignedUserRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT u.id, u.display_name, u.email, u.status, u.created_at
+            "SELECT u.id, u.display_name, u.email, u.status, u.created_at, ma.role
              FROM users u
              JOIN moderator_assignments ma ON ma.user_id = u.id
              WHERE ma.moderator_id = ?1
              ORDER BY u.created_at ASC",
         )?;
         let rows = stmt.query_map(params![moderator_id], |r| {
-            Ok(UserRecord {
+            Ok(AssignedUserRecord {
                 id: r.get(0)?,
                 display_name: r.get(1)?,
                 email: r.get(2)?,
                 status: r.get(3)?,
                 created_at: from_i64(r.get(4)?),
+                role: r.get(5)?,
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
@@ -3957,12 +4230,28 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
         protection_tier: r.get(6)?,
         last_heartbeat_at: r.get::<_, Option<i64>>(7)?.map(from_i64),
         last_heartbeat_seq: from_i64(r.get(8)?),
-        heartbeat_grace_sec: from_i64(r.get(9)?),
+        // An earlier version may have stored a longer one.
+        heartbeat_grace_sec: from_i64(r.get(9)?).min(MAX_HEARTBEAT_GRACE_SECS),
         deadman_state: r.get(10)?,
         active_policy_version: from_i64(r.get(11)?),
         enrolled_at: from_i64(r.get(12)?),
         unenrolled_at: r.get::<_, Option<i64>>(13)?.map(from_i64),
     })
+}
+
+/// Whether a policy for all devices of a user, signed with `moderator_key_id`, applies to any of them.
+fn key_serves_user(
+    conn: &Connection,
+    user_id: &str,
+    moderator_key_id: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) = 0 OR COALESCE(MAX(p.moderator_key_id IS NULL OR p.moderator_key_id = ?2), 0)
+         FROM devices d LEFT JOIN device_moderator_pins p ON p.device_id = d.id
+         WHERE d.user_id = ?1 AND d.unenrolled_at IS NULL",
+        params![user_id, moderator_key_id],
+        |r| r.get(0),
+    )
 }
 
 fn map_policy(r: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyRecord> {
@@ -4151,6 +4440,18 @@ fn active_grants(
         }
     }
     Ok(grants)
+}
+
+fn read_audit_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<AuditLogRecord> {
+    Ok(AuditLogRecord {
+        id: r.get(0)?,
+        actor_type: r.get(1)?,
+        actor_id: r.get(2)?,
+        action: r.get(3)?,
+        target_id: r.get(4)?,
+        details_json: r.get(5)?,
+        created_at: from_i64(r.get(6)?),
+    })
 }
 
 fn insert_audit(
@@ -4382,6 +4683,19 @@ fn insert_quorum_approval(
     conn: &Connection,
     approval: &QuorumApprovalRecord,
 ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
+    let status: Option<String> = conn
+        .query_row(
+            "SELECT status FROM quorum_requests WHERE id = ?1",
+            params![approval.quorum_id],
+            |r| r.get(0),
+        )
+        .optional()?;
+    if status.as_deref() != Some("pending") {
+        return Err(DbError::Conflict(format!(
+            "quorum request {} is not pending or does not exist",
+            approval.quorum_id
+        )));
+    }
     let existing: Option<i64> = conn
         .query_row(
             "SELECT 1 FROM quorum_approvals WHERE quorum_id = ?1 AND moderator_id = ?2",

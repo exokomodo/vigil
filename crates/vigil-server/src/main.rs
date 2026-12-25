@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
+use vigil_core::CrossCheckRules;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::deadman::spawn_deadman_scheduler;
@@ -15,6 +16,7 @@ use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
 use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
+use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
@@ -44,6 +46,12 @@ struct Args {
     #[arg(long, value_name = "PATH")]
     bootstrap_token_file: Option<PathBuf>,
 
+    /// File holding the token that `GET /api/v1/metrics` requires, sent as `Authorization: Bearer
+    /// TOKEN`. The `VIGIL_METRICS_TOKEN` environment variable can hold it instead. With neither, the
+    /// metrics route is off. The readiness checks at `/api/v1/health/ready` need no token.
+    #[arg(long, value_name = "PATH")]
+    metrics_token_file: Option<PathBuf>,
+
     /// File holding the server's encryption and signing keys, created for a new database. The
     /// `VIGIL_SERVER_KEYS` environment variable can hold its contents instead. With neither, the
     /// file is the database path followed by `.keys`.
@@ -70,6 +78,11 @@ struct Args {
         value_parser = clap::value_parser!(u32).range(1..=3650)
     )]
     usage_retention_days: u32,
+
+    /// File of rules that compare the signals of a device, in the shape of
+    /// `data/cross-check-rules.toml`. Without it, the rules built into the server apply.
+    #[arg(long, value_name = "PATH")]
+    cross_check_rules: Option<PathBuf>,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -160,12 +173,22 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         run_command(command, &args.db, &key_source, now).map_err(|err| err.to_string())?;
         return Ok(());
     }
+    let rules = load_cross_check_rules(args.cross_check_rules.as_deref())?;
     let (db, server_keypair) =
         open_database(&args.db, &key_source, now).map_err(|err| err.to_string())?;
     let mut state = AppState::new(db)
+        .with_cross_check_rules(rules)
         .with_server_keypair(server_keypair)
         .with_dns_queries_per_minute(args.dns_queries_per_minute)
         .with_usage_retention_days(args.usage_retention_days);
+    if let Some(token) = MetricsToken::from_operator(
+        std::env::var_os(METRICS_TOKEN_ENV),
+        args.metrics_token_file.as_deref(),
+    )
+    .map_err(|err| err.to_string())?
+    {
+        state = state.with_metrics_token(token);
+    }
     state.dispatcher = AlertDispatcher::new()
         .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
     let mut generated_token = None;
@@ -236,4 +259,25 @@ async fn stop_requested() {
         }
     }
     interrupt.await;
+}
+
+/// The rules in `path`, or the bundled ones without it.
+fn load_cross_check_rules(path: Option<&Path>) -> Result<CrossCheckRules, String> {
+    let Some(path) = path else {
+        return Ok(CrossCheckRules::bundled());
+    };
+    let text = std::fs::read_to_string(path).map_err(|err| {
+        format!(
+            "could not read the cross-check rules in {}: {err}. Fix the path given to \
+             --cross-check-rules, or leave the option out to use the built-in rules.",
+            path.display()
+        )
+    })?;
+    CrossCheckRules::from_toml(&text).map_err(|err| {
+        format!(
+            "the cross-check rules in {} were refused: {err}. Compare the file with \
+             data/cross-check-rules.toml.",
+            path.display()
+        )
+    })
 }

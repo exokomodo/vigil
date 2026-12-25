@@ -40,6 +40,10 @@ pub enum MacosError {
     /// Failed to write managed plist or communicate over XPC.
     #[error("macOS enforcement I/O error: {0}")]
     Io(String),
+
+    /// Template path or parameter failed validation.
+    #[error("invalid macOS template configuration: {0}")]
+    InvalidConfig(String),
 }
 
 /// Snapshot of macOS Tier 2 hardening posture observed by the `LaunchDaemon` watchdog.
@@ -576,10 +580,44 @@ fn make_event(
     }
 }
 
-/// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell does
-/// and then becomes the daemon. `$0` is the daemon binary and `$1` the settings file, which has the format
-/// of a systemd `EnvironmentFile`.
-const LAUNCH_SCRIPT: &str = r#". "$1" && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --release-holders "$VIGIL_RELEASE_HOLDERS" --enrollment-token "$VIGIL_ENROLLMENT_TOKEN" --state-dir /var/db/vigil"#;
+/// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell
+/// exports the settings from `$1` (a systemd-style `EnvironmentFile`) into the process environment and
+/// replaces itself with the daemon binary `$0`, keeping `VIGIL_ENROLLMENT_TOKEN` out of `argv`.
+const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --release-holders "$VIGIL_RELEASE_HOLDERS" --state-dir /var/db/vigil"#;
+
+fn validate_plist_path(name: &str, value: &str) -> Result<(), MacosError> {
+    if value.is_empty() || value.chars().any(char::is_control) {
+        return Err(MacosError::InvalidConfig(format!(
+            "{name} must be non-empty and contain no control characters"
+        )));
+    }
+    Ok(())
+}
+
+fn validate_shell_double_quoted_path(name: &str, value: &str) -> Result<(), MacosError> {
+    validate_plist_path(name, value)?;
+    if value.chars().any(|c| matches!(c, '"' | '`' | '$' | '\\')) {
+        return Err(MacosError::InvalidConfig(format!(
+            "{name} contains characters unsafe in double-quoted shell paths"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate paths and render the macOS `LaunchDaemon` plist.
+///
+/// # Errors
+///
+/// Returns [`MacosError::InvalidConfig`] if `binary_path` or `config_path` is empty or contains
+/// control characters.
+pub fn try_render_launchdaemon_plist(
+    binary_path: &str,
+    config_path: &str,
+) -> Result<String, MacosError> {
+    validate_plist_path("binary_path", binary_path)?;
+    validate_plist_path("config_path", config_path)?;
+    Ok(render_launchdaemon_plist(binary_path, config_path))
+}
 
 /// Render hardened root-owned macOS `LaunchDaemon` plist (`/Library/LaunchDaemons/com.exokomodo.vigil.daemon.plist`)
 /// with `KeepAlive = true`, `RunAtLoad = true`, `UserName = root`, and XPC `MachServices`.
@@ -655,6 +693,8 @@ pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> Str
 	<false/>
 	<key>BrowserGuestModeEnabled</key>
 	<false/>
+	<key>IncognitoModeAvailability</key>
+	<integer>1</integer>
 {extra}</dict>
 </plist>
 "#
@@ -696,6 +736,8 @@ pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> Stri
 		<key>Locked</key>
 		<true/>
 	</dict>
+	<key>DisablePrivateBrowsing</key>
+	<true/>
 {ext_block}</dict>
 </plist>
 "#
@@ -743,6 +785,10 @@ pub struct MacosStatusReport {
     pub portal_url: Option<String>,
     /// Active signed policy version, when running inside a live daemon loop.
     pub policy_version: Option<u64>,
+    /// Service, DNS proxy, firewall watchdog and heartbeat status. Snapshots from before it was added
+    /// read as all unknown.
+    #[serde(default)]
+    pub operational: crate::status::OperationalStatus,
 }
 
 /// Format a [`ProtectionTier`] using its canonical wire identifier (`TIER_2_HARDENED`, etc.).
@@ -848,7 +894,29 @@ pub fn build_macos_status_report(
         checked_at,
         portal_url,
         policy_version,
+        operational: crate::status::OperationalStatus::default(),
     }
+}
+
+/// Validate paths and render an idempotent macOS setup helper script accompanying `macos-bundle`.
+///
+/// # Errors
+///
+/// Returns [`MacosError::InvalidConfig`] if any path is empty or contains control characters or
+/// double-quoted shell metacharacters.
+pub fn try_render_macos_install_script(
+    binary_path: &str,
+    config_path: &str,
+    profile_path: &str,
+) -> Result<String, MacosError> {
+    validate_shell_double_quoted_path("binary_path", binary_path)?;
+    validate_shell_double_quoted_path("config_path", config_path)?;
+    validate_shell_double_quoted_path("profile_path", profile_path)?;
+    Ok(render_macos_install_script(
+        binary_path,
+        config_path,
+        profile_path,
+    ))
 }
 
 /// Render an idempotent macOS setup helper script accompanying `vigil-daemon macos-bundle`.
@@ -946,11 +1014,13 @@ mod tests {
         assert!(chrome.contains("<key>DnsOverHttpsMode</key>\n\t<string>off</string>"));
         assert!(chrome.contains("<key>BuiltInDnsClientEnabled</key>\n\t<false/>"));
         assert!(chrome.contains("ExtensionInstallForcelist"));
+        assert!(chrome.contains("<key>IncognitoModeAvailability</key>\n\t<integer>1</integer>"));
 
         let firefox = render_macos_firefox_doh_plist(Some("https://example.test/vigil.xpi"));
         assert!(firefox.contains("<key>EnterprisePoliciesEnabled</key>\n\t<true/>"));
         assert!(firefox.contains("<key>DNSOverHTTPS</key>"));
         assert!(firefox.contains("vigil@exokomodo.org"));
+        assert!(firefox.contains("<key>DisablePrivateBrowsing</key>\n\t<true/>"));
 
         let safari = render_macos_safari_restrictions_plist();
         assert!(safari.contains("PrivacyProxyEnabled"));
@@ -1015,6 +1085,21 @@ mod tests {
     }
 
     #[test]
+    fn the_operational_status_starts_unknown_and_older_snapshots_still_parse() {
+        let report =
+            build_macos_status_report(MacosPosture::healthy(100), 1_700_000_000, None, None);
+        assert_eq!(
+            report.operational,
+            crate::status::OperationalStatus::default()
+        );
+
+        let mut older = serde_json::to_value(&report).expect("json");
+        older.as_object_mut().expect("object").remove("operational");
+        let parsed: MacosStatusReport = serde_json::from_value(older).expect("older snapshot");
+        assert_eq!(parsed, report);
+    }
+
+    #[test]
     fn renders_macos_install_script_with_target_paths() {
         let script = render_macos_install_script(
             "/opt/vigil/vigil-daemon",
@@ -1026,5 +1111,21 @@ mod tests {
         assert!(script.contains("/Library/LaunchDaemons/"));
         assert!(script.contains("com.google.Chrome.plist"));
         assert!(script.contains("vigil-macos.mobileconfig"));
+
+        for bad in [
+            "",
+            "/opt/vigil/\"bad",
+            "/opt/vigil/$HOME",
+            "/opt/vigil\nnext",
+        ] {
+            assert!(matches!(
+                try_render_macos_install_script(bad, "/etc/vigil/daemon.env", "./profile"),
+                Err(MacosError::InvalidConfig(_))
+            ));
+        }
+        assert!(matches!(
+            try_render_launchdaemon_plist("", "/etc/vigil/daemon.env"),
+            Err(MacosError::InvalidConfig(_))
+        ));
     }
 }

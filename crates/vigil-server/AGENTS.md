@@ -7,16 +7,20 @@ Update it in the same change as the code.
 ## Schema
 
 All tables are created in `Database::init_connection` in `src/db.rs`, in one batch of `CREATE TABLE IF NOT EXISTS`
-statements that runs at every start. There is no migration framework and no schema version. Therefore:
+statements that runs at every start. `PRAGMA user_version` holds the schema version, and `UPGRADES` lists the steps
+from each version to the next. The batch, the steps and the new version are one transaction, and a database with a
+version newer than `SCHEMA_VERSION` is refused. Therefore:
 
 - **A new table or index is safe.** Add it to the batch, and existing databases gain it at the next start.
 - **Editing an existing `CREATE TABLE` does nothing to an existing database.** The statement is skipped, and
   queries that use the new column fail on servers already in use. The tests will not show this, because each one
   starts with a new database.
-- **A new column therefore needs an explicit upgrade step** that also runs at start and is safe to repeat: check
-  for the column, then `ALTER TABLE ... ADD COLUMN`, in one transaction. `upgrade` in `src/db/log_chain.rs` is the
-  pattern. Raise a new one before writing it.
+- **A new column therefore needs an upgrade step.** Append it to `UPGRADES` and raise `SCHEMA_VERSION` by one. A new
+  database starts at version 0 with the current tables and runs every step, so a step must be safe there too:
+  check for the column, then `ALTER TABLE ... ADD COLUMN`. `upgrade` in `src/db/log_chain.rs` is the pattern. A
+  step takes the transaction it is given and never commits. Raise an issue before writing one.
 - **Test the upgrade.** Create a database file with the old schema, open it with `Database::open`, and use it.
+  `tests/schema_upgrades.rs` is the pattern.
 - **Never drop or rewrite rows** in `tamper_events`, `heartbeats`, `audit_log` or `policies` to make a change fit.
   They are the record that people rely on.
 - **`gaps` and `server_outages` have triggers** that refuse deletes and later changes. Never drop or loosen them. A new
@@ -68,8 +72,11 @@ forgets to check is public**. Every new route needs a decision, made in the hand
 - **Every route that changes state, issues a credential or reveals a user's record writes to the audit log**
   through `append_audit_log`. Propagate its error with `?`. Some older routes do not log yet; `server.md` names
   them.
-- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. The
-  audit list is visible to every moderator on the server today.
+- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. Every
+  moderator assigned to the user can read the entry.
+- **An audit entry needs a target that leads to the user**, or nobody but its actor sees it.
+  `list_audit_log_for_moderator` finds the user through the target's ID. A new kind of target needs a line there, and
+  one whose ID a client chooses needs its own `WHEN`.
 - **Rows in `audit_log` and `tamper_events` are only ever inserted**, through `append_audit` and `append_event` in
   `src/db/log_chain.rs`, which link them into the log chain. An `INSERT` anywhere else breaks verification. Do not
   add an update or delete. A new column of either table is not covered by the chain until `LogRow` in `vigil-core`

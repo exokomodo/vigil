@@ -66,6 +66,7 @@
     "launchdaemon",
     "libsecret",
     "libvigil",
+    "localuser",
     "loginwindow",
     "logonui",
     "LUKS",
@@ -85,6 +86,7 @@
     "nftables",
     "NNAPI",
     "nologin",
+    "nosniff",
     "ntfy",
     "NXDOMAIN",
     "OISD",
@@ -123,7 +125,9 @@
     "vigilctl",
     "webcontent",
     "WHQL",
-    "winlogon"
+    "winlogon",
+    "xhost",
+    "xprop"
   ],
   "overrides": [
     {

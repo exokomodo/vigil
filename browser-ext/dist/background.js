@@ -2,67 +2,150 @@
 //
 // MV3 background service worker / script loading Moderator-managed policy storage,
 // evaluating Layer 3 URL-path & search-query keyword rules, and redirecting blocked
-// navigations to `blocked.html`. Zero page content or screenshots are ever captured.
-import { collectSafeModeSelectors, evaluateUrl, } from "./filter.js";
-let activePolicy = {
-    fail_closed_on_clock_tamper: true,
-    url_path_deny: ["/r/nsfw", "/adult/"],
-    search_query_deny_lists: ["cc0-explicit-terms-v1"],
-};
-let activeGrants = [];
-let clockTampered = false;
-function loadPolicyFromStorage() {
-    if (chrome.storage.managed) {
-        chrome.storage.managed.get(null, (managed) => {
-            if (managed && Object.keys(managed).length > 0) {
-                activePolicy = {
-                    ...activePolicy,
-                    ...managed,
-                };
+// navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
+// Zero page content or screenshots are ever captured.
+import { collectSafeModeSelectors, evaluateUrl } from "./filter.js";
+import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import { readUsageState, subjectOf, switchTo } from "./usage.js";
+/** The policy in force, or null when it cannot be read. Null blocks every page. */
+function loadPolicy() {
+    const managed = chrome.storage.managed;
+    if (!managed) {
+        return Promise.resolve({ ...DEFAULT_POLICY });
+    }
+    return new Promise((resolve) => {
+        managed.get(null, (items) => {
+            const error = chrome.runtime.lastError;
+            if (error) {
+                // Firefox answers like this when nobody manages the extension. Chrome returns no settings.
+                const isUnmanaged = /managed storage manifest not found/i.test(error.message ?? "");
+                resolve(isUnmanaged ? { ...DEFAULT_POLICY } : null);
+                return;
             }
+            resolve(readPolicy(items ?? {}));
         });
-    }
-    chrome.storage.local.get(["vigil_grants", "vigil_clock_tampered"], (local) => {
-        if (Array.isArray(local.vigil_grants)) {
-            activeGrants = local.vigil_grants;
-        }
-        clockTampered = Boolean(local.vigil_clock_tampered);
     });
 }
-function handleNavigation(tabId, url) {
-    if (!url.startsWith("http://") && !url.startsWith("https://")) {
+// The browser stops an idle worker and starts it again for the next event. Everything that decides
+// waits for this, so the first navigation after a start is judged by the managed policy too.
+let policy = loadPolicy();
+/** The address of the page to show in place of `url`, or null when `url` is allowed. */
+async function blockedUrlFor(url) {
+    if (!/^https?:\/\//i.test(url)) {
+        return null;
+    }
+    const current = await policy;
+    // The extension has no way to verify a grant, so it accepts none.
+    const decision = current
+        ? evaluateUrl(url, current)
+        : {
+            allowed: false,
+            host: new URL(url).hostname,
+            reason: "policy_unreadable",
+            detail: "managed settings",
+        };
+    if (decision.allowed) {
+        return null;
+    }
+    const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
+    blockedUrl.searchParams.set("host", decision.host);
+    blockedUrl.searchParams.set("reason", decision.reason);
+    blockedUrl.searchParams.set("detail", decision.detail);
+    return blockedUrl.toString();
+}
+/** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
+const judging = new Map();
+async function blockTab({ tabId, frameId, url }) {
+    // Each document also asks for itself, through content.ts, before it shows anything. For an embedded
+    // frame that is enough.
+    if (frameId !== 0) {
         return;
     }
-    const decision = evaluateUrl(url, activePolicy, activeGrants, {
-        trustedNow: Math.floor(Date.now() / 1000),
-        clockTampered,
-    });
-    if (!decision.allowed) {
-        const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
-        blockedUrl.searchParams.set("host", decision.host);
-        blockedUrl.searchParams.set("reason", decision.reason);
-        blockedUrl.searchParams.set("detail", decision.detail);
-        chrome.tabs.update(tabId, { url: blockedUrl.toString() });
+    judging.set(tabId, url);
+    const blockedUrl = await blockedUrlFor(url);
+    if (judging.get(tabId) !== url) {
+        return;
+    }
+    judging.delete(tabId);
+    if (blockedUrl) {
+        chrome.tabs.update(tabId, { url: blockedUrl });
     }
 }
-chrome.runtime.onInstalled.addListener(() => {
-    loadPolicyFromStorage();
-});
+/** A page changed its own address without loading a new document. */
+async function blockRouteChange(details) {
+    if (details.frameId === 0) {
+        return blockTab(details);
+    }
+    const blockedUrl = await blockedUrlFor(details.url);
+    if (blockedUrl) {
+        chrome.tabs.sendMessage(details.tabId, { type: "vigil:block_frame", blockedUrl }, { frameId: details.frameId }, 
+        // Reading the error marks it as handled. The frame is gone when there is one.
+        () => void chrome.runtime.lastError);
+    }
+}
 chrome.storage.onChanged.addListener(() => {
-    loadPolicyFromStorage();
+    policy = loadPolicy();
 });
-chrome.webNavigation.onBeforeNavigate.addListener((details) => {
-    if (details.frameId !== 0) {
-        return;
+chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details));
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => void blockRouteChange(details));
+chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
+    switch (message?.type) {
+        case "vigil:check_document":
+            void blockedUrlFor(sender.url ?? "").then((blockedUrl) => sendResponse({ blockedUrl }));
+            return true;
+        case "vigil:get_safe_mode_selectors":
+            void policy.then((current) => {
+                const selectors = collectSafeModeSelectors(current ?? DEFAULT_POLICY, [], message.host ?? "");
+                sendResponse({ selectors });
+            });
+            return true;
+        default:
+            return false;
     }
-    handleNavigation(details.tabId, details.url);
 });
-chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
-    if (message?.type === "vigil:get_safe_mode_selectors") {
-        const selectors = collectSafeModeSelectors(activePolicy, activeGrants, message.host ?? "", { trustedNow: Math.floor(Date.now() / 1000), clockTampered });
-        sendResponse({ selectors });
-        return true;
+const USAGE_KEY = "vigil_usage";
+const USAGE_ALARM = "vigil:usage";
+/** Seconds without input after which the user counts as away. */
+const IDLE_SECS = 60;
+/** What has the user's attention: the active tab of a focused window, unless the user is away. */
+async function currentSubject() {
+    if ((await chrome.idle.queryState(IDLE_SECS)) !== "active") {
+        return null;
     }
-    return false;
+    const window = await chrome.windows.getLastFocused({ populate: true });
+    const tab = window.focused ? window.tabs?.find((candidate) => candidate.active) : undefined;
+    // The browser hides the address of its own pages. Their time still counts, for the browser.
+    return tab ? subjectOf(tab.url ?? "") : null;
+}
+let usageUpdates = Promise.resolve();
+/** Credit the time since the last checkpoint, one update at a time. */
+function recordUsage() {
+    usageUpdates = usageUpdates
+        .then(async () => {
+        const subject = await currentSubject();
+        const stored = await chrome.storage.local.get(USAGE_KEY);
+        const next = switchTo(readUsageState(stored[USAGE_KEY]), subject, Date.now());
+        await chrome.storage.local.set({ [USAGE_KEY]: next });
+    })
+        // Fail loud: the time is lost, and the console says so.
+        .catch((error) => console.error("vigil: usage not recorded", error));
+}
+chrome.idle.setDetectionInterval(IDLE_SECS);
+// The alarm wakes the worker for a checkpoint each minute. A longer gap was not watched and counts for
+// nothing, so a closed browser or a sleeping computer adds no time.
+void chrome.alarms.get(USAGE_ALARM).then((alarm) => {
+    if (!alarm)
+        chrome.alarms.create(USAGE_ALARM, { periodInMinutes: 1 });
 });
-loadPolicyFromStorage();
+chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (name === USAGE_ALARM)
+        recordUsage();
+});
+chrome.idle.onStateChanged.addListener(recordUsage);
+chrome.windows.onFocusChanged.addListener(recordUsage);
+chrome.tabs.onActivated.addListener(recordUsage);
+chrome.tabs.onUpdated.addListener((_tabId, change) => {
+    if (change.url !== undefined)
+        recordUsage();
+});
+recordUsage();

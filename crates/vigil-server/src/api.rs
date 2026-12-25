@@ -14,22 +14,23 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, SignedEnvelope,
-    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
-    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
-    verify_grant, verify_policy,
+    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MAX_HEARTBEAT_GRACE_SECS,
+    MobileConfigOptions, ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia,
+    ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent,
+    TelemetrySeverity, compute_response_code, contains_binary_data, derive_offline_secret,
+    device_short_id, render_mobileconfig, sign_server_time, starter_profile_catalog,
+    verify_device_request, verify_grant, verify_policy,
 };
 
 use crate::AppState;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::content_reports;
 use crate::db::{
-    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignmentRefusal,
-    AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome, DeviceRecord,
-    ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord, TamperEventRecord,
-    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
+    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
+    AssignmentRefusal, AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome,
+    DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
+    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
+    is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
@@ -37,16 +38,18 @@ use crate::dns_gateway;
 use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
+use crate::journal;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
+use crate::metrics;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
-use crate::usage;
 use crate::web;
+use crate::{time_use, usage};
 
 /// Default session lifetime (24 hours).
 const SESSION_TTL_SECS: u64 = 86_400;
@@ -165,13 +168,18 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/tab-url.js", get(web::tab_url_js))
         .route("/assets/favicon.svg", get(web::favicon))
         .route("/favicon.ico", get(web::favicon))
+        .route("/assets/findings.js", get(web::findings_js))
         .route("/assets/pauses.js", get(web::pauses_js))
+        .route("/assets/time-use.js", get(web::time_use_js))
+        .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))
         .route("/assets/key-text.js", get(web::key_text_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
+        .route("/api/v1/health/ready", get(health_ready))
+        .route("/api/v1/metrics", get(metrics))
         .route("/api/v1/profiles", get(list_starter_profiles))
         // Moderator auth & administration
         .route("/api/v1/mod/register", post(mod_register))
@@ -187,6 +195,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/users/{user_id}/usage",
             get(usage::mod_user_usage),
+        )
+        .route(
+            "/api/v1/mod/users/{user_id}/time-use",
+            get(time_use::mod_user_time_use),
         )
         .route(
             "/api/v1/mod/users/{user_id}/check-ins",
@@ -256,6 +268,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/{user_id}/gaps", get(gaps::user_gaps))
         .route("/api/v1/user/{user_id}/usage", get(usage::user_usage))
         .route(
+            "/api/v1/user/{user_id}/time-use",
+            get(time_use::user_time_use),
+        )
+        .route(
             "/api/v1/user/{user_id}/check-ins",
             post(user_create_check_in),
         )
@@ -268,6 +284,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/device/heartbeat", post(device_heartbeat))
         .route("/api/v1/events", post(device_submit_events))
         .route("/api/v1/device/events", post(device_submit_events))
+        .route("/api/v1/journal", post(journal::device_backfill_journal))
+        .route(
+            "/api/v1/device/journal",
+            post(journal::device_backfill_journal),
+        )
         .route(
             "/api/v1/access-requests",
             post(device_create_access_request),
@@ -280,18 +301,71 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/device/grants/active", get(device_active_grants))
         .merge(held_passcodes::routes())
         .merge(release::routes())
+        .layer(axum::middleware::map_response(web::with_security_headers))
         .with_state(state)
 }
 
+/// Whether the server answers, and what its readiness checks found. Answers 200 whenever the server can
+/// answer at all, for a liveness probe. Public: it holds states only, and the server key that devices
+/// and moderators need.
 async fn health(State(state): State<Arc<AppState>>) -> Json<serde_json::Value> {
-    Json(serde_json::json!({
-        "status": "ok",
-        "server_unix_ts": state.clock.now_unix_ts(),
-        "server_pk_b64": state.server_keypair.public_key().to_base64url(),
-    }))
+    Json(health_body(&state, metrics::readiness(&state)))
 }
 
-#[derive(Debug, Deserialize)]
+/// The same as [`health`], but answers 503 unless every readiness check passes, for a reverse proxy or
+/// an uptime monitor. Public for the same reason.
+async fn health_ready(State(state): State<Arc<AppState>>) -> (StatusCode, Json<serde_json::Value>) {
+    let readiness = metrics::readiness(&state);
+    let status = if readiness.is_ready() {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (status, Json(health_body(&state, readiness)))
+}
+
+fn health_body(state: &AppState, readiness: metrics::Readiness) -> serde_json::Value {
+    serde_json::json!({
+        "status": if readiness.is_ready() { "ok" } else { "degraded" },
+        "checks": readiness,
+        "server_unix_ts": state.clock.now_unix_ts(),
+        "server_pk_b64": state.server_keypair.public_key().to_base64url(),
+    })
+}
+
+/// Operational counts in the Prometheus text format, for the operator. Requires the metrics token the
+/// server was started with, and is off without one. Holds counts and states, never a user's data.
+async fn metrics(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let Some(token) = &state.metrics_token else {
+        return Err(ApiError::NotFound(
+            "metrics are off; start the server with --metrics-token-file".to_owned(),
+        ));
+    };
+    if !extract_bearer_token(&headers).is_some_and(|candidate| token.matches(&candidate)) {
+        let now = state.clock.now_unix_ts();
+        state
+            .refusals
+            .record(&state.db, &Refusal::MetricsToken, now)?;
+        return Err(ApiError::Unauthorized(
+            "missing or invalid metrics token in the Authorization header".to_owned(),
+        ));
+    }
+    let body = metrics::render_metrics(&state)?;
+    Ok((
+        [(
+            header::CONTENT_TYPE,
+            "text/plain; version=0.0.4; charset=utf-8",
+        )],
+        body,
+    )
+        .into_response())
+}
+
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct RegisterModeratorReq {
     email: String,
     display_name: String,
@@ -310,11 +384,12 @@ async fn mod_register(
     Json(req): Json<RegisterModeratorReq>,
 ) -> Result<(StatusCode, Json<RegisterModeratorResp>), ApiError> {
     let is_first = state.db.count_moderators()? == 0;
-    if is_first {
+    let registered_by = if is_first {
         authenticate_bootstrap(&state, &headers)?;
+        None
     } else {
-        authenticate_moderator(&state, &headers)?;
-    }
+        Some(authenticate_moderator(&state, &headers)?.id)
+    };
 
     check_new_password(&req.password, &req.email)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -341,7 +416,7 @@ async fn mod_register(
 
     state.db.append_audit_log(
         "moderator",
-        &mod_id,
+        registered_by.as_deref().unwrap_or(&mod_id),
         "MODERATOR_REGISTERED",
         Some(&mod_id),
         &serde_json::json!({ "key_id": moderator.signing_key_id }),
@@ -354,13 +429,15 @@ async fn mod_register(
     ))
 }
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct LoginReq {
     email: String,
     password: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct LoginResp {
     token: String,
     moderator_id: String,
@@ -409,6 +486,14 @@ async fn mod_login(
     state
         .db
         .create_moderator_session(&token, &moderator.id, now, expires_at)?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "MODERATOR_LOGIN",
+        Some(&moderator.id),
+        &serde_json::json!({ "expires_at": expires_at }),
+        now,
+    )?;
 
     let body = Json(LoginResp {
         token: token.clone(),
@@ -558,9 +643,9 @@ async fn mod_create_user(
 async fn mod_list_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<UserRecord>>, ApiError> {
-    let _moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(state.db.list_users()?))
+) -> Result<Json<Vec<AssignedUserRecord>>, ApiError> {
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    Ok(Json(state.db.list_users_for_moderator(&moderator.id)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -631,7 +716,8 @@ struct CreateEnrollmentTokenReq {
     ttl_secs: Option<u64>,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct CreateEnrollmentTokenResp {
     enrollment_token: String,
     user_id: String,
@@ -731,6 +817,18 @@ async fn mod_publish_policy(
             ));
         }
     }
+    vigil_core::check_policy_limits(&verified.policy)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if !state.db.accepts_policy_from(
+        &verified.policy.user_id,
+        verified.policy.device_id.as_deref(),
+        &verified.moderator_key_id,
+    )? {
+        return Err(ApiError::Conflict(
+            "a device accepts only policies signed with the moderator key it pinned at enrollment"
+                .to_owned(),
+        ));
+    }
 
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
@@ -769,7 +867,7 @@ async fn mod_publish_policy(
 #[derive(Debug, Serialize)]
 struct DashboardResp {
     moderator_id: String,
-    users: Vec<UserRecord>,
+    users: Vec<AssignedUserRecord>,
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
     recent_events: Vec<TamperEventRecord>,
@@ -930,6 +1028,14 @@ async fn mod_create_check_in(
         created_at: state.clock.now_unix_ts(),
     };
     state.db.insert_check_in(&record)?;
+    state.db.append_audit_log(
+        "moderator",
+        &record.author_id,
+        "MODERATOR_CHECK_IN_CREATED",
+        Some(&record.user_id),
+        &serde_json::json!({ "check_in_id": record.id }),
+        record.created_at,
+    )?;
     Ok((StatusCode::CREATED, Json(record)))
 }
 
@@ -1065,17 +1171,19 @@ async fn mod_resolve_request(
     let now = state.clock.now_unix_ts();
 
     if !req.approve {
-        state
-            .db
-            .resolve_access_request(&request_id, "denied", &moderator.id, None, now)?;
-        state.db.append_audit_log(
-            "moderator",
-            &moderator.id,
-            "ACCESS_REQUEST_DENIED",
-            Some(&request_id),
-            &serde_json::json!({ "device_id": access_req.device_id }),
-            now,
-        )?;
+        state.db.in_transaction(|tx| {
+            ensure_may_still_act(tx, &moderator.id, &access_req.user_id)?;
+            tx.deny_access_request(&request_id, &moderator.id, now)?;
+            tx.append_audit_log(
+                "moderator",
+                &moderator.id,
+                "ACCESS_REQUEST_DENIED",
+                Some(&request_id),
+                &serde_json::json!({ "device_id": access_req.device_id }),
+                now,
+            )?;
+            Ok::<_, ApiError>(())
+        })?;
         return Ok(Json(ResolveRequestResp {
             request_id,
             status: "denied".to_owned(),
@@ -1096,20 +1204,22 @@ async fn mod_resolve_request(
         ));
     }
 
-    state
-        .db
-        .approve_access_request(&request_id, &grant_record, now)?;
-    if !pin_known {
-        audit_unknown_pin(&state, &moderator.id, &grant_record, now)?;
-    }
-    state.db.append_audit_log(
-        "moderator",
-        &moderator.id,
-        "ACCESS_REQUEST_APPROVED",
-        Some(&request_id),
-        &serde_json::json!({ "device_id": access_req.device_id, "grant_id": grant_record.id }),
-        now,
-    )?;
+    state.db.in_transaction(|tx| {
+        ensure_may_still_act(tx, &moderator.id, &access_req.user_id)?;
+        tx.approve_access_request(&request_id, &grant_record, now)?;
+        if !pin_known {
+            audit_unknown_pin(tx, &moderator.id, &grant_record, now)?;
+        }
+        tx.append_audit_log(
+            "moderator",
+            &moderator.id,
+            "ACCESS_REQUEST_APPROVED",
+            Some(&request_id),
+            &serde_json::json!({ "device_id": access_req.device_id, "grant_id": grant_record.id }),
+            now,
+        )?;
+        Ok::<_, ApiError>(())
+    })?;
 
     Ok(Json(ResolveRequestResp {
         request_id,
@@ -1153,7 +1263,8 @@ struct OfflineCodeReq {
     action: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct OfflineCodeResp {
     device_id: String,
     action: String,
@@ -1254,8 +1365,10 @@ async fn mod_list_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
-    let _moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(state.db.list_audit_log(200)?))
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    Ok(Json(
+        state.db.list_audit_log_for_moderator(&moderator.id, 200)?,
+    ))
 }
 
 const fn default_true() -> bool {
@@ -1278,11 +1391,18 @@ fn default_warn() -> String {
     "WARN".to_owned()
 }
 
-/// An alert channel as its owner sees it.
+/// An alert channel as its owner sees it. The settings hold credentials, so they are never returned;
+/// the owner replaces them by saving the channel again.
 #[derive(Debug, Serialize)]
 struct AlertChannelEntry {
-    #[serde(flatten)]
-    channel: AlertChannelRecord,
+    id: String,
+    moderator_id: String,
+    kind: String,
+    min_severity: String,
+    enabled: bool,
+    /// The scheme and host that alerts go to, without port, path, query or user name, or `None`
+    /// when the channel is unusable.
+    destination: Option<String>,
     /// `ready`, or `unusable` if the stored settings cannot be read, so that no alert is sent. This
     /// does not say whether the destination answers.
     status: &'static str,
@@ -1290,11 +1410,23 @@ struct AlertChannelEntry {
 
 impl AlertChannelEntry {
     fn new(channel: AlertChannelRecord, policy: &Arc<DestinationPolicy>) -> Self {
-        let status = match build_notifier_from_channel(&channel, policy) {
-            Ok(_) => "ready",
-            Err(_) => "unusable",
-        };
-        Self { channel, status }
+        let notifier = build_notifier_from_channel(&channel, policy).ok();
+        Self {
+            destination: notifier
+                .as_ref()
+                .and_then(|notifier| notifier.destination())
+                .map(ToString::to_string),
+            status: if notifier.is_some() {
+                "ready"
+            } else {
+                "unusable"
+            },
+            id: channel.id,
+            moderator_id: channel.moderator_id,
+            kind: channel.kind,
+            min_severity: channel.min_severity,
+            enabled: channel.enabled,
+        }
     }
 }
 
@@ -1404,7 +1536,8 @@ struct UserSummaryResp {
     log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct UserLoginCodeResp {
     login_code: String,
     user_id: String,
@@ -1444,12 +1577,14 @@ async fn mod_create_user_login_code(
     ))
 }
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct UserLoginReq {
     login_code: String,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct UserLoginResp {
     token: String,
     user_id: String,
@@ -1736,7 +1871,8 @@ async fn user_create_check_in(
 // Device Endpoints
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Deserialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Deserialize)]
 struct EnrollReq {
     enrollment_token: String,
     device_name: String,
@@ -1748,7 +1884,8 @@ struct EnrollReq {
     offline_ikm_b64: Option<String>,
 }
 
-#[derive(Debug, Serialize)]
+/// Not `Debug`, so that the secret it carries cannot be printed.
+#[derive(Serialize)]
 struct EnrollResp {
     device_id: String,
     user_id: String,
@@ -1796,11 +1933,17 @@ async fn device_enroll(
     let offline_secret = derive_offline_secret(&ikm, &salt, &device_id)
         .map_err(|e| ApiError::Internal(format!("offline secret derivation failed: {e}")))?;
 
-    let initial_policy = state.db.get_latest_policy(&token_rec.user_id, None)?;
+    let initial_policy = state
+        .db
+        .get_latest_policy_signed_by(&token_rec.user_id, &moderator.signing_key_id)?;
     let grace_sec = initial_policy
         .as_ref()
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
-        .map_or(14_400, |b| b.enforcement.heartbeat_grace_sec);
+        .map_or(14_400, |b| {
+            b.enforcement
+                .heartbeat_grace_sec
+                .min(MAX_HEARTBEAT_GRACE_SECS)
+        });
 
     let tier_str = tier_to_str(req.protection_tier);
     state.db.create_device(&NewDevice {
@@ -1903,7 +2046,11 @@ async fn device_heartbeat(
     let policy = latest_policy
         .as_ref()
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
-    let policy_grace_sec = policy.as_ref().map(|b| b.enforcement.heartbeat_grace_sec);
+    let policy_grace_sec = policy.as_ref().map(|b| {
+        b.enforcement
+            .heartbeat_grace_sec
+            .min(MAX_HEARTBEAT_GRACE_SECS)
+    });
 
     let new_state = state_for_travel_window(
         payload.health_flags.state().as_str(),
@@ -1921,6 +2068,11 @@ async fn device_heartbeat(
         ai_state.discard_unrecognized();
     }
 
+    let analysis_state = payload
+        .health_flags
+        .local_ai_state
+        .as_ref()
+        .map_or("missing", ReportedAnalysisState::as_str);
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let counters_json = serde_json::to_string(&payload.counters_since_last)
@@ -1948,11 +2100,13 @@ async fn device_heartbeat(
         }
         audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
         tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
+        tx.record_analysis_gap(&heartbeat, analysis_state)?;
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
+    state.metrics.record_heartbeat();
     send_alerts(&state, &device.user_id, &alerts).await;
     let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
@@ -1976,7 +2130,7 @@ async fn device_heartbeat(
 
 /// Record that a released device sent a heartbeat or events, and build the response. Only enrolling again
 /// brings a device back.
-fn refuse_released_device(
+pub(crate) fn refuse_released_device(
     state: &AppState,
     device_id: &str,
     now: u64,
@@ -2192,7 +2346,7 @@ fn supporting_release(
     Ok(approved.map(|(_, release)| release.release_id))
 }
 
-fn new_event_id() -> String {
+pub(crate) fn new_event_id() -> String {
     format!("evt_{}", Uuid::new_v4().simple())
 }
 
@@ -2354,7 +2508,7 @@ fn ingest_unknown_event(
 }
 
 /// Send alerts about what is already stored.
-async fn send_alerts(state: &AppState, user_id: &str, alerts: &[AlertMessage]) {
+pub(crate) async fn send_alerts(state: &AppState, user_id: &str, alerts: &[AlertMessage]) {
     for alert in alerts {
         let _ = state
             .dispatcher
@@ -2483,10 +2637,13 @@ fn verify_and_store_grant(
 ) -> Result<UnlockGrantRecord, ApiError> {
     let (record, pin_known) =
         verify_grant_for_device(state, moderator, expected_device_id, envelope, now)?;
-    state.db.insert_unlock_grant(&record)?;
-    if !pin_known {
-        audit_unknown_pin(state, &moderator.id, &record, now)?;
-    }
+    state.db.in_transaction(|tx| {
+        tx.insert_unlock_grant(&record)?;
+        if !pin_known {
+            audit_unknown_pin(tx, &moderator.id, &record, now)?;
+        }
+        Ok::<_, DbError>(())
+    })?;
     Ok(record)
 }
 
@@ -2514,12 +2671,12 @@ fn verify_grant_for_device(
 
 /// Record that a grant was stored for a device whose pinned key the server does not know.
 fn audit_unknown_pin(
-    state: &AppState,
+    tx: &WriteTransaction<'_>,
     moderator_id: &str,
     grant: &UnlockGrantRecord,
     now: u64,
-) -> Result<(), ApiError> {
-    state.db.append_audit_log(
+) -> Result<(), DbError> {
+    tx.append_audit_log(
         "moderator",
         moderator_id,
         "GRANT_PINNED_KEY_UNKNOWN",
@@ -2529,8 +2686,7 @@ fn audit_unknown_pin(
             "moderator_key_id": grant.moderator_key_id,
         }),
         now,
-    )?;
-    Ok(())
+    )
 }
 
 fn verify_grant_record(
@@ -2710,6 +2866,21 @@ pub(crate) fn ensure_moderator_signing_role(
         )));
     }
     Ok(())
+}
+
+/// Repeat [`ensure_moderator_signing_role`] inside the transaction that makes the change, so that an
+/// assignment removed in the meantime is not acted on.
+pub(crate) fn ensure_may_still_act(
+    tx: &WriteTransaction<'_>,
+    moderator_id: &str,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    if tx.moderator_may_act(moderator_id, user_id)? {
+        return Ok(());
+    }
+    Err(ApiError::Forbidden(format!(
+        "moderator {moderator_id} no longer has a role that may act for user {user_id}"
+    )))
 }
 
 pub(crate) fn authenticate_device_request(

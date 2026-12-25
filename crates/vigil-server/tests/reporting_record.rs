@@ -3,14 +3,17 @@
 //! they are, and a released device stays released.
 
 mod cosigned;
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
 
 use std::fmt::Write as _;
 use std::path::PathBuf;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{HeaderMap, Method, Request, StatusCode, header};
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use uuid::Uuid;
@@ -27,6 +30,8 @@ use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::refusals::WINDOW_SECS;
 use vigil_server::{AppState, build_app, generate_master_key};
 
+/// The Apple device identity that signs every MDM request in these tests.
+static DEVICE_IDENTITY: LazyLock<MdmSigner> = LazyLock::new(MdmSigner::new);
 const T0: u64 = 1_797_600_000;
 const SAM: &str = "usr_sam";
 const PRIMARY: &str = "mod_primary";
@@ -306,6 +311,7 @@ impl Harness {
         let request = Request::builder()
             .method("PUT")
             .uri(format!("/api/v1/mdm/{path}?{query}"))
+            .header(MDM_SIGNATURE, DEVICE_IDENTITY.sign(body.as_bytes()))
             .body(Body::from(body))
             .expect("request");
         let (status, _, body) = self.send(request).await;
@@ -775,11 +781,12 @@ const EARLIER_VERSION: &str = "DROP TABLE device_release_holders;
         required_approvals, status, grant_id, created_at, expires_at)
     VALUES ('qrm_1', 'dev_laptop', 'usr_sam', 'unenroll', 'test', 'mod_primary', 2, 'pending', NULL,
         1797600000, 1797686400),
-        ('qrm_2', 'dev_laptop', 'usr_sam', 'unenroll', 'test', 'mod_primary', 2, 'approved', 'grt_1',
+        ('qrm_2', 'dev_laptop', 'usr_sam', 'unenroll', 'test', 'mod_primary', 2, 'pending', NULL,
         1797600000, 1797686400);
     INSERT INTO quorum_approvals (quorum_id, moderator_id, moderator_key_id, approved_at)
     VALUES ('qrm_1', 'mod_primary', 'kid', 1797600000), ('qrm_2', 'mod_primary', 'kid', 1797600000),
-        ('qrm_2', 'mod_backup', 'kid', 1797600000);";
+        ('qrm_2', 'mod_backup', 'kid', 1797600000);
+    UPDATE quorum_requests SET status = 'approved', grant_id = 'grt_1' WHERE id = 'qrm_2';";
 
 #[tokio::test]
 async fn an_upgraded_database_keeps_its_records_and_releases_nothing_by_them() {

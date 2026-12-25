@@ -323,8 +323,9 @@ fn cli_compile_lists_verify_lists_and_corrupt_rejection() {
 fn cli_android_qr_generates_device_owner_provisioning_json() {
     let dir = unique_temp_dir("android-qr");
     let out_path = dir.join("android-qr.json");
-    let public_key = ModeratorKeypair::generate().public_key().to_base64url();
-    let checksum = "A".repeat(43);
+    // Fixed values that start with `-`, which a parser could take for an option.
+    let public_key = "-OHhEnf3sxselJzGhI9hXRZdXLonvVv5eOW-c63ayWI";
+    let checksum = format!("-{}", "A".repeat(42));
 
     let output = Command::new(vigilctl_bin())
         .args([
@@ -336,9 +337,9 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
             "--server-url",
             "https://vigil.example.test",
             "--enrollment-token",
-            "enr_testtoken123",
+            "-enr_testtoken123",
             "--moderator-pk",
-            &public_key,
+            public_key,
             "--wifi-ssid",
             "HomeNet",
             "--wifi-password",
@@ -367,7 +368,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_moderator_pk_b64"],
-        public_key.as_str()
+        public_key
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_WIFI_SSID"],
@@ -375,7 +376,7 @@ fn cli_android_qr_generates_device_owner_provisioning_json() {
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_enrollment_token"],
-        "enr_testtoken123"
+        "-enr_testtoken123"
     );
     assert_eq!(
         parsed["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BUNDLE"]["vigil_expected_tier"],
@@ -645,10 +646,14 @@ fn cli_refuses_malformed_device_ids_urls_and_digests() {
     for (pointer, value, expected) in [
         ("device_id", "01MAC", "device ID"),
         ("list_bundle_sha256", "abc123", "list_bundle_sha256"),
+        ("heartbeat_grace_sec", "", "at most 86400 seconds"),
+        ("heartbeat_interval_sec", "", "at most 3600 seconds"),
     ] {
         let mut broken = policy.clone();
         if pointer == "device_id" {
             broken[pointer] = value.into();
+        } else if pointer.starts_with("heartbeat_") {
+            broken["enforcement"][pointer] = 86_401.into();
         } else {
             broken["categories"][pointer] = value.into();
         }
@@ -973,5 +978,72 @@ fn cli_makes_no_release_with_one_signature() {
             "action",
         );
     }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_sign_policy_refuses_app_limits_outside_the_bounds() {
+    let dir = unique_temp_dir("app-limits");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, policy, envelope] = ["key.json", "policy.toml", "signed.json"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+
+    for profile in ["standard", "strict", "focus"] {
+        run_ok(&[
+            "init-policy",
+            "--profile",
+            profile,
+            "--user-id",
+            "usr_limits",
+            "--out",
+            &policy,
+        ]);
+        let written = fs::read_to_string(&policy).expect("policy");
+        assert!(written.contains("[[apps.limits]]"), "{profile}: {written}");
+        run_ok(&[
+            "sign-policy",
+            "--policy",
+            &policy,
+            "--key",
+            &key,
+            "--out",
+            &envelope,
+        ]);
+    }
+
+    let base = r#"
+policy_id = "pol_limits"
+policy_version = 1
+user_id = "usr_limits"
+issued_at = 1797532800
+not_before = 1797532800
+expires_at = 1800124800
+
+[[apps.limits]]
+id = "games"
+apps = ["category:games"]
+"#;
+    for (rule, expected) in [
+        (
+            "daily_budget_minutes = 0",
+            "daily_budget_minutes must be 1 to 1440",
+        ),
+        (
+            "max_opens_per_day = 5000",
+            "max_opens_per_day must be 1 to 1000",
+        ),
+        (
+            "cool_down_minutes = 2000",
+            "cool_down_minutes must be 1 to 1440",
+        ),
+        ("mode = \"soft\"", "set at least one of"),
+    ] {
+        fs::write(&policy, format!("{base}{rule}\n")).expect("write policy");
+        assert_refused(
+            &["sign-policy", "--policy", &policy, "--key", &key],
+            expected,
+        );
+    }
+
     let _ = fs::remove_dir_all(&dir);
 }
