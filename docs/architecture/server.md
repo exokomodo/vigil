@@ -78,6 +78,7 @@ it begins.
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
+| `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
 | `heartbeat_schedules` | How often each device was last told to send heartbeats |
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
 | `server_outages` | When this server was not running |
@@ -667,13 +668,32 @@ A pause relaxes filtering and a travel window delays an alert. Neither stops hea
   it. It does not become the cause of a gap.
 - **`single_use` makes no difference**, because one use of a pause or a travel window lasts until it expires.
 
+### Content analysis
+
+The `analysis_gaps` table records every period in which a device's heartbeats said that content analysis did not
+run. Each accepted heartbeat updates it in the same transaction as `gaps`, from
+[`local_ai_state`](./protocol.md#health-flags):
+
+- **Any state but `running` is recorded**: `paused_battery`, `paused_thermal`, `disabled` and `failed`, `unrecognized`
+  for a state this server does not know, and `missing` for a heartbeat without one.
+- **A period opens at the heartbeat before**, or at enrollment if there was none, because the state may have changed
+  at any time since then.
+- **The same state again keeps it open.** Another state ends it at that heartbeat, and a new period with the new
+  state starts there unless the new state is `running`.
+- **Releasing the device ends it** at the time of the release, with `ended_by_release`.
+- **Silence does not end it.** A device that is not heard from has reported nothing new.
+
+The table has the same [permanence](#permanence) triggers as `gaps`: only `ended_at` and `ended_by_release` change,
+once. Because the daemon always reports `disabled`, every Linux device has one open period from its first heartbeat.
+
 ### Reading it
 
 `GET /api/v1/mod/users/{user_id}/gaps` and `GET /api/v1/user/{user_id}/gaps` return the open gaps and the latest 100
-closed ones. `older` says how many more there are, and `?before=<next_before>` lists the next page. The digest and the
-user's summary have the open ones and the latest 10 in `gaps`, and the totals for their window in `silence` and
-[`pauses`](#pauses-and-travel-windows). The
-totals keep silence and server downtime apart.
+closed ones. `older` says how many more there are, and `?before=<next_before>` lists the next page. The first page
+also has `analysis`: every open [period without content analysis](#content-analysis) and the latest 100 ended ones.
+Later pages have none. The digest and the user's summary have the open ones and the latest 10 of each in `gaps`, and
+the totals for their window in `silence` and [`pauses`](#pauses-and-travel-windows). The totals keep silence and server
+downtime apart. They do not count periods without content analysis.
 
 ## Alerts
 

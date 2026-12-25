@@ -16,6 +16,8 @@ column alert_channels.id TEXT
 column alert_channels.kind TEXT
 column alert_channels.min_severity TEXT
 column alert_channels.moderator_id TEXT
+column analysis_gaps.device_id TEXT
+column analysis_gaps.state TEXT
 column audit_log.action TEXT
 column audit_log.actor_id TEXT
 column audit_log.actor_type TEXT
@@ -183,6 +185,8 @@ field AlertMessage.device_id: String
 field AlertMessage.metadata: serde_json::Value
 field AlertMessage.title: String
 field AlertMessage.user_id: String
+field AnalysisGap.device_id: String
+field AnalysisGap.state: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
 field AppId.0: String
 field AppSchedule.apps: Vec<String>

@@ -15,8 +15,8 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, SignedEnvelope,
-    StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, ReportedAnalysisState,
+    SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
     compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
     render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
     verify_grant, verify_policy,
@@ -2461,6 +2461,11 @@ async fn device_heartbeat(
         ai_state.discard_unrecognized();
     }
 
+    let analysis_state = payload
+        .health_flags
+        .local_ai_state
+        .as_ref()
+        .map_or("missing", ReportedAnalysisState::as_str);
     let health_json = serde_json::to_string(&payload.health_flags)
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let counters_json = serde_json::to_string(&payload.counters_since_last)
@@ -2488,6 +2493,7 @@ async fn device_heartbeat(
         }
         audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
         tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
+        tx.record_analysis_gap(&heartbeat, analysis_state)?;
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
