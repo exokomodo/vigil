@@ -102,6 +102,7 @@ mod tests {
 
     fn focus(id: &str) -> ForegroundSample {
         ForegroundSample {
+            window_class: None,
             app: Some(app(id)),
             idle: false,
             utc_offset_min: 0,
@@ -110,6 +111,7 @@ mod tests {
 
     fn idle() -> ForegroundSample {
         ForegroundSample {
+            window_class: None,
             app: None,
             idle: true,
             utc_offset_min: 0,

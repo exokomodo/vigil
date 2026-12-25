@@ -20,8 +20,10 @@ const MIN_IDLE: Duration = Duration::from_mins(1);
 /// What one sample found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ForegroundSample {
-    /// The app with the input focus, if any has it.
+    /// The app with the input focus, if any has it, by the name of its process.
     pub app: Option<AppId>,
+    /// The class that the focused window gives itself.
+    pub window_class: Option<AppId>,
     /// Whether the session is idle or locked and gets no input, or nobody is signed in at the seat.
     pub idle: bool,
     /// Minutes that local time is ahead of UTC.
@@ -34,6 +36,7 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
     let utc_offset_min = parse_utc_offset(&run("date", &["+%z"])?)?;
     let nobody = |idle| ForegroundSample {
         app: None,
+        window_class: None,
         idle,
         utc_offset_min,
     };
@@ -83,10 +86,12 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
     if window == "0x0" {
         return Some(nobody(false));
     }
-    let pid = parse_window_pid(&xprop(&["-id", &window, "_NET_WM_PID"])?)?;
+    let about = xprop(&["-id", &window, "_NET_WM_PID", "WM_CLASS"])?;
+    let pid = about.lines().find_map(parse_window_pid)?;
     let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
     Some(ForegroundSample {
-        app: Some(app_id_from_process_name(&comm)?),
+        app: Some(app_id_from_name(&comm)?),
+        window_class: about.lines().find_map(parse_window_class),
         idle: false,
         utc_offset_min,
     })
@@ -158,6 +163,7 @@ fn parse_active_window(text: &str) -> Option<String> {
 /// The process in `_NET_WM_PID(CARDINAL) = 1234`.
 fn parse_window_pid(text: &str) -> Option<u32> {
     text.trim()
+        .strip_prefix("_NET_WM_PID")?
         .rsplit_once("= ")?
         .1
         .parse()
@@ -165,8 +171,15 @@ fn parse_window_pid(text: &str) -> Option<u32> {
         .filter(|pid| *pid > 0)
 }
 
-/// An app ID made of a process name. Characters that an app ID cannot hold become `_`.
-fn app_id_from_process_name(name: &str) -> Option<AppId> {
+/// The second name in `WM_CLASS(STRING) = "Navigator", "firefox"`, which is the class.
+fn parse_window_class(text: &str) -> Option<AppId> {
+    let names = text.trim().strip_prefix("WM_CLASS")?.split_once(" = ")?.1;
+    let class = names.rsplit_once(", ")?.1;
+    app_id_from_name(class.strip_prefix('"')?.strip_suffix('"')?)
+}
+
+/// An app ID made of a process name or a window class. Characters that an app ID cannot hold become `_`.
+fn app_id_from_name(name: &str) -> Option<AppId> {
     let id: String = name
         .trim()
         .chars()
@@ -264,8 +277,29 @@ mod tests {
     }
 
     #[test]
+    fn the_class_of_a_window_is_read_from_xprop() {
+        for (text, class) in [
+            (
+                r#"WM_CLASS(STRING) = "Navigator", "firefox""#,
+                Some("firefox"),
+            ),
+            (r#"WM_CLASS(UTF8_STRING) = "code", "Code""#, Some("Code")),
+            (r#"WM_CLASS(STRING) = "a", "My App""#, Some("My_App")),
+            (r#"WM_CLASS(STRING) = "alone""#, None),
+            (r#"WM_CLASS(STRING) = "", """#, None),
+            ("WM_CLASS:  not found.", None),
+            ("_NET_WM_PID(CARDINAL) = 1234", None),
+            ("", None),
+        ] {
+            let found = parse_window_class(text).map(|a| a.as_str().to_owned());
+            assert_eq!(found.as_deref(), class, "{text}");
+        }
+        assert_eq!(parse_window_pid(r#"WM_CLASS(STRING) = "a", "b = 7""#), None);
+    }
+
+    #[test]
     fn a_process_name_becomes_an_app_id() {
-        let id = |name: &str| app_id_from_process_name(name).map(|a| a.as_str().to_owned());
+        let id = |name: &str| app_id_from_name(name).map(|a| a.as_str().to_owned());
         assert_eq!(id("firefox\n").as_deref(), Some("firefox"));
         assert_eq!(id("Web Content").as_deref(), Some("Web_Content"));
         assert_eq!(id("kworker/0:1").as_deref(), Some("kworker_0_1"));

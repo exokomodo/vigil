@@ -148,6 +148,7 @@ async fn a_soft_override_reaches_the_server() {
     assert!(agent.has_unsent_events());
     // The foreground sampler's time goes in the same report as the events.
     let focused = ForegroundSample {
+        window_class: None,
         app: Some(game()),
         idle: false,
         utc_offset_min: 0,
@@ -198,8 +199,32 @@ async fn a_restart_keeps_the_day_and_the_unsent_events() {
     assert_eq!(stored_events(&world), ["vigil.limit.reached"]);
 }
 
+#[tokio::test]
+async fn a_limit_covers_an_app_by_the_class_of_its_window() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = daemon_with(&world, tmp.path(), sampled_budget()).await;
+    beat(&world, &mut agent, UPTIME, T0).await;
+    let runtime = ForegroundSample {
+        app: Some(AppId::try_from("python3".to_owned()).expect("app id")),
+        window_class: Some(game()),
+        ..focused()
+    };
+    for step in 1..=6 {
+        agent.record_usage(Some(&runtime), UPTIME + step * 15, T0 + step * 15);
+    }
+    beat(&world, &mut agent, UPTIME + 100, T0 + 100).await;
+    assert_eq!(
+        stored_events(&world),
+        ["vigil.limit.overridden", "vigil.limit.reached"]
+    );
+    let apps: Vec<String> = stored(&world).apps.into_iter().map(|a| a.app_id).collect();
+    assert_eq!(apps, [GAME]);
+}
+
 fn focused() -> ForegroundSample {
     ForegroundSample {
+        window_class: None,
         app: Some(game()),
         idle: false,
         utc_offset_min: 0,

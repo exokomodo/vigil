@@ -13,8 +13,9 @@ use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
+use vigil_core::usage_collect::identify_app;
 use vigil_core::{
-    AppId, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError,
+    AppId, AppsConfig, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError,
     DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason, DeviceKeypair, GrantScope, GrantUses,
     HealthFlags, HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey,
     OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
@@ -832,6 +833,18 @@ impl DaemonAgent {
         self.usage_sampled_at = monotonic_secs;
         let Some(sample) = sample else {
             return;
+        };
+        let nothing_named = AppsConfig::default();
+        let named = self
+            .active_policy
+            .as_ref()
+            .map_or(&nothing_named, |policy| &policy.apps);
+        let sample = &ForegroundSample {
+            app: sample
+                .app
+                .as_ref()
+                .map(|app| identify_app(app, sample.window_class.as_ref(), named)),
+            ..sample.clone()
         };
         self.usage.record(
             wall_unix_ts,

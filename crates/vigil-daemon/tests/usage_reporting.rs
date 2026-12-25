@@ -13,6 +13,7 @@ const USER: &str = "usr_sam";
 
 fn sample(app: &str) -> ForegroundSample {
     ForegroundSample {
+        window_class: None,
         app: Some(AppId::try_from(app.to_owned()).expect("app")),
         idle: false,
         utc_offset_min: 0,

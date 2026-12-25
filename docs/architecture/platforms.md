@@ -140,8 +140,9 @@ do not notice that the wall clock was changed.
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
-  `seat0`, and for an X11 session asks `xprop` for the process of the focused window and reads its name from
-  `/proc`. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
+  `seat0`, and for an X11 session asks `xprop` for the process and the class of the focused window and reads the
+  name of the process from `/proc`. It never reads a window title. `identify_app` in `vigil-core` goes by the class
+  instead of the process if the policy names it, or if it is a known browser. Time while the session is idle or locked, or nobody is signed in,
   counts for nothing. A session that says it is idle or locked is so only once the X server has had no input for a
   minute (`x_idle.rs`). If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
   `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown and heartbeats
