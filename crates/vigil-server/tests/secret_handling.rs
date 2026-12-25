@@ -1,12 +1,16 @@
 //! Enrollment and management secrets travel in headers and bodies where the protocol allows, and the
 //! server never repeats one in a response, an audit entry or its own log.
 
+#[path = "support/mdm_signer.rs"]
+mod mdm_signer;
+
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
 use axum::Router;
 use axum::body::{Body, to_bytes};
 use axum::http::{Request, StatusCode, header};
+use mdm_signer::{MDM_SIGNATURE, MdmSigner};
 use tower::ServiceExt;
 use tracing::subscriber::DefaultGuard;
 use vigil_core::{DeviceKeypair, ModeratorKeypair, ServerKeypair, xml_unescape};
@@ -59,6 +63,8 @@ struct Harness {
     _guard: DefaultGuard,
     /// Every response body, to search for a secret.
     responses: Mutex<Vec<String>>,
+    /// The Apple device identity that signs MDM requests.
+    signer: MdmSigner,
 }
 
 impl Harness {
@@ -73,6 +79,7 @@ impl Harness {
             log,
             _guard: guard,
             responses: Mutex::new(Vec::new()),
+            signer: MdmSigner::new(),
         }
     }
 
@@ -130,6 +137,7 @@ impl Harness {
         let request = Request::builder()
             .method("PUT")
             .uri(uri)
+            .header(MDM_SIGNATURE, self.signer.sign(body.as_bytes()))
             .body(Body::from(body))
             .expect("request");
         self.send(request).await
