@@ -1192,7 +1192,7 @@ mod tests {
         let one_device = sample_policy();
         let mut all_devices = sample_policy();
         all_devices.device_id = None;
-        for (policy, user_id, device_id, accepted) in [
+        for (case, (policy, user_id, device_id, accepted)) in [
             (&one_device, Some("usr_1"), Some("dev_ffi_1"), true),
             (&one_device, Some("usr_2"), Some("dev_ffi_1"), false),
             (&one_device, Some("usr_1"), Some("dev_ffi_2"), false),
@@ -1200,7 +1200,10 @@ mod tests {
             (&all_devices, Some("usr_1"), Some("dev_ffi_2"), true),
             (&all_devices, Some("usr_2"), Some("dev_ffi_2"), false),
             (&all_devices, None, None, true),
-        ] {
+        ]
+        .into_iter()
+        .enumerate()
+        {
             let answer = call_ffi(
                 vigil_ffi_verify_policy,
                 &serde_json::json!({
@@ -1210,7 +1213,7 @@ mod tests {
                     "device_id": device_id,
                 }),
             );
-            assert_eq!(answer["ok"], accepted, "{user_id:?} {device_id:?}");
+            assert_eq!(answer["ok"], accepted, "case {case}");
         }
     }
 
