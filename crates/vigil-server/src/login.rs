@@ -8,7 +8,7 @@ use tokio::task::JoinError;
 
 use crate::api::generate_random_token;
 use crate::clock::ServerClock;
-use crate::db::{hash_password, verify_password};
+use crate::db::{DbError, hash_password, verify_password};
 use crate::rate_limit::{RateLimit, SharedCounters};
 
 /// Failed sign-ins per email address. Nothing tells the server who is asking, so someone else's failures
@@ -119,6 +119,21 @@ impl PasswordChecker {
         }
         self.attempts.refund(&account, now);
         Ok(SignInOutcome::Accepted)
+    }
+
+    /// Hash a new password, taking turns with the sign-in attempts.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::PasswordHash`] if hashing fails or did not finish.
+    pub async fn hash_new(&self, password: String) -> Result<String, DbError> {
+        let permit = Arc::clone(&self.permits).acquire_owned().await;
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            hash_password(&password)
+        })
+        .await
+        .map_err(|e| DbError::PasswordHash(e.to_string()))?
     }
 }
 

@@ -17,6 +17,7 @@ use vigil_core::{DeviceKeypair, ModeratorKeypair, ServerKeypair, xml_unescape};
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice};
+use vigil_server::moderator_password::{announce_sign_in_changes, create_recovery_code};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -330,6 +331,33 @@ async fn login_secrets_are_read_from_the_body_and_never_repeated() {
     h.assert_never_repeated(&wrong);
     h.assert_never_repeated(&session);
     h.assert_never_repeated(&wrong_password);
+}
+
+#[tokio::test]
+async fn password_and_recovery_secrets_are_never_repeated() {
+    let h = Harness::seeded();
+    let (wrong, new) = (password(), password());
+    let change = serde_json::json!({ "current_password": wrong, "new_password": new });
+    let session = [("authorization", "Bearer mod_ally")];
+    let (status, _) = h.post_json("/api/v1/mod/password", &session, &change).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+
+    let db = &h.state.db;
+    let code = create_recovery_code(db, "ally", T0).expect("code");
+    announce_sign_in_changes(&h.state).await.expect("announce");
+    let wrong_code = format!("{code}-wrong");
+    for (code, expected) in [
+        (&wrong_code, StatusCode::UNAUTHORIZED),
+        (&code, StatusCode::OK),
+        (&code, StatusCode::UNAUTHORIZED),
+    ] {
+        let recover = serde_json::json!({ "email": "ally", "code": code, "new_password": new });
+        let (status, _) = h.post_json("/api/v1/mod/recover/code", &[], &recover).await;
+        assert_eq!(status, expected);
+    }
+    for secret in [&wrong, &new, &code, &wrong_code] {
+        h.assert_never_repeated(secret);
+    }
 }
 
 /// The Apple MDM secret has to be in the URL, because Apple fixes the shape of `CheckInURL` and

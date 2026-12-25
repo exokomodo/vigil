@@ -27,10 +27,14 @@ use crate::pauses::PauseSummary;
 mod held_passcodes;
 mod journal;
 mod log_chain;
+mod moderator_password;
 
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+pub use moderator_password::{
+    ModeratorSignInChange, RecoveryCodeState, SignInChange, UnannouncedChange,
+};
 pub use release::{
     CollectedSignatures, KEY_HOLDERS_ACTION, RELEASE_ACTION, ReportedKeyHolders, cosigned_kind,
     is_complete,
@@ -1421,6 +1425,7 @@ impl Database {
         tx.execute_batch(journal::SCHEMA)?;
         tx.execute_batch(held_passcodes::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
+        tx.execute_batch(moderator_password::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;
@@ -3076,8 +3081,9 @@ impl Database {
 
     /// List the latest audit entries that concern `moderator_id`: what they did themselves, what
     /// happened to their account or alert channels, and everything about a user assigned to them, with
-    /// that user's devices, requests, policies, grants and MDM commands. An entry about the server
-    /// itself names nobody and is visible to every moderator.
+    /// that user's devices, requests, policies, grants and MDM commands. A change of the sign-in of a
+    /// moderator concerns everybody who shares a user with them. An entry about the server itself names
+    /// nobody and is visible to every moderator.
     ///
     /// A moderator's client chooses the IDs of policies, grants and MDM commands, so an ID is looked up
     /// only in the table that the action refers to. Otherwise a chosen ID could equal one of another kind.
@@ -3104,6 +3110,9 @@ impl Database {
                  UNION SELECT id FROM access_requests WHERE user_id IN my_users
                  UNION SELECT id FROM quorum_requests WHERE user_id IN my_users
                  UNION SELECT id FROM alert_channels WHERE moderator_id = ?1
+             ), colleagues AS (
+                 SELECT ?1 AS id
+                 UNION SELECT moderator_id FROM moderator_assignments WHERE user_id IN my_users
              )
              SELECT id, actor_type, actor_id, action, target_id, details_json, created_at
              FROM audit_log
@@ -3125,6 +3134,9 @@ impl Database {
                            FROM mdm_commands c JOIN mdm_enrollments e ON e.udid = c.udid
                            WHERE e.device_id IN my_devices
                        )
+                       WHEN 'MODERATOR_PASSWORD_CHANGED' THEN target_id IN colleagues
+                       WHEN 'MODERATOR_RECOVERED' THEN target_id IN colleagues
+                       WHEN 'MODERATOR_RECOVERY_CODE_CREATED' THEN target_id IN colleagues
                        ELSE target_id IN my_targets
                    END
              ORDER BY id DESC LIMIT ?2",

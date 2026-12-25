@@ -17,6 +17,7 @@ use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
 use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
+use vigil_server::moderator_password::create_recovery_code;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
@@ -104,6 +105,17 @@ enum Command {
         moderator: String,
     },
 
+    /// Create a code with which a moderator who lost both their password and their signing key sets a new
+    /// password, then exit.
+    ///
+    /// The server has to be running: the code works only after it has alerted the moderator and everybody
+    /// who shares a user with them. The code is printed once and lasts 24 hours.
+    CreateRecoveryCode {
+        /// Email address that the moderator signs in with.
+        #[arg(long)]
+        email: String,
+    },
+
     /// Move the database to other keys because its own are lost, then exit. Stop the server first.
     ///
     /// Uses the key file if there is one, and creates it otherwise. Moderators then have to save
@@ -121,6 +133,18 @@ fn run_command(
         Command::AssignPrimary { user, moderator } => {
             assign_primary(db_path, key_source, user, moderator, now)?;
             println!("{moderator} is now the primary moderator of {user}");
+        }
+        Command::CreateRecoveryCode { email } => {
+            let db = open_used_database(db_path, key_source)?;
+            let code = create_recovery_code(&db, email, now)?;
+            println!("{code}");
+            eprintln!(
+                "Give this code to the moderator in person. They enter it in the console under \
+                 \"Forgot your password?\".\n\
+                 It starts to work once the running server has sent alerts about it, about a minute \
+                 from now, and lasts 24 hours. The user and the other moderators can see that you \
+                 created it."
+            );
         }
         Command::ReplaceLostKeys => match replace_lost_keys(db_path, key_source, now)? {
             Some(done) => println!(

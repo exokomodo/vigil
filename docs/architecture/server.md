@@ -17,12 +17,13 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file, and
 `VIGIL_SERVER_KEYS` can hold the contents of the key file.
 
-Two commands do their work and exit instead of starting the server. Both take `--db` and `--key-file`, and
+Three commands do their work and exit instead of starting the server. All take `--db` and `--key-file`, and
 refuse a database that no server has used:
 
 | Command | Does |
 | --- | --- |
 | `assign-primary --user <id> --moderator <id>` | [Gives a moderator to a user who has none](./trust-and-keys.md#a-user-without-a-moderator) |
+| `create-recovery-code --email <address>` | [Lets a moderator set a new password](#a-forgotten-password) who lost both the old one and the signing key |
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
 
 The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It is
@@ -49,6 +50,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
+| `moderator_password.rs`, `db/moderator_password.rs` | [Changing a password](#changing-a-password), [recovering an account](#a-forgotten-password), and the alerts about both |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
@@ -74,6 +76,8 @@ it begins.
 | --- | --- |
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
+| `moderator_sign_in_changes` | [Password changes, recoveries and recovery codes](#who-is-told) of moderators, and when the alerts about each went out. For a recovery with a signing key, the hash of the challenge |
+| `moderator_recovery_codes` | Hash of the one [recovery code](#a-forgotten-password) that a moderator can have, with its expiry |
 | `users` | Protected people |
 | `user_login_codes` | Hashes of single-use portal sign-in codes |
 | `user_sessions` | Hashes of user session tokens |
@@ -131,6 +135,8 @@ All routes are registered in `build_router` in `api.rs`.
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
+| Moderator recovery | `/api/v1/mod/recover/challenge` | None. It returns [a challenge](#a-forgotten-password), stores nothing and answers the same for an address without an account |
+| Moderator recovery | `/api/v1/mod/recover/key`, `/api/v1/mod/recover/code` | A challenge signed with the account's signing key, or a recovery code, in the body |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
@@ -166,7 +172,7 @@ access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_lim
 
 Secrets go in a header or the request body, never in the URL, because proxies, browsers and access logs keep
 URLs. The bootstrap token is read only from `X-Bootstrap-Token`, sessions only from `Authorization`, `X-Moderator-Token` or the
-`vigil_session` cookie, and enrollment tokens, login codes and passwords only from the JSON body. The one exception is
+`vigil_session` cookie, and enrollment tokens, login codes, recovery codes and passwords only from the JSON body. The one exception is
 the [Apple MDM enrollment secret](#apple-mdm), because Apple fixes the shape of the URLs a device calls.
 
 The server repeats none of them in an error, an audit entry or its log. Error messages name a field, never its
@@ -250,11 +256,13 @@ to the audit log. A plain link in a browser therefore cannot download a profile.
 | --- | --- |
 | `POST /api/v1/mod/logout` | The moderator session that the request was made with |
 | `POST /api/v1/mod/logout-all` | Every session of that moderator |
+| `POST /api/v1/mod/password` | Every session of that moderator, except the one that the request was made with |
+| `POST /api/v1/mod/recover/key`, `/recover/code` | Every session of the recovered account |
 | `POST /api/v1/user/logout` | The user session that the request was made with |
 | `POST /api/v1/user/logout-all` | Every session of that user |
 
 The server deletes the sessions, so the next request with one gets a 401. The answer has the number in
-`sessions_ended`, and the audit log gets a `MODERATOR_LOGOUT` or `USER_LOGOUT` entry. The moderator routes also
+`sessions_ended`, and the audit log gets an entry. The moderator sign-out routes also
 tell the browser to drop the cookie. The console has both controls in both views.
 
 The console keeps a user's session token but not their ID. When the page loads, it asks `GET /api/v1/user/session`
@@ -263,15 +271,57 @@ clears the summary.
 
 A session holds no permissions. Every request looks up the moderator's current role, so a moderator who
 becomes a `viewer`, or has no assignment, stays signed in and at once has only
-[what that role allows](#roles-and-routes). There is no way to disable or delete a moderator account, and nobody can
-end another person's sessions.
+[what that role allows](#roles-and-routes). There is no way to disable or delete a moderator account. Nobody can end another
+person's sessions, unless they recover the account.
 
 #### Passwords
 
-A password chosen at registration needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
+A new password needs at least 15 characters, the minimum that NIST SP 800-63B-4 sets
 where a password is the only factor. It must not be the account's email address. There are no other rules.
-Registration answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
-working. No route changes a password. Registration is only in the API: the console has no form for it.
+The server answers 400 otherwise. The rule does not apply at sign-in, so accounts from before it keep
+working. Registration is only in the API: the console has no form for it.
+
+##### Changing a password
+
+`POST /api/v1/mod/password` takes `current_password` and `new_password` from a signed-in moderator. A wrong current
+password is a 403, because a 401 means that the session has ended. It counts as a
+[failed sign-in](#sign-in-attempts), so a stolen session gives no further guesses. The change cancels an open recovery
+code and every challenge that was issued before it.
+
+##### A forgotten password
+
+A recovery sets a new password, ends every session of the account and gives no session. It cannot sign anything and
+does not touch the signing key or what devices pinned. There are two proofs:
+
+| Proof | How | Lasts |
+| --- | --- | --- |
+| The signing key | `POST /mod/recover/challenge` returns [a challenge](./protocol.md#recovery-challenge) for an email address. `vigilctl sign-recovery` signs it, and `POST /mod/recover/key` takes the challenge, the signature and the new password | 10 minutes, once |
+| A code from the operator | `vigil-server create-recovery-code` prints it, and `POST /mod/recover/code` takes the email address, the code and the new password | 24 hours, once. A newer code replaces it |
+
+- **The server stores no challenge**, because anyone can ask for one. It recognizes its own by a code made with a key
+  that is only in memory, so a restart ends every open challenge.
+- **A code works only after the alerts about it were handed over for delivery.** The command stores the code, and the
+  running server sends the alerts at its next sweep. Until then the right code gets a 409.
+- **Ten failed attempts for one account in a five-minute window** make further ones a 429, for both proofs together.
+  Sign-in has a counter of its own. As there, somebody who keeps failing on purpose can delay the owner.
+- **Refusals for an existing account are in the audit log** as `MODERATOR_RECOVERY_FAILED` and
+  `MODERATOR_RECOVERY_LIMITED`, at most once per account and window. Those of a password change are
+  `MODERATOR_PASSWORD_CHANGE_FAILED` and `MODERATOR_PASSWORD_CHANGE_LIMITED`. An address without an account gets
+  the same answers.
+
+##### Who is told
+
+Each password change, recovery and recovery code
+
+- is in the audit log as `MODERATOR_PASSWORD_CHANGED`, `MODERATOR_RECOVERED` or `MODERATOR_RECOVERY_CODE_CREATED`,
+  for that moderator and everybody who shares a user with them
+- sends a `MODERATOR_SIGN_IN_CHANGED` alert to the channels of the same people, at `HIGH_TAMPER` if a code is involved
+  and at `WARN` otherwise. An alert that a crash prevented goes out at the next sweep
+- is among the latest ten in `sign_in_changes` on the dashboard, and in `moderator_sign_in_changes` in the summary of
+  each user of that moderator. The console shows both. Users have no alert channels, so they see it when they open
+  their summary
+
+What this does not stop is in [trust-and-keys.md](./trust-and-keys.md#recovering-a-moderators-sign-in).
 
 #### Asking for access
 
@@ -313,7 +363,9 @@ known.
 
 #### Console forms
 
-Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
+Password managers can save and fill the moderator sign-in, and update it when the password is changed or recovered.
+The field for a signature or recovery code takes only text of that shape. Anything else is cleared and not sent,
+because it could be the signing key. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup` does), a bootstrap token or an alert channel's settings. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
@@ -890,14 +942,15 @@ STARTTLS or TLS, and `smtp` for email without encryption. No route can change th
 
 Channels are third-party services, so an alert only says that something happened. It carries the kind,
 the severity, the time, the device ID (`portal` for a check-in), the user ID and a line telling the
-moderator to sign in to the console. The server has no configured public address, so that line is not a
+moderator to sign in to the console. An alert about [a moderator's sign-in](#who-is-told) has `none` for both IDs, and
+says in one sentence what happened to which moderator ID. The server has no configured public address, so that line is not a
 link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception: its body holds the week's totals by category, which a moderator asked for by setting a channel to `INFO`.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
-`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE` and
-`WEEKLY_TIME_USE_DIGEST`. The last one stands for a reported
+`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
+`MODERATOR_SIGN_IN_CHANGED` and `WEEKLY_TIME_USE_DIGEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent.
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
@@ -906,6 +959,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Alert | `metadata` |
 | --- | --- |
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq` |
+| Moderator sign-in | `moderator_id`, `change`, `changed_at` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
@@ -1164,6 +1218,7 @@ itself. Every read of a user's usage or week of time use is logged, and for each
 `GET /api/v1/mod/audit` returns the latest 200 entries that concern the moderator who asks:
 
 - what they did themselves, and what happened to their account or alert channels
+- password changes and recoveries of [moderators who share a user with them](#who-is-told)
 - everything about a user assigned to them in any role, with that user's devices, requests, policies, grants and MDM
   commands, whoever did it. The assignment counts as it is now, so a new moderator also sees earlier entries
 - entries about the server itself, which name no target, such as `SERVER_KEYS_REPLACED`

@@ -18,7 +18,8 @@ that separation is enforced. Message formats are in [protocol.md](./protocol.md)
 Moderators also have a password for the console, stored as an Argon2id hash. The password and the
 signing key are separate: signing in does not let the server sign for the moderator. A new password needs
 [at least 15 characters](./server.md#passwords). Moderators and users can
-[end their sessions](./server.md#ending-sessions), which works at once and does not touch the signing key.
+[end their sessions](./server.md#ending-sessions), which works at once and does not touch the signing key. Moderators can
+also [change their password](./server.md#changing-a-password).
 
 ### Moderator signing key
 
@@ -35,7 +36,9 @@ The signing commands read a file in either form with `--key`, or run a command t
 `--key-cmd`. [Keeping the signing key in a password manager](../signing-key-storage.md) describes both options and
 has recipes. The server receives the public key when the moderator registers.
 
-Rotation and recovery (#71) are planned. There is no rotation path today.
+The key also proves who a moderator is when they
+[forgot their password](#recovering-a-moderators-sign-in). Rotation and recovery of the key itself (#71) are planned.
+There is no rotation path today.
 
 #### Text form of the key
 
@@ -206,6 +209,32 @@ It needs the [server's keys](#server-key-and-master-key), as the server does. Th
 The command refuses a user who has a moderator with an acting role, so it
 cannot replace or add to a working assignment. It writes a `MODERATOR_ASSIGNED` audit entry with the
 actor type `operator`.
+
+## Recovering a moderator's sign-in
+
+A moderator who forgot their password [sets a new one](./server.md#a-forgotten-password) by signing a challenge with
+their signing key. If the key is lost too, whoever runs the server can create a code for them:
+
+```sh
+vigil-server create-recovery-code --db vigil.db --email ally@example.org
+```
+
+**The code gives its holder the moderator's account**, with everything that a sign-in allows: reading the user's
+record, sign-in codes, offline codes that pause filtering, and changes of assignments. It does not give the signing
+key, so it approves no policy, grant or release.
+
+The operator should therefore not be the protected user. The code is made so that it cannot be used unnoticed by
+people who look:
+
+- It works only after the running server has sent the alerts about it, to the moderator concerned and to everybody who
+  shares a user with them.
+- The user and those moderators see it in the console, and it is in the [log chain](#what-the-log-chain-proves).
+- The moderator's old password and sessions stop working when it is used. A moderator who can still sign in, or has
+  their key, cancels an open code by changing or recovering the password.
+
+**It does not hold against an operator who changes the server or its database**, or who keeps it from reaching the
+alert channels. No command can prevent that, because the operator controls the machine. Failed deliveries are in the
+audit log. A second moderator and checkpoints kept elsewhere help to notice it.
 
 ## What the log chain proves
 

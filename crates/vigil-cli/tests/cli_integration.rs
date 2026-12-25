@@ -1047,3 +1047,39 @@ apps = ["category:games"]
 
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn sign_recovery_prints_a_signature_that_the_account_key_verifies() {
+    let dir = unique_temp_dir("sign-recovery");
+    let key_path = dir.join("moderator.json");
+    let keypair = vigil_core::ModeratorKeypair::generate();
+    let key = vigil_core::moderator_key_text(&keypair);
+    fs::write(&key_path, key.as_bytes()).expect("write key");
+    let challenge = vigil_core::RecoveryChallenge {
+        challenge_id: "Y2hhbGxlbmdl".to_owned(),
+        email: "ally\u{1b}[2J@example.test".to_owned(),
+        issued_at: 0,
+        expires_at: u64::from(u32::MAX),
+    };
+    let run = |challenge: &str| {
+        Command::new(vigilctl_bin())
+            .args(["sign-recovery", "--challenge", challenge, "--key"])
+            .arg(&key_path)
+            .output()
+            .expect("run vigilctl sign-recovery")
+    };
+
+    let output = run(&challenge.to_text().expect("text"));
+    assert!(output.status.success(), "{output:?}");
+    let signature = String::from_utf8(output.stdout).expect("utf8");
+    challenge
+        .verify(&signature, keypair.public_key())
+        .expect("signature");
+    let shown = String::from_utf8(output.stderr).expect("utf8");
+    assert!(shown.contains("@example.test"));
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+
+    let refused = run("vigil_recovery_v1_nonsense");
+    assert!(!refused.status.success());
+    assert_eq!(String::from_utf8_lossy(&refused.stdout), "");
+}

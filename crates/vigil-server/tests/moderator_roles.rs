@@ -584,6 +584,11 @@ fn remaining_calls() -> Vec<Call> {
     calls.extend([
         call(Method::POST, "mod/logout", json!({})),
         call(Method::POST, "mod/logout-all", json!({})),
+        call(
+            Method::POST,
+            "mod/password",
+            json!({ "current_password": "", "new_password": "" }),
+        ),
         call(Method::POST, "mod/users", json!({ "display_name": "New" })),
         call(
             Method::POST,
@@ -607,11 +612,12 @@ fn remaining_calls() -> Vec<Call> {
     calls
 }
 
-/// The moderator routes that the source registers, apart from the two that need no session.
+/// The moderator routes that the source registers, apart from those that need no session.
 fn registered_routes() -> Vec<&'static str> {
     [
         include_str!("../src/api.rs"),
         include_str!("../src/held_passcodes.rs"),
+        include_str!("../src/moderator_password.rs"),
         include_str!("../src/release.rs"),
     ]
     .iter()
@@ -621,11 +627,14 @@ fn registered_routes() -> Vec<&'static str> {
             .iter()
             .any(|prefix| text.starts_with(prefix))
     })
-    // Sign-in and sign-up have no session yet, and Apple devices send an enrollment secret.
+    // Sign-in, sign-up and account recovery have no session yet, and Apple devices send an enrollment secret.
     .filter(|path| {
         ![
             "/api/v1/mod/login",
             "/api/v1/mod/register",
+            "/api/v1/mod/recover/challenge",
+            "/api/v1/mod/recover/key",
+            "/api/v1/mod/recover/code",
             "/api/v1/mdm/checkin",
             "/api/v1/mdm/connect",
         ]

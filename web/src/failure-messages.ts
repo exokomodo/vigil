@@ -54,6 +54,43 @@ const WORDINGS = {
       429: "Too many failed sign-ins for this email. Wait a few minutes, then try again.",
     },
   },
+  change_password: {
+    failed: "Your password was not changed.",
+    view: "mod",
+    unsure: "your password was changed",
+    secret: true,
+    byStatus: {
+      400: "Your password was not changed. The new one needs at least 15 characters, and must not be your email address or the current password.",
+      403: "Your password was not changed, because the current password is not right.",
+      429: "Too many wrong passwords for this account. Wait a few minutes, then try again.",
+    },
+  },
+  recovery_challenge: {
+    failed: "Could not get a challenge.",
+    byStatus: { 400: "Could not get a challenge. Check the email address." },
+  },
+  recover_with_key: {
+    failed: "Your new password was not set.",
+    unsure: "your new password was set",
+    secret: true,
+    byStatus: {
+      400: "Your new password was not set. It needs at least 15 characters, and must not be your email address.",
+      401: "Your new password was not set. The challenge is too old, or was not signed with the key of this account. Get a new challenge and sign it.",
+      409: "Your new password was not set. This challenge was already used, or the password changed since. Get a new challenge.",
+      429: "Too many failed attempts for this account. Wait a few minutes, then try again.",
+    },
+  },
+  recover_with_code: {
+    failed: "Your new password was not set.",
+    unsure: "your new password was set",
+    secret: true,
+    byStatus: {
+      400: "Your new password was not set. It needs at least 15 characters, and must not be your email address.",
+      401: "Your new password was not set. The code is not right for this email address, has expired or was already used.",
+      409: "This code does not work yet. It starts to once the server has told everybody concerned. Try again in a minute.",
+      429: "Too many failed attempts for this account. Wait a few minutes, then try again.",
+    },
+  },
   sign_out: { failed: "Could not sign out, so you are still signed in." },
   user_sign_in: {
     failed: "Could not sign in.",
