@@ -5,6 +5,7 @@
 mod release;
 
 use std::collections::BTreeSet;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
@@ -26,6 +27,7 @@ use vigil_core::{
 
 use crate::app_limits::{AppLimitTracker, Moment};
 use crate::app_sessions;
+use crate::category_list::CategoryListFile;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
@@ -128,6 +130,9 @@ pub struct EnrollOptions {
     pub release_holders: ReleaseKeyHolders,
     /// `nftables` generator configuration.
     pub nft_config: NftablesConfig,
+    /// Compiled `lists.blk` for the categories that the policy denies. It need not exist unless the
+    /// policy names a list.
+    pub category_list: PathBuf,
 }
 
 #[derive(Debug, Deserialize)]
@@ -248,6 +253,7 @@ pub struct DaemonAgent {
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
+    category_list: CategoryListFile,
     active_policy: Option<PolicyBundle>,
     active_policy_sha256: String,
     policy_envelope: Option<SignedEnvelope>,
@@ -578,6 +584,16 @@ impl DaemonAgent {
         upstream_resolver: Arc<dyn UpstreamResolver>,
     ) -> Self {
         let trusted_now = clock_guard.high_water_unix_ts();
+        let mut dns_proxy = DnsProxy::new(
+            default_placeholder_policy(&identity.device_id),
+            ClockHealth::Verified { trusted_now },
+            upstream_resolver,
+        );
+        if let Ok(url) = reqwest::Url::parse(&opts.server_url)
+            && let Some(host) = url.host_str()
+        {
+            dns_proxy = dns_proxy.with_server_host(host);
+        }
         Self {
             server_url: opts.server_url.trim_end_matches('/').to_owned(),
             http: http_client(),
@@ -601,11 +617,8 @@ impl DaemonAgent {
             server_time_known: false,
             nft_config: opts.nft_config,
             firewall: FirewallWatchdog::new(firewall_backend),
-            dns_proxy: Arc::new(DnsProxy::new(
-                default_placeholder_policy(&identity.device_id),
-                ClockHealth::Verified { trusted_now },
-                upstream_resolver,
-            )),
+            dns_proxy: Arc::new(dns_proxy),
+            category_list: CategoryListFile::new(opts.category_list),
             device_id: identity.device_id,
             user_id: identity.user_id,
             active_policy: None,
@@ -667,8 +680,11 @@ impl DaemonAgent {
         let firewall = self
             .firewall
             .apply_policy(&verified.policy, &self.nft_config);
+        let now = self.clock_guard.high_water_unix_ts();
+        let (list, event) = self.category_list.load(&verified.policy, now);
+        self.pending_events.extend(event);
         self.dns_proxy
-            .update_policy(verified.policy.clone(), self.active_grants.clone());
+            .update_policy(verified.policy.clone(), self.active_grants.clone(), list);
         self.active_policy_sha256 = verified.payload_sha256_hex;
         self.active_policy = Some(verified.policy);
         self.policy_envelope = Some(envelope);
@@ -776,9 +792,25 @@ impl DaemonAgent {
         any
     }
 
-    /// Save what happened since the last heartbeat, so that a sudden end loses little of it.
+    /// Look for the category list again if the policy names one that is not loaded. Returns whether that
+    /// queued an event.
+    fn recheck_category_list(&mut self) -> bool {
+        let Some(policy) = &self.active_policy else {
+            return false;
+        };
+        let now = self.clock_guard.high_water_unix_ts();
+        let (list, event) = self.category_list.load(policy, now);
+        self.dns_proxy.set_category_list(list);
+        let queued = event.is_some();
+        self.pending_events.extend(event);
+        queued
+    }
+
+    /// Save what happened since the last heartbeat, so that a sudden end loses little of it. A category
+    /// list that was missing is looked for again.
     pub fn checkpoint(&mut self) {
-        if self.collect_telemetry() || self.usage_unsaved {
+        let list_reported = self.recheck_category_list();
+        if self.collect_telemetry() || self.usage_unsaved || list_reported {
             self.usage_unsaved = false;
             self.save(false);
         }

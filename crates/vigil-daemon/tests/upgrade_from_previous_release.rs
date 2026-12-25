@@ -98,6 +98,7 @@ async fn a_new_daemon_enforces_the_policy_signed_under_the_previous_release() {
             pinned_moderator_pk: moderator.public_key().clone(),
             release_holders: ReleaseKeyHolders::from_single_key(moderator.public_key().clone()),
             nft_config: NftablesConfig::default(),
+            category_list: std::path::PathBuf::new(),
         },
         100,
         NOW,

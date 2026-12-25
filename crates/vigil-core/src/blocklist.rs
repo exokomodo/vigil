@@ -605,6 +605,68 @@ impl<'a> BlocklistRef<'a> {
     }
 }
 
+/// A verified `lists.blk` that owns its bytes, for a process that keeps one list for many lookups.
+///
+/// The checksum and the structure are checked once, when it is parsed. [`Self::view`] does not repeat that.
+#[derive(Debug, Clone)]
+pub struct Blocklist {
+    data: Vec<u8>,
+    categories: Vec<String>,
+    entry_count: usize,
+    categories_offset: usize,
+    entries_offset: usize,
+    strings_offset: usize,
+    payload_sha256: [u8; 32],
+}
+
+impl Blocklist {
+    /// Verify `data` as [`BlocklistRef::parse`] does, and keep it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlocklistError`] on any integrity or structural validation failure.
+    pub fn parse(data: Vec<u8>) -> Result<Self, BlocklistError> {
+        let parsed = BlocklistRef::parse(&data)?;
+        let categories = parsed.categories().iter().map(|&c| c.to_owned()).collect();
+        let BlocklistRef {
+            entry_count,
+            categories_offset,
+            entries_offset,
+            strings_offset,
+            payload_sha256,
+            ..
+        } = parsed;
+        Ok(Self {
+            data,
+            categories,
+            entry_count,
+            categories_offset,
+            entries_offset,
+            strings_offset,
+            payload_sha256,
+        })
+    }
+
+    /// The list for lookups.
+    #[must_use]
+    pub fn view(&self) -> BlocklistRef<'_> {
+        let mut categories = [""; MAX_BLOCKLIST_CATEGORIES];
+        for (slot, name) in categories.iter_mut().zip(&self.categories) {
+            *slot = name;
+        }
+        BlocklistRef {
+            data: &self.data,
+            category_count: self.categories.len(),
+            entry_count: self.entry_count,
+            categories_offset: self.categories_offset,
+            entries_offset: self.entries_offset,
+            strings_offset: self.strings_offset,
+            payload_sha256: self.payload_sha256,
+            categories,
+        }
+    }
+}
+
 /// Reverse a normalized domain's DNS labels into a stack buffer with **zero heap allocations**.
 ///
 /// Example: `"Sub.Example.TEST."` -> `b"test.example.sub"`.
@@ -877,5 +939,33 @@ mod tests {
                 .payload_sha256_hex(),
             "a04754415f2e0d315b3453e5b5bacc52e752b040f5d90083e3245254bdee4ac0"
         );
+    }
+
+    #[test]
+    fn an_owned_list_answers_like_the_view_it_was_parsed_from() {
+        let mut builder = BlocklistBuilder::new();
+        builder.add_rule("*.wild.test", "adult").expect("rule");
+        builder.add_rule("exact.test", "gaming").expect("rule");
+        let bytes = builder.build().expect("build");
+        let borrowed = BlocklistRef::parse(&bytes).expect("parse");
+        let owned = Blocklist::parse(bytes.clone()).expect("parse");
+        assert_eq!(owned.view().categories(), borrowed.categories());
+        assert_eq!(owned.view().payload_sha256(), borrowed.payload_sha256());
+        for domain in ["a.wild.test", "exact.test", "sub.exact.test", ""] {
+            assert_eq!(
+                owned.view().lookup_mask(domain),
+                borrowed.lookup_mask(domain)
+            );
+        }
+
+        for length in 0..bytes.len() {
+            assert!(Blocklist::parse(bytes[..length].to_vec()).is_err());
+        }
+        let mut damaged = bytes;
+        *damaged.last_mut().expect("byte") ^= 1;
+        assert!(matches!(
+            Blocklist::parse(damaged),
+            Err(BlocklistError::ChecksumMismatch)
+        ));
     }
 }

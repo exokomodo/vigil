@@ -56,7 +56,7 @@ vigil/
 Linux is the only platform with a working device client. This is a summary: the [feature inventory](./docs/architecture/features.md) has the status of every feature, and [platforms](./docs/architecture/platforms.md) lists the gaps on each one.
 
 - **Server, web console and `vigilctl`:** work. That covers signed policies and grants, the dead-man's switch, alerts, the digest, check-ins and the release workflow. The inventory lists their gaps.
-- **Linux:** `vigil-daemon run` enrolls, filters DNS, applies `nftables` rules and sends signed heartbeats. Category blocks, app blocks and curfews have no effect.
+- **Linux:** `vigil-daemon run` enrolls, filters DNS, applies `nftables` rules and sends signed heartbeats. Categories are blocked only with [a compiled list that you supply](./docs/linux-hardening.md#content-categories). App blocks and curfews have no effect.
 - **macOS:** posture status, the hardening bundle and the menu bar app work. Filtering does not: the network extension never receives a policy, and blocks all external traffic without one.
 - **Windows:** no filtering. The rule compiler and policy templates exist, but the native backend is a placeholder that returns an error.
 - **Android, iOS and iPadOS:** no usable client. The shims cannot enroll, sync a policy, send heartbeats or forward allowed traffic. The server's Apple MDM support is partial.

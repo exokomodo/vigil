@@ -107,12 +107,12 @@ do not notice that the wall clock was changed.
 | `domains` | Yes | Yes | Yes |
 | `safesearch` | Yes, in DNS | Yes, in DNS | No |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
-| `categories` | No | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
+| `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | Measured and reported in an X11 session, not enforced | No | No |
 
-- The daemon does not load a compiled blocklist, so category blocks in a policy have no effect on
-  Linux today.
+- A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
+  client, and nothing reports that. The starter profiles are such policies.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
   On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). The Apple and
   Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
@@ -168,6 +168,30 @@ do not notice that the wall clock was changed.
   `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
   blocked hours that passed meanwhile are not reported.
+
+### Category lists
+
+`category_list.rs` reads a compiled list from the path in `--category-list`, `/etc/vigil/lists.blk` by default.
+The daemon uses it only if it is intact and its digest is the `categories.list_bundle_sha256` of the policy in
+force. It checks looked-up names and CNAME targets against the denied categories. Nothing delivers the file. The
+[Linux guide](../linux-hardening.md#content-categories) says how to make and install one.
+
+If the policy denies categories and names a list, and the file is missing, unreadable, damaged or another list:
+
+- Every domain that no grant, explicit deny or explicit allow decides is blocked. That includes a CNAME target, so
+  an allowed site whose name is an alias for an undecided one does not resolve either.
+- The host in `--server-url` still resolves, aliases included, unless the policy denies it by name. The daemon
+  looks it up through its own proxy, and could otherwise neither report the problem nor get another policy.
+- A `FIREWALL_RULE_TAMPER` event with the reason `blocklist_missing` reports it. Its `problem` is `missing`,
+  `unreadable`, `damaged` or `different`. It is sent once until the problem changes or ends, and again after a
+  restart.
+
+The daemon looks for the file again every 15 seconds while it has no usable list, and whenever a policy names
+another digest. An accepted list stays in memory until then, so replacing or removing the file changes nothing
+before the next restart or the next digest. A denied category that the list does not have blocks nothing, which
+the daemon only logs.
+
+### Firewall checks and DNS routing
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
 when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`

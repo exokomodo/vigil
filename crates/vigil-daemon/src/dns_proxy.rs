@@ -13,10 +13,11 @@ use tokio::sync::Semaphore;
 use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
-    AntiBypassDetector, BypassFinding, ClockHealth, DnsMessage, MAX_DNS_MESSAGE_LEN, PolicyBundle,
-    PolicyEvaluator, SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant,
-    build_nxdomain_response, build_query, build_safesearch_cname_response, extract_cname_targets,
-    normalize_domain, parse_query, records_use, strip_ech_from_response,
+    AntiBypassDetector, Blocklist, BypassFinding, ClockHealth, Decision, DecisionReason,
+    DnsMessage, MAX_DNS_MESSAGE_LEN, PolicyBundle, PolicyEvaluator, SafeSearchMap, TYPE_A,
+    TelemetryCounters, TelemetryEvent, UnlockGrant, build_nxdomain_response, build_query,
+    build_safesearch_cname_response, extract_cname_targets, normalize_domain, parse_query,
+    records_use, strip_ech_from_response,
 };
 
 use crate::grant_ledger::GrantLedger;
@@ -87,6 +88,8 @@ struct EnforcementRuntime {
     antibypass: AntiBypassDetector,
     clock_health: ClockHealth,
     domain_categories: HashMap<String, Vec<String>>,
+    /// The compiled list that the policy names. `None` while there is none that matches.
+    category_list: Option<Arc<Blocklist>>,
 }
 
 impl EnforcementRuntime {
@@ -97,7 +100,10 @@ impl EnforcementRuntime {
     }
 
     /// Whether `name` is blocked. A single-use grant is used only when nothing else allows the name.
-    fn denies(&self, name: &str, ledger: &GrantLedger) -> bool {
+    ///
+    /// `for_server` says that the lookup is for the Vigil server, which a missing category list does not
+    /// block. Every other rule applies to it.
+    fn denies(&self, name: &str, for_server: bool, ledger: &GrantLedger) -> bool {
         let categories: Vec<&str> = self
             .domain_categories
             .get(name)
@@ -105,9 +111,16 @@ impl EnforcementRuntime {
             .flatten()
             .map(String::as_str)
             .collect();
-        self.evaluator
-            .evaluate_domain(name, &categories, self.clock_health)
-            .is_denied()
+        let list = self.category_list.as_deref().map(Blocklist::view);
+        let decision = self.evaluator.evaluate_domain_requiring_blocklist(
+            name,
+            &categories,
+            list.as_ref(),
+            self.clock_health,
+        );
+        let exempt = for_server && decision == Decision::Deny(DecisionReason::BlocklistMissing);
+        decision.is_denied()
+            && !exempt
             && !self
                 .recorded_grants
                 .active_domain_grants(name, self.clock_health)
@@ -129,6 +142,7 @@ pub struct DnsProxy {
     metrics: Mutex<ProxyMetrics>,
     probe: Probe,
     grant_ledger: GrantLedger,
+    server_host: Option<String>,
 }
 
 /// What [`DnsProxy::answers_queries`] needs to recognize its own query.
@@ -181,6 +195,7 @@ impl DnsProxy {
                 antibypass,
                 clock_health,
                 domain_categories: HashMap::new(),
+                category_list: None,
             }),
             safesearch_map: SafeSearchMap::bundled(),
             upstream,
@@ -195,15 +210,48 @@ impl DnsProxy {
                 bound: Mutex::new(None),
             },
             grant_ledger: GrantLedger::default(),
+            server_host: None,
         }
     }
 
-    /// Atomically replace the active [`PolicyBundle`] while preserving active grants and clock state.
+    /// Name the host of the Vigil server, which stays reachable while the category list is missing.
+    ///
+    /// The daemon looks its server up through this proxy. Without the exception it could neither report
+    /// the missing list nor get a corrected policy.
+    #[must_use]
+    pub fn with_server_host(mut self, host: &str) -> Self {
+        self.server_host = Some(normalize_domain(host));
+        self
+    }
+
+    fn is_server_host(&self, name: &str) -> bool {
+        self.server_host
+            .as_ref()
+            .is_some_and(|host| *host == normalize_domain(name))
+    }
+
+    /// Atomically replace the active [`PolicyBundle`], its grants and the category list that it names,
+    /// while preserving clock state.
     #[allow(clippy::missing_panics_doc)]
-    pub fn update_policy(&self, policy: PolicyBundle, grants: Vec<UnlockGrant>) {
+    pub fn update_policy(
+        &self,
+        policy: PolicyBundle,
+        grants: Vec<UnlockGrant>,
+        category_list: Option<Arc<Blocklist>>,
+    ) {
         let mut rt = self.runtime.write().expect("dns runtime write lock");
         rt.antibypass = AntiBypassDetector::new(policy.anti_bypass.clone());
+        rt.category_list = category_list;
         rt.enforce(policy, grants);
+    }
+
+    /// Replace the category list. The caller has checked that it is the one the active policy names.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn set_category_list(&self, category_list: Option<Arc<Blocklist>>) {
+        self.runtime
+            .write()
+            .expect("dns runtime write lock")
+            .category_list = category_list;
     }
 
     /// The uses of single-use grants.
@@ -296,6 +344,7 @@ impl DnsProxy {
     /// reports the block.
     fn blocks_cname_chain(&self, domain: &str, response: &DnsMessage, now_ts: u64) -> bool {
         let targets = extract_cname_targets(response);
+        let for_server = self.is_server_host(domain);
         let (bypass, denied) = {
             let rt = self.runtime.read().expect("dns runtime read lock");
             let bypass = targets
@@ -304,7 +353,7 @@ impl DnsProxy {
             let denied = bypass.is_none()
                 && targets
                     .iter()
-                    .any(|target| rt.denies(target, &self.grant_ledger));
+                    .any(|target| rt.denies(target, for_server, &self.grant_ledger));
             (bypass, denied)
         };
         if let Some((target, finding)) = bypass {
@@ -339,7 +388,10 @@ impl DnsProxy {
         let (bypass_finding, denied, safesearch_target, strip_ech) = {
             let rt = self.runtime.read().expect("dns runtime read lock");
             let bypass = rt.antibypass.check_domain(&question.name);
-            let denied = bypass.is_none() && rt.denies(&question.name, &self.grant_ledger);
+            let for_server = self.is_server_host(&question.name);
+            let denied = bypass.is_none()
+                && !is_probe
+                && rt.denies(&question.name, for_server, &self.grant_ledger);
             let ss = self
                 .safesearch_map
                 .lookup_rewrite(&question.name, &rt.evaluator.policy().safesearch)
@@ -537,10 +589,10 @@ impl DnsProxy {
 mod tests {
     use super::*;
     use vigil_core::{
-        AntiBypassConfig, AppsConfig, CLASS_IN, CategoriesConfig, DnsHeader, DnsQuestion,
-        DnsRecord, DomainsConfig, EnforcementConfig, KeywordsConfig, LocalAiConfig, RCODE_NOERROR,
-        RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchConfig, SafeSearchLevel, TYPE_CNAME, TYPE_HTTPS,
-        TamperEventKind,
+        AntiBypassConfig, AppsConfig, BlocklistBuilder, CLASS_IN, CategoriesConfig, DnsHeader,
+        DnsQuestion, DnsRecord, DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig,
+        LocalAiConfig, RCODE_NOERROR, RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchConfig,
+        SafeSearchLevel, TYPE_CNAME, TYPE_HTTPS, TamperEventKind,
     };
 
     struct TestUpstream {
@@ -779,6 +831,176 @@ mod tests {
         assert_eq!(counters.bypass_attempts_blocked, 1);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, TamperEventKind::BypassDohAttempt);
+    }
+
+    async fn rcode(proxy: &DnsProxy, domain: &str) -> u16 {
+        let query = build_query(20, domain, TYPE_A).expect("query");
+        let response = proxy.handle_query(&query, 2_000).await.expect("handle");
+        DnsMessage::parse(&response).expect("parse").header.rcode()
+    }
+
+    /// An upstream answer that makes `name` an alias of `target`.
+    fn alias(name: &str, target: &str) -> (String, Vec<u8>) {
+        let mut rdata = Vec::new();
+        for label in target.split('.') {
+            rdata.push(u8::try_from(label.len()).expect("length"));
+            rdata.extend_from_slice(label.as_bytes());
+        }
+        rdata.push(0);
+        let query = build_query(1, name, TYPE_A).expect("query");
+        let mut message = DnsMessage::parse(&query).expect("parse");
+        message.header.flags = 0x8180;
+        message.header.ancount = 1;
+        message.answers = vec![DnsRecord {
+            name: name.to_owned(),
+            rtype: TYPE_CNAME,
+            rclass: CLASS_IN,
+            ttl: 60,
+            rdata,
+        }];
+        (name.to_owned(), message.to_bytes().expect("encode"))
+    }
+
+    fn grant(scope: GrantScope, single_use: bool) -> UnlockGrant {
+        UnlockGrant {
+            grant_id: "grt_1".to_owned(),
+            device_id: "dev_1".to_owned(),
+            issued_by_moderator_id: "mod_1".to_owned(),
+            scope,
+            reason: String::new(),
+            not_before: 1_000,
+            expires_at: 9_000,
+            single_use,
+        }
+    }
+
+    fn proxy_with(policy: PolicyBundle, aliases: &[(&str, &str)]) -> DnsProxy {
+        let responses = aliases.iter().map(|(name, to)| alias(name, to)).collect();
+        DnsProxy::new(
+            policy,
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(TestUpstream { responses }),
+        )
+        .with_server_host("Vigil.Example.Test")
+    }
+
+    async fn assert_rcodes(proxy: &DnsProxy, expected: &[(&str, u16)]) {
+        for (domain, code) in expected {
+            assert_eq!(rcode(proxy, domain).await, *code, "{domain}");
+        }
+    }
+
+    #[tokio::test]
+    async fn the_category_list_blocks_names_subdomains_and_aliases() {
+        let mut builder = BlocklistBuilder::new();
+        for (pattern, category) in [
+            ("exact.test", "adult"),
+            ("*.wild.test", "adult"),
+            ("docs.rs", "adult"),
+            ("games.test", "gaming"),
+        ] {
+            builder.add_rule(pattern, category).expect("rule");
+        }
+        let list = Blocklist::parse(builder.build().expect("build")).expect("parse");
+        let mut policy = make_policy();
+        policy.categories.list_bundle_sha256 = Some(list.view().payload_sha256_hex());
+        let proxy = proxy_with(
+            policy.clone(),
+            &[
+                ("alias.test", "cdn.wild.test"),
+                ("harmless.test", "other.test"),
+            ],
+        );
+        proxy.set_category_list(Some(Arc::new(list)));
+
+        assert_rcodes(
+            &proxy,
+            &[
+                ("exact.test", RCODE_NXDOMAIN),
+                ("sub.exact.test", RCODE_NOERROR),
+                ("wild.test", RCODE_NXDOMAIN),
+                ("a.b.WILD.test", RCODE_NXDOMAIN),
+                ("alias.test", RCODE_NXDOMAIN),
+                ("harmless.test", RCODE_NOERROR),
+                ("docs.rs", RCODE_NOERROR),
+                ("games.test", RCODE_NOERROR),
+                ("undecided.test", RCODE_NOERROR),
+            ],
+        )
+        .await;
+        assert_eq!(proxy.drain_telemetry().0.dns_blocked, 4);
+
+        proxy.update_grants(vec![grant(
+            GrantScope::AllowDomain("wild.test".to_owned()),
+            false,
+        )]);
+        assert_rcodes(
+            &proxy,
+            &[("wild.test", RCODE_NOERROR), ("exact.test", RCODE_NXDOMAIN)],
+        )
+        .await;
+        proxy.update_grants(vec![grant(GrantScope::PauseFiltering, true)]);
+        assert_rcodes(
+            &proxy,
+            &[("exact.test", RCODE_NOERROR), ("alias.test", RCODE_NOERROR)],
+        )
+        .await;
+    }
+
+    #[tokio::test]
+    async fn a_missing_category_list_blocks_all_but_what_is_decided_and_the_server() {
+        let mut policy = make_policy();
+        policy.categories.list_bundle_sha256 = Some("0".repeat(64));
+        let aliases = [
+            ("vigil.example.test", "edge.hosting.test"),
+            ("docs.rs", "edge.hosting.test"),
+        ];
+        let proxy = proxy_with(policy.clone(), &aliases);
+        assert_rcodes(
+            &proxy,
+            &[
+                ("undecided.test", RCODE_NXDOMAIN),
+                ("vigil.example.test", RCODE_NOERROR),
+                ("sub.vigil.example.test", RCODE_NXDOMAIN),
+                ("edge.hosting.test", RCODE_NXDOMAIN),
+                ("docs.rs", RCODE_NXDOMAIN),
+                ("other.docs.rs", RCODE_NXDOMAIN),
+            ],
+        )
+        .await;
+
+        policy.domains.deny = vec!["edge.hosting.test".to_owned()];
+        proxy.update_policy(policy.clone(), Vec::new(), None);
+        assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);
+        policy.domains.deny = vec!["vigil.example.test".to_owned()];
+        proxy.update_policy(policy.clone(), Vec::new(), None);
+        assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);
+
+        policy.categories.list_bundle_sha256 = None;
+        proxy.update_policy(policy, Vec::new(), None);
+        assert_eq!(rcode(&proxy, "undecided.test").await, RCODE_NOERROR);
+    }
+
+    #[tokio::test]
+    async fn a_missing_category_list_does_not_make_the_daemon_use_up_a_grant() {
+        let mut policy = make_policy();
+        policy.categories.list_bundle_sha256 = Some("0".repeat(64));
+        let proxy = Arc::new(proxy_with(policy, &[]));
+        let pause = grant(GrantScope::PauseFiltering, true);
+        proxy.update_grants(vec![pause.clone()]);
+        let address = "127.0.0.1:0".parse().expect("address");
+        let (_, task) = Arc::clone(&proxy)
+            .bind_and_serve(address)
+            .await
+            .expect("bind");
+        assert!(proxy.answers_queries().await);
+        assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NOERROR);
+        task.abort();
+
+        let later = ClockHealth::Verified { trusted_now: 8_000 };
+        proxy.set_clock_health(later);
+        assert_eq!(rcode(&proxy, "undecided.test").await, RCODE_NOERROR);
+        assert!(proxy.grant_ledger().permits(&pause, 8_000));
     }
 
     struct SilentUpstream;

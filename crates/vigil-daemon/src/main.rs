@@ -13,6 +13,7 @@ use vigil_core::{
     MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
     render_mobileconfig,
 };
+use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::state::read_saved;
 use vigil_daemon::status::{
@@ -136,6 +137,11 @@ enum Commands {
         /// Directory for the device key, the sequence number and reports not sent yet.
         #[arg(long, default_value = "/var/lib/vigil")]
         state_dir: PathBuf,
+
+        /// Compiled `lists.blk` for the categories that the policy denies. Used only if it is the list
+        /// that the signed policy names in `categories.list_bundle_sha256`.
+        #[arg(long, default_value = DEFAULT_CATEGORY_LIST_PATH)]
+        category_list: PathBuf,
 
         /// Optional file path where daemon status JSON snapshots are persisted for `vigil-menubar`.
         #[arg(long)]
@@ -295,6 +301,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             dns_bind,
             upstream_dns,
             state_dir,
+            category_list,
             status_file,
             portal_url,
             heartbeat_secs,
@@ -323,6 +330,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                         local_dns_port: dns_bind.port(),
                         ..NftablesConfig::default()
                     },
+                    category_list,
                 },
                 dns_bind,
                 upstream_dns,
@@ -881,6 +889,7 @@ mod tests {
             moderator_pk,
             release_holders,
             state_dir,
+            category_list,
             ..
         } = cli.command
         else {
@@ -892,6 +901,7 @@ mod tests {
         assert_eq!(release_holders, settings[2].1);
         assert_eq!(resolved_token, expected_token);
         assert_eq!(state_dir, Path::new(expected_dir));
+        assert_eq!(category_list, Path::new("/etc/vigil/lists.blk"));
     }
 
     #[test]
