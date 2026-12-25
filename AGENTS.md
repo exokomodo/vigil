@@ -192,8 +192,10 @@ same change that alters the behaviour.
 
 In code, when every branch of an `if` or `match` ends with the same statements, move them after the branch.
 
-One known duplicate exists. `browser-ext/src/filter.ts` reimplements `crates/vigil-core/src/url_filter.rs` and
-copies the terms in `data/explicit-terms.toml`, because the extension does not call Rust. Change them together.
+Two known duplicates exist, because the extension does not call Rust. `browser-ext/src/filter.ts` reimplements
+`crates/vigil-core/src/url_filter.rs` and copies the terms in `data/explicit-terms.toml`. `browser-ext/src/usage.ts`
+reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs` and the record shape in
+`crates/vigil-core/src/usage.rs`. Change each pair together.
 
 ### Verification before claiming done
 

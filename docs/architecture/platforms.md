@@ -323,14 +323,20 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   otherwise. Right after the browser starts, that can take a few seconds.
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
+- `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
+  local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
+  tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
+  nothing, so a closed browser or a sleeping computer adds no time. Banking, health and password manager sites are
+  kept by category only. The records stay in local storage.
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
-`crates/vigil-core/src/url_filter.rs`, so a change to one needs the same change in the other.
+`crates/vigil-core/src/url_filter.rs`, and `usage.ts` reimplements `RegistrableDomain::from_host`, so a change to
+one needs the same change in the other.
 
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
-  signature, contact the server or report events.
+  signature, contact the server or report events. The usage it keeps is therefore never sent (#32).
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
   does not reach it.

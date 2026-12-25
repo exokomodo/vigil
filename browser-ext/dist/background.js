@@ -2,9 +2,11 @@
 //
 // MV3 background service worker / script loading Moderator-managed policy storage,
 // evaluating Layer 3 URL-path & search-query keyword rules, and redirecting blocked
-// navigations to `blocked.html`. Zero page content or screenshots are ever captured.
+// navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
+// Zero page content or screenshots are ever captured.
 import { collectSafeModeSelectors, evaluateUrl } from "./filter.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import { readUsageState, subjectOf, switchTo } from "./usage.js";
 /** The policy in force, or null when it cannot be read. Null blocks every page. */
 function loadPolicy() {
     const managed = chrome.storage.managed;
@@ -101,3 +103,49 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             return false;
     }
 });
+const USAGE_KEY = "vigil_usage";
+const USAGE_ALARM = "vigil:usage";
+/** Seconds without input after which the user counts as away. */
+const IDLE_SECS = 60;
+/** What has the user's attention: the active tab of a focused window, unless the user is away. */
+async function currentSubject() {
+    if ((await chrome.idle.queryState(IDLE_SECS)) !== "active") {
+        return null;
+    }
+    const window = await chrome.windows.getLastFocused({ populate: true });
+    const tab = window.focused ? window.tabs?.find((candidate) => candidate.active) : undefined;
+    // The browser hides the address of its own pages. Their time still counts, for the browser.
+    return tab ? subjectOf(tab.url ?? "") : null;
+}
+let usageUpdates = Promise.resolve();
+/** Credit the time since the last checkpoint, one update at a time. */
+function recordUsage() {
+    usageUpdates = usageUpdates
+        .then(async () => {
+        const subject = await currentSubject();
+        const stored = await chrome.storage.local.get(USAGE_KEY);
+        const next = switchTo(readUsageState(stored[USAGE_KEY]), subject, Date.now());
+        await chrome.storage.local.set({ [USAGE_KEY]: next });
+    })
+        // Fail loud: the time is lost, and the console says so.
+        .catch((error) => console.error("vigil: usage not recorded", error));
+}
+chrome.idle.setDetectionInterval(IDLE_SECS);
+// The alarm wakes the worker for a checkpoint each minute. A longer gap was not watched and counts for
+// nothing, so a closed browser or a sleeping computer adds no time.
+void chrome.alarms.get(USAGE_ALARM).then((alarm) => {
+    if (!alarm)
+        chrome.alarms.create(USAGE_ALARM, { periodInMinutes: 1 });
+});
+chrome.alarms.onAlarm.addListener(({ name }) => {
+    if (name === USAGE_ALARM)
+        recordUsage();
+});
+chrome.idle.onStateChanged.addListener(recordUsage);
+chrome.windows.onFocusChanged.addListener(recordUsage);
+chrome.tabs.onActivated.addListener(recordUsage);
+chrome.tabs.onUpdated.addListener((_tabId, change) => {
+    if (change.url !== undefined)
+        recordUsage();
+});
+recordUsage();
