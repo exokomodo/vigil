@@ -236,8 +236,10 @@ field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
 field DaemonState.moderator_pk_b64: String
 field DaemonState.offline_secret_b64: String
+field DaemonState.refused_policy: Option<String>
 field DaemonState.server_pk_b64: String
 field DaemonState.unreadable_grants: BTreeSet<String>
+field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
 field DeviceRecord.deadman_state: String
 field DeviceRecord.device_pk_b64: String
@@ -599,8 +601,10 @@ field VerifyOfflineRequest.device_short_id_hex: String
 field VerifyOfflineRequest.offline_secret_encoded: String
 field VerifyOfflineRequest.response_code: String
 field VerifyOfflineResponse.action_name: String
+field VerifyPolicyRequest.device_id: Option<String>
 field VerifyPolicyRequest.last_applied_sha256: Option<String>
 field VerifyPolicyRequest.moderator_pk_b64: String
+field VerifyPolicyRequest.user_id: Option<String>
 field VerifyPolicyResponse.moderator_key_id: String
 field VerifyPolicyResponse.payload_sha256_hex: String
 field VerifySummary.device_id: Option<String>
