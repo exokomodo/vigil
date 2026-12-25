@@ -38,6 +38,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `keys.rs` | Creates, loads and replaces the server's keys |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
+| `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
 | `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `deadman.rs` | Dead-man's-switch sweep |
@@ -85,6 +86,8 @@ it begins.
 | `tamper_events` | Events reported by devices or created by the server |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
+| `journal_entries` | The verified chain of each device's [journal](#journal-backfill): sequence number, device time, record type and hashes. Never the record's content |
+| `gap_journals` | Gaps that a device's journal covers without a break, with the entries that cover them |
 | `heartbeat_schedules` | How often each device was last told to send heartbeats |
 | `cross_check_findings` | [Disagreements between signals](#cross-checks) of a device: the rule, its version, a confidence, a period and the gap it helps explain |
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
@@ -133,7 +136,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body |
-| Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
+| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
@@ -633,10 +636,12 @@ own process, so a lower value means that the daemon or the whole machine was res
 | `stopped_or_asleep` | The uptime grew by less than the time that passed |
 | `travel_window`, `pause` | The uptime grew by the time that passed, and a grant issued before the gap covered all of it |
 | `disconnected` | The uptime grew by the time that passed |
+| `offline_journal_intact` | Set later, when the device's [journal](#journal-backfill) covers the gap without a break |
 
 A gap that is still open is `unknown`. `covered_by` names a grant that covered the whole gap whatever the cause is, so
 a restart during a travel window shows as both. A `captive_portal_bypass` grant counts as a pause, because it allows
-all domains too. [Partial cover](#pauses-and-travel-windows) is shown but is never the cause. A journal that proves what a device did while offline is planned in #25.
+all domains too. [Partial cover](#pauses-and-travel-windows) is shown but is never the cause. A [journal](#journal-backfill) can show that a
+device kept running while offline.
 
 ### Server downtime
 
@@ -654,6 +659,30 @@ Triggers in the database refuse to delete a gap, to change a closed one, to chan
 replace one through an insert. The same holds for `server_outages`. No route or command changes either. This protects
 against mistakes and faulty code. Someone who can write to the database file can drop the triggers, which hash chaining
 in #27 is meant to reveal.
+
+### Journal backfill
+
+`POST /api/v1/journal` and its alias `/api/v1/device/journal` take the [journal](./protocol.md#device-journal) a
+device kept while offline. The handler in `journal.rs` checks the request signature over the raw body before it parses
+anything, refuses a released device with 403 like a heartbeat, and then verifies the entries in order against the last
+stored one:
+
+- **Every entry verifies and follows the stored chain.** The new entries go into `journal_entries`, with only their
+  sequence number, time, record type and hashes. The content of a record, such as usage or an event, is not stored:
+  heartbeats still carry those. Every closed `silence` gap of the device that the stored chain covers gets a row in
+  `gap_journals`, and is listed with the cause `offline_journal_intact`. Covered means an entry within the allowed
+  silence of the gap's start and of its end, and no two consecutive entries in between further apart than that. The
+  route writes `JOURNAL_BACKFILL_ACCEPTED` to the audit log.
+- **An entry repeats a stored one with the same hash.** It is skipped. A journal sent again changes nothing.
+- **Anything else**: a skipped or reordered entry, a wrong `prev_hash`, a changed entry, another device's entry or
+  key, or a stored sequence number with another hash. Nothing is stored, the server records a `JOURNAL_CHAIN_BROKEN`
+  event at `HIGH_TAMPER` with the journal sequence number and a fixed reason word, alerts, and answers 409. The gap
+  keeps the cause it had.
+
+The cause in `gaps` itself never changes, so the [permanence](#permanence) triggers stay as they are. `gap_journals`
+and `journal_entries` have the same kind of triggers: rows are only ever inserted. The entry times come from the
+device's clock, so they show what the device signed, not when it happened. A device whose journal really lost
+entries cannot send a later part of it, because the chain must continue from the stored head.
 
 ### Pauses and travel windows
 

@@ -14,6 +14,7 @@ pub mod grant_limits;
 pub mod grant_use;
 pub mod input_check;
 pub mod jcs;
+pub mod journal;
 pub mod key_text;
 pub mod log_chain;
 pub mod media;
@@ -80,6 +81,10 @@ pub use input_check::{
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,
+};
+pub use journal::{
+    JOURNAL_DOMAIN_PREFIX, JOURNAL_GENESIS_HASH, JournalChain, JournalEntry, JournalEntryBody,
+    JournalError, JournalRecord, sign_journal_entry, verify_journal_entry,
 };
 pub use key_text::{
     KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,

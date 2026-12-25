@@ -23,6 +23,7 @@ use crate::pauses::PauseSummary;
 mod held_passcodes;
 
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
+mod journal;
 mod log_chain;
 
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
@@ -1559,6 +1560,7 @@ impl Database {
         )?;
         tx.execute_batch(usage::SCHEMA)?;
         tx.execute_batch(cross_check::SCHEMA)?;
+        tx.execute_batch(journal::SCHEMA)?;
         tx.execute_batch(held_passcodes::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {

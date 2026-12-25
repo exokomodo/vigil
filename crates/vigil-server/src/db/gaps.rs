@@ -115,7 +115,8 @@ pub(super) const SCHEMA: &str = "
 ";
 
 const GAP_COLUMNS: &str = "g.id, g.device_id, g.kind, g.cause, g.started_at, g.ended_at,
-    g.server_down_sec, g.covered_by, g.after_seq, g.next_seq, g.uptime_before_sec, g.uptime_after_sec";
+    g.server_down_sec, g.covered_by, g.after_seq, g.next_seq, g.uptime_before_sec, g.uptime_after_sec,
+    j.gap_id";
 
 struct Overdue {
     device_id: String,
@@ -511,7 +512,7 @@ fn previous_heartbeat(conn: &Connection, hb: &NewHeartbeat<'_>) -> Result<Previo
     })
 }
 
-fn heartbeat_interval(conn: &Connection, device_id: &str) -> Result<u64, DbError> {
+pub(super) fn heartbeat_interval(conn: &Connection, device_id: &str) -> Result<u64, DbError> {
     let interval = conn
         .query_row(
             "SELECT interval_sec FROM heartbeat_schedules WHERE device_id = ?1",
@@ -650,6 +651,7 @@ fn select_gaps(
     let mut gaps = conn
         .prepare(&format!(
             "SELECT {GAP_COLUMNS} FROM gaps g JOIN devices d ON d.id = g.device_id
+             LEFT JOIN gap_journals j ON j.gap_id = g.id
              WHERE d.user_id = ?1 AND {condition}"
         ))?
         .query_map(values, |r| map_gap(r, now))?
@@ -685,7 +687,11 @@ fn map_gap(r: &rusqlite::Row<'_>, now: u64) -> rusqlite::Result<Gap> {
         id: from_i64(r.get(0)?),
         device_id: r.get(1)?,
         kind: GapKind::parse(&r.get::<_, String>(2)?),
-        cause: GapCause::parse(&r.get::<_, String>(3)?),
+        cause: if r.get::<_, Option<i64>>(12)?.is_some() {
+            GapCause::OfflineJournalIntact
+        } else {
+            GapCause::parse(&r.get::<_, String>(3)?)
+        },
         started_at,
         ended_at,
         duration_sec: ended_at.unwrap_or(now).saturating_sub(started_at),

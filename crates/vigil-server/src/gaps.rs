@@ -66,10 +66,13 @@ pub enum GapCause {
     TravelWindow,
     /// As [`Self::Disconnected`], and a pause of filtering covered all of it.
     Pause,
+    /// The device sent a signed journal that covers the gap without a break: it was running but could
+    /// not reach this server. Set when the journal is verified, never by [`classify`].
+    OfflineJournalIntact,
 }
 
 impl GapCause {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::Unknown,
         Self::ServerDown,
         Self::Restarted,
@@ -77,6 +80,7 @@ impl GapCause {
         Self::Disconnected,
         Self::TravelWindow,
         Self::Pause,
+        Self::OfflineJournalIntact,
     ];
 
     pub(crate) const fn as_str(self) -> &'static str {
@@ -88,6 +92,7 @@ impl GapCause {
             Self::Disconnected => "disconnected",
             Self::TravelWindow => "travel_window",
             Self::Pause => "pause",
+            Self::OfflineJournalIntact => "offline_journal_intact",
         }
     }
 

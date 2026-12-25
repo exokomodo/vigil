@@ -339,6 +339,8 @@ pub enum TamperEventKind {
     GatewayWitnessMissing,
     /// Optional on-device local AI classifier emitted a sustained metadata-only alert.
     LocalAiFlagged,
+    /// A device journal sent for backfill was missing entries, out of order or did not verify.
+    JournalChainBroken,
 }
 
 impl TamperEventKind {
@@ -365,6 +367,7 @@ impl TamperEventKind {
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
             Self::GatewayWitnessMissing => "GATEWAY_WITNESS_MISSING",
             Self::LocalAiFlagged => "LOCAL_AI_FLAGGED",
+            Self::JournalChainBroken => "JOURNAL_CHAIN_BROKEN",
         }
     }
 
@@ -391,8 +394,11 @@ impl TamperEventKind {
             | Self::PolicyRollbackAttempt
             | Self::BypassVpnAttempt
             | Self::BypassDnsAttempt => (true, TelemetrySeverity::HighTamper),
-            // Both say that a device was silent, which only the server can observe.
-            Self::GatewayWitnessMissing => (false, TelemetrySeverity::HighTamper),
+            // Both say that a device was silent, which only the server can observe. A broken journal is
+            // found by the server while checking it, and a device cannot vouch for its own journal.
+            Self::GatewayWitnessMissing | Self::JournalChainBroken => {
+                (false, TelemetrySeverity::HighTamper)
+            }
             Self::CriticalDeadman => (false, TelemetrySeverity::CriticalDeadman),
         };
         EventReportRule {
@@ -959,6 +965,7 @@ mod tests {
         for kind in [
             TamperEventKind::CriticalDeadman,
             TamperEventKind::GatewayWitnessMissing,
+            TamperEventKind::JournalChainBroken,
         ] {
             assert!(!kind.report_rule().device_may_report);
         }
