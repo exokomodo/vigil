@@ -29,6 +29,7 @@ Start with [ARCHITECTURE.md](../../ARCHITECTURE.md) for the overview.
 | Device | One enrolled client. `dev_...` |
 | Policy | A signed bundle of filtering and enforcement rules. |
 | Grant | A signed, time-limited exception for one device. |
-| Release | A grant with scope `unenroll`, which ends enforcement on a device. |
+| Release | A message signed by several key holders, which ends enforcement on a device. |
+| Key holder | Somebody whose key a device pinned for releases. |
 | Tamper event | A structured report that protection was attacked, bypassed or lost. |
 | Dead-man's switch | The server check that turns missing heartbeats into an alert. |

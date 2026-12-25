@@ -10,7 +10,8 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use vigil_core::{
-    MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, render_mobileconfig,
+    MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
+    render_mobileconfig,
 };
 use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::state::read_saved;
@@ -19,8 +20,7 @@ use vigil_daemon::status::{
     saved_policy_version,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_DOH_POLICY_TEMPLATE, FIREFOX_DOH_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
-    SYSTEMD_UNIT_TEMPLATE,
+    CHROMIUM_BROWSERS, FIREFOX_DOH_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE,
 };
 use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, sample_foreground};
 use vigil_daemon::{
@@ -72,9 +72,10 @@ fn default_device_name() -> String {
 
 #[derive(Debug, Subcommand)]
 enum Commands {
-    /// Print Linux hardening templates (systemd unit, Polkit rule, Chromium/Firefox `DoH` policies).
+    /// Print Linux hardening templates (systemd unit, Polkit rule, managed browser policies).
     PrintTemplates {
-        /// Template name: `systemd`, `polkit`, `chromium`, `firefox`, or `all`.
+        /// Template name: `systemd`, `polkit`, `chromium`, `chrome`, `brave`, `edge`, `vivaldi`, `opera`,
+        /// `firefox`, or `all`.
         #[arg(long, default_value = "all")]
         kind: String,
     },
@@ -105,6 +106,16 @@ enum Commands {
         /// Pinned Moderator Ed25519 public key (base64url). A device keeps the key it enrolled with.
         #[arg(long, allow_hyphen_values = true)]
         moderator_pk: String,
+
+        /// Public keys (base64url, separated by commas) of the others who can release this device
+        /// together with the pinned Moderator. Used at enrollment only. Without any, the device cannot be
+        /// released until a second key holder is added.
+        #[arg(long, default_value = "", allow_hyphen_values = true)]
+        release_holders: String,
+
+        /// How many key holders have to sign a release. At least 2. Used at enrollment only.
+        #[arg(long, default_value_t = vigil_core::MIN_RELEASE_THRESHOLD)]
+        release_threshold: u32,
 
         /// Human-readable device name.
         #[arg(long, default_value_t = default_device_name())]
@@ -228,7 +239,6 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             match kind.as_str() {
                 "systemd" => println!("{SYSTEMD_UNIT_TEMPLATE}"),
                 "polkit" => println!("{POLKIT_RULE_TEMPLATE}"),
-                "chromium" => println!("{CHROMIUM_DOH_POLICY_TEMPLATE}"),
                 "firefox" => println!("{FIREFOX_DOH_POLICY_TEMPLATE}"),
                 "all" => {
                     println!(
@@ -237,17 +247,22 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     println!(
                         "=== /etc/polkit-1/rules.d/50-vigil-lockdown.rules ===\n{POLKIT_RULE_TEMPLATE}"
                     );
-                    println!(
-                        "=== /etc/chromium/policies/managed/vigil.json ===\n{CHROMIUM_DOH_POLICY_TEMPLATE}"
-                    );
+                    for browser in &CHROMIUM_BROWSERS {
+                        let policy = browser.policy().map_err(|e| e.to_string())?;
+                        println!("=== {} ===\n{policy}", browser.path);
+                    }
                     println!(
                         "=== /etc/firefox/policies/policies.json ===\n{FIREFOX_DOH_POLICY_TEMPLATE}"
                     );
                 }
                 other => {
-                    return Err(format!(
-                        "unknown template '{other}' (expected systemd, polkit, chromium, firefox, or all)"
-                    ));
+                    let Some(browser) = CHROMIUM_BROWSERS.iter().find(|b| b.kind == other) else {
+                        let browsers = CHROMIUM_BROWSERS.map(|b| b.kind).join(", ");
+                        return Err(format!(
+                            "unknown template '{other}' (expected systemd, polkit, {browsers}, firefox, or all)"
+                        ));
+                    };
+                    println!("{}", browser.policy().map_err(|e| e.to_string())?);
                 }
             }
             Ok(ExitCode::SUCCESS)
@@ -273,6 +288,8 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             server_url,
             enrollment_token,
             moderator_pk,
+            release_holders,
+            release_threshold,
             device_name,
             platform,
             dns_bind,
@@ -296,6 +313,11 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     platform,
                     os_version: std::env::consts::OS.to_owned(),
                     protection_tier: ProtectionTier::Tier2Hardened,
+                    release_holders: parse_release_holders(
+                        &pinned_mod_pk,
+                        &release_holders,
+                        release_threshold,
+                    )?,
                     pinned_moderator_pk: pinned_mod_pk,
                     nft_config: NftablesConfig {
                         local_dns_port: dns_bind.port(),
@@ -344,6 +366,24 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => handle_macos_bundle(&out_dir, &binary_path, &config_path, org, server_url)
             .map(|()| ExitCode::SUCCESS),
     }
+}
+
+/// The pinned moderator and the `others`, whose keys are separated by commas.
+fn parse_release_holders(
+    pinned: &ModeratorPublicKey,
+    others: &str,
+    threshold: u32,
+) -> Result<ReleaseKeyHolders, String> {
+    let others = others
+        .split(',')
+        .map(str::trim)
+        .filter(|key| !key.is_empty())
+        .map(ModeratorPublicKey::from_base64url)
+        .collect::<Result<Vec<_>, _>>()
+        .map_err(|e| format!("invalid --release-holders: {e}"))?;
+    let keys = std::iter::once(pinned.clone()).chain(others).collect();
+    ReleaseKeyHolders::at_enrollment(keys, threshold)
+        .map_err(|e| format!("invalid --release-holders or --release-threshold: {e}"))
 }
 
 /// Why the daemon ended without an error.
@@ -795,6 +835,13 @@ mod tests {
         let mut items = vec![
             ("VIGIL_SERVER_URL", SERVER.to_owned()),
             ("VIGIL_MODERATOR_PK", DASH_KEY.to_owned()),
+            (
+                "VIGIL_RELEASE_HOLDERS",
+                token
+                    .filter(|token| !token.is_empty())
+                    .map_or("", |_| "-key-one,key-two")
+                    .to_owned(),
+            ),
         ];
         if let Some(token) = token {
             items.push((ENROLLMENT_TOKEN_ENV, token.to_owned()));
@@ -832,6 +879,7 @@ mod tests {
             server_url,
             enrollment_token,
             moderator_pk,
+            release_holders,
             state_dir,
             ..
         } = cli.command
@@ -841,8 +889,35 @@ mod tests {
         let resolved_token = resolve_enrollment_token(enrollment_token, env_token);
         assert_eq!(server_url, settings[0].1);
         assert_eq!(moderator_pk, settings[1].1);
+        assert_eq!(release_holders, settings[2].1);
         assert_eq!(resolved_token, expected_token);
         assert_eq!(state_dir, Path::new(expected_dir));
+    }
+
+    #[test]
+    fn release_holders_are_checked_before_the_token_is_used() {
+        let key = || {
+            vigil_core::ModeratorKeypair::generate()
+                .public_key()
+                .clone()
+        };
+        let (pinned, second, third) = (key(), key(), key());
+        let others = format!("{}, {}", second.to_base64url(), third.to_base64url());
+        let holders = parse_release_holders(&pinned, &others, 2).expect("holders");
+        assert_eq!(holders.keys(), [pinned.clone(), second, third]);
+        assert!(
+            parse_release_holders(&pinned, "", 2)
+                .expect("one holder")
+                .has_only_one_holder()
+        );
+        for (others, threshold) in [
+            (others.as_str(), 1),
+            (others.as_str(), 4),
+            ("not a key", 2),
+            (pinned.to_base64url().as_str(), 2),
+        ] {
+            assert!(parse_release_holders(&pinned, others, threshold).is_err());
+        }
     }
 
     /// First start with a token, restart with an empty token, and restart after removing the token line.

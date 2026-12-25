@@ -6,6 +6,9 @@
 //! -> offline challenge-response unlock -> clean unenroll
 //! -> signed HMAC webhook & `ntfy` HTTP alert delivery.
 
+#[path = "../../vigil-server/tests/cosigned/mod.rs"]
+mod cosigned;
+
 use std::net::SocketAddr;
 use std::sync::{Arc, Mutex};
 
@@ -347,6 +350,8 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
         .expect("enrollment_token")
         .to_owned();
 
+    let second_kp = ModeratorKeypair::generate();
+
     // 3. Enroll Linux DaemonAgent with InMemoryFirewallBackend & local UDP DNS proxy.
     let fw_backend = Arc::new(InMemoryFirewallBackend::new());
     let mut agent = DaemonAgent::enroll(
@@ -358,6 +363,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
             os_version: "6.12".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
             pinned_moderator_pk: mod_kp.public_key().clone(),
+            release_holders: cosigned::holders(&[&mod_kp, &second_kp], 2),
             nft_config: NftablesConfig::default(),
         },
         100,
@@ -580,44 +586,37 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
 
     let redeemed = agent
         .redeem_offline_code(&challenge, response_code, t_dead)
-        .await
         .expect("redeem offline code");
     assert_eq!(redeemed, OfflineAction::Pause1h);
     // Replaying the same challenge must fail.
     assert!(
         agent
             .redeem_offline_code(&challenge, response_code, t_dead + 5)
-            .await
             .is_err()
     );
 
-    // 11. Clean unenroll via Moderator-signed UnenrollGrant!
-    let unenroll_grant = UnlockGrant {
-        grant_id: "grt_clean_unenroll_1".to_owned(),
-        device_id: device_id.clone(),
-        issued_by_moderator_id: moderator_id,
-        scope: GrantScope::Unenroll,
-        reason: "Planned device retirement".to_owned(),
-        not_before: t_dead,
-        expires_at: t_dead + 3_600,
-        single_use: true,
-    };
-    let unenroll_env = sign_grant(&unenroll_grant, &mod_kp).expect("sign unenroll grant");
-    let unenroll_resp = http
-        .post(format!(
-            "{base_url}/api/v1/mod/devices/{device_id}/unenroll"
-        ))
-        .bearer_auth(&mod_token)
-        .json(&unenroll_env)
-        .send()
-        .await
-        .expect("issue unenroll grant");
-    assert_eq!(unenroll_resp.status(), StatusCode::CREATED);
+    // 11. Clean unenroll with the signatures of two key holders!
+    state
+        .db
+        .create_moderator(
+            "mod_second",
+            "second@vigil.test",
+            "Second",
+            &uuid::Uuid::new_v4().to_string(),
+            &second_kp.public_key().to_base64url(),
+            second_kp.key_id(),
+            t_dead,
+        )
+        .expect("second moderator");
+    state
+        .db
+        .assign_moderator("mod_second", &user_id, "quorum_cosigner", t_dead)
+        .expect("assign");
+    let signers = [(moderator_id.as_str(), &mod_kp), ("mod_second", &second_kp)];
+    let release = cosigned::release(&device_id, (t_dead, t_dead + 3_600));
+    cosigned::store_release(&state.db, &user_id, &release, &signers, "approved", t_dead);
 
-    let did_unenroll = agent
-        .sync_active_grants(t_dead)
-        .await
-        .expect("sync unenroll grant");
+    let did_unenroll = agent.sync_release(t_dead).await.expect("sync release");
     assert!(did_unenroll);
     assert!(agent.is_unenrolled());
     assert_eq!(fw_backend.flush_count(), 1);

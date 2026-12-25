@@ -459,14 +459,14 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
       </div>
       <div class="cells two">
         <div class="stack pad">
-          <p>The rules on your device are signed with a key that your ally keeps. Changing them, pausing them, or releasing the device is your ally’s decision. One ally can release a device, or your group can choose to have two people agree first:</p>
+          <p>The rules on your device are signed with a key that your ally keeps. Changing them or pausing them is your ally’s decision. Releasing the device takes two of the people it trusts:</p>
           <ol class="steps">
             <li>One ally asks to release a device and says why.</li>
-            <li>A second ally reviews the request and approves it.</li>
-            <li>The device gets a signed release, and the server logs who approved it.</li>
+            <li>A second ally reviews the request and signs it too.</li>
+            <li>The device checks both signatures itself, and the server logs who gave them.</li>
           </ol>
-          <p>The server runs the two-person step. The device itself checks one signature. We are working on devices that check for two.</p>
-          <span class="tag">Optional two-person approval works today · two signatures checked by the device in development</span>
+          <p>A device that trusts only one person stays protected, but nobody can release it until a second person is added.</p>
+          <span class="tag">Works on Linux · the phone apps cannot release a device yet</span>
         </div>
         <div class="keys stack pad" aria-hidden="true">
           <div class="key">
@@ -560,7 +560,7 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
             <li>Linux firewall rules against common ways around the filter, checked and repaired at each check-in</li>
             <li>Alerts when a Linux device stops checking in, after 30 minutes to 4 hours in the ready-made profiles</li>
             <li>Reports from Linux of firewall changes, clock changes, restarts, and lookups of known encrypted DNS services</li>
-            <li>Optional two-person approval to release a device, run by the server</li>
+            <li>Linux devices that let go only after two signatures</li>
             <li>A summary in the web console, with streaks and check-ins between you and your ally</li>
             <li>A browser extension that blocks pages by address and search term</li>
           </ul>
@@ -570,7 +570,6 @@ footer .wrap { display: flex; flex-wrap: wrap; justify-content: space-between; g
           <ul>
             <li>Complete clients for macOS, Windows, Android, iPhone and iPad</li>
             <li>Blocking by category, app limits, and curfews</li>
-            <li>Devices that require two signatures before they let go</li>
             <li>On-device understanding of screen content, with interruptions in the moment</li>
             <li>Cross-checking signals against each other and showing the evidence</li>
             <li>Time-use reporting by app and category, and digests sent on a schedule</li>

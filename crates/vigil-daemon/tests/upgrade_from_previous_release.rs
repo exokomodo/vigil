@@ -9,7 +9,7 @@ use std::sync::Arc;
 
 use async_trait::async_trait;
 use serde_json::Value;
-use vigil_core::{ModeratorKeypair, ProtectionTier, TYPE_A, build_query};
+use vigil_core::{ModeratorKeypair, ProtectionTier, ReleaseKeyHolders, TYPE_A, build_query};
 use vigil_daemon::{
     DaemonAgent, DnsProxyError, EnrollOptions, InMemoryFirewallBackend, NftablesConfig, StateStore,
     UpstreamResolver,
@@ -96,6 +96,7 @@ async fn a_new_daemon_enforces_the_policy_signed_under_the_previous_release() {
             os_version: "6.12".to_owned(),
             protection_tier: ProtectionTier::Tier2Hardened,
             pinned_moderator_pk: moderator.public_key().clone(),
+            release_holders: ReleaseKeyHolders::from_single_key(moderator.public_key().clone()),
             nft_config: NftablesConfig::default(),
         },
         100,

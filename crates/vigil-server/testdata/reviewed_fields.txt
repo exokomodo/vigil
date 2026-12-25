@@ -38,6 +38,8 @@ column cross_check_findings.rule TEXT
 column device_moderator_pins.device_id TEXT
 column device_moderator_pins.moderator_id TEXT
 column device_moderator_pins.moderator_key_id TEXT
+column device_release_holders.device_id TEXT
+column device_release_holders.holders_json TEXT
 column devices.deadman_state TEXT
 column devices.device_pk_b64 TEXT
 column devices.id TEXT
@@ -105,9 +107,6 @@ column moderators.id TEXT
 column moderators.password_hash TEXT
 column moderators.signing_key_id TEXT
 column moderators.signing_pk_b64 TEXT
-column offline_release_codes.device_id TEXT
-column offline_release_codes.id TEXT
-column offline_release_codes.moderator_id TEXT
 column policies.device_id TEXT
 column policies.id TEXT
 column policies.moderator_key_id TEXT
@@ -249,6 +248,7 @@ field CheckInRecord.user_id: String
 field CompileListsSummary.categories: Vec<String>
 field CompileListsSummary.out: String
 field CompileListsSummary.payload_sha256: String
+field CosignedEnvelope.payload_jcs: String
 field CreateAccessRequestReq.requested_scope: String
 field CreateAccessRequestReq.user_reason: String
 field CreateCheckInReq.mood: String
@@ -261,7 +261,6 @@ field CreateEnrollmentTokenResp.moderator_key_id: String
 field CreateEnrollmentTokenResp.moderator_pk_b64: String
 field CreateEnrollmentTokenResp.server_pk_b64: String
 field CreateEnrollmentTokenResp.user_id: String
-field CreateUnenrollQuorumReq.reason: String
 field CreateUserReq.display_name: String
 field CreateUserReq.email: Option<String>
 field CrossCheckFinding.confidence: String
@@ -275,11 +274,14 @@ field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
 field DaemonState.moderator_pk_b64: String
 field DaemonState.offline_secret_b64: String
+field DaemonState.refused_releases: BTreeSet<String>
 field DaemonState.refused_policy: Option<String>
 field DaemonState.server_pk_b64: String
 field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
+field DeviceLimits.device_id: String
+field DeviceLimits.device_name: String
 field DeviceRecord.deadman_state: String
 field DeviceRecord.device_pk_b64: String
 field DeviceRecord.id: String
@@ -370,6 +372,12 @@ field HeldPasscodeRecord.holder_id: String
 field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
+field HoldersRecord.holders: Vec<String>
+field KeyHolderChange.device_id: String
+field KeyHolderChange.holders: Vec<String>
+field KeyHolderChange.reason: String
+field KeySignature.moderator_key_id: String
+field KeySignature.signature_ed25519: String
 field JournalEntry.entry_hash: String
 field JournalEntry.signature_ed25519: String
 field JournalEntryBody.device_id: String
@@ -534,6 +542,14 @@ field RegisterModeratorReq.email: String
 field RegisterModeratorReq.password: String
 field RegisterModeratorReq.signing_pk_b64: String
 field RegistrableDomain.0: String
+field ReleaseGrant.device_id: String
+field ReleaseGrant.reason: String
+field ReleaseGrant.release_id: String
+field ReleaseKeyHolders.keys: Vec<ModeratorPublicKey>
+field ReleaseKeyStatus.device_id: String
+field ReleaseKeyStatus.holders: Vec<String>
+field ReleaseSyncResponse.key_holder_change: Option<serde_json::Value>
+field ReleaseSyncResponse.release: Option<serde_json::Value>
 field ReportedAnalysisState.0: String
 field ResolveRequestResp.grant_id: Option<String>
 field ResolveRequestResp.request_id: String
@@ -645,6 +661,7 @@ field UserSummaryResp.status: String
 field UserSummaryResp.user_id: String
 field ValidateModeratorKeyRequest.moderator_pk_b64: String
 field ValidateModeratorKeyResponse.moderator_key_id: String
+field VerifyCosignedRequest.device_id: String
 field VerifyListsSummary.categories: Vec<String>
 field VerifyListsSummary.lookup_categories: Option<Vec<String>>
 field VerifyListsSummary.lookup_domain: Option<String>

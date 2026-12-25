@@ -17,6 +17,7 @@ rust: &rust
   - data/**
   - web/dist/**
   - web/src/app.ts
+  - scripts/e2e/**
 release:
   - *rust
   - .github/workflows/release.yml

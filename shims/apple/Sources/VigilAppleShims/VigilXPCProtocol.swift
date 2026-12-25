@@ -15,7 +15,7 @@ public let vigilDaemonMachServiceName = "com.exokomodo.vigil.daemon.xpc"
     /// Push a freshly verified canonical policy JSON and active UnlockGrants JSON into the extension.
     ///
     /// An implementation must check that the caller is Vigil's own daemon before it touches
-    /// `VigilPolicyStore`, and must ignore `grantsJSON` until `vigil-ffi` can verify a grant (#28).
+    /// `VigilPolicyStore`, and must ignore `grantsJSON` until `vigil-ffi` can verify a grant.
     func reloadPolicy(
         policyJSON: String,
         grantsJSON: String,
@@ -46,7 +46,7 @@ public let vigilDaemonMachServiceName = "com.exokomodo.vigil.daemon.xpc"
 ///
 /// Only code in this module can write to it. A public way in must take a signed envelope and pass it
 /// through `vigil_ffi_verify_policy` with the pinned moderator key. The store holds no grants, because
-/// `vigil-ffi` cannot verify one yet (#28).
+/// `vigil-ffi` cannot verify one yet.
 public final class VigilPolicyStore: @unchecked Sendable {
     public typealias Snapshot = (
         policyJSON: String,

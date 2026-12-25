@@ -28,7 +28,7 @@ the crate named in the section heading.
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. The Linux daemon saves the latest trusted time |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
 | F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
-| F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. `crates/vigil-daemon/src/app_limits.rs` decides limits for the app sessions it is told about, keeps the day's counts across restarts and reports limits reached and overridden. The foreground sampler (F-111) does not tell it about sessions, and nothing else in `vigil-daemon run` does yet, so no device enforces them |
+| F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. `crates/vigil-daemon/src/app_limits.rs` decides limits for the app sessions it is told about, keeps the day's counts across restarts and reports limits reached and overridden. The foreground sampler (F-111) does not tell it about sessions, and nothing else in `vigil-daemon run` does yet, so no device enforces them. The console lists the signed limits for the user and their moderators |
 
 ## Linux client (`crates/vigil-daemon`)
 
@@ -44,7 +44,7 @@ the crate named in the section heading.
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Partial | `vigil-core/src/journal.rs`, `vigil-server/src/journal.rs`, `vigil-daemon/src/journal.rs`. The Linux daemon keeps the journal and sends it after each acknowledged heartbeat. The Apple and Android shims keep none (#25) |
-| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. No test runs them in systemd, Polkit or a browser |
+| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. Managed policies for Firefox and six [Chromium browsers](platforms.md#managed-policies-on-linux). No test in CI runs them in systemd, Polkit or a browser |
 | F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
 
 ## Other clients
@@ -85,7 +85,7 @@ the crate named in the section heading.
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |
-| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret and an `Mdm-Signature` by the identity certificate pinned to it; who issued the certificate is not checked. Commands of a moderator who lost their role are cancelled. Does not send push notifications |
+| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret and an `Mdm-Signature` by the identity certificate pinned to it; who issued the certificate is not checked. Commands of a moderator who lost their role are cancelled, and a profile is removed only after a release. Does not send push notifications |
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
@@ -102,11 +102,11 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-090 | Release checked against a stored grant or a generated offline code | Implemented | `crates/vigil-server/src/api.rs` (`release_basis`). Codes made with `vigilctl` are not recognized |
-| F-091 | Two-moderator release workflow | Implemented | `crates/vigil-server/src/api.rs` (`mod_approve_quorum`). Optional. Counts approvers who still have an acting role. The stored grant must be signed by the key the device pinned |
-| F-092 | Two signatures checked by the device | Planned | #28 |
+| F-090 | Reported release checked against an approved one | Implemented | `crates/vigil-server/src/api.rs` (`supporting_release`) |
+| F-091 | Collecting the signatures for a release | Implemented | `crates/vigil-server/src/release.rs`. Counts moderators who still have an acting role. Signing is done with `vigilctl`, not in the console |
+| F-092 | Several signatures checked by the device | Partial | `crates/vigil-core/src/release.rs`, `crates/vigil-daemon/src/agent/release.rs`. In the daemon. The phone apps cannot release at all, and for a device that only MDM manages the server checks. A device with one key holder cannot be released until another is added |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
-| F-094 | Key generation, and policy and grant signing | Implemented | `crates/vigil-cli/src/main.rs`. The key comes from a file or a command (`src/signing_key.rs`, `src/key_command.rs`) |
+| F-094 | Key generation, and policy, grant and release signing | Implemented | `crates/vigil-cli/src/main.rs`, `crates/vigil-cli/src/release.rs`. The key comes from a file or a command (`src/signing_key.rs`, `src/key_command.rs`) |
 | F-095 | Keys that suit password managers | Partial | `crates/vigil-core/src/key_text.rs`, `web/src/key-setup.ts`. Moderator signing keys only. Saving was tried only in Chromium. `vigilctl` reads and stores keys through [commands you give it](../signing-key-storage.md). Not every recipe there was run |
 | F-122 | Console sign-in that suits password managers | Partial | `web/dist/index.html`, `web/src/app.ts`. No form to register or change a password. Tried only in Chromium (#67) |
 | F-096 | Passkey sign-in | Planned | #68 |

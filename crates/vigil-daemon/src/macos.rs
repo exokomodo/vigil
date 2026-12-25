@@ -583,7 +583,7 @@ fn make_event(
 /// What the `LaunchDaemon` runs. launchd cannot read settings from a file or fill them in, so a shell
 /// exports the settings from `$1` (a systemd-style `EnvironmentFile`) into the process environment and
 /// replaces itself with the daemon binary `$0`, keeping `VIGIL_ENROLLMENT_TOKEN` out of `argv`.
-const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --state-dir /var/db/vigil"#;
+const LAUNCH_SCRIPT: &str = r#"set -a && . "$1" && set +a && exec "$0" run --server-url "$VIGIL_SERVER_URL" --moderator-pk "$VIGIL_MODERATOR_PK" --release-holders "$VIGIL_RELEASE_HOLDERS" --state-dir /var/db/vigil"#;
 
 fn validate_plist_path(name: &str, value: &str) -> Result<(), MacosError> {
     if value.is_empty() || value.chars().any(char::is_control) {
@@ -949,6 +949,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   echo "Missing $CONFIG_PATH. Create it, readable by root only, with these lines:" >&2
   echo "  VIGIL_SERVER_URL=<address of the server>" >&2
   echo "  VIGIL_MODERATOR_PK=<the moderator's public key>" >&2
+  echo "  VIGIL_RELEASE_HOLDERS=<public keys of the others who can release this Mac with the moderator, separated by commas>" >&2
   echo "  VIGIL_ENROLLMENT_TOKEN=<enrollment token, needed for the first start only>" >&2
   exit 1
 fi

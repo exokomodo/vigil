@@ -331,6 +331,7 @@ mod tests {
             blank(),
             moderator.public_key().to_base64url(),
             blank(),
+            vigil_core::ReleaseKeyHolders::from_single_key(moderator.public_key().clone()),
         );
         assert_eq!(saved_policy_version(&state), None);
         state.policy = Some(sign_policy(&policy, &moderator).expect("sign"));

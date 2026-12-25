@@ -1,11 +1,13 @@
+mod cosigned;
+
 use std::sync::Arc;
 
 use axum::http::StatusCode;
 use reqwest::Client;
 use vigil_core::{
-    DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, OfflineSecret, ProtectionTier,
-    ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    sign_device_request, sign_heartbeat,
+    DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload, ModeratorKeypair, OfflineSecret,
+    ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice, UnlockGrantRecord};
@@ -23,8 +25,6 @@ struct Harness {
     notifier: Arc<MemoryNotifier>,
     keypair: DeviceKeypair,
     base_url: String,
-    db_path: std::path::PathBuf,
-    _tmp: tempfile::TempDir,
     server: tokio::task::JoinHandle<()>,
 }
 
@@ -35,9 +35,7 @@ impl Drop for Harness {
 }
 
 async fn harness() -> Harness {
-    let tmp = tempfile::tempdir().expect("tempdir");
-    let db_path = tmp.path().join("vigil.db");
-    let db = Database::open(&db_path, generate_master_key()).expect("open db");
+    let db = Database::open_in_memory(generate_master_key()).expect("open db");
     let clock = Arc::new(ManualServerClock::new(T0));
     let notifier = Arc::new(MemoryNotifier::new());
     let dispatcher = AlertDispatcher::new();
@@ -81,8 +79,6 @@ async fn harness() -> Harness {
         notifier,
         keypair,
         base_url: format!("http://{addr}"),
-        db_path,
-        _tmp: tmp,
         server,
     }
 }
@@ -198,8 +194,8 @@ async fn assert_released(h: &Harness) {
 }
 
 #[tokio::test]
-async fn unenroll_without_grant_reference_is_rejected_on_both_routes() {
-    let metadata = serde_json::json!({ "mechanism": "online_unenroll_grant" });
+async fn unenroll_without_a_named_release_is_rejected_on_both_routes() {
+    let metadata = serde_json::json!({ "mechanism": "cosigned_release" });
 
     let h = harness().await;
     send_heartbeat(&h, clean_unenroll(metadata.clone())).await;
@@ -210,54 +206,102 @@ async fn unenroll_without_grant_reference_is_rejected_on_both_routes() {
     assert_rejected(&h).await;
 }
 
+async fn report_release(h: &Harness, release_id: &str) {
+    let metadata = serde_json::json!({ "release_id": release_id });
+    send_events(h, clean_unenroll(metadata)).await;
+}
+
 #[tokio::test]
-async fn unenroll_with_unusable_grant_is_rejected() {
-    let live = (T0 - 10, T0 + 600);
-    let unusable = [
-        grant("grt", OTHER_DEVICE, &GrantScope::Unenroll, live),
-        grant("grt", DEVICE, &GrantScope::PauseFiltering, live),
-        grant("grt", DEVICE, &GrantScope::Unenroll, (T0 - 600, T0 - 1)),
-        grant("grt", DEVICE, &GrantScope::Unenroll, (T0 + 1, T0 + 600)),
-        grant("grt_unreferenced", DEVICE, &GrantScope::Unenroll, live),
-    ];
-    for record in unusable {
+async fn a_stored_grant_releases_nothing() {
+    for metadata in [
+        serde_json::json!({ "grant_id": "grt" }),
+        serde_json::json!({ "release_id": "grt" }),
+    ] {
         let h = harness().await;
+        let record = grant("grt", DEVICE, &GrantScope::Unenroll, (T0, T0 + 600));
         h.state.db.insert_unlock_grant(&record).expect("grant");
-        send_events(&h, clean_unenroll(serde_json::json!({ "grant_id": "grt" }))).await;
+        send_events(&h, clean_unenroll(metadata)).await;
         assert_rejected(&h).await;
     }
 }
 
 #[tokio::test]
-async fn unenroll_with_revoked_grant_is_rejected() {
+async fn a_release_that_does_not_apply_is_rejected() {
+    let live = (T0 - 10, T0 + 600);
+    let mut old_version = cosigned::release(DEVICE, live);
+    old_version.holders_version = 0;
+    let mut low_threshold = cosigned::release(DEVICE, live);
+    low_threshold.threshold = 1;
+    for release in [
+        cosigned::release(OTHER_DEVICE, live),
+        cosigned::release(DEVICE, (T0 - 600, T0 - 1)),
+        cosigned::release(DEVICE, (T0 + 1, T0 + 600)),
+        old_version,
+        low_threshold,
+    ] {
+        let h = harness().await;
+        cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
+        report_release(&h, &release.release_id).await;
+        assert_rejected(&h).await;
+    }
+}
+
+#[tokio::test]
+async fn a_release_without_enough_trusted_signatures_is_rejected() {
+    let release = cosigned::release(DEVICE, (T0, T0 + 600));
+    let [first, second] = cosigned::SIGNERS;
+    // One signature, one signature stored under two names, a key that the device did not pin, and enough
+    // signatures in a request that nobody approved.
+    for case in 0..4 {
+        let h = harness().await;
+        let db = &h.state.db;
+        let [a, b] = cosigned::add_signers(db, "usr_1", DEVICE, T0);
+        let stranger = ModeratorKeypair::generate();
+        let (signers, status) = match case {
+            0 => (vec![(first, &a)], "approved"),
+            1 => (vec![(first, &a), (second, &a)], "approved"),
+            2 => (vec![(first, &a), ("mod_1", &stranger)], "approved"),
+            _ => (vec![(first, &a), (second, &b)], "pending"),
+        };
+        cosigned::store_release(db, "usr_1", &release, &signers, status, T0);
+        report_release(&h, &release.release_id).await;
+        assert_rejected(&h).await;
+    }
+}
+
+#[tokio::test]
+async fn a_release_ends_when_a_signer_may_no_longer_act() {
     let h = harness().await;
+    let release = cosigned::release(DEVICE, (T0, T0 + 600));
+    cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
     h.state
         .db
-        .insert_unlock_grant(&grant("grt", DEVICE, &GrantScope::Unenroll, (T0, T0 + 600)))
-        .expect("grant");
-    rusqlite::Connection::open(&h.db_path)
-        .expect("open")
-        .execute(
-            "UPDATE unlock_grants SET revoked_at = ?1",
-            [T0.cast_signed()],
-        )
-        .expect("revoke");
-    send_heartbeat(&h, clean_unenroll(serde_json::json!({ "grant_id": "grt" }))).await;
+        .assign_moderator(cosigned::SIGNERS[1], "usr_1", "viewer", T0)
+        .expect("assign");
+    report_release(&h, &release.release_id).await;
     assert_rejected(&h).await;
 }
 
 #[tokio::test]
-async fn unenroll_with_valid_grant_is_accepted_on_both_routes() {
-    let record = grant("grt", DEVICE, &GrantScope::Unenroll, (T0, T0 + 600));
-    let metadata = serde_json::json!({ "grant_id": "grt" });
-
+async fn a_release_that_the_device_does_not_name_is_rejected() {
     let h = harness().await;
-    h.state.db.insert_unlock_grant(&record).expect("grant");
-    send_heartbeat(&h, clean_unenroll(metadata.clone())).await;
+    let release = cosigned::release(DEVICE, (T0, T0 + 600));
+    cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
+    report_release(&h, "rel_other").await;
+    assert_rejected(&h).await;
+}
+
+#[tokio::test]
+async fn an_approved_release_is_accepted_on_both_routes() {
+    let release = cosigned::release(DEVICE, (T0, T0 + 600));
+    let h = harness().await;
+    cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
+    let metadata = serde_json::json!({ "release_id": release.release_id });
+    send_heartbeat(&h, clean_unenroll(metadata)).await;
     assert_released(&h).await;
 
     let h = harness().await;
-    h.state.db.insert_unlock_grant(&record).expect("grant");
-    send_events(&h, clean_unenroll(metadata)).await;
+    cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
+    report_release(&h, &release.release_id).await;
     assert_released(&h).await;
 }

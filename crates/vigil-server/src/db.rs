@@ -2,6 +2,7 @@
 
 mod cross_check;
 mod gaps;
+mod release;
 
 use std::fmt::Write as _;
 use std::path::Path;
@@ -24,13 +25,16 @@ use crate::notify::constant_time_str_eq;
 use crate::pauses::PauseSummary;
 
 mod held_passcodes;
-
-pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 mod journal;
 mod log_chain;
 
+pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+pub use release::{
+    CollectedSignatures, KEY_HOLDERS_ACTION, RELEASE_ACTION, ReportedKeyHolders, cosigned_kind,
+    is_complete,
+};
 mod pauses;
 mod record_views;
 
@@ -79,8 +83,9 @@ pub enum DbError {
     #[error("secret decryption failed")]
     SecretDecryptionFailed,
 
-    /// JSON serialization error.
-    #[error("json error: {0}")]
+    /// JSON serialization error. The text leaves out what `serde_json` says, because that can quote the
+    /// value it could not read.
+    #[error("json error: {:?} at line {}, column {}", .0.classify(), .0.line(), .0.column())]
     Json(#[from] serde_json::Error),
 
     /// The log chain could not be extended or signed.
@@ -103,6 +108,21 @@ pub enum DbError {
         /// The newest version this build knows.
         supported: u32,
     },
+}
+
+/// The error for a row that could not be inserted. `taken` names the unique columns that a caller can
+/// choose the value of, as `SQLite` names them, each with what to say when the value is in use.
+fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
+    if let rusqlite::Error::SqliteFailure(code, Some(text)) = &err
+        && matches!(
+            code.extended_code.get(),
+            rusqlite::ffi::SQLITE_CONSTRAINT_UNIQUE | rusqlite::ffi::SQLITE_CONSTRAINT_PRIMARYKEY
+        )
+        && let Some((_, message)) = taken.iter().find(|(column, _)| text.contains(column))
+    {
+        return DbError::Conflict((*message).to_owned());
+    }
+    err.into()
 }
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
@@ -728,22 +748,6 @@ pub struct KeyReplacement {
     pub stranded_devices: usize,
 }
 
-/// A generated offline code that releases a device (`offline_release_codes`). The code itself is not
-/// stored.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct OfflineReleaseCode {
-    /// Unique ID (`orc_...`).
-    pub id: String,
-    /// The device whose challenge the code answers.
-    pub device_id: String,
-    /// The moderator who generated the code.
-    pub moderator_id: String,
-    /// Counter of the challenge.
-    pub challenge_counter: u32,
-    /// When the code was generated.
-    pub created_at: u64,
-}
-
 /// How many events a moderator may see, whatever a list shows of them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct EventTotals {
@@ -983,91 +987,14 @@ impl WriteTransaction<'_> {
         Ok(role.is_some_and(|role| is_acting_role(&role)))
     }
 
-    /// The moderators who have approved `quorum_id` so far, if it still takes approvals at `now`.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::NotFound`] if there is no such request, [`DbError::Conflict`] if it is no
-    /// longer pending or has expired, or [`DbError::Sqlite`] on failure.
-    pub fn open_quorum_approvers(&self, quorum_id: &str, now: u64) -> Result<Vec<String>, DbError> {
-        let (status, expires_at): (String, i64) = self
-            .0
-            .query_row(
-                "SELECT status, expires_at FROM quorum_requests WHERE id = ?1",
-                params![quorum_id],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?
-            .ok_or_else(|| DbError::NotFound(format!("quorum request {quorum_id} not found")))?;
-        if status != "pending" {
-            return Err(DbError::Conflict(format!(
-                "quorum request {quorum_id} is already {status}"
-            )));
-        }
-        if now > from_i64(expires_at) {
-            return Err(DbError::Conflict(format!(
-                "quorum request {quorum_id} has expired"
-            )));
-        }
-        let mut stmt = self.0.prepare(
-            "SELECT moderator_id FROM quorum_approvals WHERE quorum_id = ?1 ORDER BY moderator_id",
-        )?;
-        let rows = stmt.query_map(params![quorum_id], |r| r.get(0))?;
-        rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
-    }
-
     /// See [`Database::insert_unlock_grant`].
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the grant ID is already stored, or [`DbError::Sqlite`] on
+    /// failure.
     pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
         insert_grant(&self.0, grant)
-    }
-
-    /// See [`Database::create_quorum_request`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn create_quorum_request(&self, req: &QuorumRequestRecord) -> Result<(), DbError> {
-        insert_quorum_request(&self.0, req)
-    }
-
-    /// See [`Database::add_quorum_approval`].
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending,
-    /// or [`DbError::Sqlite`] on failure.
-    pub fn add_quorum_approval(
-        &self,
-        approval: &QuorumApprovalRecord,
-    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
-        insert_quorum_approval(&self.0, approval)
-    }
-
-    /// Record the final approval, store the release grant and mark the request approved.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Conflict`] if the moderator already approved or the request is not pending, or
-    /// [`DbError::Sqlite`] on failure. The caller's transaction must then be dropped, not committed.
-    pub fn finalize_quorum_request(
-        &self,
-        approval: &QuorumApprovalRecord,
-        grant: &UnlockGrantRecord,
-    ) -> Result<Vec<QuorumApprovalRecord>, DbError> {
-        let approvals = insert_quorum_approval(&self.0, approval)?;
-        insert_grant(&self.0, grant)?;
-        resolve_quorum(
-            &self.0,
-            &approval.quorum_id,
-            "approved",
-            Some(&grant.id),
-            approval.approved_at,
-        )?;
-        Ok(approvals)
     }
 
     /// Mark a pending access request as `denied` by `moderator_id`.
@@ -1142,76 +1069,6 @@ impl WriteTransaction<'_> {
         insert_audit(
             &self.0, actor_type, actor_id, action, target_id, details, created_at,
         )
-    }
-
-    /// Remember that a moderator generated an offline code that releases a device.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn insert_offline_release_code(&self, code: &OfflineReleaseCode) -> Result<(), DbError> {
-        self.0.execute(
-            "INSERT INTO offline_release_codes
-                (id, device_id, moderator_id, challenge_counter, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
-            params![
-                code.id,
-                code.device_id,
-                code.moderator_id,
-                code.challenge_counter,
-                to_i64(code.created_at),
-            ],
-        )?;
-        Ok(())
-    }
-
-    /// Find the offline release code that `device_id` reported redeeming, and return its ID. This uses
-    /// up every code generated for the device so far.
-    ///
-    /// The code must have been generated at `not_before` or later by a moderator who still has an
-    /// acting role for the device's user. Since then the device must have reported an
-    /// `OFFLINE_UNLOCK_USED` event for a release with the same challenge counter.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    pub fn consume_offline_release_code(
-        &self,
-        device_id: &str,
-        not_before: u64,
-        now_ts: u64,
-    ) -> Result<Option<String>, DbError> {
-        let mut stmt = self.0.prepare(
-            "SELECT c.id, c.moderator_id, d.user_id
-             FROM offline_release_codes c
-             JOIN devices d ON d.id = c.device_id
-             WHERE c.device_id = ?1 AND c.consumed_at IS NULL AND c.created_at >= ?2
-               AND EXISTS (
-                   SELECT 1 FROM tamper_events te
-                   WHERE te.device_id = c.device_id
-                     AND te.kind = 'OFFLINE_UNLOCK_USED'
-                     AND te.received_at >= c.created_at
-                     AND json_extract(te.metadata_json, '$.action') = 'clean_unenroll'
-                     AND json_extract(te.metadata_json, '$.challenge_counter') = c.challenge_counter
-               )
-             ORDER BY c.created_at DESC, c.rowid DESC",
-        )?;
-        let candidates = stmt
-            .query_map(params![device_id, to_i64(not_before)], |r| {
-                Ok((r.get(0)?, r.get(1)?, r.get(2)?))
-            })?
-            .collect::<Result<Vec<(String, String, String)>, _>>()?;
-        for (id, moderator_id, user_id) in candidates {
-            if holds_acting_role(&self.0, &moderator_id, &user_id)? {
-                self.0.execute(
-                    "UPDATE offline_release_codes SET consumed_at = ?2
-                     WHERE device_id = ?1 AND consumed_at IS NULL",
-                    params![device_id, to_i64(now_ts)],
-                )?;
-                return Ok(Some(id));
-            }
-        }
-        Ok(None)
     }
 }
 
@@ -1544,17 +1401,11 @@ impl Database {
                 recorded_at       INTEGER NOT NULL
             );
 
-            CREATE TABLE IF NOT EXISTS offline_release_codes (
-                id                TEXT PRIMARY KEY,
-                device_id         TEXT NOT NULL REFERENCES devices(id),
-                moderator_id      TEXT NOT NULL REFERENCES moderators(id),
-                challenge_counter INTEGER NOT NULL,
-                created_at        INTEGER NOT NULL,
-                consumed_at       INTEGER
+            CREATE TABLE IF NOT EXISTS device_release_holders (
+                device_id    TEXT PRIMARY KEY REFERENCES devices(id),
+                holders_json TEXT NOT NULL,
+                reported_at  INTEGER NOT NULL
             );
-
-            CREATE INDEX IF NOT EXISTS idx_offline_release_codes_device
-                ON offline_release_codes (device_id);
 
             -- Earlier versions let a heartbeat change the state of a released device.
             UPDATE devices SET deadman_state = 'unenrolled'
@@ -1835,7 +1686,22 @@ impl Database {
                 to_i64(created_at),
                 only_if_first
             ],
-        )?;
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[
+                    (
+                        "moderators.email",
+                        "a moderator with this email address is already registered",
+                    ),
+                    (
+                        "moderators.signing_key_id",
+                        "a moderator with this signing key is already registered; each moderator needs a key of their own",
+                    ),
+                ],
+            )
+        })?;
         if inserted == 0 {
             return Err(DbError::Conflict(
                 "a moderator is already registered".to_owned(),
@@ -1945,7 +1811,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the email address is in use, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_user(
         &self,
@@ -1962,7 +1829,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the email address is in use, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn create_user_with_primary(
         &self,
@@ -2165,8 +2033,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, or
-    /// [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, [`DbError::NotFound`] if
+    /// there is no such moderator, or [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn change_assignment(
         &self,
@@ -2180,6 +2048,16 @@ impl Database {
         let tx = conn.transaction()?;
         let current = list_assignments(&tx, user_id)?;
         check_assignment_change(&current, caller_id, moderator_id, role)?;
+        let exists: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM moderators WHERE id = ?1)",
+            [moderator_id],
+            |r| r.get(0),
+        )?;
+        if !exists {
+            return Err(DbError::NotFound(
+                "no moderator has the ID in moderator_id".to_owned(),
+            ));
+        }
         let assignment = upsert_assignment(&tx, moderator_id, user_id, role, now)?;
         tx.commit()?;
         Ok(assignment)
@@ -2665,7 +2543,19 @@ impl Database {
                 policy.signature_b64,
                 to_i64(policy.created_at),
             ],
-        )?;
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[
+                    ("policies.id", "a policy with this ID was already published"),
+                    (
+                        "idx_policies_unique_version",
+                        "a policy with this version was already published",
+                    ),
+                ],
+            )
+        })?;
         Ok(())
     }
 
@@ -2772,7 +2662,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if the grant ID is already stored, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_unlock_grant(&self, grant: &UnlockGrantRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
@@ -3523,7 +3414,8 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Sqlite`] on failure.
+    /// Returns [`DbError::Conflict`] if `command_uuid` was already queued, or [`DbError::Sqlite`] on
+    /// failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn enqueue_mdm_command(
         &self,
@@ -3547,7 +3439,16 @@ impl Database {
                 queued_by,
                 to_i64(created_at),
             ],
-        )?;
+        )
+        .map_err(|err| {
+            insert_error(
+                err,
+                &[(
+                    "mdm_commands.command_uuid",
+                    "a command with this command_uuid was already queued",
+                )],
+            )
+        })?;
         Ok(MdmCommandRecord {
             command_uuid: command_uuid.to_owned(),
             udid: udid.to_owned(),
@@ -3566,7 +3467,8 @@ impl Database {
     /// atomically marking it `sent` with `sent_at = now_ts`.
     ///
     /// A command is deliverable only while the moderator who queued it has an acting role for the
-    /// device's user. Others are marked `cancelled`, each with an `MDM_COMMAND_NOT_DELIVERED` audit
+    /// device's user. A `RemoveProfile` command also needs an approved release for the device. Others are
+    /// marked `cancelled`, each with an `MDM_COMMAND_NOT_DELIVERED` audit
     /// entry.
     ///
     /// # Errors
@@ -3580,24 +3482,37 @@ impl Database {
     ) -> Result<Option<MdmCommandRecord>, DbError> {
         let mut conn = self.conn.lock().expect("db lock");
         let tx = conn.transaction()?;
-        let user_id: Option<String> = tx
+        let device: Option<(String, String)> = tx
             .query_row(
-                "SELECT d.user_id FROM mdm_enrollments e JOIN devices d ON d.id = e.device_id
+                "SELECT d.id, d.user_id FROM mdm_enrollments e JOIN devices d ON d.id = e.device_id
                  WHERE e.udid = ?1",
                 params![udid],
-                |r| r.get(0),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()?;
+        let released = match &device {
+            Some((device_id, _)) => {
+                release::approved_release(&tx, device_id, None, now_ts)?.is_some()
+            }
+            None => false,
+        };
         let mut deliverable = None;
         while let Some(mut cmd) = oldest_undelivered_mdm_command(&tx, udid)? {
-            let may_deliver = match (&cmd.queued_by, &user_id) {
+            let issuer_may_act = match (&cmd.queued_by, &device) {
                 (None, _) => true,
-                (Some(moderator_id), Some(user_id)) => {
+                (Some(moderator_id), Some((_, user_id))) => {
                     holds_acting_role(&tx, moderator_id, user_id)?
                 }
                 (Some(_), None) => false,
             };
-            if may_deliver {
+            let refusal = if !issuer_may_act {
+                Some("issuer_has_no_acting_role")
+            } else if cmd.request_type == "RemoveProfile" && !released {
+                Some("no_release_signed_by_enough_key_holders")
+            } else {
+                None
+            };
+            let Some(reason) = refusal else {
                 tx.execute(
                     "UPDATE mdm_commands SET status = 'sent', sent_at = ?2 WHERE command_uuid = ?1",
                     params![&cmd.command_uuid, to_i64(now_ts)],
@@ -3606,7 +3521,7 @@ impl Database {
                 cmd.sent_at = Some(now_ts);
                 deliverable = Some(cmd);
                 break;
-            }
+            };
             tx.execute(
                 "UPDATE mdm_commands SET status = 'cancelled', completed_at = ?2
                  WHERE command_uuid = ?1",
@@ -3622,7 +3537,7 @@ impl Database {
                     "udid": cmd.udid,
                     "request_type": cmd.request_type,
                     "queued_by": cmd.queued_by,
-                    "reason": "issuer_has_no_acting_role",
+                    "reason": reason,
                 }),
                 now_ts,
             )?;
@@ -4510,7 +4425,16 @@ fn insert_user(
         "INSERT INTO users (id, display_name, email, status, created_at)
          VALUES (?1, ?2, ?3, 'active', ?4)",
         params![id, display_name, norm_email, to_i64(created_at)],
-    )?;
+    )
+    .map_err(|err| {
+        insert_error(
+            err,
+            &[(
+                "users.email",
+                "a user with this email address already exists",
+            )],
+        )
+    })?;
     Ok(UserRecord {
         id: id.to_owned(),
         display_name: display_name.to_owned(),
@@ -4808,7 +4732,16 @@ fn insert_grant(conn: &Connection, grant: &UnlockGrantRecord) -> Result<(), DbEr
             grant.signature_b64,
             to_i64(grant.created_at),
         ],
-    )?;
+    )
+    .map_err(|err| {
+        insert_error(
+            err,
+            &[(
+                "unlock_grants.id",
+                "a grant with this ID was already submitted",
+            )],
+        )
+    })?;
     Ok(())
 }
 

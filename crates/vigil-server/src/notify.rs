@@ -69,6 +69,8 @@ pub enum NoticeKind {
     UnknownEventKind,
     /// Nobody confirmed for a long time that a passcode is still held.
     HeldPasscodeCheckDue,
+    /// A device pinned other key holders, as enough of the previous ones had signed.
+    ReleaseKeysChanged,
     /// The weekly summary of a user's time use, gaps and pauses.
     WeeklyTimeUseDigest,
 }
@@ -83,6 +85,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
+            Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
         }
     }
@@ -101,6 +104,9 @@ impl AlertKind {
                 "Device reported something this server is too old to understand"
             }
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
+            Self::Notice(NoticeKind::ReleaseKeysChanged) => {
+                "The keys that can release a device changed"
+            }
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
         }
     }
@@ -1667,6 +1673,7 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");
             assert_eq!(json, kind.as_str());

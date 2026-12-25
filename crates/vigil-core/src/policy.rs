@@ -579,7 +579,8 @@ pub enum GrantScope {
     PauseFiltering,
     /// Approved travel / offline grace window for dead-man's-switch tracking.
     TravelWindow,
-    /// Clean unenrollment authorization.
+    /// Releases nothing any more. Earlier versions released a device for a grant with this scope and one
+    /// signature. See [`crate::release`].
     Unenroll,
 }
 

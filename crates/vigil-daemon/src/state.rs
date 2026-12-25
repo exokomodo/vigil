@@ -6,15 +6,21 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{DevicePublicKey, GrantUses, JournalError, SignedEnvelope, UsageAggregator};
+use vigil_core::{
+    DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders, SignedEnvelope, UsageAggregator,
+};
 
 use crate::app_limits::AppLimitTracker;
 use crate::journal::{JOURNAL_FILE, Journal};
 use crate::outbox::Outbox;
 
-/// Version of the file layout. A daemon refuses a file with any other number, and says so apart
+/// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.
-const FORMAT: u32 = 1;
+const FORMAT: u32 = 2;
+
+/// Layout without [`DaemonState::release_holders`]. The file is replaced by one in the current layout with
+/// the next save.
+const FORMAT_WITH_ONE_KEY: u32 = 1;
 
 const STATE_FILE: &str = "state.json";
 const TEMPORARY_FILE: &str = "state.json.tmp";
@@ -73,7 +79,7 @@ struct Format {
 /// It holds the device's private key and offline secret, so it has no `Debug` output.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct DaemonState {
-    /// Always [`FORMAT`].
+    /// [`FORMAT`], or [`FORMAT_WITH_ONE_KEY`] in a file of an earlier version.
     format: u32,
     /// Device ID that the server assigned.
     pub device_id: String,
@@ -86,6 +92,10 @@ pub struct DaemonState {
     pub offline_secret_b64: String,
     /// Moderator key pinned at enrollment.
     pub moderator_pk_b64: String,
+    /// The keys that can release the device. Only a file of an earlier version has none, and then the
+    /// pinned moderator key is the only one.
+    #[serde(default)]
+    pub release_holders: Option<ReleaseKeyHolders>,
     /// Server key received at enrollment.
     pub server_pk_b64: String,
     /// Highest sequence number the server may have seen.
@@ -106,6 +116,9 @@ pub struct DaemonState {
     /// Uses of single-use grants. Files from before they were recorded do not have it.
     #[serde(default)]
     pub grant_uses: GrantUses,
+    /// Hashes of the releases and key holder changes that were refused, so that each is reported once.
+    #[serde(default)]
+    pub refused_releases: BTreeSet<String>,
     /// When the server last acknowledged a heartbeat, by the device's wall clock. Files from before it
     /// was recorded do not have it.
     #[serde(default)]
@@ -134,6 +147,7 @@ impl DaemonState {
         offline_secret_b64: String,
         moderator_pk_b64: String,
         server_pk_b64: String,
+        release_holders: ReleaseKeyHolders,
     ) -> Self {
         Self {
             format: FORMAT,
@@ -142,6 +156,7 @@ impl DaemonState {
             device_key_b64,
             offline_secret_b64,
             moderator_pk_b64,
+            release_holders: Some(release_holders),
             server_pk_b64,
             last_seq: 0,
             offline_counter: 0,
@@ -151,6 +166,7 @@ impl DaemonState {
             unreadable_grants: BTreeSet::new(),
             refused_policy: None,
             grant_uses: GrantUses::default(),
+            refused_releases: BTreeSet::new(),
             last_heartbeat_ack_at: None,
             app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
@@ -306,10 +322,14 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
             found: format,
         });
     }
-    if format != FORMAT {
-        return Err(unreadable(format!("unknown format {format}")));
+    let state: DaemonState = serde_json::from_slice(&raw).map_err(invalid)?;
+    match (format, &state.release_holders) {
+        (FORMAT, Some(_)) | (FORMAT_WITH_ONE_KEY, None) => Ok(Some(state)),
+        (FORMAT | FORMAT_WITH_ONE_KEY, _) => {
+            Err(unreadable("the release key holders do not fit".to_owned()))
+        }
+        _ => Err(unreadable(format!("unknown format {format}"))),
     }
-    serde_json::from_slice(&raw).map(Some).map_err(invalid)
 }
 
 /// Options for a file that only the current user can read.
@@ -330,11 +350,21 @@ pub(crate) fn io_error(path: &Path, source: io::Error) -> StateError {
 
 #[cfg(test)]
 mod tests {
+    use vigil_core::ModeratorKeypair;
+
     use super::*;
 
     fn state(device_id: &str) -> DaemonState {
         let blank = String::new;
-        DaemonState::new(device_id.to_owned(), blank(), blank(), blank(), blank())
+        let key = ModeratorKeypair::generate().public_key().clone();
+        DaemonState::new(
+            device_id.to_owned(),
+            blank(),
+            blank(),
+            blank(),
+            blank(),
+            ReleaseKeyHolders::from_single_key(key),
+        )
     }
 
     #[test]
@@ -423,6 +453,21 @@ mod tests {
         older.format = 0;
         store.save(&older).expect("save");
         assert!(matches!(store.load(), Err(StateError::Unreadable { .. })));
+    }
+
+    #[test]
+    fn a_file_without_key_holders_is_only_accepted_from_an_earlier_version() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let mut saved = state("dev_1");
+        saved.release_holders = None;
+        store.save(&saved).expect("save");
+        assert!(matches!(store.load(), Err(StateError::Unreadable { .. })));
+
+        saved.format = FORMAT_WITH_ONE_KEY;
+        store.save(&saved).expect("save");
+        let loaded = store.load().expect("load").expect("state");
+        assert!(loaded.release_holders.is_none());
     }
 
     #[test]

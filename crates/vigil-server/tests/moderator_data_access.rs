@@ -107,7 +107,7 @@ fn device_of(user: &str) -> String {
     format!("dev_{user}")
 }
 
-/// A pending release request for `user`, opened with a grant attached.
+/// A pending release request for `user`, with one signature.
 fn seed_quorum(db: &Database, user: &str, payload: &str, signature: &str) {
     let id = format!("qrm_{user}");
     db.create_quorum_request(&QuorumRequestRecord {
@@ -442,11 +442,12 @@ async fn acting_roles_read_mdm_command_contents() {
 }
 
 #[tokio::test]
-async fn viewer_reads_quorum_requests_without_the_attached_grant() {
+async fn viewer_reads_quorum_requests_without_the_signed_message() {
     let h = harness();
     let (status, body) = h.get(VIEWER, "mod/quorum").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().expect("list").len(), 1);
+    assert!(body[0].get("envelope").is_none());
     let request = &body[0]["request"];
     assert_eq!(request["id"], format!("qrm_{SAM}"));
     assert_eq!(request["status"], "pending");
@@ -467,7 +468,7 @@ async fn viewer_reads_quorum_requests_without_the_attached_grant() {
 }
 
 #[tokio::test]
-async fn acting_roles_read_the_grant_attached_to_a_quorum_request() {
+async fn acting_roles_read_the_signed_message_of_a_quorum_request() {
     let h = harness();
     for (moderator, _) in ACTING {
         let (status, body) = h.get(moderator, "mod/quorum").await;

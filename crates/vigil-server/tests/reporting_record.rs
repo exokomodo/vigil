@@ -2,6 +2,7 @@
 //! the audit log holds no text from a device or user, releases and MDM commands are recorded for what
 //! they are, and a released device stays released.
 
+mod cosigned;
 #[path = "support/mdm_signer.rs"]
 mod mdm_signer;
 
@@ -22,7 +23,7 @@ use vigil_core::{
     TelemetrySeverity, device_short_id, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
-use vigil_server::db::{Database, NewDevice, TamperEventRecord, UnlockGrantRecord};
+use vigil_server::db::{Database, NewDevice, TamperEventRecord};
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::dns_gateway::GatewayWitness;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -142,7 +143,7 @@ fn severe() -> TelemetryEvent {
     )
 }
 
-/// What the daemon reports when it releases itself with an offline code.
+/// What a daemon of an earlier version reports when it releases itself with an offline code.
 fn offline_release(counter: u32) -> [TelemetryEvent; 2] {
     [
         event(
@@ -156,6 +157,15 @@ fn offline_release(counter: u32) -> [TelemetryEvent; 2] {
             json!({ "mechanism": "offline_action_9" }),
         ),
     ]
+}
+
+/// What a daemon reports when it accepted a release.
+fn signed_release(release_id: &str) -> TelemetryEvent {
+    event(
+        TamperEventKind::CleanUnenroll,
+        TelemetrySeverity::Info,
+        json!({ "mechanism": "cosigned_release", "release_id": release_id }),
+    )
 }
 
 impl Harness {
@@ -236,22 +246,15 @@ impl Harness {
         self.send(request).await.0
     }
 
-    /// Release the laptop with an offline code.
-    async fn release_laptop(&self) {
-        self.generate_code(LAPTOP, "clean_unenroll", 4).await;
-        let status = self.report(LAPTOP, &offline_release(4)).await;
+    /// Release the laptop with the signatures of two moderators, and return what it reported.
+    async fn release_laptop(&self) -> TelemetryEvent {
+        let release = cosigned::release(LAPTOP, (T0, T0 + DAY));
+        cosigned::approve_release(&self.state.db, SAM, &release, T0);
+        let report = signed_release(&release.release_id);
+        let status = self.report(LAPTOP, std::slice::from_ref(&report)).await;
         assert_eq!(status, StatusCode::OK);
         assert_eq!(self.device(LAPTOP).deadman_state, "unenrolled");
-    }
-
-    async fn generate_code(&self, device: &str, action: &str, counter: u32) {
-        let challenge = Challenge::new(device_short_id(device), counter, four_bytes());
-        self.moderator(
-            Method::POST,
-            &format!("mod/devices/{device}/offline-code"),
-            &json!({ "challenge": challenge.encode(), "action": action }),
-        )
-        .await;
+        report
     }
 
     fn sql(&self, statement: &str) {
@@ -450,21 +453,29 @@ async fn severe_events_beyond_the_limit_are_counted() {
     assert_eq!(headers["x-severe-events-not-shown"], "50");
 }
 
-fn unenroll_grant(id: &str) -> UnlockGrantRecord {
-    UnlockGrantRecord {
-        id: id.to_owned(),
-        device_id: LAPTOP.to_owned(),
-        moderator_id: PRIMARY.to_owned(),
-        scope_json: serde_json::to_string(&GrantScope::Unenroll).expect("scope"),
-        reason: "test".to_owned(),
-        not_before: T0,
-        expires_at: T0 + 600,
-        payload_jcs: "{}".to_owned(),
-        moderator_key_id: random(),
-        signature_b64: String::new(),
-        revoked_at: None,
-        created_at: T0,
+async fn send_mdm_messages_holding(h: &Harness, text: &str) {
+    let query = h.enroll_mdm();
+    let message = |kind| {
+        [
+            ("MessageType", kind),
+            ("UDID", UDID),
+            ("Topic", text),
+            ("PushMagic", text),
+            ("Token", text),
+        ]
+    };
+    for kind in ["Authenticate", "TokenUpdate"] {
+        let (status, _) = h.mdm("checkin", &query, &message(kind)).await;
+        assert_eq!(status, StatusCode::OK);
     }
+    let answer = [
+        ("Status", "Acknowledged"),
+        ("UDID", UDID),
+        ("CommandUUID", text),
+    ];
+    assert_eq!(h.mdm("connect", &query, &answer).await.0, StatusCode::OK);
+    let (status, _) = h.mdm("checkin", &query, &message("CheckOut")).await;
+    assert_eq!(status, StatusCode::OK);
 }
 
 #[tokio::test]
@@ -499,31 +510,10 @@ async fn the_audit_log_holds_no_text_from_a_device_or_user() {
         .await;
     assert_eq!(status, StatusCode::CREATED);
 
-    let query = h.enroll_mdm();
-    let message = |kind| {
-        [
-            ("MessageType", kind),
-            ("UDID", UDID),
-            ("Topic", text),
-            ("PushMagic", text),
-            ("Token", text),
-        ]
-    };
-    for kind in ["Authenticate", "TokenUpdate"] {
-        let (status, _) = h.mdm("checkin", &query, &message(kind)).await;
-        assert_eq!(status, StatusCode::OK);
-    }
-    let answer = [
-        ("Status", "Acknowledged"),
-        ("UDID", UDID),
-        ("CommandUUID", text),
-    ];
-    assert_eq!(h.mdm("connect", &query, &answer).await.0, StatusCode::OK);
-    let (status, _) = h.mdm("checkin", &query, &message("CheckOut")).await;
-    assert_eq!(status, StatusCode::OK);
+    send_mdm_messages_holding(&h, text).await;
 
-    let grant = unenroll_grant("grt_1");
-    h.state.db.insert_unlock_grant(&grant).expect("grant");
+    let release = cosigned::release(LAPTOP, (T0, T0 + 600));
+    cosigned::approve_release(&h.state.db, SAM, &release, T0);
     let claim = |metadata| {
         event(
             TamperEventKind::CleanUnenroll,
@@ -536,7 +526,7 @@ async fn the_audit_log_holds_no_text_from_a_device_or_user() {
     let mut first = severe();
     first.event_id.clone_from(&conflicting.event_id);
     let events = [
-        claim(json!({ "grant_id": text, "note": text })),
+        claim(json!({ "release_id": text, "note": text })),
         event(
             TamperEventKind::CriticalDeadman,
             TelemetrySeverity::Info,
@@ -544,7 +534,7 @@ async fn the_audit_log_holds_no_text_from_a_device_or_user() {
         ),
         first,
         conflicting,
-        claim(json!({ "grant_id": "grt_1", "note": text })),
+        claim(json!({ "release_id": release.release_id, "note": text })),
     ];
     assert_eq!(h.report(LAPTOP, &events).await, StatusCode::OK);
 
@@ -563,7 +553,10 @@ async fn the_audit_log_holds_no_text_from_a_device_or_user() {
     ] {
         assert_eq!(h.audited(action).len(), 1, "{action}");
     }
-    assert_eq!(h.audited("CLEAN_UNENROLL")[0]["grant_id"], "grt_1");
+    assert_eq!(
+        h.audited("CLEAN_UNENROLL"),
+        [json!({ "release_id": release.release_id })]
+    );
     for entry in h.state.db.list_audit_log(1_000).expect("audit") {
         let fields = [
             Some(&entry.details_json),
@@ -576,61 +569,54 @@ async fn the_audit_log_holds_no_text_from_a_device_or_user() {
 }
 
 #[tokio::test]
-async fn a_release_by_a_generated_offline_code_is_accepted_once() {
+async fn a_signed_release_is_accepted_once() {
     let h = harness();
-    h.generate_code(LAPTOP, "clean_unenroll", 4).await;
-    let report = offline_release(4);
-    h.clock.advance(3_000);
-    assert_eq!(h.report(LAPTOP, &report).await, StatusCode::OK);
-    let laptop = h.device(LAPTOP);
-    assert_eq!(laptop.deadman_state, "unenrolled");
-    assert_eq!(laptop.unenrolled_at, Some(T0 + 3_000));
-    let accepted = ["OFFLINE_UNLOCK_USED", "CLEAN_UNENROLL"];
-    assert_eq!(h.stored_kinds(), accepted);
+    let report = h.release_laptop().await;
+    assert_eq!(h.device(LAPTOP).unenrolled_at, Some(T0));
+    assert_eq!(h.stored_kinds(), ["CLEAN_UNENROLL"]);
     let audited = h.audited("CLEAN_UNENROLL");
-    assert_eq!(audited.len(), 1);
-    assert!(audited[0]["offline_release_code_id"].is_string());
+    assert_eq!(
+        audited,
+        [json!({ "release_id": report.metadata["release_id"] })]
+    );
 
-    // Repeating the report, or reporting another release, changes nothing.
-    for later in [report, offline_release(4)] {
-        assert_eq!(h.report(LAPTOP, &later).await, StatusCode::FORBIDDEN);
-        assert_eq!(h.stored_kinds(), accepted);
-    }
+    // Repeating the report changes nothing.
+    assert_eq!(h.report(LAPTOP, &[report]).await, StatusCode::FORBIDDEN);
+    assert_eq!(h.stored_kinds(), ["CLEAN_UNENROLL"]);
     assert_eq!(h.device(LAPTOP).deadman_state, "unenrolled");
-}
-
-#[tokio::test]
-async fn a_generated_offline_code_supports_one_release_only() {
-    let h = harness();
-    h.generate_code(LAPTOP, "clean_unenroll", 4).await;
-    let consume = || {
-        h.state
-            .db
-            .in_transaction(|tx| tx.consume_offline_release_code(LAPTOP, T0, T0))
-            .expect("consume")
-    };
-    let [used, _] = offline_release(4);
-    assert_eq!(h.report(LAPTOP, &[used]).await, StatusCode::OK);
-    assert!(consume().is_some());
-    assert_eq!(consume(), None);
 }
 
 #[tokio::test]
 async fn a_code_is_generated_only_for_a_challenge_of_the_same_device() {
     let h = harness();
-    for action in ["clean_unenroll", "pause_1h"] {
-        let status = h.request_code(LAPTOP, PHONE, action).await;
-        assert_eq!(status, StatusCode::BAD_REQUEST);
-    }
+    let refused = h.request_code(LAPTOP, PHONE, "pause_1h").await;
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
     assert_eq!(h.audited("OFFLINE_CODE_GENERATED").len(), 0);
-    // Nothing was recorded that could support a release.
-    let release = offline_release(4);
-    assert_eq!(h.report(LAPTOP, &release).await, StatusCode::OK);
-    assert_eq!(h.device(LAPTOP).unenrolled_at, None);
 
-    let status = h.request_code(LAPTOP, LAPTOP, "clean_unenroll").await;
+    let status = h.request_code(LAPTOP, LAPTOP, "pause_1h").await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(h.audited("OFFLINE_CODE_GENERATED").len(), 1);
+}
+
+#[tokio::test]
+async fn no_offline_code_releases_a_device() {
+    let h = harness();
+    let status = h.request_code(LAPTOP, LAPTOP, "clean_unenroll").await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert_eq!(h.audited("OFFLINE_CODE_GENERATED").len(), 0);
+
+    // A daemon of an earlier version may still take a code from an earlier `vigilctl`.
+    let status = h.report(LAPTOP, &offline_release(4)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(h.device(LAPTOP).deadman_state, "tamper_suspected");
+    assert_eq!(h.device(LAPTOP).unenrolled_at, None);
+    let stored = h.stored();
+    assert_eq!(stored[1].kind, "UNINSTALL_ATTEMPT");
+    assert_eq!(stored[1].severity, "HIGH_TAMPER");
+    let metadata: Value = serde_json::from_str(&stored[1].metadata_json).expect("metadata");
+    let reason = "clean_unenroll_without_valid_release";
+    assert_eq!(metadata["reason"], reason);
+    assert_eq!(h.audited("CLEAN_UNENROLL_REJECTED")[0]["reason"], reason);
 }
 
 #[tokio::test]
@@ -776,77 +762,73 @@ async fn a_silent_gateway_device_is_reported_by_a_later_sweep_if_the_first_canno
     );
 }
 
-#[tokio::test]
-async fn an_offline_release_without_a_matching_recent_code_is_recorded_as_such() {
-    // (device, action and counter of the generated code, seconds until the report, issuer's role then)
-    let cases = [
-        (LAPTOP, "pause_24h", 4, 60, "backup"),
-        (LAPTOP, "clean_unenroll", 3, 60, "backup"),
-        (PHONE, "clean_unenroll", 4, 60, "backup"),
-        (LAPTOP, "clean_unenroll", 4, DAY + 1, "backup"),
-        (LAPTOP, "clean_unenroll", 4, 60, "viewer"),
-    ];
-    for (device, action, counter, delay, role) in cases {
-        let h = harness();
-        h.generate_code(device, action, counter).await;
-        h.state
-            .db
-            .assign_moderator(BACKUP, SAM, role, T0)
-            .expect("assign");
-        h.clock.advance(delay);
-        let status = h.report(LAPTOP, &offline_release(4)).await;
-        assert_eq!(status, StatusCode::OK);
-        assert_eq!(h.device(LAPTOP).deadman_state, "tamper_suspected");
-        assert_eq!(h.device(LAPTOP).unenrolled_at, None);
-
-        let stored = h.stored();
-        assert_eq!(stored[1].kind, "UNINSTALL_ATTEMPT");
-        assert_eq!(stored[1].severity, "HIGH_TAMPER");
-        let metadata: Value = serde_json::from_str(&stored[1].metadata_json).expect("metadata");
-        let reason = "offline_release_without_matching_generated_code";
-        assert_eq!(metadata["reason"], reason);
-        assert_eq!(h.audited("CLEAN_UNENROLL_REJECTED")[0]["reason"], reason);
-    }
-}
-
-#[tokio::test]
-async fn a_generated_offline_code_supports_only_a_report_of_using_it() {
-    let h = harness();
-    h.generate_code(LAPTOP, "clean_unenroll", 4).await;
-    let [used, release] = offline_release(4);
-    // A release that names a grant is judged by that grant.
-    let mut online = release.clone();
-    online.event_id = random();
-    online.metadata = json!({ "mechanism": "offline_action_9", "grant_id": "grt_unknown" });
-    let status = h.report(LAPTOP, &[release, used, online]).await;
-    assert_eq!(status, StatusCode::OK);
-    assert_eq!(
-        h.stored_kinds(),
-        [
-            "UNINSTALL_ATTEMPT",
-            "OFFLINE_UNLOCK_USED",
-            "UNINSTALL_ATTEMPT"
-        ]
+/// What an earlier version had and this one does not, with a request that one moderator opened.
+const EARLIER_VERSION: &str = "DROP TABLE device_release_holders;
+    CREATE TABLE offline_release_codes (
+        id TEXT PRIMARY KEY,
+        device_id TEXT NOT NULL REFERENCES devices(id),
+        moderator_id TEXT NOT NULL REFERENCES moderators(id),
+        challenge_counter INTEGER NOT NULL,
+        created_at INTEGER NOT NULL,
+        consumed_at INTEGER
     );
-    assert_eq!(h.device(LAPTOP).unenrolled_at, None);
-}
+    INSERT INTO offline_release_codes VALUES ('ofc_1', 'dev_laptop', 'mod_backup', 4, 1797600000, NULL);
+    INSERT INTO unlock_grants (id, device_id, moderator_id, scope_json, reason, not_before, expires_at,
+        payload_jcs, moderator_key_id, signature_b64, created_at)
+    VALUES ('grt_1', 'dev_laptop', 'mod_backup', '', 'test', 1797600000, 1797686400,
+        '{}', 'kid', 'sig', 1797600000);
+    INSERT INTO quorum_requests (id, device_id, user_id, action, reason, requested_by,
+        required_approvals, status, grant_id, created_at, expires_at)
+    VALUES ('qrm_1', 'dev_laptop', 'usr_sam', 'unenroll', 'test', 'mod_primary', 2, 'pending', NULL,
+        1797600000, 1797686400),
+        ('qrm_2', 'dev_laptop', 'usr_sam', 'unenroll', 'test', 'mod_primary', 2, 'pending', NULL,
+        1797600000, 1797686400);
+    INSERT INTO quorum_approvals (quorum_id, moderator_id, moderator_key_id, approved_at)
+    VALUES ('qrm_1', 'mod_primary', 'kid', 1797600000), ('qrm_2', 'mod_primary', 'kid', 1797600000),
+        ('qrm_2', 'mod_backup', 'kid', 1797600000);
+    UPDATE quorum_requests SET status = 'approved', grant_id = 'grt_1' WHERE id = 'qrm_2';";
 
 #[tokio::test]
-async fn a_database_from_before_offline_release_codes_gains_the_table() {
-    let dir = tempfile::tempdir().expect("tempdir");
-    let path = dir.path().join("vigil.db");
-    let key = generate_master_key();
-    let keypair = DeviceKeypair::generate();
-    seed(&Database::open(&path, key).expect("db"), &keypair);
-    rusqlite::Connection::open(&path)
-        .expect("open")
-        .execute_batch("DROP TABLE offline_release_codes;")
-        .expect("drop");
+async fn an_upgraded_database_keeps_its_records_and_releases_nothing_by_them() {
+    let h = harness();
+    h.sql(EARLIER_VERSION);
+    let scope = serde_json::to_string(&GrantScope::Unenroll).expect("scope");
+    h.sql(&format!("UPDATE unlock_grants SET scope_json = '{scope}';"));
+    let db = Database::open(&h.db_path, generate_master_key()).expect("reopen");
 
-    let db = Database::open(&path, key).expect("reopen");
-    let found = db.in_transaction(|tx| tx.consume_offline_release_code(LAPTOP, T0, T0));
-    assert_eq!(found.expect("query"), None);
-    assert!(db.get_device(LAPTOP).expect("db").is_some());
+    assert!(!db.has_approved_release(LAPTOP, T0).expect("db"));
+    assert!(db.reported_key_holders(LAPTOP).expect("db").is_none());
+    for (metadata, laptop) in [
+        (json!({ "grant_id": "grt_1" }), "tamper_suspected"),
+        (
+            json!({ "mechanism": "offline_action_9" }),
+            "tamper_suspected",
+        ),
+    ] {
+        let claim = event(
+            TamperEventKind::CleanUnenroll,
+            TelemetrySeverity::Info,
+            metadata,
+        );
+        assert_eq!(h.report(LAPTOP, &[claim]).await, StatusCode::OK);
+        assert_eq!(h.device(LAPTOP).deadman_state, laptop);
+        assert_eq!(h.device(LAPTOP).unenrolled_at, None);
+    }
+    let (_, listed) = h.moderator(Method::GET, "mod/quorum", &json!({})).await;
+    assert_eq!(listed.as_array().expect("list").len(), 2);
+    assert!(listed[0]["envelope"].is_null());
+
+    // Nothing of the old table is lost.
+    let kept: i64 = rusqlite::Connection::open(&h.db_path)
+        .expect("open")
+        .query_row("SELECT COUNT(*) FROM offline_release_codes", [], |r| {
+            r.get(0)
+        })
+        .expect("count");
+    assert_eq!(kept, 1);
+
+    // After the upgraded device reports its key holders, a release works.
+    h.release_laptop().await;
 }
 
 #[tokio::test]

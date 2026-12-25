@@ -91,9 +91,9 @@ public final class VigilFamilyControlsBridge {
     }
 
     // There is no function here that removes or narrows a shield or allows app removal. That requires
-    // an FFI function that verifies a moderator-signed release grant for this device, or a signed
-    // policy that shields can be derived from, against the pinned moderator key. `vigil-ffi` has
-    // neither yet (issue #28).
+    // a release that `VigilFFI.verifyRelease` accepted for the key holders pinned on this device, or a
+    // signed policy that shields can be derived from. This shim pins no key holders, and `vigil-ffi`
+    // cannot derive shields yet.
     //
     // There is no function that registers a curfew either. A `DeviceActivity` schedule may come only
     // from the schedules in a policy that Rust has verified, never from times that a caller passes in.

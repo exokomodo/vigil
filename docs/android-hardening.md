@@ -106,13 +106,13 @@ Once `VigilDeviceAdminReceiver.applyTier2HardeningLocks` runs with a pinned key,
 ## 5. Offline Break-Glass & Clean Unenrollment Walkthrough
 
 **The Android app cannot release a device today.** It has no screen for offline codes, and no code that clears
-Device Owner or lifts the Tier 2 locks, whether for an offline code or for an online `UnenrollGrant`. Once
+Device Owner or lifts the Tier 2 locks, whatever is signed. Once
 `applyTier2HardeningLocks` has run, only a factory reset removes the locks. Keep this in mind before you provision
 a phone.
 
-A release path needs a function in `vigil-ffi` that verifies a moderator-signed release grant for this device
-against the pinned moderator key
-([#28](https://github.com/exokomodo/vigil/issues/28)).
+`vigil-ffi` can verify a release that enough key holders signed (`vigil_ffi_verify_release`). The app does not call it
+yet, because it pins no [release key holders](./architecture/trust-and-keys.md#release) and fetches nothing from the
+server.
 
 ---
 

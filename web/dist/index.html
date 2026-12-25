@@ -79,7 +79,6 @@
                 <option value="pause_1h">Pause filtering for 1 hour</option>
                 <option value="pause_24h">Pause filtering for 24 hours</option>
                 <option value="allow_temp_network">Pause filtering for 1 hour (temporary network)</option>
-                <option value="clean_unenroll">Unenroll and remove protection</option>
               </select>
             </label>
             <button id="offline-submit-btn" type="submit" class="btn btn-primary">Compute Response Code</button>
@@ -149,12 +148,13 @@
                   <th scope="col">Platform</th>
                   <th scope="col">Protection Tier</th>
                   <th scope="col">Dead-Man State</th>
+                  <th scope="col">Release</th>
                   <th scope="col">Policy</th>
                   <th scope="col">Last Heartbeat</th>
                 </tr>
               </thead>
               <tbody id="devices-tbody">
-                <tr><td colspan="6" class="muted">Sign in to view devices.</td></tr>
+                <tr><td colspan="7" class="muted">Sign in to view devices.</td></tr>
               </tbody>
             </table>
           </div>

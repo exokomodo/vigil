@@ -87,6 +87,12 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         run: make test/integration
 
+      - name: Run end-to-end tests with real nftables
+        if: needs.changes.outputs.rust != 'false'
+        run: |
+          command -v nft >/dev/null || { sudo apt-get update -q; sudo apt-get install -y -q nftables; }
+          make test/e2e/linux SUDO=sudo
+
   # The ci job above covers Linux.
   platform-tests:
     name: Rust Tests (${{ matrix.platform }})
