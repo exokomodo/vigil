@@ -39,6 +39,7 @@ use crate::dns_gateway;
 use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
+use crate::journal;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
@@ -297,6 +298,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/device/heartbeat", post(device_heartbeat))
         .route("/api/v1/events", post(device_submit_events))
         .route("/api/v1/device/events", post(device_submit_events))
+        .route("/api/v1/journal", post(journal::device_backfill_journal))
+        .route(
+            "/api/v1/device/journal",
+            post(journal::device_backfill_journal),
+        )
         .route(
             "/api/v1/access-requests",
             post(device_create_access_request),
@@ -2629,7 +2635,7 @@ async fn device_heartbeat(
 
 /// Record that a released device sent a heartbeat or events, and build the response. Only enrolling again
 /// brings a device back.
-fn refuse_released_device(
+pub(crate) fn refuse_released_device(
     state: &AppState,
     device_id: &str,
     now: u64,
@@ -2887,7 +2893,7 @@ fn release_basis(
         .ok_or("clean_unenroll_without_valid_release_grant"))
 }
 
-fn new_event_id() -> String {
+pub(crate) fn new_event_id() -> String {
     format!("evt_{}", Uuid::new_v4().simple())
 }
 
@@ -3049,7 +3055,7 @@ fn ingest_unknown_event(
 }
 
 /// Send alerts about what is already stored.
-async fn send_alerts(state: &AppState, user_id: &str, alerts: &[AlertMessage]) {
+pub(crate) async fn send_alerts(state: &AppState, user_id: &str, alerts: &[AlertMessage]) {
     for alert in alerts {
         let _ = state
             .dispatcher
@@ -3410,7 +3416,7 @@ fn ensure_may_still_act(
     )))
 }
 
-fn authenticate_device_request(
+pub(crate) fn authenticate_device_request(
     state: &AppState,
     headers: &HeaderMap,
     method: &str,

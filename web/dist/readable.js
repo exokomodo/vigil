@@ -72,6 +72,7 @@ const EVENT_KIND_LABELS = {
     CRITICAL_DEADMAN: "No heartbeat within grace window",
     GATEWAY_WITNESS_MISSING: "Silent on DNS gateway",
     LOCAL_AI_FLAGGED: "On-device content finding",
+    JOURNAL_CHAIN_BROKEN: "Offline journal did not verify",
 };
 const SCOPE_LABELS = {
     pause_filtering: "Pause filtering",

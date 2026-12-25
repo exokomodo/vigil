@@ -29,6 +29,7 @@ valid for another. Every prefix ends with a newline byte.
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
 | Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+| Journal entry | Device | `exokomodo-vigil:journal:v1\n` | SHA-256 of the canonical entry without `entry_hash` and `signature_ed25519` | `journal.rs` |
 
 The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
 `exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
@@ -224,7 +225,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 | `INFO` | `BYPASS_QUIC_ATTEMPT`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
-| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
+| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
 for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
@@ -451,6 +452,32 @@ status "development" and may change.
 [otel-os]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/os.md
 [otel-url]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/url.md
 [otel-user]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/user.md
+
+## Device journal
+
+A device that cannot reach the server keeps a journal, and sends it once it can. The format is in
+`crates/vigil-core/src/journal.rs`. No client writes one yet.
+
+| Field | Content |
+| --- | --- |
+| `device_id` | The enrolled device |
+| `seq` | Position in the device's journal, from 1, with no number skipped |
+| `ts` | Device wall-clock time, in seconds |
+| `prev_hash` | `entry_hash` of the entry before, or 64 zeros for entry 1 |
+| `record` | An object with `type` and its fields: `heartbeat_tick` with `monotonic_uptime_sec`, `usage_sample` with `usage` (a [usage report](#usage)), or `tamper_event` with `event` (an [event](#events)) |
+| `entry_hash` | Lowercase hex SHA-256 of the canonical JSON of every other field |
+| `signature_ed25519` | The device's signature over the prefix and that hash |
+
+`verify_journal_entry` recomputes the hash over the entry as received, minus `entry_hash` and `signature_ed25519`,
+then checks the signature, and only then parses the fields. `JournalChain` then requires each entry to have the next
+`seq` and to name the hash of the entry before it.
+
+A device sends entries to `POST /api/v1/journal` (or `/api/v1/device/journal`) as `{"entries": [...]}`, oldest first,
+in a [signed request](#device-request-signing), at most 5,000 at a time. The first entry either repeats one the server
+already has, with the same hash, or follows the last one it has. Repeated entries are skipped, so sending a journal
+again is safe. The answer has `accepted`, `already_stored`, `last_seq`, `intact_gap_ids` and `server_unix_ts`. A
+journal that does not verify is refused with 409 and nothing in it is stored. What the server does with either is in
+[server.md](./server.md#journal-backfill).
 
 ## Server time anchor
 

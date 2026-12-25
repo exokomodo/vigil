@@ -482,6 +482,7 @@ const GAP_CAUSES = {
     disconnected: "The device reports that Vigil kept running, but its heartbeats did not get here",
     travel_window: "Approved travel window. The device reports that Vigil kept running",
     pause: "During an approved pause of filtering. The device reports that Vigil kept running",
+    offline_journal_intact: "The device was offline. Its signed journal shows that Vigil kept running throughout",
 };
 function plural(count, one, many) {
     return `${count} ${count === 1 ? one : many}`;
@@ -491,6 +492,9 @@ function gapBadge(gap) {
         return `<span class="badge badge-bad">STILL SILENT</span>`;
     if (gap.cause === "server_down")
         return `<span class="badge badge-info">SERVER DOWN</span>`;
+    if (gap.cause === "offline_journal_intact") {
+        return `<span class="badge badge-info">OFFLINE, JOURNAL INTACT</span>`;
+    }
     if (gap.kind === "sequence")
         return `<span class="badge badge-warn">HEARTBEATS LOST</span>`;
     return gap.cause === "unknown"

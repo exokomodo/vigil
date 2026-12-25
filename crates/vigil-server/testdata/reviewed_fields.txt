@@ -64,6 +64,10 @@ column held_passcodes.handover_to TEXT
 column held_passcodes.holder_id TEXT
 column held_passcodes.id TEXT
 column held_passcodes.kind TEXT
+column journal_entries.device_id TEXT
+column journal_entries.entry_hash TEXT
+column journal_entries.kind TEXT
+column journal_entries.prev_hash TEXT
 column log_chain.chain_id TEXT
 column log_chain.head_hash TEXT
 column log_checkpoint.payload_jcs TEXT
@@ -219,6 +223,8 @@ field AuditLogRecord.actor_id: String
 field AuditLogRecord.actor_type: String
 field AuditLogRecord.details_json: String
 field AuditLogRecord.target_id: Option<String>
+field BackfillReq.entries: Vec<serde_json::Value>
+field BackfillResp.intact_gap_ids: Vec<u64>
 field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
@@ -349,6 +355,10 @@ field HeldPasscodeRecord.holder_id: String
 field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
+field JournalEntry.entry_hash: String
+field JournalEntry.signature_ed25519: String
+field JournalEntryBody.device_id: String
+field JournalEntryBody.prev_hash: String
 field KeywordList.description: String
 field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
