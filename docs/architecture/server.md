@@ -115,16 +115,27 @@ All routes are registered in `build_router` in `api.rs`.
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
-| User sign-in | `/api/v1/user/login` | Single-use login code |
+| User sign-in | `/api/v1/user/login` | Single-use login code, in the body |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
-| Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token |
+| Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body |
 | Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
+
+### Where secrets travel
+
+Secrets go in a header or the request body, never in the URL, because proxies, browsers and access logs keep
+URLs. The bootstrap token is read only from `X-Bootstrap-Token`, sessions only from `Authorization`, `X-Moderator-Token` or the
+`vigil_session` cookie, and enrollment tokens, login codes and passwords only from the JSON body. The one exception is
+the [Apple MDM enrollment secret](#apple-mdm), because Apple fixes the shape of the URLs a device calls.
+
+The server repeats none of them in an error, an audit entry or its log. Error messages name a field, never its
+value, and the structs that hold a secret do not implement `Debug`, so `tracing` cannot print one by accident.
+`tests/secret_handling.rs` checks each secret against every response, the audit log and the captured log.
 
 ### Security headers
 
@@ -812,6 +823,27 @@ The server keeps only a hash. Check-in and connect requests need both values, an
 
 The server does not verify the device's identity certificate or the `Mdm-Signature` header, so anyone who
 holds the profile and knows the UDID can act as the device.
+
+**The secret is in the query string, so keep it out of the proxy's logs.** Apple has the device call
+`CheckInURL` and `ServerURL` exactly as the profile gives them and sends no header that the server could set, so
+the secret cannot move. `vigil-server` writes no request URLs to its own log, but a reverse proxy usually does. For
+`/api/v1/mdm/checkin` and `/api/v1/mdm/connect`:
+
+- **Forward the query string unchanged.** The server reads `device_id` and `secret` from it, and refuses the
+  request with `403` without them.
+- **Log the path without the query.** In nginx, `$request` and `$request_uri` contain it and `$uri` does not:
+
+  ```nginx
+  log_format vigil_mdm '$remote_addr [$time_local] "$request_method $uri" $status';
+  location /api/v1/mdm/ {
+      access_log /var/log/nginx/vigil-mdm.log vigil_mdm;
+      proxy_pass http://127.0.0.1:8080;
+  }
+  ```
+
+- **Do not send these paths through a cache, CDN or analytics service** that records URLs.
+
+The downloaded profile carries the same secret, so treat the `.mobileconfig` as a credential too.
 
 **Enrollments from before enrollment secrets existed.** Their records are kept, but their profiles carry
 no secret, so the server refuses the device's requests. That includes the `CheckOut` sent when the profile
