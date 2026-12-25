@@ -280,6 +280,8 @@ field DaemonState.server_pk_b64: String
 field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
+field DeviceLimits.device_id: String
+field DeviceLimits.device_name: String
 field DeviceRecord.deadman_state: String
 field DeviceRecord.device_pk_b64: String
 field DeviceRecord.id: String

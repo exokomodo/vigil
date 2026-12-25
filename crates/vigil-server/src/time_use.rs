@@ -175,7 +175,7 @@ pub fn digest_text(week: &WeeklyTimeUse) -> String {
     let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
     let _ = writeln!(
         text,
-        "Limits reached: {}. Overrides used: {}. Limits cannot be set yet, so no device reports them.",
+        "Limits reached: {}. Overrides used: {}. No Vigil client checks app limits yet, so none is reported.",
         count(week.limits_reached),
         count(week.limits_overridden)
     );
@@ -441,6 +441,7 @@ mod tests {
             baseline_days: 3,
             usual: None,
             outliers: Vec::new(),
+            signed_limits: Vec::new(),
             limits_reached: None,
             limits_overridden: Some(2),
             devices: Vec::new(),

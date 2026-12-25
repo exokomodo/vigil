@@ -44,7 +44,8 @@ export function timeUseNotesHtml(week, format, escape) {
         parts.push(`<ul>${week.outliers.map((line) => `<li>${escape(line)}</li>`).join("")}</ul>`);
     }
     const count = (n) => (n === null ? "unknown" : String(n));
-    parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Limits cannot be set yet, so no device reports them.</p>`);
+    parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. No Vigil client checks app limits yet, so none is reported.</p>`);
+    parts.push(signedLimitsHtml(week.signed_limits, escape));
     const s = week.silence;
     parts.push(`<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`);
     const p = week.pauses;
@@ -53,4 +54,69 @@ export function timeUseNotesHtml(week, format, escape) {
         : "";
     parts.push(`<p>Pauses: ${format(p.paused_sec)} under a pause of filtering, ${format(p.travel_sec)} in a travel window.${unreadable}</p>`);
     return parts.join("");
+}
+// The app limits in the policy that the moderator signed, by device. Devices with the same limits share a
+// list.
+export function signedLimitsHtml(devices, escape) {
+    if (devices.length === 0)
+        return "<p>App limits: no device is enrolled.</p>";
+    const byText = new Map();
+    for (const device of devices) {
+        const text = deviceLimitsHtml(device, escape);
+        byText.set(text, [...(byText.get(text) ?? []), escape(device.device_name)]);
+    }
+    const lists = [...byText].map(([text, names]) => `<p>${names.join(", ")}: ${text}`).join("");
+    return `<h3>App Limits in the Signed Policy</h3>${lists}`;
+}
+function deviceLimitsHtml(device, escape) {
+    if (device.policy_version === null)
+        return "no policy is signed yet.</p>";
+    if (device.limits === null)
+        return "unknown, because the server could not read the policy.</p>";
+    if (device.limits.length === 0)
+        return "the policy sets no app limits.</p>";
+    return `</p><ul>${device.limits.map((limit) => `<li>${escape(limitText(limit))}</li>`).join("")}</ul>`;
+}
+const DAY_NAMES = {
+    mon: "Monday",
+    tue: "Tuesday",
+    wed: "Wednesday",
+    thu: "Thursday",
+    fri: "Friday",
+    sat: "Saturday",
+    sun: "Sunday",
+};
+// One limit as a sentence, such as "social and video apps: at most 90 minutes a day. A warning only."
+export function limitText(limit) {
+    const categories = limit.apps.filter((app) => app.startsWith("category:")).map((app) => app.slice(9));
+    const apps = limit.apps.filter((app) => !app.startsWith("category:"));
+    const covered = [...(categories.length > 0 ? [`${joined(categories)} apps`] : []), ...apps];
+    const rules = [];
+    if (limit.daily_budget_minutes !== undefined) {
+        rules.push(`at most ${counted(limit.daily_budget_minutes, "minute")} a day`);
+    }
+    if (limit.max_opens_per_day !== undefined) {
+        rules.push(`opened at most ${counted(limit.max_opens_per_day, "time")} a day`);
+    }
+    if (limit.cool_down_minutes !== undefined) {
+        rules.push(`${counted(limit.cool_down_minutes, "minute")} of waiting after each use`);
+    }
+    for (const s of limit.blocked_schedules ?? []) {
+        const days = s.days.length === 7 ? "every day" : `on ${joined(s.days.map((day) => DAY_NAMES[day] ?? day))}`;
+        rules.push(s.block_start_local === s.block_end_local
+            ? `not at all ${days}`
+            : `not from ${s.block_start_local} to ${s.block_end_local} ${days}`);
+    }
+    const mode = limit.mode === "strict"
+        ? "Meant to block until it resets or a moderator allows more."
+        : limit.mode === "soft"
+            ? "A warning only."
+            : `Mode: ${limit.mode}.`;
+    return `${joined(covered)}: ${rules.length > 0 ? rules.join("; ") : "no rule this page knows"}. ${mode}`;
+}
+function counted(n, unit) {
+    return `${n} ${unit}${n === 1 ? "" : "s"}`;
+}
+function joined(words) {
+    return words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`;
 }

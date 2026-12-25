@@ -9,12 +9,13 @@ use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity, UsageReport,
-    sign_device_request,
+    DeviceKeypair, OfflineSecret, ServerKeypair, StarterProfileKind, TelemetrySeverity,
+    UsageReport, build_starter_policy, sign_device_request,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{
-    Database, NewDevice, NewHeartbeat, WEEKLY_DIGEST_GIVE_UP_SECS, WEEKLY_DIGEST_RETRY_SECS,
+    Database, NewDevice, NewHeartbeat, PolicyRecord, WEEKLY_DIGEST_GIVE_UP_SECS,
+    WEEKLY_DIGEST_RETRY_SECS,
 };
 use vigil_server::notify::{AlertDispatcher, AlertMessage, MemoryNotifier, Notifier, NotifyError};
 use vigil_server::time_use::send_weekly_digests;
@@ -372,6 +373,63 @@ async fn the_week_shows_unknown_days_outliers_gaps_and_no_limits() {
     let json = serde_json::to_value(&week).expect("json");
     assert_eq!(json["days"][2]["categories"], Value::Null);
     assert_eq!(json["limits_reached"], Value::Null);
+}
+
+#[tokio::test]
+async fn the_week_names_the_signed_limits_and_says_unknown_for_a_policy_it_cannot_read() {
+    let h = harness(0).await;
+    let limits = json!([{"id": "social", "apps": ["category:social"],
+                         "daily_budget_minutes": 90, "mode": "soft"}]);
+    let mut bundle = serde_json::to_value(build_starter_policy(
+        StarterProfileKind::Standard,
+        "pol",
+        SAM,
+        None,
+        MONDAY,
+        30,
+    ))
+    .expect("json");
+    bundle["apps"]["limits"] = limits.clone();
+    let store = |id: &str, device_id: Option<&str>, version, payload_jcs: String| {
+        h.state
+            .db
+            .insert_policy(&PolicyRecord {
+                id: id.to_owned(),
+                user_id: SAM.to_owned(),
+                device_id: device_id.map(str::to_owned),
+                version,
+                payload_jcs,
+                payload_sha256: String::new(),
+                moderator_key_id: "mod_ally".to_owned(),
+                signature_b64: String::new(),
+                created_at: MONDAY,
+            })
+            .expect("policy");
+    };
+    let signed = async || {
+        let (status, week) = h.get(MOD_PATH, Auth::Bearer("mod_ally")).await;
+        assert_eq!(status, StatusCode::OK);
+        let of = |id: &str| {
+            let device = week["signed_limits"]
+                .as_array()
+                .expect("devices")
+                .iter()
+                .find(|device| device["device_id"] == id)
+                .expect("device");
+            (device["policy_version"].clone(), device["limits"].clone())
+        };
+        (of(LAPTOP), of(PHONE))
+    };
+
+    let none = (Value::Null, Value::Null);
+    assert_eq!(signed().await, (none.clone(), none));
+
+    store("pol_all", None, 1, bundle.to_string());
+    store("pol_phone", Some(PHONE), 2, "not a policy".to_owned());
+    assert_eq!(
+        signed().await,
+        ((json!(1), limits), (json!(2), Value::Null))
+    );
 }
 
 #[tokio::test]

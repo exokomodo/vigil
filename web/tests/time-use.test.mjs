@@ -21,6 +21,7 @@ function week(overrides = {}) {
     baseline_days: 3,
     usual: null,
     outliers: [],
+    signed_limits: [],
     limits_reached: null,
     limits_overridden: null,
     devices: [{ device_id: "dev_laptop", last_report_at: 10, refused_items: 0 }],
@@ -30,7 +31,7 @@ function week(overrides = {}) {
   };
 }
 
-for (const [name, { timeUseTableHtml, timeUseNotesHtml }] of Object.entries({ dist, source })) {
+for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitText }] of Object.entries({ dist, source })) {
   test(`${name}: a day without reports is unknown, not zero, and a reported day shows zero`, () => {
     const html = timeUseTableHtml(week(), seconds, escape);
     assert.match(html, /<th scope="row">social<\/th><td>120s<\/td><td>unknown<\/td>/);
@@ -70,5 +71,48 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml }] of Object.entries({ di
     assert.match(html, /<li>Monday: &lt;b>2h&lt;\/b> social<\/li>/);
     assert.match(html, /Limits reached: 2\./);
     assert.match(timeUseNotesHtml(week({ usual: {} }), seconds, escape), /No day stood out/);
+  });
+
+  test(`${name}: a limit reads as a sentence with every rule in it`, () => {
+    const limit = {
+      id: "social",
+      apps: ["category:social", "category:video", "org.example.App"],
+      daily_budget_minutes: 90,
+      max_opens_per_day: 1,
+      cool_down_minutes: 10,
+      blocked_schedules: [
+        { days: ["mon", "tue", "wed"], block_start_local: "21:00", block_end_local: "07:00" },
+        { days: ["sun"], block_start_local: "00:00", block_end_local: "00:00" },
+      ],
+      mode: "strict",
+    };
+    assert.equal(
+      limitText(limit),
+      "social and video apps and org.example.App: at most 90 minutes a day; opened at most 1 time a day; " +
+        "10 minutes of waiting after each use; not from 21:00 to 07:00 on Monday, Tuesday and Wednesday; " +
+        "not at all on Sunday. Meant to block until it resets or a moderator allows more."
+    );
+    assert.match(limitText({ id: "a", apps: ["x"], mode: "soft" }), /no rule this page knows\. A warning only\./);
+    assert.match(limitText({ id: "a", apps: ["x"], mode: "later" }), /Mode: later\./);
+  });
+
+  test(`${name}: limits are grouped by device, and an unknown is not shown as none`, () => {
+    const limits = [{ id: "a", apps: ["<b>"], daily_budget_minutes: 5, mode: "soft" }];
+    const device = (device_name, rest) => ({ device_id: device_name, device_name, policy_version: 1, ...rest });
+    const html = signedLimitsHtml(
+      [
+        device("laptop", { limits }),
+        device("phone", { limits }),
+        device("tablet", { limits: null }),
+        device("desktop", { limits: null, policy_version: null }),
+        device("<i>tv", { limits: [] }),
+      ],
+      escape
+    );
+    assert.match(html, /laptop, phone: <\/p><ul><li>&lt;b>: at most 5 minutes a day/);
+    assert.match(html, /tablet: unknown, because/);
+    assert.match(html, /desktop: no policy is signed yet/);
+    assert.match(html, /&lt;i>tv: the policy sets no app limits/);
+    assert.match(signedLimitsHtml([], escape), /no device is enrolled/);
   });
 }
