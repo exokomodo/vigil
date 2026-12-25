@@ -417,11 +417,17 @@ async fn a_session_sent_in_a_header_creates_login_codes_and_profiles() {
 }
 
 #[tokio::test]
-async fn the_cookie_alone_is_enough_to_read() {
+async fn the_cookie_alone_reads_no_user_record() {
     let h = harness();
     let session = h.moderator_session(ALLY);
+    for path in ["mod/users", "mod/alerts/channels"] {
+        let cookie = Session::Cookie(&session);
+        let (status, _, _) = h.call(Method::GET, path, cookie, &json!({})).await;
+        assert_eq!(status, StatusCode::OK, "{path}");
+        let (status, _, _) = h.call(Method::GET, path, Session::None, &json!({})).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
+    }
     for path in [
-        "mod/users".to_owned(),
         format!("mod/users/{SAM}/digest"),
         format!("mod/users/{SAM}/check-ins"),
         "mod/dashboard".to_owned(),
@@ -431,13 +437,10 @@ async fn the_cookie_alone_is_enough_to_read() {
         "mod/requests".to_owned(),
         "mod/events".to_owned(),
         "mod/audit".to_owned(),
-        "mod/alerts/channels".to_owned(),
         format!("mod/mdm/devices/{UDID}"),
     ] {
         let cookie = Session::Cookie(&session);
         let (status, _, _) = h.call(Method::GET, &path, cookie, &json!({})).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
-        let (status, _, _) = h.call(Method::GET, &path, Session::None, &json!({})).await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
     assert_eq!(h.state.db.list_audit_log(100).expect("audit").len(), 0);

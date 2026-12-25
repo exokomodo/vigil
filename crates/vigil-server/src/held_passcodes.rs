@@ -16,11 +16,11 @@ use vigil_core::TelemetrySeverity;
 
 use crate::AppState;
 use crate::api::{
-    ApiError, authenticate_moderator, authenticate_moderator_to_read, ensure_moderator_assigned,
-    ensure_moderator_signing_role, moderator_may_act,
+    ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
+    moderator_may_act, record_view,
 };
 use crate::db::{
-    DbError, DeviceRecord, HeldPasscodeRecord, ModeratorAssignment, WriteTransaction,
+    DbError, DeviceRecord, HeldPasscodeRecord, ModeratorAssignment, RecordKind, WriteTransaction,
     is_acting_role,
 };
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind};
@@ -226,7 +226,7 @@ async fn list_held_passcodes(
     headers: HeaderMap,
     Path(user_id): Path<String>,
 ) -> Result<Json<HeldPasscodesResp>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let now = state.clock.now_unix_ts();
     let mut assignments = state.db.list_assigned_moderators(&user_id)?;
@@ -249,6 +249,12 @@ async fn list_held_passcodes(
             })
         })
         .collect::<Result<_, ApiError>>()?;
+    record_view(
+        &state,
+        &moderator.id,
+        Some(&user_id),
+        RecordKind::HeldPasscodes,
+    )?;
     Ok(Json(HeldPasscodesResp {
         passcodes,
         partners,

@@ -32,6 +32,10 @@ mod log_chain;
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
 mod pauses;
+mod record_views;
+
+pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
+
 mod usage;
 
 pub use usage::{
@@ -1565,6 +1569,7 @@ impl Database {
         tx.execute_batch(cross_check::SCHEMA)?;
         tx.execute_batch(journal::SCHEMA)?;
         tx.execute_batch(held_passcodes::SCHEMA)?;
+        tx.execute_batch(record_views::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;

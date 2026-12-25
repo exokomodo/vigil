@@ -111,6 +111,7 @@ it begins.
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
 | `usage_status` | When each device last reported usage, and how much of it was refused |
+| `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
 | `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
 
 No table has a column for images or page content. A test fails when a column that can hold text is added without
@@ -127,7 +128,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
-| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) unless the route only reads |
+| Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -208,11 +209,11 @@ browser adds a cookie to a request by itself, but a page has to know the token t
 sibling subdomain. `authenticate_moderator` in `api.rs` applies the rule, and a new route gets it unless it
 calls `authenticate_moderator_to_read`.
 
-These `GET` routes call that and accept the cookie alone: `/mod/users`, `/mod/users/{user_id}/digest`,
-`/mod/users/{user_id}/check-ins`, `/mod/users/{user_id}/held-passcodes`, `/mod/users/{user_id}/gaps`, `/mod/dashboard`, `/mod/devices`, `/mod/devices/{id}`, `/mod/quorum`,
-`/mod/requests`, `/mod/events`, `/mod/audit`, `/mod/alerts/channels` and `/mod/mdm/devices/{udid}`, all under
-`/api/v1`. They change nothing, write no audit entry and create no credential. The server allows no
-cross-origin access, so another page can cause such a request but not read the answer.
+Two `GET` routes call that and accept the cookie alone: `/api/v1/mod/users` and `/api/v1/mod/alerts/channels`. They
+change nothing, write no audit entry and create no credential. The server allows no cross-origin access, so another
+page can cause such a request but not read the answer. A route that shows a user's record
+[records the view](#who-opened-a-record), so it needs the header. Otherwise another page could make it look as if a
+moderator had opened the record.
 
 Both Apple profile routes are also `GET` but need the header: one creates an enrollment secret, and both write
 to the audit log. A plain link in a browser therefore cannot download a profile.
@@ -338,6 +339,25 @@ and no route can assign a moderator to a user who has none with an acting role.
 
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
 whose [app limits](./protocol.md#app-limits) are outside the bounds.
+
+#### Who opened a record
+
+Each route that shows a moderator a user's record calls `record_view` in `api.rs` after reading the data. It adds a
+row to `record_views` for the moderator, the user, the UTC day and the kind: `overview` (the dashboard), `digest`,
+`usage`, `time_use`, `gaps`, `events`, `devices`, `requests`, `check_ins`, `held_passcodes` or `audit`. A route that
+lists several users records a view of every assigned one, because it shows all of them.
+
+- **The first view of a kind on a day also writes `RECORD_VIEWED`** to the audit log, in the same transaction, so there
+  are at most 11 entries a day for each moderator and user.
+- **If the view cannot be recorded, the server returns an error and not the data.**
+- **The user's summary has `moderator_views`:** for each assigned moderator the name, the start of the latest day with a
+  view, and on how many of the last seven days there was one. It has no times and no kinds, because a time would show the
+  user when nobody is looking. The day is null when no view was recorded, also when the last one was before the server
+  recorded them.
+- **It shows that something was opened, not that it was read.** Alerts, and reading the database file or a backup, are not
+  views.
+
+`tests/moderator_roles.rs` calls every route that reads, taken from the source, and checks that it records the view.
 
 #### Fields withheld from a viewer
 
@@ -550,7 +570,7 @@ daemon reports any: hourly time, and limit events for the app sessions it is tol
   keep the report.
 - **Reading.** `GET /api/v1/mod/users/{user_id}/usage` needs an assignment to the user in any role, and the session in a
   header. `GET /api/v1/user/{user_id}/usage` is for the user and their own devices, with 30 requests a
-  minute. Both write `USER_USAGE_VIEWED` with the dates to the audit log.
+  minute. Both write `USER_USAGE_VIEWED` with the dates to the audit log, each time.
 - **Query.** `from` and `to` are dates as `YYYY-MM-DD` on [the user's calendar](./protocol.md#the-users-day), and
   `device_id` and `category` narrow the answer. Without dates it covers seven days up to today, by the UTC offset of the user's
   latest usage. A signed device request cannot have a query, because the signature does not cover it.
@@ -884,8 +904,7 @@ address, which can hold a token, and the other server's reply.
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps, recent
 check-ins and the [silent periods](#gap-ledger). Events are counted in the database without a limit. The streak and the score are `null` while no
 active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
-request and is not sent on a schedule. Time use has [a route and a weekly alert of its own](#weekly-time-use-digest), because
-reading it is logged and the digest's route accepts the cookie.
+request and is not sent on a schedule. Time use has [a route and a weekly alert of its own](#weekly-time-use-digest).
 
 ### Weekly time-use digest
 
@@ -1092,8 +1111,8 @@ ID, kind, minimum severity and whether it is enabled, and never its destination 
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
 `MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
 `MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
-itself. A moderator's view of a user's usage, or of their week of time use, is logged. Their other reads are not, because those routes
-[accept the cookie](#where-the-cookie-is-enough).
+itself. Every read of a user's usage or week of time use is logged, and for each kind of record
+[the first view of a day](#who-opened-a-record).
 
 ### Who sees which entries
 

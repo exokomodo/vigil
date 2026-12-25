@@ -13,9 +13,9 @@ use vigil_core::{AppCategory, USAGE_SCHEMA_VERSION, UsagePeriod, read_usage_repo
 use crate::AppState;
 use crate::api::{
     ApiError, authenticate_moderator, authenticate_user_access, enforce_user_rate_limit,
-    ensure_moderator_assigned,
+    ensure_moderator_assigned, record_view,
 };
-use crate::db::{DbError, UsageQuery, UsageSummary};
+use crate::db::{DbError, RecordKind, UsageQuery, UsageSummary};
 use crate::rate_limit::RateLimit;
 
 /// Days that usage is kept if the operator does not say.
@@ -80,7 +80,9 @@ pub(crate) async fn mod_user_usage(
 ) -> Result<Json<UsageSummary>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
-    show_usage(&state, "moderator", &moderator.id, &user_id, &params)
+    let usage = show_usage(&state, "moderator", &moderator.id, &user_id, &params)?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Usage)?;
+    Ok(usage)
 }
 
 pub(crate) async fn user_usage(
