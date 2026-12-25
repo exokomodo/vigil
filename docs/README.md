@@ -10,6 +10,10 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 - [Developer onboarding](./dev-onboarding.md)
 - [Upgrades and version support](./upgrades.md)
 
+## Running a Server
+
+- [Running a Vigil server](./self-hosting.md): install, HTTPS, first moderator, backup and restore, recovery, upgrades, common problems
+
 ## Moderator Guides
 
 - [Keeping the signing key in a password manager](./signing-key-storage.md)
