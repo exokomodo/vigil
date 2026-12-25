@@ -255,7 +255,6 @@ server {
     ssl_protocols TLSv1.2 TLSv1.3;
 
     access_log /var/log/nginx/vigil.log vigil;
-    # Less severe messages repeat the whole address, with the secret.
     error_log /var/log/nginx/vigil-error.log crit;
 
     add_header Strict-Transport-Security "max-age=31536000" always;
@@ -266,6 +265,12 @@ server {
 
     location = /api/v1/metrics {
         return 404;
+    }
+
+    # Apple devices send a secret in the address, and the error log would repeat it.
+    location /api/v1/mdm/ {
+        error_log /dev/null crit;
+        proxy_pass http://127.0.0.1:8080;
     }
 
     location / {
