@@ -64,7 +64,7 @@ async fn a_journal_kept_through_an_outage_and_a_crash_is_sent_in_order_and_expla
         .send_heartbeat(UPTIME + MINUTE, now)
         .await
         .expect("heartbeat");
-    assert!(unacknowledged(tmp.path()).is_empty());
+    assert_eq!(unacknowledged(tmp.path()), Vec::<JournalEntry>::new());
     let (online_seq, _) = server_head(&world, &device_id).expect("stored");
 
     // Offline for two hours, with tampering, and a crash in the middle.
@@ -115,7 +115,7 @@ async fn a_journal_kept_through_an_outage_and_a_crash_is_sent_in_order_and_expla
         .expect("heartbeat");
     let (head_seq, head_hash) = server_head(&world, &device_id).expect("stored");
     assert!(head_seq > kept.last().expect("entries").body.seq);
-    assert!(unacknowledged(tmp.path()).is_empty());
+    assert_eq!(unacknowledged(tmp.path()), Vec::<JournalEntry>::new());
     let stored_hash = |seq| {
         world
             .state
@@ -182,6 +182,6 @@ async fn a_lost_answer_to_an_upload_sends_the_same_entries_again_without_tamperi
         .expect("heartbeat");
     let (head_seq, _) = server_head(&world, &device_id).expect("stored");
     assert!(head_seq > stored.0);
-    assert!(unacknowledged(tmp.path()).is_empty());
+    assert_eq!(unacknowledged(tmp.path()), Vec::<JournalEntry>::new());
     assert!(!world.event_kinds().iter().any(|kind| kind == BROKEN));
 }
