@@ -28,9 +28,9 @@ use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
     AssignmentRefusal, AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome,
-    DeviceRecord, ModeratorAssignment, ModeratorRecord, NewDevice, NewHeartbeat, PolicyRecord,
-    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
-    is_acting_role,
+    DeviceRecord, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat,
+    PolicyRecord, RecordKind, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
+    WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
@@ -170,6 +170,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/favicon.ico", get(web::favicon))
         .route("/assets/findings.js", get(web::findings_js))
         .route("/assets/pauses.js", get(web::pauses_js))
+        .route("/assets/record-views.js", get(web::record_views_js))
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
@@ -885,7 +886,7 @@ async fn mod_dashboard(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<DashboardResp>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     let users = state.db.list_users_for_moderator(&moderator.id)?;
     let devices = state.db.list_devices(Some(&moderator.id))?;
     let pending_requests = state.db.list_pending_requests(&moderator.id)?;
@@ -906,6 +907,7 @@ async fn mod_dashboard(
 
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
 
+    record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
         moderator_id: moderator.id,
         users,
@@ -935,13 +937,14 @@ async fn mod_user_digest(
     Path(user_id): Path<String>,
     Query(query): Query<DigestQuery>,
 ) -> Result<Json<AccountabilityDigest>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let now = state.clock.now_unix_ts();
     let digest = state
         .db
         .compute_user_accountability_digest(&user_id, now, query.days.unwrap_or(7))?
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Digest)?;
     Ok(Json(digest))
 }
 
@@ -996,13 +999,15 @@ async fn mod_list_user_check_ins(
     headers: HeaderMap,
     Path(user_id): Path<String>,
 ) -> Result<Json<Vec<CheckInRecord>>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
     let _user = state
         .db
         .get_user(&user_id)?
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
-    Ok(Json(state.db.list_check_ins_for_user(&user_id, 50)?))
+    let check_ins = state.db.list_check_ins_for_user(&user_id, 50)?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::CheckIns)?;
+    Ok(Json(check_ins))
 }
 
 async fn mod_create_check_in(
@@ -1043,8 +1048,10 @@ async fn mod_list_devices(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<DeviceRecord>>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(state.db.list_devices(Some(&moderator.id))?))
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let devices = state.db.list_devices(Some(&moderator.id))?;
+    record_view(&state, &moderator.id, None, RecordKind::Devices)?;
+    Ok(Json(devices))
 }
 
 async fn mod_get_device(
@@ -1052,12 +1059,18 @@ async fn mod_get_device(
     headers: HeaderMap,
     Path(device_id): Path<String>,
 ) -> Result<Json<DeviceRecord>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     let device = state
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
     ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
+    record_view(
+        &state,
+        &moderator.id,
+        Some(&device.user_id),
+        RecordKind::Devices,
+    )?;
     Ok(Json(device))
 }
 
@@ -1137,8 +1150,10 @@ async fn mod_list_requests(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AccessRequestRecord>>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(state.db.list_pending_requests(&moderator.id)?))
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let requests = state.db.list_pending_requests(&moderator.id)?;
+    record_view(&state, &moderator.id, None, RecordKind::Requests)?;
+    Ok(Json(requests))
 }
 
 #[derive(Debug, Deserialize)]
@@ -1347,8 +1362,9 @@ async fn mod_list_events(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<impl IntoResponse, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     let events = visible_events(&state, &moderator.id, 200)?;
+    record_view(&state, &moderator.id, None, RecordKind::Events)?;
     Ok((
         [
             ("x-events-not-shown", events.not_shown.to_string()),
@@ -1365,10 +1381,10 @@ async fn mod_list_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(
-        state.db.list_audit_log_for_moderator(&moderator.id, 200)?,
-    ))
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let entries = state.db.list_audit_log_for_moderator(&moderator.id, 200)?;
+    record_view(&state, &moderator.id, None, RecordKind::Audit)?;
+    Ok(Json(entries))
 }
 
 const fn default_true() -> bool {
@@ -1533,6 +1549,7 @@ struct UserSummaryResp {
     gaps: GapPage,
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
+    moderator_views: Vec<ModeratorViews>,
     log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
@@ -1804,6 +1821,7 @@ async fn user_summary(
         gaps: digest.gaps,
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
+        moderator_views: state.db.list_moderator_views(&user_id, now)?,
         log_checkpoint: digest.log_checkpoint,
     }))
 }
@@ -2815,6 +2833,18 @@ fn extract_cookie_token(headers: &HeaderMap) -> Option<String> {
         .split(';')
         .find_map(|cookie| cookie.trim().strip_prefix("vigil_session="))
         .map(|token| token.trim().to_owned())
+}
+
+/// Record that the moderator is about to see `kind` of one user's record, or of every assigned user's.
+/// Every route that returns a user's record calls this last, so that a failure withholds the data.
+pub(crate) fn record_view(
+    state: &AppState,
+    moderator_id: &str,
+    user_id: Option<&str>,
+    kind: RecordKind,
+) -> Result<(), ApiError> {
+    let now = state.clock.now_unix_ts();
+    Ok(state.db.record_view(moderator_id, user_id, kind, now)?)
 }
 
 /// Require any assignment to `user_id`. This permits reading that user's data and nothing else: a

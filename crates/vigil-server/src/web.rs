@@ -22,6 +22,7 @@ const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
 const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
+const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
@@ -135,6 +136,11 @@ pub async fn findings_js() -> Response {
 /// Serve the module that describes pauses and travel windows.
 pub async fn pauses_js() -> Response {
     script(PAUSES_JS)
+}
+
+/// Serve the module that says when moderators opened a user's record.
+pub async fn record_views_js() -> Response {
+    script(RECORD_VIEWS_JS)
 }
 
 /// Serve the module that shows a week of time use.

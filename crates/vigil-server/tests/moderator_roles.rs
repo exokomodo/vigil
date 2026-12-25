@@ -699,6 +699,48 @@ async fn every_action_is_recorded_with_the_moderator_who_took_it() {
     }
 }
 
+/// The user, kind of record and moderator of every `RECORD_VIEWED` entry, oldest first.
+fn recorded_views(h: &Harness) -> Vec<(String, String, String)> {
+    let audit = h.state.db.list_audit_log(1_000).expect("audit");
+    let views = audit
+        .into_iter()
+        .rev()
+        .filter(|e| e.action == "RECORD_VIEWED");
+    views
+        .map(|entry| {
+            let details: Value = serde_json::from_str(&entry.details_json).expect("details");
+            let kind = details["kind"].as_str().expect("kind").to_owned();
+            (entry.target_id.expect("target"), kind, entry.actor_id)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn every_route_that_shows_a_record_records_the_view() {
+    let not_a_record = ["/api/v1/mod/users", "/api/v1/mod/alerts/channels"];
+    let reads = reading_calls().into_iter().chain(remaining_calls());
+    for call in reads.filter(|c| c.method == Method::GET) {
+        let h = harness().await;
+        assert_eq!(send(&h, Some(OTHER), &call).await.is_success(), {
+            !call.path.contains(SAM) && !call.path.contains(DEVICE) && !call.path.contains(UDID)
+        });
+        assert!(recorded_views(&h).iter().all(|(user, ..)| user == ALEX));
+
+        for _ in 0..2 {
+            assert_eq!(send(&h, Some(VIEWER), &call).await, StatusCode::OK);
+        }
+        let views = recorded_views(&h);
+        let of_sam = views.iter().filter(|(user, ..)| user == SAM).count();
+        let expected = usize::from(!not_a_record.contains(&call.path.as_str()));
+        assert_eq!(of_sam, expected, "{}", call.path);
+        assert!(
+            views
+                .iter()
+                .all(|(user, _, by)| (user == SAM) == (by == VIEWER))
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_user_list_holds_assigned_users_only() {
     let h = harness().await;
@@ -731,6 +773,8 @@ async fn visible_audit(h: &Harness, moderator: &str) -> Vec<(String, Option<Stri
                 entry["target_id"].as_str().map(str::to_owned),
             )
         })
+        // Reading the list is itself recorded, which has a test of its own.
+        .filter(|(action, _)| action != "RECORD_VIEWED")
         .collect()
 }
 

@@ -50,7 +50,7 @@ forgets to check is public**. Every new route needs a decision, made in the hand
 
 | Caller | Call first | Then |
 | --- | --- | --- |
-| Moderator reading a user's data | `authenticate_moderator` | `ensure_moderator_assigned` for the user or device concerned |
+| Moderator reading a user's data | `authenticate_moderator` | `ensure_moderator_assigned` for the user or device concerned, then `record_view` before the answer |
 | Moderator changing anything for a user | `authenticate_moderator` | `ensure_moderator_signing_role`, which refuses a `viewer` |
 | Device | `authenticate_device_request` | Use the device it returns, never an ID from the body |
 | User, or their device | `authenticate_user_access` | `enforce_user_rate_limit` |

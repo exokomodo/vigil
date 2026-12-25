@@ -58,6 +58,7 @@
           </form>
           <div id="mod-session" hidden>
             <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
+            <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
             <div class="actions">
               <button id="refresh-btn" type="button" class="btn">Refresh Dashboard</button>
               <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
@@ -322,6 +323,12 @@
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="user-gaps-list"><p class="muted">Sign in above to see silent periods.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Who Opened Your Record</h2>
+        <p class="muted">The days on which your allies opened your record in Vigil. An ally who never looks cannot help you much, so talk to them if nobody does. Days are counted in UTC. Alerts that were sent to them are not counted, and neither are visits from before the server recorded them.</p>
+        <div id="user-moderator-views"><p class="muted">Sign in above to see who opened your record.</p></div>
       </div>
 
       <div class="card">

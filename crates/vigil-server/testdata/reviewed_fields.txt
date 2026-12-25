@@ -127,6 +127,9 @@ column quorum_requests.reason TEXT
 column quorum_requests.requested_by TEXT
 column quorum_requests.status TEXT
 column quorum_requests.user_id TEXT
+column record_views.kind TEXT
+column record_views.moderator_id TEXT
+column record_views.user_id TEXT
 column server_key_identity.master_key_check TEXT
 column server_key_identity.signing_pk_b64 TEXT
 column tamper_events.device_id TEXT
@@ -478,6 +481,7 @@ field ModeratorRecord.id: String
 field ModeratorRecord.password_hash: String
 field ModeratorRecord.signing_key_id: String
 field ModeratorRecord.signing_pk_b64: String
+field ModeratorViews.display_name: String
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String

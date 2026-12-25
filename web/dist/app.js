@@ -7,6 +7,7 @@ import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
+import { recordViewText } from "./record-views.js";
 import { canModeratorAct, codeHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
@@ -666,6 +667,21 @@ function fetchOlderGaps(view, user) {
         ? apiFetch(`/api/v1/mod/users/${path}`)
         : userFetch(`/api/v1/user/${path}`);
 }
+function renderModeratorViews(views) {
+    const box = byId("user-moderator-views");
+    if (!views) {
+        box.innerHTML = `<p class="muted">Unknown. Who opened your record could not be loaded.</p>`;
+        return;
+    }
+    if (views.length === 0) {
+        box.innerHTML = `<p class="muted">Nobody is assigned to you as an ally.</p>`;
+        return;
+    }
+    const now = Date.now() / 1000;
+    box.innerHTML = views
+        .map((v) => `<p><strong>${escapeHtml(v.display_name)}:</strong> ${escapeHtml(recordViewText(v, now))}</p>`)
+        .join("");
+}
 function renderUserSummary(summary) {
     const healthyCount = summary.devices.filter((d) => d.deadman_state === "healthy").length;
     byId("user-streak-days").textContent = showOrUnknown(summary.clean_streak_days, (days) => `${days}d`);
@@ -678,6 +694,7 @@ function renderUserSummary(summary) {
             : showOrUnknown(summary.active_policy_version, (version) => `v${version}`);
     renderTriage(byId("user-triage-list"), summary.triage, summary.devices);
     renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
+    renderModeratorViews(summary.moderator_views);
     renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
     const devicesBox = byId("user-devices-list");
     if (summary.devices.length === 0) {
@@ -711,6 +728,7 @@ function renderUserUnavailable() {
     }
     renderTriage(byId("user-triage-list"), undefined, []);
     renderCheckIns(byId("user-checkins-list"), undefined);
+    renderModeratorViews(undefined);
     renderGapsUnknown("user");
     renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
     byId("user-devices-list").innerHTML = mutedText("Could not load devices.");

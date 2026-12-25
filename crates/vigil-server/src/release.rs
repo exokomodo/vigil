@@ -20,14 +20,14 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::api::{
-    ApiError, authenticate_device_request, authenticate_moderator, authenticate_moderator_to_read,
-    ensure_may_still_act, ensure_moderator_assigned, ensure_moderator_signing_role,
-    moderator_may_act, requested_ttl,
+    ApiError, authenticate_device_request, authenticate_moderator, ensure_may_still_act,
+    ensure_moderator_assigned, ensure_moderator_signing_role, moderator_may_act, record_view,
+    requested_ttl,
 };
 use crate::db::{
     DeviceRecord, KEY_HOLDERS_ACTION, ModeratorRecord, QuorumApprovalRecord, QuorumRequestRecord,
-    QuorumRequestWithApprovals, RELEASE_ACTION, TamperEventRecord, WriteTransaction, cosigned_kind,
-    is_complete,
+    QuorumRequestWithApprovals, RELEASE_ACTION, RecordKind, TamperEventRecord, WriteTransaction,
+    cosigned_kind, is_complete,
 };
 use crate::notify::{AlertDetails, AlertKind, AlertMessage, NoticeKind};
 
@@ -438,7 +438,7 @@ async fn mod_list_quorum(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<QuorumListEntry>>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     let mut entries = Vec::new();
     for item in state.db.list_quorum_requests_for_moderator(&moderator.id)? {
         let may_act = moderator_may_act(&state, &moderator.id, &item.request.user_id)?;
@@ -455,6 +455,7 @@ async fn mod_list_quorum(
             }
         });
     }
+    record_view(&state, &moderator.id, None, RecordKind::Requests)?;
     Ok(Json(entries))
 }
 
@@ -516,13 +517,20 @@ async fn mod_key_holders(
     headers: HeaderMap,
     Path(device_id): Path<String>,
 ) -> Result<Json<ReleaseKeyStatus>, ApiError> {
-    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    let moderator = authenticate_moderator(&state, &headers)?;
     let device = state
         .db
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
     ensure_moderator_assigned(&state, &moderator.id, &device.user_id)?;
-    release_key_status(&state, &device.id).map(Json)
+    let status = release_key_status(&state, &device.id)?;
+    record_view(
+        &state,
+        &moderator.id,
+        Some(&device.user_id),
+        RecordKind::Devices,
+    )?;
+    Ok(Json(status))
 }
 
 #[derive(Debug, Serialize)]
