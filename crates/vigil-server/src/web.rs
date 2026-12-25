@@ -1,6 +1,6 @@
 //! Embedded static assets for the Moderator Admin Portal & Transparent User View (`web/dist/`).
 
-use axum::http::{StatusCode, header};
+use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 
 const INDEX_HTML: &str = include_str!("../../../web/dist/index.html");
@@ -24,9 +24,40 @@ const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
+/// The console loads its own scripts, style and icon, and talks to this server only.
+const CONSOLE_CSP: &str = "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; connect-src 'self'; form-action 'self'; base-uri 'none'; frame-ancestors 'none'";
+
+/// For every response that is not a page. A browser that shows one as a page loads and runs nothing.
+const NO_PAGE_CSP: &str =
+    "default-src 'none'; form-action 'none'; base-uri 'none'; frame-ancestors 'none'";
+
+/// Add the headers that tell a browser how to treat a response. A policy that a handler set stays.
+///
+/// `Strict-Transport-Security` is missing because this server speaks plain HTTP: the proxy that ends
+/// TLS sends it.
+pub async fn with_security_headers(mut response: Response) -> Response {
+    const HEADERS: [(HeaderName, &str); 3] = [
+        (header::X_FRAME_OPTIONS, "DENY"),
+        (header::X_CONTENT_TYPE_OPTIONS, "nosniff"),
+        (header::REFERRER_POLICY, "no-referrer"),
+    ];
+    let headers = response.headers_mut();
+    for (name, value) in HEADERS {
+        headers.insert(name, HeaderValue::from_static(value));
+    }
+    headers
+        .entry(header::CONTENT_SECURITY_POLICY)
+        .or_insert(HeaderValue::from_static(NO_PAGE_CSP));
+    response
+}
+
 /// Serve the single-page Moderator & Transparent User Portal HTML.
-pub async fn index() -> Html<&'static str> {
-    Html(INDEX_HTML)
+pub async fn index() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, CONSOLE_CSP)],
+        Html(INDEX_HTML),
+    )
+        .into_response()
 }
 
 /// Serve the compiled TypeScript frontend bundle.
