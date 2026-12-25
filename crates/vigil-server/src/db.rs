@@ -13,7 +13,10 @@ use rand_core::{OsRng, RngCore};
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use vigil_core::{GrantScope, LogChainError, OfflineSecret, SignedEnvelope, SignedLogCheckpoint};
+use vigil_core::{
+    GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope,
+    SignedLogCheckpoint,
+};
 
 use crate::gaps::{GapPage, SilenceSummary};
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
@@ -2601,20 +2604,32 @@ impl Database {
     ///
     /// # Errors
     ///
-    /// Returns [`DbError::Conflict`] if `version <= latest_version` for the same scope.
+    /// Returns [`DbError::Conflict`] if `version <= latest_version` for the same scope and signing key, or
+    /// if another key already used `version`.
     #[allow(clippy::missing_panics_doc)]
     pub fn insert_policy(&self, policy: &PolicyRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
         let max_ver: Option<i64> = if let Some(ref dev_id) = policy.device_id {
             conn.query_row(
-                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id = ?2",
-                params![policy.user_id, dev_id],
+                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id = ?2
+                     AND (moderator_key_id = ?3 OR version = ?4)",
+                params![
+                    policy.user_id,
+                    dev_id,
+                    policy.moderator_key_id,
+                    to_i64(policy.version)
+                ],
                 |r| r.get(0),
             )?
         } else {
             conn.query_row(
-                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id IS NULL",
-                params![policy.user_id],
+                "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND device_id IS NULL
+                     AND (moderator_key_id = ?2 OR version = ?3)",
+                params![
+                    policy.user_id,
+                    policy.moderator_key_id,
+                    to_i64(policy.version)
+                ],
                 |r| r.get(0),
             )?
         };
@@ -2651,7 +2666,8 @@ impl Database {
 
     /// Retrieve the latest signed policy applicable to `(user_id, device_id)`.
     ///
-    /// Selects the highest `version` among device-specific policies and user-wide policies.
+    /// Selects the highest `version` among device-specific policies and user-wide policies, without those
+    /// that no such device can verify, which an earlier version may have stored.
     ///
     /// # Errors
     ///
@@ -2663,30 +2679,88 @@ impl Database {
         device_id: Option<&str>,
     ) -> Result<Option<PolicyRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let query = if device_id.is_some() {
+        let Some(device_id) = device_id else {
+            let mut stmt = conn.prepare(
+                "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
+                        moderator_key_id, signature_b64, created_at
+                 FROM policies
+                 WHERE user_id = ?1 AND device_id IS NULL
+                 ORDER BY version DESC",
+            )?;
+            let mut policies = stmt.query_map(params![user_id], map_policy)?;
+            for policy in &mut policies {
+                let policy = policy?;
+                if key_serves_user(&conn, user_id, &policy.moderator_key_id)? {
+                    return Ok(Some(policy));
+                }
+            }
+            return Ok(None);
+        };
+        conn.query_row(
             "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
                     moderator_key_id, signature_b64, created_at
              FROM policies
              WHERE user_id = ?1 AND (device_id = ?2 OR device_id IS NULL)
+               AND NOT EXISTS (
+                   SELECT 1 FROM device_moderator_pins p
+                   WHERE p.device_id = ?2 AND p.moderator_key_id <> policies.moderator_key_id
+               )
              ORDER BY version DESC, (device_id IS NOT NULL) DESC
-             LIMIT 1"
-        } else {
+             LIMIT 1",
+            params![user_id, device_id],
+            map_policy,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
+
+    /// The latest policy for all of a user's devices that was signed with `moderator_key_id`: the one for
+    /// a device that is about to pin that key.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn get_latest_policy_signed_by(
+        &self,
+        user_id: &str,
+        moderator_key_id: &str,
+    ) -> Result<Option<PolicyRecord>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.query_row(
             "SELECT id, user_id, device_id, version, payload_jcs, payload_sha256,
                     moderator_key_id, signature_b64, created_at
              FROM policies
-             WHERE user_id = ?1 AND device_id IS NULL
+             WHERE user_id = ?1 AND device_id IS NULL AND moderator_key_id = ?2
              ORDER BY version DESC
-             LIMIT 1"
-        };
+             LIMIT 1",
+            params![user_id, moderator_key_id],
+            map_policy,
+        )
+        .optional()
+        .map_err(Into::into)
+    }
 
-        let row = if let Some(dev_id) = device_id {
-            conn.query_row(query, params![user_id, dev_id], map_policy)
-                .optional()?
-        } else {
-            conn.query_row(query, params![user_id], map_policy)
-                .optional()?
+    /// Whether a device of the user can verify a policy signed with `moderator_key_id`: `device_id`, or
+    /// any device without it. A device whose pinned key is unknown counts. So does a user without
+    /// devices, whose policy waits for the first one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on query failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn accepts_policy_from(
+        &self,
+        user_id: &str,
+        device_id: Option<&str>,
+        moderator_key_id: &str,
+    ) -> Result<bool, DbError> {
+        let Some(device_id) = device_id else {
+            let conn = self.conn.lock().expect("db lock");
+            return Ok(key_serves_user(&conn, user_id, moderator_key_id)?);
         };
-        Ok(row)
+        let pin = self.get_device_pin(device_id)?;
+        Ok(pin.is_none_or(|pin| pin.moderator_key_id == moderator_key_id))
     }
 
     /// Persist a Moderator-signed [`UnlockGrantRecord`].
@@ -4308,12 +4382,28 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
         protection_tier: r.get(6)?,
         last_heartbeat_at: r.get::<_, Option<i64>>(7)?.map(from_i64),
         last_heartbeat_seq: from_i64(r.get(8)?),
-        heartbeat_grace_sec: from_i64(r.get(9)?),
+        // An earlier version may have stored a longer one.
+        heartbeat_grace_sec: from_i64(r.get(9)?).min(MAX_HEARTBEAT_GRACE_SECS),
         deadman_state: r.get(10)?,
         active_policy_version: from_i64(r.get(11)?),
         enrolled_at: from_i64(r.get(12)?),
         unenrolled_at: r.get::<_, Option<i64>>(13)?.map(from_i64),
     })
+}
+
+/// Whether a policy for all devices of a user, signed with `moderator_key_id`, applies to any of them.
+fn key_serves_user(
+    conn: &Connection,
+    user_id: &str,
+    moderator_key_id: &str,
+) -> rusqlite::Result<bool> {
+    conn.query_row(
+        "SELECT COUNT(*) = 0 OR COALESCE(MAX(p.moderator_key_id IS NULL OR p.moderator_key_id = ?2), 0)
+         FROM devices d LEFT JOIN device_moderator_pins p ON p.device_id = d.id
+         WHERE d.user_id = ?1 AND d.unenrolled_at IS NULL",
+        params![user_id, moderator_key_id],
+        |r| r.get(0),
+    )
 }
 
 fn map_policy(r: &rusqlite::Row<'_>) -> rusqlite::Result<PolicyRecord> {

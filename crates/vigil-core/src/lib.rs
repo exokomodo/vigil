@@ -25,6 +25,7 @@ pub mod profiles;
 pub mod protocol;
 pub mod quic;
 pub mod sensitive_apps;
+pub mod silence_limits;
 pub mod sni;
 pub mod url_filter;
 pub mod usage;
@@ -128,6 +129,9 @@ pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,
     build_test_quic_initial_packet, inspect_quic_initial, is_quic_initial_packet,
     parse_quic_initial_header,
+};
+pub use silence_limits::{
+    MAX_HEARTBEAT_GRACE_SECS, MAX_HEARTBEAT_INTERVAL_SECS, SilenceLimitError, check_silence_limits,
 };
 pub use sni::{
     SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,

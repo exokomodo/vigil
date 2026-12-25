@@ -14,12 +14,12 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, ReportedAnalysisState,
-    SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
-    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
-    verify_grant, verify_policy,
+    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MAX_HEARTBEAT_GRACE_SECS,
+    MobileConfigOptions, ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia,
+    ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent,
+    TelemetrySeverity, compute_response_code, contains_binary_data, derive_offline_secret,
+    device_short_id, render_mobileconfig, sign_server_time, starter_profile_catalog,
+    verify_device_request, verify_grant, verify_policy,
 };
 
 use crate::AppState;
@@ -826,9 +826,18 @@ async fn mod_publish_policy(
             ));
         }
     }
-
     vigil_core::check_policy_limits(&verified.policy)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if !state.db.accepts_policy_from(
+        &verified.policy.user_id,
+        verified.policy.device_id.as_deref(),
+        &verified.moderator_key_id,
+    )? {
+        return Err(ApiError::Conflict(
+            "a device accepts only policies signed with the moderator key it pinned at enrollment"
+                .to_owned(),
+        ));
+    }
 
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {
@@ -2448,11 +2457,17 @@ async fn device_enroll(
     let offline_secret = derive_offline_secret(&ikm, &salt, &device_id)
         .map_err(|e| ApiError::Internal(format!("offline secret derivation failed: {e}")))?;
 
-    let initial_policy = state.db.get_latest_policy(&token_rec.user_id, None)?;
+    let initial_policy = state
+        .db
+        .get_latest_policy_signed_by(&token_rec.user_id, &moderator.signing_key_id)?;
     let grace_sec = initial_policy
         .as_ref()
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
-        .map_or(14_400, |b| b.enforcement.heartbeat_grace_sec);
+        .map_or(14_400, |b| {
+            b.enforcement
+                .heartbeat_grace_sec
+                .min(MAX_HEARTBEAT_GRACE_SECS)
+        });
 
     let tier_str = tier_to_str(req.protection_tier);
     state.db.create_device(&NewDevice {
@@ -2555,7 +2570,11 @@ async fn device_heartbeat(
     let policy = latest_policy
         .as_ref()
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
-    let policy_grace_sec = policy.as_ref().map(|b| b.enforcement.heartbeat_grace_sec);
+    let policy_grace_sec = policy.as_ref().map(|b| {
+        b.enforcement
+            .heartbeat_grace_sec
+            .min(MAX_HEARTBEAT_GRACE_SECS)
+    });
 
     let new_state = state_for_travel_window(
         payload.health_flags.state().as_str(),

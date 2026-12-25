@@ -584,11 +584,15 @@ The grace window comes from the user's policy and is refreshed on each heartbeat
 | Default, and `standard` profile | 15 minutes | 4 hours |
 | `focus` profile | 10 minutes | 2 hours |
 | `strict` profile | 5 minutes | 30 minutes |
+| Longest that a policy may ask for | 1 hour | 24 hours |
+
+The server refuses a policy above these limits with 400, and `vigilctl sign-policy` does not sign one. They are
+defined in `crates/vigil-core/src/silence_limits.rs`. Where an earlier version stored a longer time, the server uses
+the limit instead. Only a policy that the device can verify counts.
 
 A travel window does not suspend the switch. 24 hours cover the longest flights with their transfers, and match the
 interval of the reminders below. The time counts from the last heartbeat, so a second window, or one that is
-granted during the silence, never adds to it. When a window ends, the normal grace applies at once. A policy with a
-longer grace keeps it. A pause of filtering, by grant or offline code, changes nothing here.
+granted during the silence, never adds to it. When a window ends, the normal grace applies at once. A pause of filtering, by grant or offline code, changes nothing here.
 
 The daemon follows the interval in its policy, or `--heartbeat-secs` if that is shorter. The default for it
 is 900. Daemons from before the gap ledger ignored the policy and always used `--heartbeat-secs`.

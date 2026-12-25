@@ -1,4 +1,4 @@
-//! The bounds of the app limits in a policy (`apps.limits`).
+//! The bounds of a policy: its app limits (`apps.limits`), and how long it lets a device be silent.
 //!
 //! The server refuses a policy outside these bounds and `vigilctl sign-policy` will not sign one. A
 //! device evaluates whatever verified limits it receives.
@@ -6,6 +6,7 @@
 use std::collections::BTreeSet;
 
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
+use crate::silence_limits::{SilenceLimitError, check_silence_limits};
 use crate::usage::{AppCategory, AppId};
 
 /// Most limits in one policy.
@@ -71,7 +72,7 @@ pub enum LimitProblem {
     ScheduleTime,
 }
 
-/// Why a policy's limits are refused.
+/// Why a policy is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
 pub enum PolicyLimitError {
     /// The policy has more than [`MAX_APP_LIMITS`] limits.
@@ -85,14 +86,18 @@ pub enum PolicyLimitError {
         /// What is wrong with it.
         problem: LimitProblem,
     },
+    /// The policy lets a device be silent for too long.
+    #[error("enforcement: {0}")]
+    Silence(#[from] SilenceLimitError),
 }
 
-/// Check every limit in `policy.apps.limits`.
+/// Check how long `policy` lets a device be silent, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
-/// Returns [`PolicyLimitError`] for the first limit outside the bounds.
+/// Returns [`PolicyLimitError`] for the first value outside the bounds.
 pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError> {
+    check_silence_limits(&policy.enforcement)?;
     let limits = &policy.apps.limits;
     if limits.len() > MAX_APP_LIMITS {
         return Err(PolicyLimitError::TooMany);
@@ -345,6 +350,16 @@ mod tests {
                 })
             );
         }
+    }
+
+    #[test]
+    fn a_policy_that_allows_too_long_a_silence_is_refused() {
+        let mut policy = policy_with(Vec::new());
+        policy.enforcement.heartbeat_grace_sec = crate::MAX_HEARTBEAT_GRACE_SECS + 1;
+        assert_eq!(
+            check_policy_limits(&policy),
+            Err(PolicyLimitError::Silence(SilenceLimitError::GraceTooLong))
+        );
     }
 
     #[test]

@@ -133,8 +133,8 @@ once as the same kind, with the reason `policy_for_another_device` or `policy_no
 validity window. It saves
 the policy in force, so the version floor survives a restart. The other clients hold the guard in memory.
 
-The server also refuses to store a version that is not higher than the latest for the same user and
-device (`insert_policy` in `crates/vigil-server/src/db.rs`).
+The server also refuses to store a version that is not higher than the latest with the same signing key for the same
+user and device (`insert_policy` in `crates/vigil-server/src/db.rs`).
 
 ## Grants
 
