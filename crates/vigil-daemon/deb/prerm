@@ -1,0 +1,20 @@
+#!/bin/sh
+set -e
+
+# On an upgrade the daemon runs on until postinst restarts it.
+[ "$1" = remove ] || exit 0
+
+if [ -e /var/lib/vigil/state.json ]; then
+    cat >&2 <<'EOF'
+vigil-daemon: this device is enrolled, and removing the package does not release it.
+  - Its reports stop now. The server will tell the moderator that it went silent.
+  - The firewall rules stay in the kernel until the next restart of the computer.
+  - The device's key and unsent reports stay in /var/lib/vigil, and the settings in /etc/vigil.
+  - Installing the package again continues as the same device.
+To leave for good, ask the moderators to release the device while the daemon runs.
+EOF
+fi
+
+if [ -d /run/systemd/system ]; then
+    deb-systemd-invoke stop vigil-daemon.service
+fi

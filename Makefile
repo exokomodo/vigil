@@ -80,6 +80,11 @@ build/web: web/node_modules/.package-lock.json ## Compile web/src into web/dist
 build/browser-ext: browser-ext/node_modules/.package-lock.json ## Compile browser-ext/src into browser-ext/dist
 	npm --prefix browser-ext run --silent build
 
+.PHONY: build/deb
+build/deb: ## Package vigil-daemon and vigilctl as a .deb in target/deb (Linux only)
+	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
+	scripts/build-deb.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/deb
+
 .PHONY: build/shims/apple
 build/shims/apple: ## Build the Swift package (macOS only)
 ifeq ($(UNAME_S),Darwin)
@@ -183,6 +188,13 @@ test/e2e/linux: ## Run server, daemon and vigilctl with real nftables in a names
 .PHONY: test/e2e/browser-ext
 test/e2e/browser-ext: ## Run the extension in a real Chromium with managed settings (Linux only, CHROMIUM=path, SUDO=sudo)
 	$(SUDO) scripts/e2e/extension.bash "$(CHROMIUM)" browser-ext
+
+# SUDO=sudo runs only the test as root, not the build. Needs debootstrap and systemd-nspawn, so `test` leaves it out.
+.PHONY: test/deb
+test/deb: build/deb ## Install, upgrade and remove the .deb in a container (Linux only, SUDO=sudo unless root)
+	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
+	newest="$$(ls -t target/deb/*.deb | sed -n 1p)"
+	$(SUDO) scripts/test-deb.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
 
 ##@ Dependencies
 

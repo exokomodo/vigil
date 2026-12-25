@@ -44,8 +44,9 @@ the crate named in the section heading.
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Partial | `vigil-core/src/journal.rs`, `vigil-server/src/journal.rs`, `vigil-daemon/src/journal.rs`. The Linux daemon keeps the journal and sends it after each acknowledged heartbeat. The Apple and Android shims keep none (#25) |
-| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. Managed policies for Firefox and six [Chromium browsers](platforms.md#managed-policies-on-linux). No test in CI runs them in systemd, Polkit or a browser |
+| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. Managed policies for Firefox and six [Chromium browsers](platforms.md#managed-policies-on-linux). `make test/deb` runs the unit in systemd and the rule in Polkit. No test in CI loads the policies in a browser |
 | F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
+| F-130 | Debian package for the Linux daemon and `vigilctl` | Implemented | `deb/`, `scripts/build-deb.bash`, tested by `scripts/test-deb.bash`. [What it installs and keeps](../linux-hardening.md#with-the-debian-package). Not signed. No package for the server and no `.rpm` (#202) |
 
 ## Other clients
 
@@ -91,7 +92,7 @@ the crate named in the section heading.
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`), `web/src/app.ts` |
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
-| F-124 | Versioned schema upgrades | Implemented | `src/db.rs` (`SCHEMA_VERSION`, `UPGRADES`). Upgrades a database in place in one transaction, and refuses one from a newer release. Releases before this one do not check. The daemon refuses a `state.json` from a newer daemon. Package upgrades are not tested |
+| F-124 | Versioned schema upgrades | Implemented | `src/db.rs` (`SCHEMA_VERSION`, `UPGRADES`). Upgrades a database in place in one transaction, and refuses one from a newer release. Releases before this one do not check. The daemon refuses a `state.json` from a newer daemon. |
 | F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
 | F-124 | Cross-checks of signals, kept as findings | Partial | `crates/vigil-core/src/cross_check.rs`, `data/cross-check-rules.toml`, `src/cross_check.rs`. Compares usage with DNS lookups and content-analysis state, and usage and the home DNS gateway with silences. Findings attach to the gap they help explain and keep their evidence (F-118). Battery, lock and unlock, and app-domain-without-usage rules are planned: no client reports those signals. Findings do not alert |
 | F-126 | Readiness checks and operational metrics | Implemented | `src/metrics.rs`, `src/api.rs` (`health`, `health_ready`, `metrics`). Counts and states only. Metrics need the operator's token, and their counters start again at each restart |

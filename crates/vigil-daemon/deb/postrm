@@ -1,0 +1,32 @@
+#!/bin/sh
+set -e
+
+state=/var/lib/vigil
+settings=/etc/vigil/daemon.env
+firefox=/etc/firefox/policies/policies.json
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+
+[ "$1" = purge ] || exit 0
+
+# The daemon deletes this file once a release was reported.
+if [ -e "$state/state.json" ]; then
+    cat >&2 <<EOF
+vigil-daemon: this device was never released, so purging keeps its key and unsent reports in $state,
+its settings in $settings, and the Firefox policies. Install the package again to continue as the same device.
+EOF
+    exit 0
+fi
+
+rm -rf "$state"
+rm -f "$settings" /etc/systemd/system/multi-user.target.wants/vigil-daemon.service
+if [ -f "$firefox" ] && echo "@FIREFOX_SHA256@  $firefox" | sha256sum --check --status; then
+    rm -f "$firefox"
+fi
+for dir in /etc/vigil "${firefox%/*}" /etc/firefox; do
+    [ ! -d "$dir" ] || rmdir --ignore-fail-on-non-empty "$dir"
+done
+# The _vigil account stays: the firewall rules in the kernel exempt its number, which the next new account
+# could otherwise be given.

@@ -21,6 +21,11 @@ rust: &rust
 release:
   - *rust
   - .github/workflows/release.yml
+deb:
+  - *rust
+  - LICENSE
+  - scripts/build-deb.bash
+  - scripts/test-deb.bash
 browser_ext: &browser_ext
   - *ci
   - .nvmrc
