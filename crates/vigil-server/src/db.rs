@@ -1249,6 +1249,12 @@ impl Database {
             CREATE INDEX IF NOT EXISTS idx_mdm_enrollment_secrets_device
                 ON mdm_enrollment_secrets (device_id);
 
+            CREATE TABLE IF NOT EXISTS mdm_signing_certificates (
+                secret_hash         TEXT PRIMARY KEY REFERENCES mdm_enrollment_secrets(secret_hash),
+                certificate_sha256  TEXT NOT NULL,
+                pinned_at           INTEGER NOT NULL
+            );
+
             CREATE TABLE IF NOT EXISTS mdm_commands (
                 command_uuid      TEXT PRIMARY KEY,
                 udid              TEXT NOT NULL REFERENCES mdm_enrollments(udid),
@@ -3056,6 +3062,32 @@ impl Database {
             }
         }
         Ok(found)
+    }
+
+    /// Pin `certificate_sha256` to the MDM enrollment secret `secret_hash` if it has no certificate yet, and
+    /// return the certificate pinned to it.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn pin_mdm_signing_certificate(
+        &self,
+        secret_hash: &str,
+        certificate_sha256: &str,
+        now_ts: u64,
+    ) -> Result<String, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        conn.execute(
+            "INSERT INTO mdm_signing_certificates (secret_hash, certificate_sha256, pinned_at)
+             VALUES (?1, ?2, ?3) ON CONFLICT(secret_hash) DO NOTHING",
+            params![secret_hash, certificate_sha256, to_i64(now_ts)],
+        )?;
+        Ok(conn.query_row(
+            "SELECT certificate_sha256 FROM mdm_signing_certificates WHERE secret_hash = ?1",
+            params![secret_hash],
+            |r| r.get(0),
+        )?)
     }
 
     /// Record an Apple MDM `Authenticate` check-in: bind `secret` to `udid` and insert or refresh the

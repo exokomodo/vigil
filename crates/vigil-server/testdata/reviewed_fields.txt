@@ -82,6 +82,8 @@ column mdm_enrollments.status TEXT
 column mdm_enrollments.topic TEXT
 column mdm_enrollments.udid TEXT
 column mdm_enrollments.unlock_token_b64 TEXT
+column mdm_signing_certificates.certificate_sha256 TEXT
+column mdm_signing_certificates.secret_hash TEXT
 column moderator_assignments.moderator_id TEXT
 column moderator_assignments.role TEXT
 column moderator_assignments.user_id TEXT

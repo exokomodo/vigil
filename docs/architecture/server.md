@@ -50,6 +50,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
+| `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
 | `rate_limit.rs` | In-memory limits for user routes and moderator sign-in |
 | `web.rs` | Serves the files built into the binary from `web/dist/` |
 
@@ -86,6 +87,7 @@ it begins.
 | `log_checkpoint` | One row: the latest signed checkpoint of the chain |
 | `mdm_enrollments` | Apple devices known to the MDM endpoints |
 | `mdm_enrollment_secrets` | Hashes of MDM enrollment secrets, with the device and Apple UDID each belongs to |
+| `mdm_signing_certificates` | Fingerprint of the identity certificate pinned to each MDM enrollment secret |
 | `mdm_commands` | Queued MDM commands and their results |
 | `gateway_witness` | Last DNS gateway query per home device |
 | `quorum_requests` | Two-person release requests |
@@ -113,7 +115,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) unless the route only reads |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
-| Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID. See [Apple MDM](#apple-mdm) |
+| Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
 | User sign-in | `/api/v1/user/login` | Single-use login code |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
@@ -810,8 +812,24 @@ The server keeps only a hash. Check-in and connect requests need both values, an
   `401`. A refusal that involves a known secret is written to the audit log as `MDM_REQUEST_REFUSED`.
   Other refusals only produce a warning in the server log. Both are [bounded](#repeated-refusals).
 
-The server does not verify the device's identity certificate or the `Mdm-Signature` header, so anyone who
-holds the profile and knows the UDID can act as the device.
+**Request signatures.** The profile sets `SignMessage`, and `/api/v1/mdm/enroll-profile/{device_id}`
+refuses `sign_message=false`. Every check-in and connect request must carry an `Mdm-Signature` header: a
+CMS detached signature over the raw body, made with the device's identity certificate and carrying that
+certificate. `mdm_signature.rs` checks it before the body is read:
+
+- One signer, named by issuer and serial number, with RSA PKCS #1 v1.5 (2048 bits or more) or ECDSA on
+  P-256 or P-384, and SHA-256, SHA-384 or SHA-512. When attributes are signed, the content type must be
+  `data` and the message digest must match the body. Anything else is refused.
+- The first signed request accepted with a secret, normally its `Authenticate`, pins the SHA-256
+  fingerprint of the signer's certificate to that secret in `mdm_signing_certificates`. Every later request
+  with the secret must be signed by the same certificate. A device with a new identity certificate needs a
+  new profile.
+- A missing, unreadable or wrong signature is refused with reason `signature_missing` or
+  `signature_invalid`, and a valid signature from another certificate with `certificate_mismatch`.
+
+The server does not issue the identity certificate and does not check who issued it. The pin ties the
+secret to whichever device used it first, so whoever holds an unused profile can still enroll in its
+place. A secret already bound before pinning existed is pinned by its next signed request.
 
 **Enrollments from before enrollment secrets existed.** Their records are kept, but their profiles carry
 no secret, so the server refuses the device's requests. That includes the `CheckOut` sent when the profile
@@ -909,7 +927,7 @@ not yet recorded.
 | --- | --- |
 | Registering the first moderator without the bootstrap token | Server log |
 | An MDM request without a known enrollment secret | Server log |
-| An MDM request whose known secret is not valid for it, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
+| An MDM request with a known secret that is not valid for it, or whose `Mdm-Signature` is missing, invalid or from another certificate, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
 | A heartbeat or events from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |
 | A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |
 
