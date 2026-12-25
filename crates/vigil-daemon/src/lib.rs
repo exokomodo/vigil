@@ -25,6 +25,7 @@
 pub mod agent;
 pub mod app_limits;
 pub mod app_sessions;
+pub mod browsers;
 pub mod category_list;
 pub mod dns_proxy;
 pub mod firewall;

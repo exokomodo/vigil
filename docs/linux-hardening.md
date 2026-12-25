@@ -202,7 +202,7 @@ for kind in firefox librewolf zen waterfox floorp; do
 done
 ```
 
-Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser.
+Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
 
 Verify inside browsers:
 

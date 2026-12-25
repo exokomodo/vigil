@@ -13,6 +13,7 @@ use vigil_core::{
     MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
     render_mobileconfig,
 };
+use vigil_daemon::browsers::survey_browsers;
 use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::state::read_saved;
@@ -519,13 +520,16 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     Ok(Ended::Stopped)
 }
 
-/// Sample the foreground, then save what happened since the last heartbeat.
+/// Sample the foreground, look for browsers that are not covered, then save what happened since the last heartbeat.
 async fn checkpoint(agent: &mut DaemonAgent, uptime: u64) {
     let sample = tokio::task::spawn_blocking(sample_foreground)
         .await
         .ok()
         .flatten();
     agent.record_usage(sample.as_ref(), uptime, unix_now());
+    if cfg!(target_os = "linux") {
+        agent.report_browsers(survey_browsers(Path::new("/")));
+    }
     agent.checkpoint();
 }
 

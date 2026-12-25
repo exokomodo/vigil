@@ -5,6 +5,7 @@
 pub mod antibypass;
 pub mod app_limits;
 pub mod blocklist;
+pub mod browsers;
 pub mod clock;
 pub mod content;
 pub mod cross_check;
@@ -48,6 +49,7 @@ pub use blocklist::{
     BlocklistError, BlocklistRef, ENTRY_KIND_EXACT, ENTRY_KIND_WILDCARD, MAX_BLOCKLIST_CATEGORIES,
     reverse_domain_into_buf,
 };
+pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use content::{
     Confidence, ContentAction, ContentAnalysisState, ContentCategory, ContentFinding,

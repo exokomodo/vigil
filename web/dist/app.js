@@ -9,7 +9,7 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
-import { canModeratorAct, codeHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, codeHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
@@ -184,7 +184,7 @@ async function loadDashboard(notice) {
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
-        renderDevices(data.devices, data.release_keys ?? []);
+        renderDevices(data.devices, data.release_keys ?? [], data.browser_coverage ?? []);
         renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
@@ -393,7 +393,13 @@ function renderLogCheckpoint(id, checkpoint) {
     link.textContent = "Save the latest checkpoint";
     box.replaceChildren(link);
 }
-function renderDevices(devices, releaseKeys) {
+function browsersOf(device, coverage, howToFix) {
+    // Only the Linux daemon looks for browsers.
+    if (device.deadman_state === "unenrolled" || device.platform !== "linux")
+        return "";
+    return browserCoverageHtml(coverage.find((c) => c.device_id === device.id), howToFix);
+}
+function renderDevices(devices, releaseKeys, coverage) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
@@ -402,7 +408,7 @@ function renderDevices(devices, releaseKeys) {
     tbody.innerHTML = devices
         .map((d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code></td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${stateBadgeHtml(d.deadman_state)}</td>
@@ -721,6 +727,7 @@ function renderUserSummary(summary) {
           <div>
             <strong>${escapeHtml(d.name)}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
+            ${browsersOf(d, summary.browser_coverage ?? [], true)}
           </div>
           <div class="actions">
             ${tierBadgeHtml(d.protection_tier)}

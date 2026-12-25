@@ -1,13 +1,14 @@
 //! What the daemon keeps in its state directory, so that a restart continues as the same device.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders, SignedEnvelope, UsageAggregator,
+    BrowserProblem, DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders, SignedEnvelope,
+    UsageAggregator,
 };
 
 use crate::app_limits::AppLimitTracker;
@@ -130,6 +131,9 @@ pub struct DaemonState {
     /// Foreground time the server has not acknowledged. Files from before it was measured do not have it.
     #[serde(default)]
     pub usage: UsageAggregator,
+    /// The browsers that were last reported as not covered. `None` before the first report.
+    #[serde(default)]
+    pub browsers_reported: Option<BTreeMap<String, BrowserProblem>>,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -170,6 +174,7 @@ impl DaemonState {
             last_heartbeat_ack_at: None,
             app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
+            browsers_reported: None,
             released: false,
             stopped_cleanly: false,
             saved_at: 0,

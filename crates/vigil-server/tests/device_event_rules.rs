@@ -630,3 +630,51 @@ async fn a_flag_removed_after_signing_is_refused() {
     assert_eq!(status, StatusCode::UNAUTHORIZED);
     assert_eq!(h.stored().len(), 0);
 }
+
+#[tokio::test]
+async fn a_browser_report_alerts_only_about_a_problem_and_the_latest_one_counts() {
+    let h = harness();
+    let devices = h
+        .state
+        .db
+        .list_devices_for_user("usr_sam")
+        .expect("devices");
+    let coverage = || h.state.db.browser_coverage(&devices).expect("coverage");
+    assert!(coverage().is_empty());
+
+    let missing = json!({ "not_covered": { "Opera": "settings_missing" } });
+    let kind = TamperEventKind::BrowserNotCovered;
+    let report = event("evt_1", kind, TelemetrySeverity::Info, missing);
+    h.heartbeat(1, &[report]).await;
+    assert_eq!(h.stored_kinds(), [pair("BROWSER_NOT_COVERED", "WARN")]);
+    assert_eq!(
+        h.alerted(),
+        [("BROWSER_NOT_COVERED", TelemetrySeverity::Warn)]
+    );
+    let latest = &coverage()[0];
+    assert_eq!(
+        (latest.device_id.as_str(), latest.reported_at),
+        (LAPTOP, T0)
+    );
+    assert_eq!(
+        json!(latest.not_covered),
+        json!({ "Opera": "settings_missing" })
+    );
+
+    let fixed = json!({ "not_covered": {}, "resolved": { "Opera": "settings_in_place" } });
+    let kind = TamperEventKind::BrowsersCovered;
+    let report = event("evt_2", kind, TelemetrySeverity::Info, fixed);
+    h.heartbeat(2, &[report]).await;
+    assert_eq!(h.alerted().len(), 1);
+    assert_eq!(json!(coverage()[0].not_covered), json!({}));
+    assert_eq!(
+        json!(coverage()[0].resolved),
+        json!({ "Opera": "settings_in_place" })
+    );
+
+    let unreadable = json!({ "not_covered": { "Opera": "a reason of the future" } });
+    let report = event("evt_3", kind, TelemetrySeverity::Info, unreadable);
+    h.heartbeat(3, &[report]).await;
+    assert_eq!(coverage().len(), 1);
+    assert_eq!(coverage()[0].not_covered, None, "unknown, not covered");
+}

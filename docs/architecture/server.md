@@ -330,6 +330,10 @@ moderator roles are shown as plain-English badges (with the protocol code in the
 request scopes name the action before the raw identifier. The dashboard's event list shows an event's metadata as
 labelled fields. No key is left out, and metadata that the fields cannot repeat exactly is also shown as it was stored.
 
+`browser_coverage` on `/api/v1/mod/dashboard` and in a user's summary is the latest
+[report about browsers](./protocol.md#browsers) of each device, read from `tamper_events`. A device that never sent one is
+left out, and `not_covered` is `null` when the report cannot be read.
+
 Each entry in `users` on `/api/v1/mod/dashboard` carries the caller's assignment `role`. When that role is `viewer`,
 the console shows the read-only badge and disables ally check-in, sign-in code, request-resolution and offline-code
 controls that would be refused with 403.
