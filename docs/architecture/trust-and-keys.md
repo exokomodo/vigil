@@ -283,6 +283,11 @@ unknown. For such a device the server stores a grant from any moderator with an 
 before, and writes `GRANT_PINNED_KEY_UNKNOWN` to the audit log. If the device then rejects the grant, it
 reports that, and the pinned moderator has to sign one.
 
+Policies follow the same record. The server refuses a policy with 409 if the device it names pinned another key, or,
+for a policy without a device, if none of the user's enrolled devices pinned the signer's key. A user without devices
+can be given a policy in advance, and an unknown pin counts as a match. A device is given only policies signed with the
+key it pinned, also at enrollment, whatever an earlier version stored.
+
 The tier in the token (`expected_tier`) is stored but not compared with the tier the device reports.
 
 ## Release today

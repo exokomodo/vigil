@@ -644,10 +644,14 @@ fn cli_refuses_malformed_device_ids_urls_and_digests() {
     for (pointer, value, expected) in [
         ("device_id", "01MAC", "device ID"),
         ("list_bundle_sha256", "abc123", "list_bundle_sha256"),
+        ("heartbeat_grace_sec", "", "at most 86400 seconds"),
+        ("heartbeat_interval_sec", "", "at most 3600 seconds"),
     ] {
         let mut broken = policy.clone();
         if pointer == "device_id" {
             broken[pointer] = value.into();
+        } else if pointer.starts_with("heartbeat_") {
+            broken["enforcement"][pointer] = 86_401.into();
         } else {
             broken["categories"][pointer] = value.into();
         }

@@ -6,7 +6,7 @@ use axum::Json;
 use axum::extract::{Path, Query, State};
 use axum::http::HeaderMap;
 use serde::{Deserialize, Serialize};
-use vigil_core::PolicyBundle;
+use vigil_core::{MAX_HEARTBEAT_INTERVAL_SECS, PolicyBundle};
 
 use crate::AppState;
 use crate::api::{
@@ -207,7 +207,12 @@ pub(crate) fn policy_interval(policy: Option<&PolicyBundle>) -> u64 {
             || vigil_core::EnforcementConfig::default().heartbeat_interval_sec,
             |p| p.enforcement.heartbeat_interval_sec,
         )
-        .max(1)
+        .clamp(1, MAX_HEARTBEAT_INTERVAL_SECS)
+}
+
+/// An interval read from the database, where an earlier version may have stored a longer one.
+pub(crate) fn stored_interval(interval_sec: u64) -> u64 {
+    interval_sec.min(MAX_HEARTBEAT_INTERVAL_SECS)
 }
 
 /// Longest time between two heartbeats that is not silence.

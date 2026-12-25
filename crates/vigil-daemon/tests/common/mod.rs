@@ -213,7 +213,8 @@ impl World {
                 version,
                 payload_jcs: envelope.payload_jcs,
                 payload_sha256: String::new(),
-                moderator_key_id: envelope.moderator_key_id,
+                // The server relays only what claims to come from the pinned key, whoever signed it.
+                moderator_key_id: self.moderator.key_id().to_owned(),
                 signature_b64: envelope.signature_ed25519,
                 created_at: T0,
             })

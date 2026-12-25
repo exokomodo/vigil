@@ -16,9 +16,10 @@ use vigil_core::{
     BlocklistBuilder, BlocklistRef, Challenge, GrantScope, KeyTextError, MobileConfigOptions,
     ModeratorKeypair, ModeratorPublicKey, OfflineAction, OfflineSecret, PolicyBundle,
     PolicyVersionGuard, SignedEnvelope, StarterProfileKind, UnlockGrant, build_starter_policy,
-    check_grant_limits, compute_response_code, moderator_key_json, moderator_key_text,
-    parse_moderator_key, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
-    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url,
+    check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
+    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url,
 };
 use zeroize::Zeroizing;
 
@@ -744,6 +745,7 @@ fn cmd_sign_policy(policy_path: &Path, key: &KeySource, out: Option<&Path>) -> R
         validate_sha256_hex(digest)
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
+    check_policy_limits(&policy.enforcement).map_err(|e| format!("invalid enforcement: {e}"))?;
 
     let keypair = key.load()?;
 

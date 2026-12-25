@@ -18,6 +18,7 @@ pub mod media;
 pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
+pub mod policy_limits;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
@@ -94,6 +95,9 @@ pub use policy::{
     DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, LocalTimeContext,
     PolicyBundle, PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel,
     UnlockGrant, Weekday, merge_policy_layers, normalize_domain,
+};
+pub use policy_limits::{
+    MAX_HEARTBEAT_GRACE_SECS, MAX_HEARTBEAT_INTERVAL_SECS, PolicyLimitError, check_policy_limits,
 };
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,

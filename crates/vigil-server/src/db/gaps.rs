@@ -7,7 +7,7 @@ use super::pauses::Relaxations;
 use super::{Database, DbError, NewHeartbeat, WriteTransaction, active_grants, from_i64, to_i64};
 use crate::gaps::{
     Evidence, Gap, GapCause, GapCover, GapKind, GapPage, Period, SilenceSummary, allowed_silence,
-    classify, covered_secs, policy_interval,
+    classify, covered_secs, policy_interval, stored_interval,
 };
 use crate::grant_limits::MAX_TRAVEL_WINDOW_SECS;
 use crate::pauses::{cover_of, grants_during};
@@ -438,7 +438,10 @@ fn heartbeat_interval(conn: &Connection, device_id: &str) -> Result<u64, DbError
             |r| r.get(0),
         )
         .optional()?;
-    Ok(interval.map_or_else(|| policy_interval(None), from_i64))
+    Ok(interval.map_or_else(
+        || policy_interval(None),
+        |sec| stored_interval(from_i64(sec)),
+    ))
 }
 
 fn overdue_devices(conn: &Connection, now: u64) -> Result<Vec<Overdue>, DbError> {
@@ -456,9 +459,10 @@ fn overdue_devices(conn: &Connection, now: u64) -> Result<Vec<Overdue>, DbError>
                 device_id: r.get(0)?,
                 since: from_i64(r.get(1)?),
                 last_seq: from_i64(r.get(2)?),
-                interval_sec: r
-                    .get::<_, Option<i64>>(3)?
-                    .map_or_else(|| policy_interval(None), from_i64),
+                interval_sec: r.get::<_, Option<i64>>(3)?.map_or_else(
+                    || policy_interval(None),
+                    |sec| stored_interval(from_i64(sec)),
+                ),
             })
         })?
         .collect::<Result<Vec<_>, _>>()?;
