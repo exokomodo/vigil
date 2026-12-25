@@ -15,8 +15,9 @@ use vigil_core::{
     GrantScope, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey,
     OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard,
     ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id,
-    sign_device_request, sign_heartbeat, verify_grant, verify_server_time,
+    TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator,
+    VerifiedPolicy, device_short_id, sign_device_request, sign_heartbeat, verify_grant,
+    verify_server_time,
 };
 
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -24,6 +25,7 @@ use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, Nftables
 use crate::health::people_lack_root;
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
+use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 
 /// Longest wait for a connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -250,6 +252,17 @@ pub struct DaemonAgent {
     last_heartbeat_ack_at: Option<u64>,
     /// Whether the firewall rules were in force at the last heartbeat. `None` if nobody could tell.
     last_firewall_check: Option<bool>,
+    /// Foreground time not yet acknowledged.
+    usage: UsageAggregator,
+    /// Whether a sample of the foreground worked since usage was last acknowledged. Without one, no report
+    /// is sent, because an empty one would say that nothing happened.
+    usage_measured: bool,
+    /// Whether usage changed since the state was last saved.
+    usage_unsaved: bool,
+    /// Reading of the monotonic clock at the last sample of the foreground.
+    usage_sampled_at: u64,
+    /// Whether the server's last answer said that it reads usage.
+    server_reads_usage: bool,
 }
 
 impl DaemonAgent {
@@ -360,6 +373,7 @@ impl DaemonAgent {
         agent.pending_events = state.outbox;
         agent.unreadable_grants = state.unreadable_grants;
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
+        agent.usage = state.usage;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -554,6 +568,11 @@ impl DaemonAgent {
             firewall_unreadable: false,
             last_heartbeat_ack_at: None,
             last_firewall_check: None,
+            usage: UsageAggregator::default(),
+            usage_measured: false,
+            usage_unsaved: false,
+            usage_sampled_at: monotonic_now_secs,
+            server_reads_usage: false,
         }
     }
 
@@ -635,6 +654,7 @@ impl DaemonAgent {
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
+        state.usage.clone_from(&self.usage);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -661,9 +681,38 @@ impl DaemonAgent {
 
     /// Save what happened since the last heartbeat, so that a sudden end loses little of it.
     pub fn checkpoint(&mut self) {
-        if self.collect_telemetry() {
+        if self.collect_telemetry() || self.usage_unsaved {
+            self.usage_unsaved = false;
             self.save(false);
         }
+    }
+
+    /// Count the time since the last sample, by the monotonic clock at `monotonic_secs`, for what
+    /// `sample` found, or nothing if the foreground could not be read. More than twice
+    /// [`USAGE_SAMPLE_INTERVAL`] is not counted, because a longer wait means the device was asleep or the
+    /// daemon stalled.
+    pub fn record_usage(
+        &mut self,
+        sample: Option<&ForegroundSample>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        let elapsed = monotonic_secs
+            .saturating_sub(self.usage_sampled_at)
+            .min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
+        self.usage_sampled_at = monotonic_secs;
+        let Some(sample) = sample else {
+            return;
+        };
+        self.usage.record(
+            wall_unix_ts,
+            sample.utc_offset_min,
+            u32::try_from(elapsed).unwrap_or(u32::MAX),
+            sample.app.as_ref(),
+            sample.idle,
+        );
+        self.usage_measured = true;
+        self.usage_unsaved = true;
     }
 
     /// Save everything because the daemon was asked to stop.
@@ -906,6 +955,8 @@ impl DaemonAgent {
         // Saved before it is used, so that a restart never uses it a second time.
         self.heartbeat_seq = seq;
         self.save(false);
+        let usage = (self.server_reads_usage && self.usage_measured)
+            .then(|| self.usage.report(wall_unix_ts));
 
         let payload = HeartbeatPayload {
             device_id: self.device_id.clone(),
@@ -921,13 +972,15 @@ impl DaemonAgent {
             health_flags,
             counters_since_last: self.pending_events.counters().clone(),
             events: batch.events.clone(),
-            usage: None,
+            usage: usage.clone(),
         };
 
         let asked = Instant::now();
         let hb_resp = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
+                // The server may have been replaced by one that refuses usage.
+                self.server_reads_usage = false;
                 if !failure.maybe_recorded {
                     self.heartbeat_seq = seq - 1;
                     self.save(false);
@@ -938,6 +991,14 @@ impl DaemonAgent {
         self.pending_events.acknowledge(&batch);
         self.pending_events.acknowledge_counters();
         self.last_heartbeat_ack_at = Some(wall_unix_ts);
+        // The version in the answer also confirms that the usage in the heartbeat was stored.
+        self.server_reads_usage = hb_resp
+            .usage_schema_version
+            .is_some_and(|version| version >= USAGE_SCHEMA_VERSION);
+        if let (Some(sent), true) = (&usage, self.server_reads_usage) {
+            self.usage.acknowledge(sent, wall_unix_ts);
+            self.usage_measured = false;
+        }
         self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,

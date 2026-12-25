@@ -128,6 +128,14 @@ do not notice that the wall clock was changed.
   neither sent nor routed by the host, so the table does not filter them. The
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
+- A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
+  `seat0`, and for an X11 session asks `xprop` for the process of the focused window and reads its name from
+  `/proc`. It never reads a window title. Time while the session is idle or locked, or nobody is signed in,
+  counts for nothing. The X server has to let the `_vigil` user connect, for example after
+  `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown and heartbeats
+  carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
+  banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
+  they are known. Nothing reports websites yet.
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
 when it lists them, so the generated text cannot be compared with a listing. The daemon therefore has `nft`
@@ -144,7 +152,7 @@ container or virtual machine needs a resolver on the host that it can reach. TLS
 
 **State.** `state.rs` keeps the device in `state.json` under `--state-dir`, `/var/lib/vigil` by default: its
 private key and offline secret, the pinned keys, the sequence number, the policy in force, the latest trusted
-time, the [uses of single-use grants](./protocol.md#single-use-grants), and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
+time, the [uses of single-use grants](./protocol.md#single-use-grants), usage not acknowledged yet, and the [events and counters not acknowledged yet](./protocol.md#unacknowledged-events). The file is
 readable by the daemon's user only and stays below about 8 MiB. It is replaced in one step before and after each
 heartbeat, every 15 seconds if something happened, and when the use of a single-use grant begins. A lock lets only one daemon use the directory.
 

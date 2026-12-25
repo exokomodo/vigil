@@ -537,8 +537,8 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 
 ## Usage
 
-The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. **No client reports
-any yet** (#31, #32, #33). The console shows it only in the [weekly time-use digest](#weekly-time-use-digest).
+The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. Only the Linux
+daemon reports any ([platforms](./platforms.md#linux)). The console shows it only in the [weekly time-use digest](#weekly-time-use-digest).
 
 - **Storing** happens after the heartbeat and its events are stored, in a transaction of its own, so nothing about
   usage can undo them. If it fails, the server logs an error without the content, and the response tells the device to
