@@ -424,6 +424,22 @@ async fn backfill_refuses_unauthenticated_and_released_devices() {
 }
 
 #[tokio::test]
+async fn a_body_without_an_entries_array_is_a_bad_request_and_records_nothing() {
+    let h = harness();
+    for body in [&b"not json"[..], b"[]", b"{}", br#"{"entries": 5}"#] {
+        let (status, _) = h.signed(LAPTOP, &h.laptop, PATH, body.to_vec()).await;
+        assert_eq!(
+            status,
+            StatusCode::BAD_REQUEST,
+            "{}",
+            String::from_utf8_lossy(body)
+        );
+    }
+    assert_eq!(h.stored_entries(), 0);
+    assert_eq!(h.journal_kinds(), Vec::<String>::new());
+}
+
+#[tokio::test]
 async fn the_database_refuses_to_delete_or_rewrite_the_journal() {
     let h = harness();
     let gap = h.offline_hour().await;

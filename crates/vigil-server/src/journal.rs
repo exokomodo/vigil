@@ -22,11 +22,6 @@ use crate::notify::{AlertDetails, AlertMessage};
 /// Most entries in one request. A device with more sends them in several.
 pub const MAX_JOURNAL_ENTRIES: usize = 5_000;
 
-#[derive(Debug, Deserialize)]
-struct BackfillReq {
-    entries: Vec<serde_json::Value>,
-}
-
 /// What the server did with a journal.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct BackfillResp {
@@ -158,9 +153,15 @@ pub(crate) async fn device_backfill_journal(
     body: Bytes,
 ) -> Result<Json<BackfillResp>, ApiError> {
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
-    let req: BackfillReq =
-        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    if req.entries.len() > MAX_JOURNAL_ENTRIES {
+    let Json(mut received) = Json::<serde_json::Value>::from_bytes(&body)
+        .map_err(|e| ApiError::BadRequest(e.body_text()))?;
+    let Some(serde_json::Value::Array(entries)) = received.get_mut("entries").map(std::mem::take)
+    else {
+        return Err(ApiError::BadRequest(
+            "the body must be an object with an `entries` array".to_owned(),
+        ));
+    };
+    if entries.len() > MAX_JOURNAL_ENTRIES {
         return Err(ApiError::BadRequest(format!(
             "at most {MAX_JOURNAL_ENTRIES} journal entries per request"
         )));
@@ -169,7 +170,7 @@ pub(crate) async fn device_backfill_journal(
         .map_err(|e| ApiError::Internal(e.to_string()))?;
     let now = state.clock.now_unix_ts();
     let outcome = state.db.in_transaction(|tx| {
-        let outcome = backfill(tx, &device, &public_key, &req.entries, now)?;
+        let outcome = backfill(tx, &device, &public_key, &entries, now)?;
         if let Outcome::Broken(ref at) = outcome {
             tx.insert_tamper_event(&TamperEventRecord {
                 id: new_event_id(),
