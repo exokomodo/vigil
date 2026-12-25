@@ -68,8 +68,11 @@ forgets to check is public**. Every new route needs a decision, made in the hand
 - **Every route that changes state, issues a credential or reveals a user's record writes to the audit log**
   through `append_audit_log`. Propagate its error with `?`. Some older routes do not log yet; `server.md` names
   them.
-- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. The
-  audit list is visible to every moderator on the server today.
+- **Log identifiers, not content.** `USER_CHECK_IN_CREATED` records the check-in's ID and mood, not the note. Every
+  moderator assigned to the user can read the entry.
+- **An audit entry needs a target that leads to the user**, or nobody but its actor sees it.
+  `list_audit_log_for_moderator` finds the user through the target's ID. A new kind of target needs a line there, and
+  one whose ID a client chooses needs its own `WHEN`.
 - **Rows in `audit_log` and `tamper_events` are only ever inserted**, through `append_audit` and `append_event` in
   `src/db/log_chain.rs`, which link them into the log chain. An `INSERT` anywhere else breaks verification. Do not
   add an update or delete. A new column of either table is not covered by the chain until `LogRow` in `vigil-core`

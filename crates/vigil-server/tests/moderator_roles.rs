@@ -538,3 +538,276 @@ async fn creating_a_user_always_makes_the_creator_primary() {
         );
     }
 }
+
+fn call(method: Method, path: impl std::fmt::Display, body: Value) -> Call {
+    Call {
+        method,
+        path: format!("/api/v1/{path}"),
+        body,
+    }
+}
+
+/// One call to every route that reads data of one user.
+fn reading_calls() -> Vec<Call> {
+    [
+        format!("mod/users/{SAM}/digest"),
+        format!("mod/users/{SAM}/gaps"),
+        format!("mod/users/{SAM}/usage"),
+        format!("mod/users/{SAM}/check-ins"),
+        format!("mod/users/{SAM}/held-passcodes"),
+        format!("mod/devices/{DEVICE}"),
+        format!("mod/mdm/devices/{UDID}"),
+    ]
+    .into_iter()
+    .map(|path| call(Method::GET, path, Value::Null))
+    .collect()
+}
+
+/// One call to every route that any moderator may use, or whose rules have tests of their own.
+fn remaining_calls() -> Vec<Call> {
+    let passcode = format!("mod/devices/{DEVICE}/held-passcodes/screen_time");
+    let mut calls: Vec<Call> = [
+        "users",
+        "dashboard",
+        "devices",
+        "quorum",
+        "requests",
+        "events",
+        "audit",
+        "alerts/channels",
+    ]
+    .into_iter()
+    .map(|list| call(Method::GET, format!("mod/{list}"), Value::Null))
+    .collect();
+    calls.extend([
+        call(Method::POST, "mod/logout", json!({})),
+        call(Method::POST, "mod/logout-all", json!({})),
+        call(Method::POST, "mod/users", json!({ "display_name": "New" })),
+        call(
+            Method::POST,
+            "mod/assignments",
+            json!({ "moderator_id": NEWCOMER, "user_id": SAM, "role": "viewer" }),
+        ),
+        call(
+            Method::PUT,
+            "mod/alerts/channels",
+            json!({ "kind": "ntfy", "config": {} }),
+        ),
+        call(Method::POST, &passcode, Value::Null),
+        call(Method::DELETE, &passcode, Value::Null),
+        call(Method::POST, format!("{passcode}/confirm"), Value::Null),
+        call(
+            Method::PUT,
+            format!("{passcode}/handover"),
+            json!({ "to_moderator_id": NEWCOMER }),
+        ),
+    ]);
+    calls
+}
+
+/// The moderator routes that the source registers, apart from the two that need no session.
+fn registered_routes() -> Vec<&'static str> {
+    [
+        include_str!("../src/api.rs"),
+        include_str!("../src/held_passcodes.rs"),
+    ]
+    .iter()
+    .flat_map(|source| source.split('"'))
+    .filter(|text| {
+        ["/api/v1/mod/", "/api/v1/enroll/start", "/api/v1/mdm/"]
+            .iter()
+            .any(|prefix| text.starts_with(prefix))
+    })
+    // Sign-in and sign-up have no session yet, and Apple devices send an enrollment secret.
+    .filter(|path| {
+        ![
+            "/api/v1/mod/login",
+            "/api/v1/mod/register",
+            "/api/v1/mdm/checkin",
+            "/api/v1/mdm/connect",
+        ]
+        .contains(path)
+    })
+    .collect()
+}
+
+fn matches_route(route: &str, path: &str) -> bool {
+    let (route, path): (Vec<_>, Vec<_>) = (route.split('/').collect(), path.split('/').collect());
+    route.len() == path.len()
+        && route
+            .iter()
+            .zip(&path)
+            .all(|(expected, actual)| expected.starts_with('{') || expected == actual)
+}
+
+#[tokio::test]
+async fn every_moderator_route_refuses_anonymous_callers() {
+    let h = harness().await;
+    let mut calls = acting_calls(&h, ACTING[0].0);
+    calls.extend(reading_calls());
+    calls.extend(remaining_calls());
+    let routes = registered_routes();
+    assert!(routes.len() > 30, "{}", routes.len());
+    for route in routes {
+        assert!(
+            calls.iter().any(|call| matches_route(route, &call.path)),
+            "no call covers {route}"
+        );
+    }
+    for call in &calls {
+        let status = send(&h, None, call).await;
+        let (method, path) = (&call.method, &call.path);
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "{method} {path}");
+    }
+    assert_nothing_changed(&h);
+}
+
+#[tokio::test]
+async fn reading_a_user_requires_an_assignment_of_any_role() {
+    let h = harness().await;
+    for call in reading_calls() {
+        for (id, _) in ACTING.into_iter().chain([(VIEWER, "viewer")]) {
+            let status = send(&h, Some(id), &call).await;
+            assert_eq!(status, StatusCode::OK, "{id} {}", call.path);
+        }
+        for id in [OTHER, NEWCOMER] {
+            let status = send(&h, Some(id), &call).await;
+            assert_eq!(status, StatusCode::FORBIDDEN, "{id} {}", call.path);
+        }
+    }
+}
+
+#[tokio::test]
+async fn every_action_is_recorded_with_the_moderator_who_took_it() {
+    for (moderator, role) in ACTING {
+        let h = harness().await;
+        for call in acting_calls(&h, moderator) {
+            let before = h.state.db.list_audit_log(1_000).expect("audit").len();
+            let status = send(&h, Some(moderator), &call).await;
+            assert!(status.is_success(), "{role} {}: {status}", call.path);
+            let mut audit = h.state.db.list_audit_log(1_000).expect("audit");
+            audit.truncate(audit.len() - before);
+            assert!(!audit.is_empty(), "{role} {}", call.path);
+            for entry in audit {
+                assert_eq!(entry.actor_type, "moderator", "{}", call.path);
+                assert_eq!(entry.actor_id, moderator, "{}", call.path);
+            }
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_user_list_holds_assigned_users_only() {
+    let h = harness().await;
+    for (moderator, expected) in [
+        ("mod_primary", vec![SAM]),
+        (VIEWER, vec![SAM]),
+        (OTHER, vec![ALEX]),
+        (NEWCOMER, vec![]),
+    ] {
+        let list = get_json(&h, moderator, "mod/users").await;
+        let ids: Vec<&str> = list
+            .as_array()
+            .expect("users")
+            .iter()
+            .map(|user| user["id"].as_str().expect("id"))
+            .collect();
+        assert_eq!(ids, expected, "{moderator}");
+    }
+}
+
+/// The audit entries that `moderator` gets, as `(action, target)` pairs.
+async fn visible_audit(h: &Harness, moderator: &str) -> Vec<(String, Option<String>)> {
+    let list = get_json(h, moderator, "mod/audit").await;
+    list.as_array()
+        .expect("audit")
+        .iter()
+        .map(|entry| {
+            (
+                entry["action"].as_str().expect("action").to_owned(),
+                entry["target_id"].as_str().map(str::to_owned),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_audit_list_follows_the_assignment() {
+    let h = harness().await;
+    for call in acting_calls(&h, "mod_backup") {
+        assert!(send(&h, Some("mod_backup"), &call).await.is_success());
+    }
+    let record = |actor_type: &str, actor: &str, action: &str, target: Option<&str>| {
+        h.state
+            .db
+            .append_audit_log(actor_type, actor, action, target, &json!({}), T0)
+            .expect("audit");
+    };
+    record("system", "deadman", "CRITICAL_DEADMAN", Some(DEVICE));
+    record("device", DEVICE, "MDM_COMMAND_RESPONSE", None);
+    record("user", SAM, "USER_LOGIN", Some(SAM));
+    let about_sam = h.state.db.list_audit_log(1_000).expect("audit").len();
+
+    // The colleague and the viewer did none of this, and see all of it.
+    for moderator in ["mod_primary", VIEWER] {
+        assert_eq!(visible_audit(&h, moderator).await.len(), about_sam);
+    }
+    for moderator in [OTHER, NEWCOMER] {
+        assert_eq!(visible_audit(&h, moderator).await, []);
+    }
+
+    // An entry about an account goes to its owner, and one about the server to everyone.
+    record(
+        "unauthenticated",
+        "unknown",
+        "MODERATOR_LOGIN_FAILED",
+        Some(OTHER),
+    );
+    record("operator", "vigil-server", "SERVER_KEYS_REPLACED", None);
+    let server = ("SERVER_KEYS_REPLACED".to_owned(), None);
+    let own = ("MODERATOR_LOGIN_FAILED".to_owned(), Some(OTHER.to_owned()));
+    assert_eq!(visible_audit(&h, OTHER).await, [server.clone(), own]);
+    assert_eq!(visible_audit(&h, NEWCOMER).await, [server]);
+    assert_eq!(visible_audit(&h, VIEWER).await.len(), about_sam + 1);
+
+    assign(&h, Some("mod_primary"), NEWCOMER, SAM, "viewer").await;
+    assert_eq!(visible_audit(&h, NEWCOMER).await.len(), about_sam + 2);
+}
+
+#[tokio::test]
+async fn an_audit_target_is_looked_up_by_the_kind_of_action() {
+    let h = harness().await;
+    // Another household's policy whose ID is the same text as Sam's device ID.
+    let policy: PolicyBundle = serde_json::from_value(json!({
+        "policy_id": DEVICE,
+        "policy_version": 1,
+        "user_id": ALEX,
+        "issued_at": T0,
+        "not_before": T0,
+        "expires_at": T0 + 86_400,
+    }))
+    .expect("policy");
+    let envelope = sign_policy(&policy, &h.moderators[OTHER].keypair).expect("sign policy");
+    let envelope = serde_json::to_value(envelope).expect("envelope");
+    let publish = call(Method::POST, "mod/policies", envelope);
+    assert_eq!(send(&h, Some(OTHER), &publish).await, StatusCode::CREATED);
+    h.state
+        .db
+        .append_audit_log(
+            "system",
+            "deadman",
+            "CRITICAL_DEADMAN",
+            Some(DEVICE),
+            &json!({}),
+            T0,
+        )
+        .expect("audit");
+
+    let actions = |entries: Vec<(String, Option<String>)>| -> Vec<String> {
+        entries.into_iter().map(|(action, _)| action).collect()
+    };
+    let other = actions(visible_audit(&h, OTHER).await);
+    assert_eq!(other, ["POLICY_PUBLISHED"]);
+    let viewer = actions(visible_audit(&h, VIEWER).await);
+    assert_eq!(viewer, ["CRITICAL_DEADMAN"]);
+}

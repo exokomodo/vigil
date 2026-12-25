@@ -326,11 +326,12 @@ async fn mod_register(
     Json(req): Json<RegisterModeratorReq>,
 ) -> Result<(StatusCode, Json<RegisterModeratorResp>), ApiError> {
     let is_first = state.db.count_moderators()? == 0;
-    if is_first {
+    let registered_by = if is_first {
         authenticate_bootstrap(&state, &headers)?;
+        None
     } else {
-        authenticate_moderator(&state, &headers)?;
-    }
+        Some(authenticate_moderator(&state, &headers)?.id)
+    };
 
     check_new_password(&req.password, &req.email)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -357,7 +358,7 @@ async fn mod_register(
 
     state.db.append_audit_log(
         "moderator",
-        &mod_id,
+        registered_by.as_deref().unwrap_or(&mod_id),
         "MODERATOR_REGISTERED",
         Some(&mod_id),
         &serde_json::json!({ "key_id": moderator.signing_key_id }),
@@ -425,6 +426,14 @@ async fn mod_login(
     state
         .db
         .create_moderator_session(&token, &moderator.id, now, expires_at)?;
+    state.db.append_audit_log(
+        "moderator",
+        &moderator.id,
+        "MODERATOR_LOGIN",
+        Some(&moderator.id),
+        &serde_json::json!({ "expires_at": expires_at }),
+        now,
+    )?;
 
     let body = Json(LoginResp {
         token: token.clone(),
@@ -574,9 +583,9 @@ async fn mod_create_user(
 async fn mod_list_users(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-) -> Result<Json<Vec<UserRecord>>, ApiError> {
-    let _moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(state.db.list_users()?))
+) -> Result<Json<Vec<AssignedUserRecord>>, ApiError> {
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    Ok(Json(state.db.list_users_for_moderator(&moderator.id)?))
 }
 
 #[derive(Debug, Deserialize)]
@@ -937,6 +946,14 @@ async fn mod_create_check_in(
         created_at: state.clock.now_unix_ts(),
     };
     state.db.insert_check_in(&record)?;
+    state.db.append_audit_log(
+        "moderator",
+        &record.author_id,
+        "MODERATOR_CHECK_IN_CREATED",
+        Some(&record.user_id),
+        &serde_json::json!({ "check_in_id": record.id }),
+        record.created_at,
+    )?;
     Ok((StatusCode::CREATED, Json(record)))
 }
 
@@ -1749,8 +1766,10 @@ async fn mod_list_audit(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<AuditLogRecord>>, ApiError> {
-    let _moderator = authenticate_moderator_to_read(&state, &headers)?;
-    Ok(Json(state.db.list_audit_log(200)?))
+    let moderator = authenticate_moderator_to_read(&state, &headers)?;
+    Ok(Json(
+        state.db.list_audit_log_for_moderator(&moderator.id, 200)?,
+    ))
 }
 
 const fn default_true() -> bool {

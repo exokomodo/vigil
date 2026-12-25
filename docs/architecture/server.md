@@ -162,8 +162,11 @@ matches does the page show the public key, which goes into the registration requ
 
 Sign-in returns a random token that lasts 24 hours, or until the session is [ended](#ending-sessions). It is
 accepted as a bearer token or in `X-Moderator-Token`, and in the `vigil_session` cookie
-[where that is enough](#where-the-cookie-is-enough). The moderator, user and audit lists are not scoped per
-customer today (#46).
+[where that is enough](#where-the-cookie-is-enough).
+
+Every list holds only what concerns the moderator who asks. `/mod/users` lists the users assigned to them, each with
+their role, and `/mod/audit` is [scoped the same way](#who-sees-which-entries). Moderators themselves belong to no
+organization yet (#46), and any of them can register another.
 
 The console sends the bearer token and does not use the cookie. User sessions have no cookie. The cookie is
 always set with `HttpOnly`, `Secure`, `SameSite=Strict` and `Path=/`, also on a loopback address. A client
@@ -831,8 +834,8 @@ quorum steps, offline codes, login codes, user access, views of usage, MDM activ
 [refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go),
 [alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
-**Every moderator on the server can read the log, so an entry holds no text that a device, a user or a moderator
-wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
+**Everyone assigned to a user can read the entries about that user, so an entry holds no text that a device, a user or
+a moderator wrote.** It has identifiers, numbers, and values from fixed lists. `GRANT_ISSUED` names the kind of scope but not the
 domain or app, and a two-person request or a registration is logged without its reason or email address. The full
 record stays with the request or grant. Policies, grants and MDM commands carry an ID that the moderator's client
 chose, and that ID is logged as it is. A platform the server does not know is logged as `other`,
@@ -848,9 +851,22 @@ Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDA
 `ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
 ID, kind, minimum severity and whether it is enabled, and never its destination or credentials.
 
-Sign-outs are logged. Successful sign-ins by moderators and check-ins they post are not logged.
+Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
+`MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
+`MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
+itself. A moderator's view of a user's usage is logged. Their other reads are not, because those routes
+[accept the cookie](#where-the-cookie-is-enough).
 
-`GET /api/v1/mod/audit` returns the latest 200 rows.
+### Who sees which entries
+
+`GET /api/v1/mod/audit` returns the latest 200 entries that concern the moderator who asks:
+
+- what they did themselves, and what happened to their account or alert channels
+- everything about a user assigned to them in any role, with that user's devices, requests, policies, grants and MDM
+  commands, whoever did it. The assignment counts as it is now, so a new moderator also sees earlier entries
+- entries about the server itself, which name no target, such as `SERVER_KEYS_REPLACED`
+
+Entries about anybody else are left out without a note. Whoever has the database file still sees all of them.
 
 ### Log chain
 
