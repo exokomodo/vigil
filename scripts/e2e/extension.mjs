@@ -182,7 +182,7 @@ const CHECKS = {
   },
 
   async "a denied frame is blocked inside a page that stays"(browser) {
-    const page = "http://fine.test/?frame=http://denied.test/";
+    const page = "http://fine.test/with-denied-frame";
     const tab = await browser.open(page);
     await until("the frame shows the block page", () => browser.target("iframe", BLOCK_PAGE));
     await tab.assertShown(page);
@@ -190,7 +190,7 @@ const CHECKS = {
 
   async "an address that a frame gives itself is judged"(browser) {
     // A frame from another website, which is a target of its own.
-    const page = "http://fine.test/?frame=http://route.test/";
+    const page = "http://fine.test/with-other-frame";
     const tab = await browser.open(page);
     const { targetId } = await until("the frame loads", () => browser.target("iframe", "http://route.test/"));
     const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
@@ -217,12 +217,15 @@ const CHECKS = {
   },
 };
 
+/** What each page embeds. Every other path is a page without a frame. */
+const FRAMES = new Map([
+  ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
+  ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
+]);
+
 const server = createServer((request, response) => {
-  const frame = new URL(request.url, "http://page.test").searchParams.get("frame");
   response.setHeader("content-type", "text/html");
-  response.end(
-    `<!doctype html><title>page</title><p id="page">page</p>${frame ? `<iframe src="${frame}"></iframe>` : ""}`,
-  );
+  response.end(`<!doctype html><title>page</title><p id="page">page</p>${FRAMES.get(request.url) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
