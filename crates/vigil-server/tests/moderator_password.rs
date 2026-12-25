@@ -511,7 +511,7 @@ async fn a_code_from_the_operator_works_once_and_only_after_the_alerts() {
 
     let other_account = h.with_code(VIEWER, &code, &random()).await;
     assert_eq!(other_account, StatusCode::UNAUTHORIZED);
-    let short = h.with_code(ALLY, &code, "short").await;
+    let short = h.with_code(ALLY, &code, &random()[..14]).await;
     assert_eq!(short, StatusCode::BAD_REQUEST);
 
     let new = random();
