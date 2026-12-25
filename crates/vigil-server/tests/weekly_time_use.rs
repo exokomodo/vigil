@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex};
 use async_trait::async_trait;
 use reqwest::{Client, StatusCode};
 use serde_json::{Value, json};
+use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity, UsageReport,
     sign_device_request,
@@ -86,8 +87,16 @@ async fn harness(flaky_failures: usize) -> Harness {
     let keypair = DeviceKeypair::generate();
 
     for id in ["mod_ally", "mod_stranger"] {
-        db.create_moderator(id, id, id, "pw", id, id, ENROLLED)
-            .expect("moderator");
+        db.create_moderator(
+            id,
+            id,
+            id,
+            &Uuid::new_v4().simple().to_string(),
+            id,
+            id,
+            ENROLLED,
+        )
+        .expect("moderator");
         db.create_moderator_session(id, id, ENROLLED, MONDAY + 30 * DAY)
             .expect("moderator session");
     }
