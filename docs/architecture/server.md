@@ -51,7 +51,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
-| `rate_limit.rs` | In-memory limits for user routes and moderator sign-in |
+| `rate_limit.rs` | In-memory limits for user, device and enrollment routes, and moderator sign-in |
 | `web.rs` | Serves the files built into the binary from `web/dist/` |
 
 ## Data model
@@ -123,11 +123,26 @@ All routes are registered in `build_router` in `api.rs`.
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
-| Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body |
-| Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
+| Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
+| Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
+
+### Device and enrollment limits
+
+`authenticate_device_request` checks every signed device request, on the device routes, their aliases and the
+user routes a device may call. After the signature it refuses a [released device](#device-states) with 403,
+and then counts the request for its device. One device may make 120 such requests a minute
+(`DEVICE_REQUEST_LIMIT`), counted together over all routes. Further requests get 429 and are recorded as
+`DEVICE_REQUEST_LIMITED`, [once an hour](#repeated-refusals). Other devices keep their own count.
+
+Enrollment allows 30 attempts a minute from one source address (`ENROLL_SOURCE_LIMIT`), counted as DNS queries
+are, [with the same caveats](#query-limit). Further attempts get 429.
+
+Bodies have a fixed limit, and a larger one gets 413 before the signature is checked: 2 MiB for a heartbeat or
+events (`DEVICE_REPORT_BODY_LIMIT`, which the daemon sizes its batches to fit), and 64 KiB for an enrollment, an
+access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_limits.rs` checks all of these.
 
 ### Where secrets travel
 
@@ -481,8 +496,8 @@ Any accepted heartbeat sets the state to `healthy`, `travel`, `degraded` or `unk
 sweep finds the device overdue. What the health flags mean is described in
 [protocol.md](./protocol.md#health-flags).
 
-**`unenrolled` is final.** The server refuses heartbeats and events from a released device with 403, even an
-exact repeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`
+**`unenrolled` is final.** The server refuses every signed request from a released device with 403, even an
+exact repeat heartbeat, stores nothing from them and leaves the state alone. Neither a sweep nor an MDM `CheckOut`
 changes it. The refusals are recorded as `RELEASED_DEVICE_REFUSED`, [once an hour](#repeated-refusals). To
 protect the hardware again, enroll it again, which creates a new device. Earlier versions let a heartbeat
 revive a released device. At start, the server sets every such device back to `unenrolled`.
@@ -992,8 +1007,10 @@ not yet recorded.
 | Registering the first moderator without the bootstrap token | Server log |
 | An MDM request without a known enrollment secret | Server log |
 | An MDM request with a known secret that is not valid for it, or whose `Mdm-Signature` is missing, invalid or from another certificate, counted per device and reason | Audit log, as `MDM_REQUEST_REFUSED`. The entry with the number has it in `further_refusals` |
-| A heartbeat or events from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |
+| A signed request from a released device, counted per device. Only the first is recorded | Audit log, as `RELEASED_DEVICE_REFUSED`, with the number as above |
+| A signed request above [the device limit](#device-and-enrollment-limits), counted per device. Only the first is recorded | Audit log, as `DEVICE_REQUEST_LIMITED`, with the number as above |
 | A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |
+| An enrollment above [the limit](#device-and-enrollment-limits). Only the first is recorded | Server log, without the address |
 
 [Refused sign-ins](#sign-in-attempts) have their own limit. Refused login codes, enrollment tokens, device
 signatures and malformed DNS queries are answered with an error and recorded nowhere, and neither is `/api/v1/health`.

@@ -61,6 +61,8 @@ pub struct AppState {
     pub rate_limiter: RateLimiter,
     /// Counters for DNS queries from each source address.
     pub dns_limiter: SharedCounters,
+    /// Counters for enrollment attempts from each source address.
+    pub enroll_limiter: SharedCounters,
     /// Bounded records of refused requests from callers who are not signed in.
     pub refusals: RefusalLog,
     /// Limits and checks moderator sign-ins.
@@ -83,6 +85,7 @@ impl AppState {
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
             dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
+            enroll_limiter: SharedCounters::new(api::ENROLL_SOURCE_LIMIT),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,
@@ -106,6 +109,7 @@ impl AppState {
             gateway: Arc::new(DnsGateway::default_gateway()),
             rate_limiter: RateLimiter::default(),
             dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
+            enroll_limiter: SharedCounters::new(api::ENROLL_SOURCE_LIMIT),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,

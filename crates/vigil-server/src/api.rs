@@ -3,10 +3,10 @@
 use std::sync::Arc;
 
 use axum::body::Bytes;
-use axum::extract::{Path, Query, State};
+use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{get, post, put};
+use axum::routing::{MethodRouter, get, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -80,6 +80,27 @@ const USER_CHECK_IN_LIMIT: RateLimit = RateLimit {
 const MOD_LOGIN_AUDIT_LIMIT: RateLimit = RateLimit {
     max_requests: 1,
     window_secs: SIGN_IN_LIMIT.window_secs,
+};
+
+/// Largest body of a heartbeat or a batch of events (2 MiB). Clients size their batches to fit, so the
+/// daemon's `MAX_BATCH_EVENTS` depends on it.
+pub const DEVICE_REPORT_BODY_LIMIT: usize = 2 * 1024 * 1024;
+
+/// Largest body of an enrollment, an access request or a check-in (64 KiB). Each holds a few short fields.
+pub const DEVICE_FORM_BODY_LIMIT: usize = 64 * 1024;
+
+/// Requests that one device may make to device routes, counted together. A client sends a heartbeat,
+/// fetches policy and grants, and sends a few batches of events in one cycle, well below it.
+pub const DEVICE_REQUEST_LIMIT: RateLimit = RateLimit {
+    max_requests: 120,
+    window_secs: 60,
+};
+
+/// Enrollment attempts from one source address. Several people behind one address can still set up
+/// their devices together.
+pub const ENROLL_SOURCE_LIMIT: RateLimit = RateLimit {
+    max_requests: 30,
+    window_secs: 60,
 };
 
 /// How long after a moderator generated an offline release code the server accepts it as the reason for a
@@ -273,24 +294,30 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/{user_id}/usage", get(usage::user_usage))
         .route(
             "/api/v1/user/{user_id}/check-ins",
-            post(user_create_check_in),
+            post(user_create_check_in).layer(DefaultBodyLimit::max(DEVICE_FORM_BODY_LIMIT)),
         )
         // Device endpoints (Prompt canonical paths + Design 0001 /device/* aliases)
-        .route("/api/v1/enroll", post(device_enroll))
-        .route("/api/v1/enroll/complete", post(device_enroll))
+        .route("/api/v1/enroll", device_form(post(device_enroll)))
+        .route("/api/v1/enroll/complete", device_form(post(device_enroll)))
         .route("/api/v1/policy/latest", get(device_latest_policy))
         .route("/api/v1/device/policy/latest", get(device_latest_policy))
-        .route("/api/v1/heartbeat", post(device_heartbeat))
-        .route("/api/v1/device/heartbeat", post(device_heartbeat))
-        .route("/api/v1/events", post(device_submit_events))
-        .route("/api/v1/device/events", post(device_submit_events))
+        .route("/api/v1/heartbeat", device_report(post(device_heartbeat)))
+        .route(
+            "/api/v1/device/heartbeat",
+            device_report(post(device_heartbeat)),
+        )
+        .route("/api/v1/events", device_report(post(device_submit_events)))
+        .route(
+            "/api/v1/device/events",
+            device_report(post(device_submit_events)),
+        )
         .route(
             "/api/v1/access-requests",
-            post(device_create_access_request),
+            device_form(post(device_create_access_request)),
         )
         .route(
             "/api/v1/device/requests",
-            post(device_create_access_request),
+            device_form(post(device_create_access_request)),
         )
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
@@ -2077,6 +2104,16 @@ fn end_user_sessions(
     Ok(Json(LogoutResp { sessions_ended }))
 }
 
+/// `route` with a body of at most [`DEVICE_REPORT_BODY_LIMIT`].
+fn device_report(route: MethodRouter<Arc<AppState>>) -> MethodRouter<Arc<AppState>> {
+    route.layer(DefaultBodyLimit::max(DEVICE_REPORT_BODY_LIMIT))
+}
+
+/// `route` with a body of at most [`DEVICE_FORM_BODY_LIMIT`].
+fn device_form(route: MethodRouter<Arc<AppState>>) -> MethodRouter<Arc<AppState>> {
+    route.layer(DefaultBodyLimit::max(DEVICE_FORM_BODY_LIMIT))
+}
+
 /// Require a user session, and return its token and the user's ID.
 pub(crate) fn authenticate_user(
     state: &AppState,
@@ -2106,9 +2143,6 @@ pub(crate) fn authenticate_user_access(
 ) -> Result<UserActor, ApiError> {
     let (authenticated_user_id, actor) = if headers.contains_key("x-device-id") {
         let device = authenticate_device_request(state, headers, method, path, body)?;
-        if device.unenrolled_at.is_some() {
-            return Err(ApiError::Forbidden("device is unenrolled".to_owned()));
-        }
         (
             device.user_id,
             UserActor {
@@ -2303,9 +2337,21 @@ struct EnrollResp {
 
 async fn device_enroll(
     State(state): State<Arc<AppState>>,
+    client: dns_gateway::Client,
     Json(req): Json<EnrollReq>,
 ) -> Result<(StatusCode, Json<EnrollResp>), ApiError> {
     let now = state.clock.now_unix_ts();
+    if !state
+        .enroll_limiter
+        .allow(dns_gateway::query_source(&client), now)
+    {
+        state
+            .refusals
+            .record(&state.db, &Refusal::EnrollmentLimit, now)?;
+        return Err(ApiError::TooManyRequests(
+            "too many enrollment attempts from this address; try again in a minute".to_owned(),
+        ));
+    }
     let device_pk = DevicePublicKey::from_base64url(&req.device_pk_b64)
         .map_err(|e| ApiError::BadRequest(format!("invalid device_pk_b64: {e}")))?;
     refuse_binary_data("device_name", &req.device_name)?;
@@ -2520,7 +2566,7 @@ async fn device_heartbeat(
     }))
 }
 
-/// Record that a released device sent a heartbeat or events, and build the response. Only enrolling again
+/// Record that a released device made a signed request, and build the response. Only enrolling again
 /// brings a device back.
 fn refuse_released_device(
     state: &AppState,
@@ -3330,6 +3376,23 @@ fn authenticate_device_request(
 
     verify_device_request(&device_pk, method, path, ts, body, sig)
         .map_err(|_| ApiError::Unauthorized("invalid X-Device-Signature".to_owned()))?;
+
+    if device.unenrolled_at.is_some() {
+        return Err(refuse_released_device(state, &device.id, now)?);
+    }
+    if !state
+        .rate_limiter
+        .allow("device", &device.id, DEVICE_REQUEST_LIMIT, now)
+    {
+        let refusal = Refusal::DeviceRequestLimit {
+            device_id: device.id.clone(),
+        };
+        state.refusals.record(&state.db, &refusal, now)?;
+        return Err(ApiError::TooManyRequests(format!(
+            "limit is {} requests per {}s for one device",
+            DEVICE_REQUEST_LIMIT.max_requests, DEVICE_REQUEST_LIMIT.window_secs
+        )));
+    }
 
     Ok(device)
 }
