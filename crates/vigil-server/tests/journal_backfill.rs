@@ -268,7 +268,7 @@ async fn an_intact_journal_marks_the_gap_offline_and_leaves_the_stored_row_alone
         .expect("cause");
     assert_eq!(json!(raw), json!(stored_cause));
     assert_eq!(h.audited("JOURNAL_BACKFILL_ACCEPTED"), 1);
-    assert!(h.journal_kinds().is_empty());
+    assert_eq!(h.journal_kinds(), Vec::<String>::new());
 }
 
 #[tokio::test]
@@ -300,7 +300,7 @@ async fn sending_the_same_journal_again_changes_nothing() {
     assert_eq!(body["intact_gap_ids"], json!([]));
     assert_eq!(h.stored_entries(), 5);
     assert_eq!(h.audited("JOURNAL_BACKFILL_ACCEPTED"), 1);
-    assert!(h.journal_kinds().is_empty());
+    assert_eq!(h.journal_kinds(), Vec::<String>::new());
 
     let (status, body) = h.backfill(&entries[..2]).await;
     assert_eq!(
