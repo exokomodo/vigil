@@ -111,7 +111,8 @@ pub enum ApiError {
     #[error("too many requests: {0}")]
     TooManyRequests(String),
 
-    /// Internal server or persistence error.
+    /// Internal server or persistence error. The text goes to the server's log and not to the caller,
+    /// so it must not contain user content.
     #[error("internal error: {0}")]
     Internal(String),
 }
@@ -142,7 +143,13 @@ impl IntoResponse for ApiError {
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
-            Self::Internal(m) => (StatusCode::INTERNAL_SERVER_ERROR, m),
+            Self::Internal(m) => {
+                tracing::error!(error = m, "a request failed");
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    "something went wrong on the server; the details are in its log".to_owned(),
+                )
+            }
         };
         (status, Json(serde_json::json!({ "error": msg }))).into_response()
     }
@@ -1260,7 +1267,7 @@ async fn mod_issue_grant(
     let record = verify_and_store_grant(&state, &moderator, &device_id, envelope, now)?;
     // The kind of scope only. Its value can name a domain or an app.
     let scope: serde_json::Value =
-        serde_json::from_str(&record.scope_json).map_err(|e| ApiError::Internal(e.to_string()))?;
+        serde_json::from_str(&record.scope_json).map_err(DbError::from)?;
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
@@ -2091,10 +2098,9 @@ async fn device_heartbeat(
         .local_ai_state
         .as_ref()
         .map_or("missing", ReportedAnalysisState::as_str);
-    let health_json = serde_json::to_string(&payload.health_flags)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
-    let counters_json = serde_json::to_string(&payload.counters_since_last)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let health_json = serde_json::to_string(&payload.health_flags).map_err(DbError::from)?;
+    let counters_json =
+        serde_json::to_string(&payload.counters_since_last).map_err(DbError::from)?;
 
     let heartbeat = NewHeartbeat {
         device_id: &device.id,
@@ -2733,8 +2739,7 @@ fn verify_grant_record(
 
     check_grant_limits(&verified.grant, now).map_err(|e| ApiError::BadRequest(e.to_string()))?;
 
-    let scope_json = serde_json::to_string(&verified.grant.scope)
-        .map_err(|e| ApiError::Internal(e.to_string()))?;
+    let scope_json = serde_json::to_string(&verified.grant.scope).map_err(DbError::from)?;
 
     Ok(UnlockGrantRecord {
         id: verified.grant.grant_id.clone(),

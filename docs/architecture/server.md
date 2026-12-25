@@ -156,6 +156,13 @@ The server repeats none of them in an error, an audit entry or its log. Error me
 value, and the structs that hold a secret do not implement `Debug`, so `tracing` cannot print one by accident.
 `tests/secret_handling.rs` checks each secret against every response, the audit log and the captured log.
 
+### Errors
+
+`ApiError` in `api.rs` turns every error into a status and `{"error": "..."}`. Input that breaks a rule of the
+database, such as an email address, signing key or ID that is already in use, or a moderator who does not exist, is
+answered with a 409 or 404 in plain words. An error of the server itself is a 500 with a general sentence. Its details
+go only to the server's log, without user content. `tests/rejected_input.rs` checks both.
+
 ### Security headers
 
 `with_security_headers` in `web.rs` runs on every response, errors and unknown paths included. It sends
