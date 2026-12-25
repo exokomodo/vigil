@@ -19,7 +19,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
-| Linux | Workspace, release binaries | All Rust tests | Real `nftables` rules, the systemd unit |
+| Linux | Workspace, release binaries | All Rust tests, and the server, daemon and `vigilctl` together with real `nftables` rules | The systemd unit, releasing a device with real rules |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
@@ -28,6 +28,9 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
+- `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
+  blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
+  not root plays the person who tries to get around it.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 

@@ -85,6 +85,7 @@ these matter day to day.
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
+| `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
@@ -121,7 +122,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 
 | Job | What it runs |
 | --- | --- |
-| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests |
+| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |

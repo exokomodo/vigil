@@ -171,6 +171,13 @@ endif
 test/integration: ## Run workspace integration tests
 	$(CARGO) test --workspace --test '*'
 
+# SUDO=sudo is for machines that do not let an ordinary account create a user namespace. Only the test runs
+# with it, not the build.
+.PHONY: test/e2e/linux
+test/e2e/linux: ## Run server, daemon and vigilctl with real nftables in a namespace (Linux only, SUDO=sudo to run as root)
+	$(CARGO) build -p vigil-server -p vigil-daemon -p vigil-cli
+	$(SUDO) scripts/e2e/linux.bash "$${CARGO_TARGET_DIR:-target}/debug"
+
 ##@ Dependencies
 
 .PHONY: deps

@@ -131,6 +131,8 @@ These commands only print output:
 
 ## 5. Run the daemon
 
+`make test/e2e/linux` checks most of what this section shows, by itself. To look around by hand, go on.
+
 `vigil-daemon run` applies firewall rules that block direct DNS for every user except `_vigil`. Use a
 separate network namespace so your machine's own network is not affected.
 
