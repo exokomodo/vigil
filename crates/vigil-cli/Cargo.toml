@@ -22,6 +22,7 @@ vigil-core = { path = "../vigil-core" }
 zeroize.workspace = true
 
 [dev-dependencies]
+rusqlite = { workspace = true, features = ["backup"] }
 tempfile.workspace = true
 vigil-server = { path = "../vigil-server" }
 

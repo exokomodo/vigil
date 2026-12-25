@@ -31,6 +31,7 @@ use crate::api::{
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, TamperEventRecord,
 };
+use crate::mdm_signature::{MDM_SIGNATURE_HEADER, verify_mdm_signature};
 use crate::notify::{AlertDetails, AlertMessage};
 use crate::refusals::Refusal;
 
@@ -66,7 +67,8 @@ pub struct MdmEnrollProfileQuery {
     pub organization: Option<String>,
     /// Apple MDM `AccessRights` bitmask (default: `8191`).
     pub access_rights: Option<u32>,
-    /// Require device request signing (`SignMessage`, default: `true`).
+    /// Device request signing (`SignMessage`). Only `true` is accepted, because the server refuses unsigned
+    /// requests.
     pub sign_message: Option<bool>,
     /// Lock removal on supervised devices (`PayloadRemovalDisallowed`, default: `true`).
     pub payload_removal_disallowed: Option<bool>,
@@ -239,6 +241,43 @@ fn ensure_mdm_udid(
     Err(refuse_mdm_request(state, secret, "udid_mismatch", now)?)
 }
 
+/// Verify the request's `Mdm-Signature` over `body`, and return the fingerprint of the certificate that
+/// signed it.
+fn verify_mdm_request_signature(
+    state: &AppState,
+    secret: &MdmEnrollmentSecretRecord,
+    headers: &HeaderMap,
+    body: &[u8],
+    now: u64,
+) -> Result<String, ApiError> {
+    let header = headers.get(MDM_SIGNATURE_HEADER).map(HeaderValue::as_bytes);
+    verify_mdm_signature(header, body)
+        .or_else(|error| Err(refuse_mdm_request(state, secret, error.reason(), now)?))
+}
+
+/// Require that the request was signed with the identity certificate pinned to `secret`. A secret without
+/// one is pinned to this certificate.
+fn ensure_mdm_signer(
+    state: &AppState,
+    secret: &MdmEnrollmentSecretRecord,
+    certificate_sha256: &str,
+    now: u64,
+) -> Result<(), ApiError> {
+    let pinned =
+        state
+            .db
+            .pin_mdm_signing_certificate(&secret.secret_hash, certificate_sha256, now)?;
+    if pinned == certificate_sha256 {
+        return Ok(());
+    }
+    Err(refuse_mdm_request(
+        state,
+        secret,
+        "certificate_mismatch",
+        now,
+    )?)
+}
+
 /// Record that a request with a known enrollment secret was refused, and build the response.
 fn refuse_mdm_request(
     state: &AppState,
@@ -263,23 +302,27 @@ fn audited_udid(udid: &str) -> Option<&str> {
     plausible.then_some(udid)
 }
 
-/// Handle Apple MDM Check-In requests (`PUT /api/v1/mdm/checkin`), authenticated by the enrollment secret:
+/// Handle Apple MDM Check-In requests (`PUT /api/v1/mdm/checkin`), authenticated by the enrollment secret and
+/// the `Mdm-Signature` of the identity certificate pinned to it:
 /// - `Authenticate`: bind the secret to the UDID and register UDID + Topic for the secret's device
 /// - `TokenUpdate`: persist `PushMagic`, `Token`, and optional `UnlockToken`
 /// - `CheckOut`: immediately emit `MDM_PROFILE_REMOVED` (`HIGH_TAMPER`) + dispatch Moderator alert!
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if the enrollment secret is missing, invalid or bound to another UDID, the XML plist is
-/// malformed or missing required keys, or DB operations fail.
+/// Returns [`ApiError`] if the enrollment secret is missing, invalid or bound to another UDID, the
+/// `Mdm-Signature` is missing, invalid or made with another certificate than the one pinned to the secret, the
+/// XML plist is malformed or missing required keys, or DB operations fail.
 #[allow(clippy::too_many_lines)]
 pub async fn mdm_checkin(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MdmCredentialQuery>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_unix_ts();
     let secret = authenticate_mdm_request(&state, &query, now)?;
+    let signer = verify_mdm_request_signature(&state, &secret, &headers, &body, now)?;
 
     let xml = std::str::from_utf8(&body).map_err(|_| {
         ApiError::BadRequest("MDM check-in body must be valid UTF-8 XML".to_owned())
@@ -310,6 +353,7 @@ pub async fn mdm_checkin(
         "Authenticate" => {
             refuse_binary_data("UDID", udid)?;
             refuse_binary_data("Topic", topic)?;
+            ensure_mdm_signer(&state, &secret, &signer, now)?;
             let enrollment = match state
                 .db
                 .authenticate_mdm_enrollment(&secret, udid, topic, now)
@@ -334,6 +378,7 @@ pub async fn mdm_checkin(
         }
         "TokenUpdate" => {
             ensure_mdm_udid(&state, &secret, udid, now)?;
+            ensure_mdm_signer(&state, &secret, &signer, now)?;
             let push_magic = dict
                 .get("PushMagic")
                 .and_then(|v| v.as_str())
@@ -388,6 +433,7 @@ pub async fn mdm_checkin(
         }
         "CheckOut" => {
             ensure_mdm_udid(&state, &secret, udid, now)?;
+            ensure_mdm_signer(&state, &secret, &signer, now)?;
             let device = state.db.get_device(&secret.device_id)?.ok_or_else(|| {
                 ApiError::Internal("MDM enrollment secret has no device".to_owned())
             })?;
@@ -456,15 +502,18 @@ pub async fn mdm_checkin(
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if the enrollment secret is missing, invalid or not bound to the UDID, the XML plist is
-/// invalid, or DB operations fail.
+/// Returns [`ApiError`] if the enrollment secret is missing, invalid or not bound to the UDID, the
+/// `Mdm-Signature` is missing, invalid or made with another certificate than the one pinned to the secret, the
+/// XML plist is invalid, or DB operations fail.
 pub async fn mdm_connect(
     State(state): State<Arc<AppState>>,
     Query(query): Query<MdmCredentialQuery>,
+    headers: HeaderMap,
     body: Bytes,
 ) -> Result<Response, ApiError> {
     let now = state.clock.now_unix_ts();
     let secret = authenticate_mdm_request(&state, &query, now)?;
+    let signer = verify_mdm_request_signature(&state, &secret, &headers, &body, now)?;
 
     let xml = std::str::from_utf8(&body)
         .map_err(|_| ApiError::BadRequest("MDM connect body must be valid UTF-8 XML".to_owned()))?;
@@ -486,6 +535,7 @@ pub async fn mdm_connect(
         .ok_or_else(|| ApiError::BadRequest("missing Status in MDM connect".to_owned()))?;
 
     ensure_mdm_udid(&state, &secret, udid, now)?;
+    ensure_mdm_signer(&state, &secret, &signer, now)?;
 
     state.db.touch_mdm_checkin(udid, now)?;
 
@@ -643,6 +693,12 @@ pub async fn mod_mdm_enroll_profile(
         .get_device(&device_id)?
         .ok_or_else(|| ApiError::NotFound(format!("device {device_id} not found")))?;
     ensure_moderator_signing_role(&state, &moderator.id, &device.user_id)?;
+    if query.sign_message == Some(false) {
+        return Err(ApiError::BadRequest(
+            "sign_message=false is not supported: the server refuses MDM requests without Mdm-Signature"
+                .to_owned(),
+        ));
+    }
 
     let server_url = query
         .server_url
@@ -665,9 +721,6 @@ pub async fn mod_mdm_enroll_profile(
         opts.organization = org;
     }
     opts.access_rights = query.access_rights.unwrap_or(DEFAULT_MDM_ACCESS_RIGHTS);
-    if let Some(sign_msg) = query.sign_message {
-        opts.sign_message = sign_msg;
-    }
     if let Some(removal_disallowed) = query.payload_removal_disallowed {
         opts.payload_removal_disallowed = removal_disallowed;
     }

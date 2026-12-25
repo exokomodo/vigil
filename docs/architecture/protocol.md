@@ -29,6 +29,7 @@ valid for another. Every prefix ends with a newline byte.
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
 | Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+| Journal entry | Device | `exokomodo-vigil:journal:v1\n` | SHA-256 of the canonical entry without `entry_hash` and `signature_ed25519` | `journal.rs` |
 
 The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
 `exokomodo-vigil:log-start:v1\n` and `exokomodo-vigil:log-entry:v1\n`.
@@ -77,15 +78,59 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 4. A denied category blocks.
 5. Everything else is allowed.
 
+### App limits
+
+`apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
+without limits is written, hashed and signed exactly as before the field existed. A client older than the
+field ignores it, and no client evaluates it yet ([platforms.md](./platforms.md)).
+
+| Field | Content |
+| --- | --- |
+| `id` | Unique within the policy: 1 to 64 letters, digits, `-` or `_` |
+| `apps` | 1 to 64 app IDs (the format of [usage](#usage) reports) or `category:<name>` with a known app category. Their usage counts together |
+| `daily_budget_minutes` | Optional, 1 to 1440 foreground minutes per local day |
+| `blocked_schedules` | Optional, up to 16 windows of `days`, `block_start_local` and `block_end_local` (`HH:MM`, may wrap past midnight) |
+| `max_opens_per_day` | Optional, 1 to 1000 sessions per local day |
+| `cool_down_minutes` | Optional, 1 to 1440 minutes after a session ends before the apps open again |
+| `mode` | `strict` (default) blocks once a rule is reached; `soft` only warns |
+
+A limit sets at least one rule, and a policy holds at most 64 limits. `check_policy_limits` in
+`crates/vigil-core/src/app_limits.rs` holds these bounds. The server refuses a policy outside them with 400,
+and `vigilctl sign-policy` will not sign one.
+
+`PolicyEvaluator::evaluate_app_with_usage` checks limits after grants, `apps.deny` and curfews, with the
+usage the device counted today for each limit. A strict limit that is reached denies with
+`LimitReached`, and a soft one allows with that reason so the device can warn. When the device cannot
+count usage or does not know the local time, a rule that needs it is reported as reached with the kind
+`unknown`, never as unmet. When the clock is tampered with and `fail_closed_on_clock_tamper` is set,
+every limit covering the app denies.
+
+The starter profiles each limit social and video apps: `standard` to 120 minutes a day in soft mode,
+`strict` to 60 minutes, 20 opens and a 15-minute cool-down, and `focus` to 90 minutes with a 10-minute
+cool-down.
+
+The Linux daemon applies limits to the app sessions it is told about (`crates/vigil-daemon/src/app_limits.rs`).
+Opens and the cool-down are checked when an app opens. The daily budget, blocked hours and grants are checked
+again while it runs, so a session can end. A day starts at local midnight, and a day earlier than the one counted,
+as after a change of time zone, keeps the counts. [Platforms](./platforms.md#policy-sections-by-client) says
+what feeds it.
+
 ### Anti-rollback
 
 `PolicyVersionGuard::verify_and_apply` in `crates/vigil-core/src/crypto.rs` rejects:
 
 - a version lower than the last applied one,
 - the same version with a different payload hash,
-- a policy outside its validity window.
+- a policy outside its validity window,
+- a policy that names another user, or another device.
 
-The daemon reports a rollback as a `POLICY_ROLLBACK_ATTEMPT` event. It saves
+A device passes its own IDs as the `PolicyTarget`. The user ID comes from the enrollment response. A state file from
+before the daemon saved it has none, and then the first policy that is applied sets it. If the saved policy itself
+names another device, the daemon reports it and enforces it only until a policy for this device arrives.
+
+The daemon reports a rollback as a `POLICY_ROLLBACK_ATTEMPT` event. Every other policy that it refuses is reported
+once as the same kind, with the reason `policy_for_another_device` or `policy_not_applied`, except one outside its
+validity window. It saves
 the policy in force, so the version floor survives a restart. The other clients hold the guard in memory.
 
 The server also refuses to store a version that is not higher than the latest with the same signing key for the same
@@ -180,7 +225,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `health_flags` | DNS proxy, network filter, owner/MDM, clock, and local AI state |
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
-| `usage` | Optional: [time spent in apps](#usage). No client sends it yet |
+| `usage` | Optional: [time spent in apps](#usage), and limit events. Only the Linux daemon sends it |
 
 ### Events
 
@@ -193,7 +238,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 | `INFO` | `BYPASS_QUIC_ATTEMPT`, `CLEAN_UNENROLL` |
 | `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
-| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING` |
+| Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN` |
 
 A lower severity is raised to the one in the table, and a higher one is kept. An event ID has to be unique
 for the device. Sending the same event again under its ID is safe, and is how a client should retry. Metadata must
@@ -302,7 +347,8 @@ The Linux daemon measures each flag just before it sends the heartbeat:
 `failed`. A dark screen, or an app that is not monitored, counts as `running`. No client has content analysis yet,
 so the daemon always reports `disabled`, also when the policy asks for it. The state does not affect whether a device
 is `healthy`. The field has always been text, so old and new versions verify each other's heartbeats. A server that does
-not know a state accepts the heartbeat and stores `unrecognized`.
+not know a state accepts the heartbeat and stores `unrecognized`. Every state but `running`, and a heartbeat without
+the field, goes into the [gap ledger](./server.md#content-analysis).
 
 **The daemon reports a flag that it could not measure as false** instead of leaving it out, because a
 device that wrongly looks healthy hides a problem, and one that wrongly looks degraded only prompts a question.
@@ -316,8 +362,12 @@ This has effects that are not faults:
 ### Usage
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
-`crates/vigil-core/src/usage.rs` defines and checks it. **No client collects or sends it yet** (#31, #32, #33),
-nothing enforces a limit (#34), and there is no weekly digest of it (#35).
+`crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
+Linux daemon sends it, and only from an X11 session ([platforms](./platforms.md#linux)). Android, iOS, macOS,
+Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
+`vigil.limit.reached` and `vigil.limit.overridden` events, but only for the app sessions it is told about, which
+nothing in `vigil-daemon run` does yet ([platforms](./platforms.md#policy-sections-by-client)). A password manager,
+banking or health app is reported as `vigil.sensitive`, with its category and no domain. The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
 
 ```json
 {
@@ -419,6 +469,32 @@ status "development" and may change.
 [otel-os]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/os.md
 [otel-url]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/url.md
 [otel-user]: https://github.com/open-telemetry/semantic-conventions/blob/v1.45.0/docs/registry/attributes/user.md
+
+## Device journal
+
+A device that cannot reach the server keeps a journal, and sends it once it can. The format is in
+`crates/vigil-core/src/journal.rs`. The Linux daemon writes one; [platforms.md](./platforms.md#linux) says how.
+
+| Field | Content |
+| --- | --- |
+| `device_id` | The enrolled device |
+| `seq` | Position in the device's journal, from 1, with no number skipped |
+| `ts` | Device wall-clock time, in seconds |
+| `prev_hash` | `entry_hash` of the entry before, or 64 zeros for entry 1 |
+| `record` | An object with `type` and its fields: `heartbeat_tick` with `monotonic_uptime_sec`, `usage_sample` with `usage` (a [usage report](#usage)), or `tamper_event` with `event` (an [event](#events)) |
+| `entry_hash` | Lowercase hex SHA-256 of the canonical JSON of every other field |
+| `signature_ed25519` | The device's signature over the prefix and that hash |
+
+`verify_journal_entry` recomputes the hash over the entry as received, minus `entry_hash` and `signature_ed25519`,
+then checks the signature, and only then parses the fields. `JournalChain` then requires each entry to have the next
+`seq` and to name the hash of the entry before it.
+
+A device sends entries to `POST /api/v1/journal` (or `/api/v1/device/journal`) as `{"entries": [...]}`, oldest first,
+in a [signed request](#device-request-signing), at most 5,000 at a time. The first entry either repeats one the server
+already has, with the same hash, or follows the last one it has. Repeated entries are skipped, so sending a journal
+again is safe. The answer has `accepted`, `already_stored`, `last_seq`, `intact_gap_ids` and `server_unix_ts`. A
+journal that does not verify is refused with 409 and nothing in it is stored. What the server does with either is in
+[server.md](./server.md#journal-backfill).
 
 ## Server time anchor
 

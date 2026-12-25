@@ -14,7 +14,7 @@ pub const MAX_HEARTBEAT_INTERVAL_SECS: u64 = 3_600;
 
 /// Why a policy is refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
-pub enum PolicyLimitError {
+pub enum SilenceLimitError {
     /// `heartbeat_grace_sec` is above [`MAX_HEARTBEAT_GRACE_SECS`].
     #[error("heartbeat_grace_sec may be at most {MAX_HEARTBEAT_GRACE_SECS} seconds")]
     GraceTooLong,
@@ -28,13 +28,15 @@ pub enum PolicyLimitError {
 ///
 /// # Errors
 ///
-/// Returns [`PolicyLimitError`] if the grace or the interval is too long.
-pub const fn check_policy_limits(enforcement: &EnforcementConfig) -> Result<(), PolicyLimitError> {
+/// Returns [`SilenceLimitError`] if the grace or the interval is too long.
+pub const fn check_silence_limits(
+    enforcement: &EnforcementConfig,
+) -> Result<(), SilenceLimitError> {
     if enforcement.heartbeat_grace_sec > MAX_HEARTBEAT_GRACE_SECS {
-        return Err(PolicyLimitError::GraceTooLong);
+        return Err(SilenceLimitError::GraceTooLong);
     }
     if enforcement.heartbeat_interval_sec > MAX_HEARTBEAT_INTERVAL_SECS {
-        return Err(PolicyLimitError::IntervalTooLong);
+        return Err(SilenceLimitError::IntervalTooLong);
     }
     Ok(())
 }
@@ -52,15 +54,15 @@ mod tests {
             ..EnforcementConfig::default()
         };
         let (grace, interval) = (MAX_HEARTBEAT_GRACE_SECS, MAX_HEARTBEAT_INTERVAL_SECS);
-        let check = |grace, interval| check_policy_limits(&enforcement(grace, interval));
+        let check = |grace, interval| check_silence_limits(&enforcement(grace, interval));
         assert_eq!(check(grace, interval), Ok(()));
         assert_eq!(
             check(grace + 1, interval),
-            Err(PolicyLimitError::GraceTooLong)
+            Err(SilenceLimitError::GraceTooLong)
         );
         assert_eq!(
             check(grace, interval + 1),
-            Err(PolicyLimitError::IntervalTooLong)
+            Err(SilenceLimitError::IntervalTooLong)
         );
     }
 
@@ -72,7 +74,7 @@ mod tests {
             StarterProfileKind::Focus,
         ] {
             let policy = build_starter_policy(kind, "pol", "usr", None, 0, 1);
-            assert_eq!(check_policy_limits(&policy.enforcement), Ok(()));
+            assert_eq!(check_silence_limits(&policy.enforcement), Ok(()));
         }
     }
 }

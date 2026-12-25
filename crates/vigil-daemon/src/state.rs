@@ -6,11 +6,14 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{GrantUses, SignedEnvelope};
+use vigil_core::{DevicePublicKey, GrantUses, JournalError, SignedEnvelope, UsageAggregator};
 
+use crate::app_limits::AppLimitTracker;
+use crate::journal::{JOURNAL_FILE, Journal};
 use crate::outbox::Outbox;
 
-/// Version of the file layout. A daemon refuses a file with any other number.
+/// Version of the file layout. A daemon refuses a file with any other number, and says so apart
+/// when the file is from a newer daemon.
 const FORMAT: u32 = 1;
 
 const STATE_FILE: &str = "state.json";
@@ -41,6 +44,28 @@ pub enum StateError {
         /// Why it was refused.
         reason: String,
     },
+
+    /// A journal entry could not be signed.
+    #[error("could not sign a journal entry: {0}")]
+    Journal(#[from] JournalError),
+
+    /// A newer vigil-daemon wrote the file. Removing it would enroll this device again as a new one.
+    #[error(
+        "{path} was written by a newer vigil-daemon (format {found}); run that version or later. Do not remove the file: this device would enroll again as a new one"
+    )]
+    NewerFormat {
+        /// The state file.
+        path: PathBuf,
+        /// The format it has.
+        found: u32,
+    },
+}
+
+/// Only the format of a state file, read before the rest so that a newer file is recognized even
+/// when its other fields have changed.
+#[derive(Deserialize)]
+struct Format {
+    format: u32,
 }
 
 /// The identity of an enrolled device and everything it must not forget.
@@ -52,6 +77,9 @@ pub struct DaemonState {
     format: u32,
     /// Device ID that the server assigned.
     pub device_id: String,
+    /// The user the device belongs to. Files from before it was recorded do not have it.
+    #[serde(default)]
+    pub user_id: Option<String>,
     /// Device private key.
     pub device_key_b64: String,
     /// Secret for offline codes.
@@ -72,9 +100,23 @@ pub struct DaemonState {
     pub outbox: Outbox,
     /// Hashes of the grants that were reported as unreadable, so that each is reported once.
     pub unreadable_grants: BTreeSet<String>,
+    /// Hash of the policy last refused and reported.
+    #[serde(default)]
+    pub refused_policy: Option<String>,
     /// Uses of single-use grants. Files from before they were recorded do not have it.
     #[serde(default)]
     pub grant_uses: GrantUses,
+    /// When the server last acknowledged a heartbeat, by the device's wall clock. Files from before it
+    /// was recorded do not have it.
+    #[serde(default)]
+    pub last_heartbeat_ack_at: Option<u64>,
+    /// Today's app sessions and the limit events still to be sent. Files from before they were kept do
+    /// not have them.
+    #[serde(default)]
+    pub app_limits: AppLimitTracker,
+    /// Foreground time the server has not acknowledged. Files from before it was measured do not have it.
+    #[serde(default)]
+    pub usage: UsageAggregator,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -96,6 +138,7 @@ impl DaemonState {
         Self {
             format: FORMAT,
             device_id,
+            user_id: None,
             device_key_b64,
             offline_secret_b64,
             moderator_pk_b64,
@@ -106,7 +149,11 @@ impl DaemonState {
             policy: None,
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
+            refused_policy: None,
             grant_uses: GrantUses::default(),
+            last_heartbeat_ack_at: None,
+            app_limits: AppLimitTracker::default(),
+            usage: UsageAggregator::default(),
             released: false,
             stopped_cleanly: false,
             saved_at: 0,
@@ -158,23 +205,7 @@ impl StateStore {
     /// Returns [`StateError`] if a file exists but cannot be used. It is never treated as absent,
     /// because enrolling again would leave the old device looking as if it went silent.
     pub fn load(&self) -> Result<Option<DaemonState>, StateError> {
-        let path = self.dir.join(STATE_FILE);
-        let raw = match fs::read(&path) {
-            Ok(raw) => raw,
-            Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
-            Err(e) => return Err(io_error(&path, e)),
-        };
-        let unreadable = |reason| StateError::Unreadable {
-            path: path.clone(),
-            reason,
-        };
-        // The parser's message can quote the file, which holds the device key.
-        let state: DaemonState = serde_json::from_slice(&raw)
-            .map_err(|e| unreadable(format!("invalid at line {}", e.line())))?;
-        if state.format != FORMAT {
-            return Err(unreadable(format!("unknown format {}", state.format)));
-        }
-        Ok(Some(state))
+        read_saved(&self.dir)
     }
 
     /// Replace the saved state in one step. A crash leaves either the old or the new file.
@@ -183,21 +214,24 @@ impl StateStore {
     ///
     /// Returns [`StateError::Io`] if the file cannot be written.
     pub fn save(&self, state: &DaemonState) -> Result<(), StateError> {
-        let temporary = self.dir.join(TEMPORARY_FILE);
-        let write = || -> io::Result<()> {
-            // Created anew each time, so that the file has these permissions and not those of a
-            // leftover.
-            match fs::remove_file(&temporary) {
-                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
-                _ => {}
-            }
-            let mut file = private_file().create_new(true).open(&temporary)?;
-            file.write_all(&serde_json::to_vec(state)?)?;
-            file.sync_all()?;
-            fs::rename(&temporary, self.dir.join(STATE_FILE))?;
-            self.sync_dir()
-        };
-        write().map_err(|e| io_error(&temporary, e))
+        let bytes = serde_json::to_vec(state).map_err(io::Error::from);
+        bytes
+            .and_then(|bytes| replace_file(&self.dir, STATE_FILE, TEMPORARY_FILE, &bytes))
+            .map_err(|e| io_error(&self.dir.join(TEMPORARY_FILE), e))
+    }
+
+    /// Open the device's journal in this directory, creating it if there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError`] if the file cannot be read or written, or does not verify.
+    pub fn journal(
+        &self,
+        device_id: &str,
+        public_key: &DevicePublicKey,
+        max_bytes: u64,
+    ) -> Result<Journal, StateError> {
+        Journal::open(&self.dir, device_id, public_key, max_bytes)
     }
 
     /// Forget the device after its release was reported.
@@ -206,24 +240,80 @@ impl StateStore {
     ///
     /// Returns [`StateError::Io`] if the file cannot be removed.
     pub fn clear(&self) -> Result<(), StateError> {
-        let path = self.dir.join(STATE_FILE);
-        match fs::remove_file(&path) {
-            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(&path, e)),
-            _ => self.sync_dir().map_err(|e| io_error(&self.dir, e)),
+        for name in [STATE_FILE, JOURNAL_FILE] {
+            let path = self.dir.join(name);
+            match fs::remove_file(&path) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
+                _ => {}
+            }
         }
-    }
-
-    /// Make a rename or removal survive a power cut. Windows has no equivalent.
-    fn sync_dir(&self) -> io::Result<()> {
-        if cfg!(unix) {
-            File::open(&self.dir)?.sync_all()?;
-        }
-        Ok(())
+        sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }
 }
 
+/// Replace `name` in `dir` with `bytes` in one step, through `temporary`. A crash leaves either the old or
+/// the new file.
+pub(crate) fn replace_file(
+    dir: &Path,
+    name: &str,
+    temporary: &str,
+    bytes: &[u8],
+) -> io::Result<()> {
+    let temporary = dir.join(temporary);
+    // Created anew each time, so that the file has these permissions and not those of a leftover.
+    match fs::remove_file(&temporary) {
+        Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(e),
+        _ => {}
+    }
+    let mut file = private_file().create_new(true).open(&temporary)?;
+    file.write_all(bytes)?;
+    file.sync_all()?;
+    fs::rename(&temporary, dir.join(name))?;
+    sync_dir(dir)
+}
+
+/// Make a rename or removal survive a power cut. Windows has no equivalent.
+fn sync_dir(dir: &Path) -> io::Result<()> {
+    if cfg!(unix) {
+        File::open(dir)?.sync_all()?;
+    }
+    Ok(())
+}
+
+/// Read the state saved in `dir` without holding the directory, as `vigil-daemon status` does while a
+/// daemon runs. `None` means that no device was enrolled from it.
+///
+/// # Errors
+///
+/// Returns [`StateError`] if a file exists but cannot be used.
+pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
+    let path = dir.join(STATE_FILE);
+    let raw = match fs::read(&path) {
+        Ok(raw) => raw,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(&path, e)),
+    };
+    let unreadable = |reason| StateError::Unreadable {
+        path: path.clone(),
+        reason,
+    };
+    // The parser's message can quote the file, which holds the device key.
+    let invalid = |e: serde_json::Error| unreadable(format!("invalid at line {}", e.line()));
+    let Format { format } = serde_json::from_slice(&raw).map_err(invalid)?;
+    if format > FORMAT {
+        return Err(StateError::NewerFormat {
+            path,
+            found: format,
+        });
+    }
+    if format != FORMAT {
+        return Err(unreadable(format!("unknown format {format}")));
+    }
+    serde_json::from_slice(&raw).map(Some).map_err(invalid)
+}
+
 /// Options for a file that only the current user can read.
-fn private_file() -> OpenOptions {
+pub(crate) fn private_file() -> OpenOptions {
     let mut options = OpenOptions::new();
     options.write(true);
     #[cfg(unix)]
@@ -231,7 +321,7 @@ fn private_file() -> OpenOptions {
     options
 }
 
-fn io_error(path: &Path, source: io::Error) -> StateError {
+pub(crate) fn io_error(path: &Path, source: io::Error) -> StateError {
     StateError::Io {
         path: path.to_owned(),
         source,
@@ -269,6 +359,44 @@ mod tests {
     }
 
     #[test]
+    fn the_last_acknowledged_heartbeat_is_kept_and_unknown_in_older_files() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let mut saved = state("dev_1");
+        assert_eq!(saved.last_heartbeat_ack_at, None);
+        saved.last_heartbeat_ack_at = Some(1_700_000_000);
+        store.save(&saved).expect("save");
+        assert_eq!(
+            read_saved(tmp.path())
+                .expect("read")
+                .expect("state")
+                .last_heartbeat_ack_at,
+            Some(1_700_000_000)
+        );
+
+        let path = tmp.path().join(STATE_FILE);
+        let mut older: serde_json::Value =
+            serde_json::from_slice(&fs::read(&path).expect("read")).expect("json");
+        older
+            .as_object_mut()
+            .expect("object")
+            .remove("last_heartbeat_ack_at");
+        fs::write(&path, serde_json::to_vec(&older).expect("json")).expect("write");
+        let loaded = store.load().expect("load").expect("state");
+        assert_eq!(loaded.last_heartbeat_ack_at, None);
+    }
+
+    #[test]
+    fn state_can_be_read_while_a_daemon_holds_the_directory() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        assert!(read_saved(tmp.path()).expect("read").is_none());
+        let store = StateStore::open(tmp.path()).expect("open");
+        store.save(&state("dev_1")).expect("save");
+        let read = read_saved(tmp.path()).expect("read").expect("state");
+        assert_eq!(read.device_id, "dev_1");
+    }
+
+    #[test]
     fn a_directory_serves_one_daemon_at_a_time() {
         let tmp = tempfile::tempdir().expect("tempdir");
         let first = StateStore::open(tmp.path()).expect("open");
@@ -291,10 +419,63 @@ mod tests {
         fs::write(&path, &whole[..whole.len() / 2]).expect("truncate");
         assert!(matches!(store.load(), Err(StateError::Unreadable { .. })));
 
-        let mut newer = state("dev_1");
-        newer.format = FORMAT + 1;
-        store.save(&newer).expect("save");
+        let mut older = state("dev_1");
+        older.format = 0;
+        store.save(&older).expect("save");
         assert!(matches!(store.load(), Err(StateError::Unreadable { .. })));
+    }
+
+    #[test]
+    fn a_file_from_a_newer_daemon_is_refused_and_left_alone() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        let path = tmp.path().join(STATE_FILE);
+        let newer = format!(r#"{{"format": {}, "something_new": true}}"#, FORMAT + 1);
+        fs::write(&path, &newer).expect("write");
+
+        let refused = store.load();
+        assert!(
+            matches!(refused, Err(StateError::NewerFormat { found, .. }) if found == FORMAT + 1),
+            "{:?}",
+            refused.err()
+        );
+        assert_eq!(fs::read_to_string(&path).expect("read"), newer);
+    }
+
+    /// A file saved by a release from before single-use grants were recorded.
+    const BEFORE_GRANT_USES: &str =
+        include_str!("../tests/fixtures/state-format-1-before-grant-uses.json");
+
+    #[test]
+    fn a_file_from_an_earlier_release_keeps_the_identity_counters_and_unsent_events() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("open");
+        fs::write(tmp.path().join(STATE_FILE), BEFORE_GRANT_USES).expect("write");
+
+        let loaded = store.load().expect("load").expect("state");
+        assert_eq!(loaded.device_id, "dev_fixture");
+        assert_eq!(loaded.device_key_b64, "fake-device-key");
+        assert_eq!(loaded.offline_secret_b64, "fake-offline-secret");
+        assert_eq!(loaded.moderator_pk_b64, "fake-moderator-key");
+        assert_eq!(
+            (
+                loaded.last_seq,
+                loaded.offline_counter,
+                loaded.clock_high_water
+            ),
+            (41, 3, 1_797_600_000)
+        );
+        let raw: serde_json::Value = serde_json::from_str(BEFORE_GRANT_USES).expect("fixture");
+        let outbox: Outbox = serde_json::from_value(raw["outbox"].clone()).expect("outbox");
+        assert_eq!(loaded.outbox, outbox);
+        assert_eq!(loaded.outbox.next_batch().events.len(), 1);
+        assert_eq!(loaded.grant_uses, GrantUses::default());
+        assert_eq!(loaded.app_limits, AppLimitTracker::default());
+
+        store.save(&loaded).expect("save");
+        let again = store.load().expect("load").expect("state");
+        assert_eq!(again.outbox, outbox);
+        assert_eq!(again.last_seq, 41);
     }
 
     #[cfg(unix)]

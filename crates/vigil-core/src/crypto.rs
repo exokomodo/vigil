@@ -95,6 +95,39 @@ pub enum CryptoError {
         /// Evaluated trusted Unix timestamp.
         trusted_now: u64,
     },
+
+    /// Policy is signed, and names a user or a device other than this one.
+    #[error("policy is for user {user_id} and device {device_id:?}, not for this device")]
+    PolicyForAnotherTarget {
+        /// User that the policy names.
+        user_id: String,
+        /// Device that the policy names, if it is not for all of the user's devices.
+        device_id: Option<String>,
+    },
+}
+
+/// The user and device that a policy has to be for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct PolicyTarget<'a> {
+    /// The device's user, or `None` while the device does not know it.
+    pub user_id: Option<&'a str>,
+    /// This device. With `None`, a policy for a single device is refused.
+    pub device_id: Option<&'a str>,
+}
+
+impl PolicyTarget<'_> {
+    fn check(self, policy: &PolicyBundle) -> Result<(), CryptoError> {
+        let same_user = self.user_id.is_none_or(|id| id == policy.user_id);
+        let same_device =
+            policy.device_id.is_none() || policy.device_id.as_deref() == self.device_id;
+        if same_user && same_device {
+            return Ok(());
+        }
+        Err(CryptoError::PolicyForAnotherTarget {
+            user_id: policy.user_id.clone(),
+            device_id: policy.device_id.clone(),
+        })
+    }
 }
 
 /// Moderator Ed25519 public verification key pinned on enrolled devices.
@@ -388,12 +421,13 @@ impl PolicyVersionGuard {
         Ok(())
     }
 
-    /// Verify a signed policy envelope, enforce monotonic anti-rollback and optional
-    /// validity-window checks, and advance persisted state on success.
+    /// Verify a signed policy envelope, check that it is for `target`, enforce monotonic anti-rollback
+    /// and optional validity-window checks, and advance persisted state on success.
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::PolicyRollback`] on version downgrade,
+    /// Returns [`CryptoError::PolicyForAnotherTarget`] if the policy names another user or device,
+    /// [`CryptoError::PolicyRollback`] on version downgrade,
     /// [`CryptoError::PolicyVersionConflict`] if the same version carries a different digest,
     /// [`CryptoError::PolicyExpiredOrNotYetValid`] if `trusted_now` is outside `[not_before, expires_at]`,
     /// or signature/canonicalization errors.
@@ -401,9 +435,11 @@ impl PolicyVersionGuard {
         &mut self,
         envelope: &SignedEnvelope,
         public_key: &ModeratorPublicKey,
+        target: PolicyTarget<'_>,
         trusted_now: Option<u64>,
     ) -> Result<VerifiedPolicy, CryptoError> {
         let verified = verify_policy(envelope, public_key)?;
+        target.check(&verified.policy)?;
         let incoming_ver = verified.policy.policy_version;
 
         self.check_monotonic(incoming_ver)?;
@@ -507,6 +543,11 @@ mod tests {
     use crate::policy::{
         AntiBypassConfig, AppsConfig, CategoriesConfig, DomainsConfig, EnforcementConfig,
         GrantScope, KeywordsConfig, LocalAiConfig, SafeSearchConfig,
+    };
+
+    const TARGET: PolicyTarget<'static> = PolicyTarget {
+        user_id: Some("usr_01TEST"),
+        device_id: Some("dev_01TEST"),
     };
 
     fn make_policy(version: u64) -> PolicyBundle {
@@ -616,14 +657,14 @@ mod tests {
         let env_v5 = sign_policy(&make_policy(5), &keypair).expect("sign v5");
 
         let v5 = guard
-            .verify_and_apply(&env_v5, keypair.public_key(), Some(1_797_533_000))
+            .verify_and_apply(&env_v5, keypair.public_key(), TARGET, Some(1_797_533_000))
             .expect("apply v5");
         assert_eq!(v5.policy.policy_version, 5);
         assert_eq!(guard.last_applied_version(), 5);
 
         // Downgrade to older signed v1 must fail with PolicyRollbackError.
         let err = guard
-            .verify_and_apply(&env_v1, keypair.public_key(), Some(1_797_533_000))
+            .verify_and_apply(&env_v1, keypair.public_key(), TARGET, Some(1_797_533_000))
             .expect_err("rollback must be rejected");
         assert!(matches!(
             err,
@@ -635,7 +676,7 @@ mod tests {
 
         // Re-applying the exact same v5 envelope is idempotent.
         guard
-            .verify_and_apply(&env_v5, keypair.public_key(), Some(1_797_533_000))
+            .verify_and_apply(&env_v5, keypair.public_key(), TARGET, Some(1_797_533_000))
             .expect("idempotent v5 reapply");
 
         // A modified policy reusing v5 must be rejected as a conflict.
@@ -643,9 +684,57 @@ mod tests {
         modified_v5.domains.deny.clear();
         let env_v5_conflict = sign_policy(&modified_v5, &keypair).expect("sign conflicting v5");
         assert!(matches!(
-            guard.verify_and_apply(&env_v5_conflict, keypair.public_key(), Some(1_797_533_000)),
+            guard.verify_and_apply(
+                &env_v5_conflict,
+                keypair.public_key(),
+                TARGET,
+                Some(1_797_533_000)
+            ),
             Err(CryptoError::PolicyVersionConflict { version: 5 })
         ));
+    }
+
+    #[test]
+    fn a_policy_is_applied_only_by_the_device_it_names() {
+        let keypair = ModeratorKeypair::generate();
+        let mine = make_policy(7);
+        let user = mine.user_id.clone();
+        let for_device = |device: Option<&str>| PolicyBundle {
+            device_id: device.map(str::to_owned),
+            ..mine.clone()
+        };
+        let apply = |policy: &PolicyBundle, user_id, device_id| {
+            let mut guard = PolicyVersionGuard::default();
+            let envelope = sign_policy(policy, &keypair).expect("sign");
+            let target = PolicyTarget { user_id, device_id };
+            let result = guard.verify_and_apply(&envelope, keypair.public_key(), target, None);
+            let applied = result.is_ok();
+            if let Err(err) = result {
+                assert!(matches!(err, CryptoError::PolicyForAnotherTarget { .. }));
+            }
+            // A refused policy must not raise the version floor.
+            assert_eq!(guard.last_applied_version(), if applied { 7 } else { 0 });
+            applied
+        };
+        let user = user.as_str();
+        for (policy_device, user_id, device_id, applied) in [
+            (Some("dev_a"), Some(user), Some("dev_a"), true),
+            (None, Some(user), Some("dev_a"), true),
+            (None, None, Some("dev_a"), true),
+            (None, Some(user), None, true),
+            (Some("dev_b"), Some(user), Some("dev_a"), false),
+            (Some("dev_b"), None, Some("dev_a"), false),
+            (Some("dev_b"), Some(user), None, false),
+            (Some("dev_a"), Some("usr_other"), Some("dev_a"), false),
+            (None, Some("usr_other"), Some("dev_a"), false),
+        ] {
+            let policy = for_device(policy_device);
+            assert_eq!(
+                apply(&policy, user_id, device_id),
+                applied,
+                "{policy_device:?}"
+            );
+        }
     }
 
     #[test]
@@ -739,5 +828,29 @@ mod tests {
             sign_grant(&verified.grant, &keypair).expect("sign grant"),
             stored
         );
+    }
+
+    #[test]
+    fn a_policy_signed_before_app_limits_existed_still_verifies() {
+        // The payload as a build without `apps.limits` wrote it.
+        let payload_jcs = crate::jcs::canonicalize_json_str(
+            r#"{"apps":{"deny":["com.example.torbrowser"],"schedules":[]},"expires_at":1800124800,
+               "issued_at":1797532800,"not_before":1797532800,"policy_id":"pol_old","policy_version":3,
+               "schema_version":1,"user_id":"usr_old"}"#,
+        )
+        .expect("canonical");
+        let keypair = ModeratorKeypair::generate();
+        let envelope = SignedEnvelope {
+            signature_ed25519: sign_domain_separated(POLICY_DOMAIN_PREFIX, &payload_jcs, &keypair),
+            payload_jcs,
+            moderator_key_id: keypair.key_id().to_owned(),
+        };
+        let verified = verify_policy(&envelope, keypair.public_key()).expect("verify old policy");
+        assert_eq!(verified.policy.apps.limits, []);
+        assert_eq!(verified.policy.apps.deny, ["com.example.torbrowser"]);
+
+        // A policy without limits is written exactly as before, so its hash does not change.
+        let rewritten = to_canonical_string(&verified.policy).expect("canonical");
+        assert!(!rewritten.contains("limits"), "{rewritten}");
     }
 }

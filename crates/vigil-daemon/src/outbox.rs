@@ -54,6 +54,10 @@ pub struct Outbox {
     events: Vec<TelemetryEvent>,
     counters: TelemetryCounters,
     dropped: BTreeMap<String, DroppedEvents>,
+    /// Events queued since they were last written to the journal, even those the queue has dropped
+    /// since. Files from before the journal do not have it.
+    #[serde(default)]
+    unjournaled: Vec<TelemetryEvent>,
 }
 
 /// Part of an [`Outbox`] that fits in one request.
@@ -71,6 +75,7 @@ impl Outbox {
         if size > MAX_EVENT_BYTES {
             event.metadata = serde_json::json!({ "reason": "metadata_too_large", "bytes": size });
         }
+        self.unjournaled.push(event.clone());
         self.events.push(event);
         if self.events.len() > MAX_QUEUED_EVENTS {
             self.drop_least_important();
@@ -106,6 +111,17 @@ impl Outbox {
     /// Forget the counters after a heartbeat with [`Self::counters`] was acknowledged.
     pub fn acknowledge_counters(&mut self) {
         self.counters = TelemetryCounters::default();
+    }
+
+    /// Events queued since [`Self::mark_journaled`] last ran, oldest first.
+    #[must_use]
+    pub fn unjournaled(&self) -> &[TelemetryEvent] {
+        &self.unjournaled
+    }
+
+    /// Forget the first `count` of [`Self::unjournaled`], which are in the journal now.
+    pub fn mark_journaled(&mut self, count: usize) {
+        self.unjournaled.drain(..count.min(self.unjournaled.len()));
     }
 
     /// Whether every event was acknowledged.
@@ -321,6 +337,19 @@ mod tests {
         let kept = &outbox.next_batch().events[0];
         assert_eq!(kept.metadata["reason"], "metadata_too_large");
         assert_eq!(kept.kind, TamperEventKind::FirewallRuleTamper);
+    }
+
+    #[test]
+    fn every_event_waits_for_the_journal_even_after_the_queue_drops_it() {
+        let mut outbox = Outbox::default();
+        outbox.push(tamper(0));
+        outbox.extend((1..=LIMIT).map(doh));
+        let batch = outbox.next_batch();
+        outbox.acknowledge(&batch);
+        assert_eq!(outbox.unjournaled().len(), MAX_QUEUED_EVENTS + 1);
+        assert_eq!(outbox.unjournaled()[1], doh(1));
+        outbox.mark_journaled(MAX_QUEUED_EVENTS);
+        assert_eq!(outbox.unjournaled(), [doh(LIMIT)]);
     }
 
     #[test]

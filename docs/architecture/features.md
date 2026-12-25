@@ -20,15 +20,15 @@ the crate named in the section heading.
 | F-002 | Moderator-signed policies | Implemented | `src/crypto.rs` |
 | F-003 | Moderator-signed grants with scopes and expiry | Implemented | `src/crypto.rs`, `src/policy.rs` |
 | F-004 | Single-use grants | Partial | `src/grant_use.rs`. [One use](./protocol.md#single-use-grants) of a domain lasts up to an hour. Only the Linux daemon enforces it |
-| F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The Linux daemon saves the last version. The shims do not |
+| F-005 | Policy rollback protection, and refusal of a policy for another user or device | Partial | `src/crypto.rs`. The Linux daemon saves the last version and its IDs. The shims have no IDs to compare yet |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
 | F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
-| F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). No client calls it |
+| F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). The daemon's `open_app` calls it, but nothing in `vigil-daemon run` calls `open_app` yet |
 | F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. The Linux daemon saves the latest trusted time |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
 | F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
-| F-013 | Configurable limits for any app or category | Planned | #34 |
+| F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. `crates/vigil-daemon/src/app_limits.rs` decides limits for the app sessions it is told about, keeps the day's counts across restarts and reports limits reached and overridden. The foreground sampler (F-111) does not tell it about sessions, and nothing else in `vigil-daemon run` does yet, so no device enforces them |
 
 ## Linux client (`crates/vigil-daemon`)
 
@@ -43,8 +43,9 @@ the crate named in the section heading.
 | F-026 | Signed heartbeats | Implemented | `src/agent.rs`. As often as the policy asks (`heartbeat_interval`) |
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
-| F-029 | Durable journal with backfill | Planned | #25 |
+| F-029 | Durable journal with backfill | Partial | `vigil-core/src/journal.rs`, `vigil-server/src/journal.rs`, `vigil-daemon/src/journal.rs`. The Linux daemon keeps the journal and sends it after each acknowledged heartbeat. The Apple and Android shims keep none (#25) |
 | F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. No test runs them in systemd, Polkit or a browser |
+| F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
 
 ## Other clients
 
@@ -71,25 +72,30 @@ the crate named in the section heading.
 | F-063 | Separate operator role | Planned | #39 |
 | F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing. A travel window raises the grace to 24 hours and does not suspend it |
-| F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. Names the grants that covered a part of a gap. The cause rests on what the device reports. No proof of what a device did while offline (#25) |
+| F-066 | Permanent record of silent periods | Implemented | `src/gaps.rs`, `src/db/gaps.rs`. Names the grants that covered a part of a gap. The cause rests on what the device reports. A verified device journal marks a gap `offline_journal_intact`. Only the Linux daemon sends one (#25) |
 | F-067 | Access requests and approvals | Partial | `src/api.rs`, `web/src/answer-request.ts`, `web/src/grant-text.ts`. To approve one in the console, a moderator pastes a grant signed with `vigilctl`. The daemon has no command to send one |
 | F-068 | Alerts by webhook, ntfy, email, Matrix and Signal | Implemented | `src/notify.rs`, `src/destination.rs`. Public, encrypted destinations only, unless the operator allows others. Failures are recorded, not retried. Alerts still queued are lost in a crash |
-| F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule |
+| F-069 | Accountability digest in the console | Implemented | `src/db.rs`, `src/pauses.rs`. Shows the time under pauses and travel windows. Not sent on a schedule. Its time-use part, F-112, is sent weekly |
 | F-070 | Check-ins from users and moderators | Implemented | `src/api.rs` |
 | F-071 | Audit log | Implemented | `src/db.rs` |
-| F-072 | Tamper-evident audit log | Partial | `src/db/log_chain.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. Audit and event rows only. Shows changes only against a checkpoint that someone saved, and none is sent automatically (#27) |
+| F-072 | Tamper-evident audit log | Implemented | `src/db/log_chain.rs`, `src/deadman.rs`, `crates/vigil-core/src/log_chain.rs`, `vigilctl verify-log`. The sweep signs the head at most hourly, and every digest and user summary carries the latest one. Audit and event rows only, not heartbeats. Shows changes only against a checkpoint that someone saved: digests are fetched, not pushed |
 | F-073 | Keys that survive a restart | Implemented | `src/keys.rs`. No key rotation |
+| F-128 | Tested restart and restore from backup | Implemented | [Procedure](./server.md#backup-and-restore). `crates/vigil-daemon/tests/restart_survival.rs` restarts the server and the daemon and restores a backup with a device enrolled. Backups are not taken automatically |
 | F-074 | DNS over HTTPS with the default profile | Implemented | `src/dns_gateway.rs`. Open to anyone who can reach it, with a limit per source address |
 | F-075 | DNS gateway profiles per user or device | Partial | `src/dns_gateway.rs`. Rust API only |
 | F-076 | DNS over TLS and WireGuard setup | Partial | `src/dns_gateway.rs`. No listener or command |
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |
-| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret; device certificates are not verified. Commands of a moderator who lost their role are cancelled. Does not send push notifications |
+| F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret and an `Mdm-Signature` by the identity certificate pinned to it; who issued the certificate is not checked. Commands of a moderator who lost their role are cancelled. Does not send push notifications |
 | F-079 | End-to-end encryption of user data | Planned | #38 |
 | F-080 | Organizations | Planned | #46 |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`), `web/src/app.ts` |
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |
+| F-124 | Versioned schema upgrades | Implemented | `src/db.rs` (`SCHEMA_VERSION`, `UPGRADES`). Upgrades a database in place in one transaction, and refuses one from a newer release. Releases before this one do not check. The daemon refuses a `state.json` from a newer daemon. Package upgrades are not tested |
 | F-121 | Limits on grant lifetimes | Partial | `crates/vigil-core/src/grant_limits.rs`. The server and `vigilctl` refuse longer grants. Devices do not check |
+| F-124 | Cross-checks of signals, kept as findings | Partial | `crates/vigil-core/src/cross_check.rs`, `data/cross-check-rules.toml`, `src/cross_check.rs`. Compares usage with DNS lookups and content-analysis state, and usage and the home DNS gateway with silences. Findings attach to the gap they help explain and keep their evidence (F-118). Battery, lock and unlock, and app-domain-without-usage rules are planned: no client reports those signals. Findings do not alert |
+| F-126 | Readiness checks and operational metrics | Implemented | `src/metrics.rs`, `src/api.rs` (`health`, `health_ready`, `metrics`). Counts and states only. Metrics need the operator's token, and their counters start again at each restart |
+| F-125 | Tested upgrade from the previous release | Partial | [Policy and tests](../upgrades.md). `tests/upgrade_from_previous_release.rs` here, in `vigil-cli` and in `vigil-daemon`, on a database that 0.2.0 wrote. From 0.2.0 the server keys must be replaced and every device enrolled again, because 0.2.0 stored neither. Package and service upgrades, the browser extension and the shims are not tested |
 
 ## Release and key handling
 
@@ -110,12 +116,12 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. No client reports any, and the console does not show it |
-| F-111 | Usage collectors | Planned | #31, #32, #33 |
-| F-112 | Weekly time-use digest | Planned | #35 |
+| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. Only the Linux daemon reports any: hourly time (F-111), and limit events for the app sessions it is told about (F-013). The console shows it only as the weekly totals of F-112 |
+| F-111 | Usage collectors | Partial | `crates/vigil-daemon/src/usage.rs`, `crates/vigil-core/src/usage_collect.rs`, `browser-ext/src/usage.ts`. The Linux daemon samples the focused app and idle state of an X11 session every 15 seconds and reports hourly totals in heartbeats. Sensitive apps are reported by category only, and the daemon counts browser time given to a website for the site and not twice. The browser extension keeps the time that the active tab of a focused window had the user, per registrable domain and local hour, and pauses while the user is idle. Banking, health and password manager sites are kept by category only, and no title, path or full address is kept. Its records stay in the extension's local storage: nothing passes them to the daemon or the server yet, so the daemon has no website time to reconcile (#32). Wayland, macOS, Windows, Android (#31) and iOS (#33) are not sampled |
+| F-112 | Weekly time-use digest | Partial | `crates/vigil-server/src/time_use.rs`, `web/src/time-use.ts`. Hours per day by category over all devices, outliers in plain words, gaps and pauses, for the user and their moderators, and sent weekly to moderators' alert channels set to `INFO`. Only the Linux daemon reports usage (F-111), so days without its reports show as unknown. Limits reached and overrides used show as unknown until a device reports them. The Linux daemon can, but nothing in `vigil-daemon run` tells it about app sessions yet (F-013). Users have no alert channel, so only moderators get the alert |
 | F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |
-| F-114 | Label-only reporting contract | Partial | `crates/vigil-core/src/content.rs`, enforced by the server. No client sends findings yet. The daemon always reports the state `disabled`, and the state does not reach a gap ledger (#24, #54) |
+| F-114 | Label-only reporting contract | Implemented | `crates/vigil-core/src/content.rs`, enforced by the server. The state of content analysis in each heartbeat goes into the [gap ledger](server.md#content-analysis). No client sends findings yet, and the daemon always reports the state `disabled` (F-115). Whether an ally can see more than a label is open in #36 |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |
 | F-116 | On-device interrupts | Planned | #56 |
 | F-117 | Tests that no image data is stored or sent | Implemented | [What they cover](../no-image-data.md). `crates/vigil-server/tests/image_data_schema.rs`, `image_data_removal.rs`, `crates/vigil-ai/tests/no_disk_writes.rs` |
-| F-118 | Cross-checked signals and findings with evidence | Planned | #60, #61 |
+| F-118 | Cross-checked signals and findings with evidence | Implemented | `crates/vigil-core/src/cross_check.rs`, `src/cross_check.rs`, `web/src/findings.ts`. Each finding keeps what each signal said and which were not reported, and the console, the time-use routes and the weekly digest show its summary, confidence and evidence. The user and their moderators see the same findings, in the same gap view of the console |

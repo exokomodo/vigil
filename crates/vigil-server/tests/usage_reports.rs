@@ -581,7 +581,7 @@ async fn the_server_deletes_old_usage_by_itself() {
     )
     .await;
     h.clock.advance(3 * DAY);
-    let scheduler = spawn_deadman_scheduler(Arc::clone(&h.state), Duration::from_secs(3_600));
+    let scheduler = spawn_deadman_scheduler(Arc::clone(&h.state), Duration::from_hours(1));
     let deleted = async {
         while h.count("usage_records") > 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;

@@ -16,6 +16,8 @@ column alert_channels.id TEXT
 column alert_channels.kind TEXT
 column alert_channels.min_severity TEXT
 column alert_channels.moderator_id TEXT
+column analysis_gaps.device_id TEXT
+column analysis_gaps.state TEXT
 column audit_log.action TEXT
 column audit_log.actor_id TEXT
 column audit_log.actor_type TEXT
@@ -29,6 +31,10 @@ column check_ins.id TEXT
 column check_ins.mood TEXT
 column check_ins.note TEXT
 column check_ins.user_id TEXT
+column cross_check_findings.confidence TEXT
+column cross_check_findings.device_id TEXT
+column cross_check_findings.evidence_json TEXT
+column cross_check_findings.rule TEXT
 column device_moderator_pins.device_id TEXT
 column device_moderator_pins.moderator_id TEXT
 column device_moderator_pins.moderator_key_id TEXT
@@ -59,6 +65,10 @@ column held_passcodes.handover_to TEXT
 column held_passcodes.holder_id TEXT
 column held_passcodes.id TEXT
 column held_passcodes.kind TEXT
+column journal_entries.device_id TEXT
+column journal_entries.entry_hash TEXT
+column journal_entries.kind TEXT
+column journal_entries.prev_hash TEXT
 column log_chain.chain_id TEXT
 column log_chain.head_hash TEXT
 column log_checkpoint.payload_jcs TEXT
@@ -82,6 +92,8 @@ column mdm_enrollments.status TEXT
 column mdm_enrollments.topic TEXT
 column mdm_enrollments.udid TEXT
 column mdm_enrollments.unlock_token_b64 TEXT
+column mdm_signing_certificates.certificate_sha256 TEXT
+column mdm_signing_certificates.secret_hash TEXT
 column moderator_assignments.moderator_id TEXT
 column moderator_assignments.role TEXT
 column moderator_assignments.user_id TEXT
@@ -153,6 +165,9 @@ column users.display_name TEXT
 column users.email TEXT
 column users.id TEXT
 column users.status TEXT
+column weekly_digests.delivered_to TEXT
+column weekly_digests.state TEXT
+column weekly_digests.user_id TEXT
 field AccessRequestApiResponse.id: String
 field AccessRequestRecord.device_id: String
 field AccessRequestRecord.grant_id: Option<String>
@@ -165,6 +180,11 @@ field AccessRequestRecord.user_reason: String
 field AccountabilityDigest.display_name: String
 field AccountabilityDigest.user_id: String
 field ActiveGrantsApiResponse.grants: Vec<serde_json::Value>
+field AlertChannelEntry.destination: Option<String>
+field AlertChannelEntry.id: String
+field AlertChannelEntry.kind: String
+field AlertChannelEntry.min_severity: String
+field AlertChannelEntry.moderator_id: String
 field AlertChannelEntry.status: &'static str
 field AlertChannelRecord.config_json: Option<String>
 field AlertChannelRecord.id: String
@@ -176,8 +196,16 @@ field AlertMessage.device_id: String
 field AlertMessage.metadata: serde_json::Value
 field AlertMessage.title: String
 field AlertMessage.user_id: String
+field AnalysisGap.device_id: String
+field AnalysisGap.state: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
+field AppDay.categories: Vec<String>
+field AppDay.overridden: BTreeSet<String>
 field AppId.0: String
+field AppLimit.apps: Vec<String>
+field AppLimit.id: String
+field AppLimitTracker.apps: BTreeMap<String, AppDay>
+field AppLimitTracker.reported: BTreeSet<String>
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
@@ -200,6 +228,7 @@ field AuditLogRecord.actor_id: String
 field AuditLogRecord.actor_type: String
 field AuditLogRecord.details_json: String
 field AuditLogRecord.target_id: Option<String>
+field BackfillResp.intact_gap_ids: Vec<u64>
 field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
@@ -232,12 +261,21 @@ field CreateEnrollmentTokenResp.user_id: String
 field CreateUnenrollQuorumReq.reason: String
 field CreateUserReq.display_name: String
 field CreateUserReq.email: Option<String>
+field CrossCheckFinding.confidence: String
+field CrossCheckFinding.confidence_label: String
+field CrossCheckFinding.device_id: String
+field CrossCheckFinding.rule: String
+field CrossCheckFinding.summary: String
+field CrossCheckFinding.unavailable: Option<Vec<String>>
+field CrossCheckRules.license: Option<String>
 field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
 field DaemonState.moderator_pk_b64: String
 field DaemonState.offline_secret_b64: String
+field DaemonState.refused_policy: Option<String>
 field DaemonState.server_pk_b64: String
 field DaemonState.unreadable_grants: BTreeSet<String>
+field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
 field DeviceRecord.deadman_state: String
 field DeviceRecord.device_pk_b64: String
@@ -302,6 +340,8 @@ field EvaluateUrlRequest.url: String
 field EvaluateUrlResponse.host: String
 field EvaluateUrlResponse.normalized_path: String
 field EvaluateUrlResponse.reason: String
+field EvidenceLine.said: String
+field EvidenceLine.signal: String
 field FfiErrEnvelope.error: String
 field FfiOkEnvelope.data: T
 field Gap.device_id: String
@@ -313,6 +353,7 @@ field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
 field GrantUses.0: BTreeMap<String, u64>
 field HandOverReq.to_moderator_id: String
+field Header.acked_hash: String
 field HeartbeatPayload.active_policy_sha256: String
 field HeartbeatPayload.client_version: String
 field HeartbeatPayload.device_id: String
@@ -326,11 +367,17 @@ field HeldPasscodeRecord.holder_id: String
 field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
+field JournalEntry.entry_hash: String
+field JournalEntry.signature_ed25519: String
+field JournalEntryBody.device_id: String
+field JournalEntryBody.prev_hash: String
 field KeywordList.description: String
 field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
 field KeywordsConfig.search_query_deny_lists: Vec<String>
 field KeywordsConfig.url_path_deny: Vec<String>
+field LimitSchedule.block_end_local: String
+field LimitSchedule.block_start_local: String
 field LocalAiConfig.extra_excluded_apps: Vec<String>
 field LocalAiConfig.mode: String
 field LocalAiConfig.monitored_app_categories: Vec<String>
@@ -353,6 +400,7 @@ field LoginResp.signing_key_id: String
 field LoginResp.token: String
 field MacosStatusReport.issues: Vec<String>
 field MacosStatusReport.next_steps: Vec<String>
+field MacosStatusReport.operational: crate::status::OperationalStatus
 field MacosStatusReport.platform: String
 field MacosStatusReport.portal_url: Option<String>
 field MacosStatusReport.summary: String
@@ -429,6 +477,8 @@ field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String
 field OfflineCodeResp.device_id: String
 field OfflineCodeResp.response_code: String
+field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
+field OperationalStatus.service_state: Option<String>
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
@@ -526,6 +576,9 @@ field TamperEventRecord.metadata_json: String
 field TamperEventRecord.severity: String
 field TelemetryEvent.event_id: String
 field TelemetryEvent.metadata: serde_json::Value
+field TimeUseDay.categories: Option<BTreeMap<String, u64>>
+field TimeUseDay.date: String
+field TimeUseDay.weekday: String
 field TriageItem.category: String
 field TriageItem.device_id: String
 field TriageItem.device_name: String
@@ -599,8 +652,10 @@ field VerifyOfflineRequest.device_short_id_hex: String
 field VerifyOfflineRequest.offline_secret_encoded: String
 field VerifyOfflineRequest.response_code: String
 field VerifyOfflineResponse.action_name: String
+field VerifyPolicyRequest.device_id: Option<String>
 field VerifyPolicyRequest.last_applied_sha256: Option<String>
 field VerifyPolicyRequest.moderator_pk_b64: String
+field VerifyPolicyRequest.user_id: Option<String>
 field VerifyPolicyResponse.moderator_key_id: String
 field VerifyPolicyResponse.payload_sha256_hex: String
 field VerifySummary.device_id: Option<String>
@@ -608,6 +663,11 @@ field VerifySummary.moderator_key_id: String
 field VerifySummary.payload_sha256: String
 field VerifySummary.policy_id: String
 field VerifySummary.user_id: String
+field WeeklyTimeUse.from: String
+field WeeklyTimeUse.outliers: Vec<String>
+field WeeklyTimeUse.to: String
+field WeeklyTimeUse.user_id: String
+field WeeklyTimeUse.usual: Option<BTreeMap<String, u64>>
 field WfpFilterChangeEvent.change_type: String
 field WfpFilterChangeEvent.target_id: String
 field WfpFilterRule.id: String

@@ -1,0 +1,39 @@
+# Vigil Cross-Check Rules
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# Rules that compare independent signals of one device and record a finding when they disagree.
+# `CrossCheckRules` in crates/vigil-core/src/cross_check.rs reads this file, and the server uses it unless
+# it is started with `--cross-check-rules PATH`. Raise `version` whenever a rule changes: every finding
+# records the version that produced it. A rule whose table is left out is off.
+#
+# `confidence` is "low", "medium" or "high". Times are in seconds. An hour is one usage bucket.
+
+license = "CC0-1.0"
+version = 1
+# How far back each sweep looks. Usage arrives with the heartbeat after a silence, so this has to be
+# longer than the silences it should explain.
+lookback_hours = 48
+
+# An hour of heavy use in which the heartbeats report almost no DNS lookups: the filter was bypassed.
+# Without `min_heartbeats` heartbeats in that hour nothing is compared, because the gap ledger already
+# records the silence.
+[use_without_lookups]
+confidence = "medium"
+min_foreground_secs = 1800
+min_heartbeats = 2
+max_lookups = 5
+
+# Usage reported for hours in which the device sent no heartbeats: it was in use while not reporting.
+[use_during_silence]
+confidence = "high"
+min_foreground_secs = 300
+
+# The home DNS gateway answered the device while it sent no heartbeats: the app or the tunnel was off.
+[gateway_saw_silent_device]
+confidence = "high"
+
+# An hour of browsing in which every heartbeat reports content analysis off or failed, while the policy
+# asks for it.
+[analysis_off_during_browsing]
+confidence = "medium"
+min_foreground_secs = 1800

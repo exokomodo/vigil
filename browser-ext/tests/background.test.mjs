@@ -21,6 +21,8 @@ let starts = 0;
  */
 async function startBackground({ unsupported = false } = {}) {
   const reads = [];
+  const local = {};
+  const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
   const frameMessages = [];
   const chrome = {
@@ -28,8 +30,17 @@ async function startBackground({ unsupported = false } = {}) {
     storage: {
       managed: unsupported ? undefined : { get: (_keys, cb) => reads.push(cb) },
       onChanged: event(),
+      local: {
+        get: async (key) => ({ [key]: structuredClone(local[key]) }),
+        set: async (items) => void Object.assign(local, structuredClone(items)),
+      },
     },
+    alarms: { get: async () => undefined, create: () => {}, onAlarm: event() },
+    idle: { setDetectionInterval: () => {}, queryState: async () => browserState.idle, onStateChanged: event() },
+    windows: { getLastFocused: async () => structuredClone(browserState.window), onFocusChanged: event() },
     tabs: {
+      onActivated: event(),
+      onUpdated: event(),
       update: (tabId, { url }) => redirects.push({ tabId, url: new URL(url) }),
       sendMessage: (tabId, message, { frameId }) => frameMessages.push({ tabId, frameId, message }),
     },
@@ -41,6 +52,9 @@ async function startBackground({ unsupported = false } = {}) {
 
   return {
     chrome,
+    local,
+    stored: () => local.vigil_usage,
+    browserState,
     redirects,
     frameMessages,
     async answer(items, error) {
@@ -151,7 +165,7 @@ test("every page is blocked when the managed policy cannot be read", async () =>
 
 test("a stored grant that nobody verified opens nothing", async () => {
   const browser = await startBackground();
-  // Reading local storage would throw here, because the stand-in has none.
+  // Local storage holds only usage. A grant stored there is never read.
   await browser.answer({ device_id: "dev_1" });
   await browser.navigate("https://social.example.test/r/nsfw");
   assert.deepEqual(reasons(browser), ["url_path_deny"]);
@@ -204,4 +218,55 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   const unanswered = startDocument({ isTop });
   unanswered.sent[0].cb(undefined);
   assert.equal(unanswered.style.get("visibility"), "hidden");
+});
+
+test("active-tab time is kept per domain, and stops while idle or unfocused", async () => {
+  const realNow = Date.now;
+  let now = 1_797_753_600_000;
+  Date.now = () => now;
+  try {
+    const browser = await startBackground();
+    const { chrome, browserState } = browser;
+    const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
+    const visit = async (url) => {
+      browserState.window.tabs = [{ active: false, url: "https://other.example.com/" }, { active: true, url }];
+      chrome.tabs.onActivated.fire({ tabId: 1 });
+      await wait();
+    };
+    const domains = () =>
+      Object.fromEntries(
+        browser.stored().records.map((r) => [
+          r.attributes["url.registered_domain"] ?? r.attributes["vigil.app.category"],
+          r.foreground_ms,
+        ]),
+      );
+
+    await visit("https://www.example.com/private/page?q=term");
+    now += 60_000;
+    chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
+    await wait();
+    now += 30_000;
+    await visit("https://www.chase.com/accounts");
+    now += 10_000;
+    browserState.idle = "idle";
+    chrome.idle.onStateChanged.fire("idle");
+    await wait();
+    now += 600_000;
+    browserState.idle = "active";
+    chrome.idle.onStateChanged.fire("active");
+    await wait();
+    now += 20_000;
+    browserState.window.focused = false;
+    chrome.windows.onFocusChanged.fire(-1);
+    await wait();
+    now += 600_000;
+    chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
+    await wait();
+
+    assert.deepEqual(domains(), { "example.com": 90_000, finance: 30_000 });
+    assert.doesNotMatch(JSON.stringify(browser.local), /chase|private|term/);
+    assert.equal(browser.stored().active, null);
+  } finally {
+    Date.now = realNow;
+  }
 });
