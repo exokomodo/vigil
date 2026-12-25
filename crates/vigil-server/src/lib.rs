@@ -23,6 +23,7 @@ pub mod login;
 pub mod mdm;
 pub mod mdm_signature;
 pub mod metrics;
+pub mod moderator_password;
 pub mod notify;
 pub mod pauses;
 pub mod rate_limit;
@@ -47,6 +48,7 @@ use crate::db::Database;
 use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
+use crate::moderator_password::RecoveryDesk;
 use crate::notify::AlertDispatcher;
 use crate::rate_limit::{RateLimiter, SharedCounters};
 use crate::refusals::RefusalLog;
@@ -74,6 +76,8 @@ pub struct AppState {
     pub refusals: RefusalLog,
     /// Limits and checks moderator sign-ins.
     pub password_checker: PasswordChecker,
+    /// Makes and recognizes the challenges for moderators who forgot their password.
+    pub recovery: RecoveryDesk,
     /// Token that authorizes the first moderator. Without one, no first moderator can register.
     pub bootstrap_token: Option<BootstrapToken>,
     /// Days that reported usage is kept.
@@ -118,6 +122,7 @@ impl AppState {
             enroll_limiter: SharedCounters::new(api::ENROLL_SOURCE_LIMIT),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
+            recovery: RecoveryDesk::default(),
             bootstrap_token: None,
             usage_retention_days: DEFAULT_USAGE_RETENTION_DAYS,
             cross_check_rules: Arc::new(CrossCheckRules::bundled()),

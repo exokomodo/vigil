@@ -26,6 +26,8 @@ const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
 const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
+const PASSWORD_JS: &str = include_str!("../../../web/dist/password.js");
+const SIGN_IN_CHANGES_JS: &str = include_str!("../../../web/dist/sign-in-changes.js");
 const STYLES_CSS: &str = include_str!("../../../web/dist/styles.css");
 
 /// The console loads its own scripts, style and icon, and talks to this server only.
@@ -157,6 +159,16 @@ pub async fn time_use_js() -> Response {
 /// Serve the module that shows either sign-in forms or active session controls.
 pub async fn session_forms_js() -> Response {
     script(SESSION_FORMS_JS)
+}
+
+/// Serve the module that changes and recovers a moderator's password.
+pub async fn password_js() -> Response {
+    script(PASSWORD_JS)
+}
+
+/// Serve the module that describes changes to how a moderator signs in.
+pub async fn sign_in_changes_js() -> Response {
+    script(SIGN_IN_CHANGES_JS)
 }
 
 fn script(source: &'static str) -> Response {

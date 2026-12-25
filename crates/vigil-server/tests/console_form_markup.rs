@@ -33,6 +33,28 @@ fn every_input_says_what_it_holds() {
         [
             ["login-email", "username", "email", "username"],
             ["login-password", "password", "password", "current-password"],
+            ["recover-email", "username", "email", "username"],
+            ["recover-proof", "recovery_proof", "text", "off"],
+            ["recover-new", "new_password", "password", "new-password"],
+            [
+                "recover-repeat",
+                "new_password_again",
+                "password",
+                "new-password"
+            ],
+            [
+                "password-current",
+                "password",
+                "password",
+                "current-password"
+            ],
+            ["password-new", "new_password", "password", "new-password"],
+            [
+                "password-repeat",
+                "new_password_again",
+                "password",
+                "new-password"
+            ],
             ["offline-device-id", "device_id", "text", "off"],
             ["offline-challenge", "challenge", "text", "off"],
             ["user-login-code", "login_code", "text", "one-time-code"],
@@ -55,7 +77,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 8);
+    assert_eq!(forms.len(), 11);
     for form in forms {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
     }

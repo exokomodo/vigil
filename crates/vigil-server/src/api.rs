@@ -29,9 +29,9 @@ use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
     AssignmentRefusal, AuditLogRecord, CheckInRecord, Database, DbError, DeviceEventOutcome,
-    DeviceRecord, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat,
-    PolicyRecord, RecordKind, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
-    WindowSummary, WriteTransaction, is_acting_role,
+    DeviceRecord, ModeratorAssignment, ModeratorRecord, ModeratorSignInChange, ModeratorViews,
+    NewDevice, NewHeartbeat, PolicyRecord, RecordKind, TamperEventRecord, TriageItem,
+    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::{DestinationError, DestinationPolicy};
@@ -43,6 +43,7 @@ use crate::journal;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
+use crate::moderator_password;
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
 use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
@@ -208,6 +209,8 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/ask-access.js", get(web::ask_access_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
+        .route("/assets/password.js", get(web::password_js))
+        .route("/assets/sign-in-changes.js", get(web::sign_in_changes_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))
@@ -347,6 +350,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(access_requests::routes())
         .merge(held_passcodes::routes())
         .merge(release::routes())
+        .merge(moderator_password::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
         .with_state(state)
 }
@@ -614,7 +618,7 @@ fn end_moderator_sessions(
 /// Record a refused sign-in to an existing account, at most once per window for each `action`,
 /// because the caller is not authenticated. The write happens in the background, so the response takes
 /// no longer than it does for an address without an account.
-fn record_refused_login(
+pub(crate) fn record_refused_login(
     state: &Arc<AppState>,
     moderator: Option<ModeratorRecord>,
     action: &'static str,
@@ -925,6 +929,8 @@ struct DashboardResp {
     digests: Vec<AccountabilityDigest>,
     /// Who can release each device that is still enrolled.
     release_keys: Vec<ReleaseKeyStatus>,
+    /// Latest changes to how the caller and the moderators who share a user with them sign in.
+    sign_in_changes: Vec<ModeratorSignInChange>,
 }
 
 async fn mod_dashboard(
@@ -951,6 +957,7 @@ async fn mod_dashboard(
     }
 
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
+    let sign_in_changes = state.db.list_sign_in_changes_for_moderator(&moderator.id)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -964,6 +971,7 @@ async fn mod_dashboard(
         triage,
         digests,
         release_keys,
+        sign_in_changes,
     }))
 }
 
@@ -1595,6 +1603,8 @@ struct UserSummaryResp {
     triage: Vec<TriageItem>,
     recent_check_ins: Vec<CheckInRecord>,
     moderator_views: Vec<ModeratorViews>,
+    /// Latest changes to how the user's moderators sign in.
+    moderator_sign_in_changes: Vec<ModeratorSignInChange>,
     log_checkpoint: Option<vigil_core::SignedLogCheckpoint>,
 }
 
@@ -1874,6 +1884,7 @@ async fn user_summary(
         triage: digest.triage,
         recent_check_ins: digest.recent_check_ins,
         moderator_views: state.db.list_moderator_views(&user_id, now)?,
+        moderator_sign_in_changes: state.db.list_sign_in_changes_for_user(&user_id)?,
         log_checkpoint: digest.log_checkpoint,
     }))
 }
@@ -2823,7 +2834,7 @@ fn extract_bearer_token(headers: &HeaderMap) -> Option<String> {
 }
 
 /// The moderator session token in the `Authorization` or `X-Moderator-Token` header.
-fn extract_header_token(headers: &HeaderMap) -> Option<String> {
+pub(crate) fn extract_header_token(headers: &HeaderMap) -> Option<String> {
     extract_bearer_token(headers).or_else(|| {
         headers
             .get("x-moderator-token")

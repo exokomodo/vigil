@@ -15,6 +15,7 @@ use crate::AppState;
 use crate::cross_check;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::held_passcodes::send_reminders;
+use crate::moderator_password::announce_sign_in_changes;
 use crate::notify::{AlertDetails, AlertMessage};
 use crate::time_use::send_weekly_digests;
 use crate::usage::prune_usage;
@@ -227,7 +228,7 @@ pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
 }
 
 /// Spawn a periodic background tokio task executing [`sweep_deadman_switch`] every `interval`. It also
-/// updates the gap ledger, sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`], sends the reminders of [`send_reminders`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
+/// updates the gap ledger, sends the weekly digests of [`send_weekly_digests`], cross-checks signals with [`cross_check::sweep`], calls [`prune_usage`], sends the reminders of [`send_reminders`] and the alerts of [`announce_sign_in_changes`], records the counts of [`RefusalLog::summarize`](crate::refusals::RefusalLog::summarize), and signs the
 /// head of the log when [`Database::sign_log_checkpoint_if_due`](crate::db::Database::sign_log_checkpoint_if_due)
 /// says it is time to.
 ///
@@ -264,6 +265,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
                 started.elapsed(),
                 ledger.is_ok() && swept.is_ok(),
             );
+            if let Err(err) = announce_sign_in_changes(&state).await {
+                tracing::error!(error = %err, "alerts about moderator sign-ins failed");
+            }
             if let Err(err) = send_reminders(&state).await {
                 tracing::error!(error = %err, "held passcode reminders failed");
             }

@@ -27,6 +27,7 @@ valid for another. Every prefix ends with a newline byte.
 | Grant | Moderator | `exokomodo-vigil:grant:v1\n` | SHA-256 of the canonical payload | `crypto.rs` |
 | Release | Several key holders | `exokomodo-vigil:release:v1\n` | SHA-256 of the canonical payload | `release.rs` |
 | Change of the key holders | Several key holders | `exokomodo-vigil:key-holders:v1\n` | SHA-256 of the canonical payload | `release.rs` |
+| Recovery challenge | Moderator | `exokomodo-vigil:recovery:v1\n` | SHA-256 of the canonical payload | `recovery.rs` |
 | Heartbeat | Device | `exokomodo-vigil:heartbeat:v1\n` | SHA-256 of the canonical payload | `protocol.rs` |
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
@@ -513,6 +514,21 @@ After each accepted heartbeat the daemon posts the key holders that it pinned to
 `CosignedEnvelope` or null. The daemon verifies both itself. If it takes over a change, it asks again. It reports what it
 refuses once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `release_not_applied` or
 `key_holder_change_not_applied`, except a message that is only early or late.
+
+## Recovery challenge
+
+A moderator who [forgot their password](./server.md#a-forgotten-password) signs a challenge from the server with their
+signing key. `RecoveryChallenge` in `crates/vigil-core/src/recovery.rs` is the payload:
+
+| Field | Meaning |
+| --- | --- |
+| `challenge_id` | Random, with a code by which the server recognizes its own challenges |
+| `email` | The account to recover. `vigilctl sign-recovery` shows it before it signs |
+| `issued_at`, `expires_at` | Unix seconds |
+
+The text form is `vigil_recovery_v1_` followed by the canonical payload in unpadded base64url. The signature is
+detached, in the same encoding. Its prefix is used for nothing else, so it cannot stand for a policy, a grant or a
+release. Devices never see it. The server and `vigilctl` both need a version that knows this message.
 
 ## Device journal
 

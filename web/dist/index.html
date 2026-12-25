@@ -56,6 +56,21 @@
             <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password" required /></label>
             <button type="submit" class="btn btn-primary">Sign In</button>
           </form>
+          <details id="recover-box" class="details-box user-id-box">
+            <summary>Forgot your password?</summary>
+            <p class="muted">Prove with your signing key that the account is yours. If you have lost the key as well, ask whoever runs the server for a recovery code. The people you support and their other moderators are told either way.</p>
+            <form id="recover-start-form" method="post" class="form-stack">
+              <label>Email of your account <input id="recover-email" name="username" type="email" autocomplete="username" required placeholder="mod@example.org" /></label>
+              <button type="submit" class="btn">Get a Challenge to Sign</button>
+            </form>
+            <div id="recover-command"></div>
+            <form id="recover-form" method="post" class="form-stack form-next">
+              <label>Signature, or recovery code <input id="recover-proof" name="recovery_proof" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required /></label>
+              <label>New password, at least 15 characters <input id="recover-new" name="new_password" type="password" autocomplete="new-password" required /></label>
+              <label>New password again <input id="recover-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
+              <button type="submit" class="btn btn-primary">Set New Password</button>
+            </form>
+          </details>
           <div id="mod-session" hidden>
             <p class="muted">You are signed in on this browser. Signing out everywhere also ends your sessions on other devices.</p>
             <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
@@ -64,6 +79,16 @@
               <button id="mod-logout-btn" type="button" class="btn">Sign Out</button>
               <button id="mod-logout-all-btn" type="button" class="btn">Sign Out Everywhere</button>
             </div>
+            <details id="password-box" class="details-box user-id-box">
+              <summary>Change your password</summary>
+              <p class="muted">This signs you out everywhere else. The people you support and their other moderators can see that you changed it. Your signing key stays the same.</p>
+              <form id="password-form" method="post" class="form-stack">
+                <label>Current password <input id="password-current" name="password" type="password" autocomplete="current-password" required /></label>
+                <label>New password, at least 15 characters <input id="password-new" name="new_password" type="password" autocomplete="new-password" required /></label>
+                <label>New password again <input id="password-repeat" name="new_password_again" type="password" autocomplete="new-password" required /></label>
+                <button type="submit" class="btn btn-primary">Change Password</button>
+              </form>
+            </details>
           </div>
         </div>
 
@@ -223,6 +248,12 @@
       </div>
 
       <div class="card">
+        <h2>Changes to Moderator Sign-In</h2>
+        <p class="muted">The latest password changes and account recoveries, for you and for the moderators you share a user with. If you did not expect one, ask that person directly.</p>
+        <div id="mod-sign-in-changes"><p class="muted">Sign in to see changes.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Server Log Checkpoint</h2>
         <p class="muted">Save a copy now and then, and keep it away from whoever runs the server. It can later show whether entries up to that point were changed or removed, using <code>vigilctl verify-log</code>.</p>
         <p id="mod-log-checkpoint" class="muted">Sign in to get a checkpoint.</p>
@@ -365,6 +396,12 @@
         <h2>Who Opened Your Record</h2>
         <p class="muted">The days on which your allies opened your record in Vigil. An ally who never looks cannot help you much, so talk to them if nobody does. Days are counted in UTC. Alerts that were sent to them are not counted, and neither are visits from before the server recorded them.</p>
         <div id="user-moderator-views"><p class="muted">Sign in above to see who opened your record.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Changes to Your Allies' Sign-In</h2>
+        <p class="muted">When an ally changed their password or got back into their account. If one surprises you or them, talk about it.</p>
+        <div id="user-sign-in-changes"><p class="muted">Sign in above to see changes.</p></div>
       </div>
 
       <div class="card">

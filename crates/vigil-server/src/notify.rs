@@ -27,7 +27,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
-use crate::db::{AlertChannelRecord, Database};
+use crate::db::{AlertChannelRecord, Database, SignInChange};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
 };
@@ -73,6 +73,8 @@ pub enum NoticeKind {
     ReleaseKeysChanged,
     /// The weekly summary of a user's time use, gaps and pauses.
     WeeklyTimeUseDigest,
+    /// A moderator's password was changed or recovered, or a recovery code was created.
+    ModeratorSignInChanged,
 }
 
 impl AlertKind {
@@ -87,6 +89,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
+            Self::Notice(NoticeKind::ModeratorSignInChanged) => "MODERATOR_SIGN_IN_CHANGED",
         }
     }
 
@@ -108,6 +111,9 @@ impl AlertKind {
                 "The keys that can release a device changed"
             }
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
+            Self::Notice(NoticeKind::ModeratorSignInChanged) => {
+                "The sign-in of a moderator changed"
+            }
         }
     }
 }
@@ -194,7 +200,19 @@ pub enum AlertDetails {
         /// app, a website or anything a person or device wrote.
         summary: String,
     },
+    /// The way a moderator signs in changed.
+    ModeratorSignIn {
+        /// The moderator whose sign-in it is.
+        moderator_id: String,
+        /// What happened.
+        change: SignInChange,
+        /// When it happened.
+        changed_at: u64,
+    },
 }
+
+/// What stands in an alert in place of a device and a user when it is about a moderator.
+pub const NO_SUBJECT: &str = "none";
 
 impl AlertDetails {
     fn metadata(&self) -> serde_json::Value {
@@ -236,6 +254,15 @@ impl AlertDetails {
                 confirmed_at,
             } => serde_json::json!({ "holder_id": holder_id, "confirmed_at": confirmed_at }),
             Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
+            Self::ModeratorSignIn {
+                moderator_id,
+                change,
+                changed_at,
+            } => serde_json::json!({
+                "moderator_id": moderator_id,
+                "change": change,
+                "changed_at": changed_at,
+            }),
         }
     }
 
@@ -243,6 +270,28 @@ impl AlertDetails {
         const SIGN_IN: &str = "Sign in to the Vigil console to read the details.";
         match self {
             Self::WeeklyTimeUse { summary, .. } => format!("{summary}\n\n{SIGN_IN}"),
+            Self::ModeratorSignIn {
+                moderator_id,
+                change,
+                ..
+            } => {
+                let what = match change {
+                    SignInChange::PasswordChanged => "changed their password",
+                    SignInChange::RecoveredWithKey => {
+                        "set a new password after proving that they have their signing key"
+                    }
+                    SignInChange::RecoveryCodeCreated => {
+                        "can get a new password with a recovery code that whoever runs the server created"
+                    }
+                    SignInChange::RecoveredWithCode => {
+                        "got a new password with a recovery code from whoever runs the server"
+                    }
+                };
+                format!(
+                    "Moderator {moderator_id} {what}. If you did not expect this, ask them in person \
+                     or by phone.\n\n{SIGN_IN}"
+                )
+            }
             _ => SIGN_IN.to_owned(),
         }
     }
@@ -1291,7 +1340,21 @@ impl AlertDispatcher {
         user_id: &str,
         alert: &AlertMessage,
     ) -> Deliveries {
-        let mut deliveries = self.start_channel_deliveries(db, user_id, alert);
+        let found = Self::user_channels(db, user_id, alert);
+        let mut deliveries = self.start_channel_deliveries(db, found, alert);
+        deliveries.errors.extend(self.dispatch(alert).await);
+        deliveries
+    }
+
+    /// Dispatch `alert` as [`Self::dispatch_for_user`] does, to the channels of `moderator_ids`.
+    pub async fn dispatch_for_moderators(
+        &self,
+        db: &Database,
+        moderator_ids: &[String],
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let found = Self::moderator_channels(db, moderator_ids, alert);
+        let mut deliveries = self.start_channel_deliveries(db, found, alert);
         deliveries.errors.extend(self.dispatch(alert).await);
         deliveries
     }
@@ -1360,10 +1423,21 @@ impl AlertDispatcher {
                 return (Vec::new(), vec![(user_id.to_owned(), err.to_string())]);
             }
         };
+        let moderator_ids: Vec<String> = assignments.into_iter().map(|a| a.moderator_id).collect();
+        Self::moderator_channels(db, &moderator_ids, alert)
+    }
+
+    /// The enabled channels of `moderator_ids` that `alert` meets the severity of, and for each list that
+    /// could not be read, the moderator and the error.
+    fn moderator_channels(
+        db: &Database,
+        moderator_ids: &[String],
+        alert: &AlertMessage,
+    ) -> (Vec<AlertChannelRecord>, Vec<(String, String)>) {
         let mut errors = Vec::new();
         let mut found = Vec::new();
-        for assignment in assignments {
-            match db.list_alert_channels(&assignment.moderator_id) {
+        for moderator_id in moderator_ids {
+            match db.list_alert_channels(moderator_id) {
                 Ok(channels) => found.extend(channels.into_iter().filter(|channel| {
                     let min_severity = TelemetrySeverity::parse(&channel.min_severity)
                         .unwrap_or(TelemetrySeverity::Warn);
@@ -1371,11 +1445,11 @@ impl AlertDispatcher {
                 })),
                 Err(err) => {
                     tracing::error!(
-                        moderator_id = assignment.moderator_id,
+                        moderator_id,
                         error = %err,
                         "failed to load moderator alert channels"
                     );
-                    errors.push((assignment.moderator_id, err.to_string()));
+                    errors.push((moderator_id.clone(), err.to_string()));
                 }
             }
         }
@@ -1385,10 +1459,9 @@ impl AlertDispatcher {
     fn start_channel_deliveries(
         &self,
         db: &Database,
-        user_id: &str,
+        (channels, errors): (Vec<AlertChannelRecord>, Vec<(String, String)>),
         alert: &AlertMessage,
     ) -> Deliveries {
-        let (channels, errors) = Self::user_channels(db, user_id, alert);
         let mut deliveries = Deliveries {
             errors,
             running: Vec::new(),
