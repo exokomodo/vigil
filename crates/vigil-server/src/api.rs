@@ -46,8 +46,8 @@ use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
-use crate::usage;
 use crate::web;
+use crate::{time_use, usage};
 
 /// Default session lifetime (24 hours).
 const SESSION_TTL_SECS: u64 = 86_400;
@@ -171,6 +171,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/favicon.svg", get(web::favicon))
         .route("/favicon.ico", get(web::favicon))
         .route("/assets/pauses.js", get(web::pauses_js))
+        .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
@@ -193,6 +194,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/users/{user_id}/usage",
             get(usage::mod_user_usage),
+        )
+        .route(
+            "/api/v1/mod/users/{user_id}/time-use",
+            get(time_use::mod_user_time_use),
         )
         .route(
             "/api/v1/mod/users/{user_id}/check-ins",
@@ -271,6 +276,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/user/{user_id}/summary", get(user_summary))
         .route("/api/v1/user/{user_id}/gaps", get(gaps::user_gaps))
         .route("/api/v1/user/{user_id}/usage", get(usage::user_usage))
+        .route(
+            "/api/v1/user/{user_id}/time-use",
+            get(time_use::user_time_use),
+        )
         .route(
             "/api/v1/user/{user_id}/check-ins",
             post(user_create_check_in),

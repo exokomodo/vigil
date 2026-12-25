@@ -39,6 +39,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
 | `usage.rs`, `db/usage.rs` | Receiving, storing, showing and deleting [usage](#usage) |
+| `time_use.rs` | The [weekly time-use digest](#weekly-time-use-digest): outliers, its text, its routes and its weekly alert |
 | `deadman.rs` | Dead-man's-switch sweep |
 | `gaps.rs` | [Gap ledger](#gap-ledger): what counts as silence, its cause, and the routes that list it |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
@@ -100,6 +101,7 @@ it begins.
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
 | `usage_status` | When each device last reported usage, and how much of it was refused |
+| `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
 
 No table has a column for images or page content. A test fails when a column that can hold text is added without
 review.
@@ -121,7 +123,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User sign-in | `/api/v1/user/login` | Single-use login code, in the body |
 | User sign-out | `/api/v1/user/logout`, `/api/v1/user/logout-all` | User session |
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
-| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
+| User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body |
 | Device | `/api/v1/heartbeat`, `/events`, `/policy/latest`, `/grants/active`, `/access-requests` | Signed device request |
@@ -309,7 +311,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, usage, gaps, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, unenroll, open and approve quorum requests, resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
@@ -526,7 +528,7 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 ## Usage
 
 The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. **No client reports
-any yet** (#31, #32, #33), the console does not show it, and the digest does not contain it (#35).
+any yet** (#31, #32, #33). The console shows it only in the [weekly time-use digest](#weekly-time-use-digest).
 
 - **Storing** happens after the heartbeat and its events are stored, in a transaction of its own, so nothing about
   usage can undo them. If it fails, the server logs an error without the content, and the response tells the device to
@@ -711,10 +713,10 @@ moderator assigned to the user, in any role, if the alert meets the channel's `m
 Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMAN`. Channels default
 to `WARN`.
 
-Alerts are sent for a missing device, a sequence problem, reported events at `WARN` or above, releases,
+Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest), reported events at `WARN` or above, releases,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests and check-ins are `INFO`, so they reach only channels set to
-that level.
+`tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests, check-ins and the
+weekly digest are `INFO`, so they reach only channels set to that level.
 
 ### Where alerts may go
 
@@ -751,10 +753,12 @@ Channels are third-party services, so an alert only says that something happened
 the severity, the time, the device ID (`portal` for a check-in), the user ID and a line telling the
 moderator to sign in to the console. The server has no configured public address, so that line is not a
 link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
-the reason and scope of an access request and the note and mood of a check-in.
+the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
+one exception: its body holds the week's totals by category, which a moderator asked for by setting a channel to `INFO`.
 
-The kind is a `TamperEventKind`, or one of three notices that exist only in alerts:
-`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED` and `UNKNOWN_EVENT_KIND`. The last one stands for a reported
+The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
+`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE` and
+`WEEKLY_TIME_USE_DIGEST`. The last one stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent.
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
@@ -767,6 +771,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
+| Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
 | Reported events, releases and MDM removal | None |
 
 Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
@@ -799,7 +804,40 @@ address, which can hold a token, and the other server's reply.
 last severe event, a 0 to 100 protection score, counts for the window, suggested next steps, recent
 check-ins and the [silent periods](#gap-ledger). Events are counted in the database without a limit. The streak and the score are `null` while no
 active device has ever sent a heartbeat, and the console shows them as unknown. The digest is calculated on
-request and is not sent on a schedule. It contains no time-use data (#35).
+request and is not sent on a schedule. Time use has [a route and a weekly alert of its own](#weekly-time-use-digest), because
+reading it is logged and the digest's route accepts the cookie.
+
+### Weekly time-use digest
+
+`time_use.rs` and `weekly_time_use` in `db/usage.rs` sum up seven days of a user's [usage](#usage) on their calendar,
+by the UTC offset of their latest usage.
+
+- **Days.** Seconds per category over all of the user's devices. A day on which no device reported usage is `null`,
+  shown as unknown, never as zero. A day that a [gap](#gap-ledger) overlaps is marked `incomplete`.
+- **Outliers.** The usual for a category is its mean per day over the days with usage in the 28 days before the week.
+  With fewer than 7 such days there is no usual and no outlier. A day is called out when a category reaches an hour
+  and at least twice its usual, or two hours in a category with no usual, as in "Tuesday: 7h 12m social, about four
+  times your usual".
+- **Limits.** `limits_reached` and `limits_overridden` count the stored `vigil.limit.*` events of the week, or are
+  `null` if there are none, because no client enforces limits yet (#34).
+- **Gaps and pauses.** `silence` and `pauses` for the same week, as in the digest.
+
+`GET /api/v1/mod/users/{user_id}/time-use` needs an assignment in any role and the session in a header.
+`GET /api/v1/user/{user_id}/time-use` is for the user and their own devices, with 30 requests a minute. Both show the
+seven days up to today, take no query and write `USER_TIME_USE_VIEWED` with the dates to the audit log.
+
+**The weekly alert.** After each sweep, `send_weekly_digests` adds a row to `weekly_digests` for the last full week,
+Monday to Sunday, of every user who had an enrolled device in it. A server that was not running at the end of a week
+adds up to three weeks it missed. It then sends each row that is due as a `WEEKLY_TIME_USE_DIGEST` alert at `INFO`,
+whose body is the week in plain text: categories with durations per day, outliers, limits, gaps and pauses. It names
+no app, website or device. Users have no alert channel, so only moderators get it.
+
+- The row records which channels have the alert, so a restart neither sends it again nor skips it.
+- A delivery that fails is recorded as for any alert, and the row as `WEEKLY_DIGEST_DELIVERY_FAILED`. An hour later
+  the alert goes again, only to the channels that do not have it. `WEEKLY_DIGEST_SENT` follows when all have it.
+- A digest that has not reached every channel 28 days after its week is marked `not_sent`, with a
+  `WEEKLY_DIGEST_NOT_SENT` audit entry.
+- The sweep waits for these deliveries, [15 seconds](#delivery-and-failures) at most each.
 
 `log_checkpoint` in the digest, and in the user's summary, is the latest [signed checkpoint](#log-chain) of the
 server's log, or null before the first one. The console offers it to moderators and users as a file to save. Nobody
@@ -912,7 +950,8 @@ until the device next connects.
 
 `append_audit_log` in `db.rs` writes rows with an actor, an action, a target and JSON details. Covered
 actions include registration, user creation, assignments, enrollment tokens, policy publication, grants,
-quorum steps, offline codes, login codes, user access, views of usage, MDM activity, dead-man alerts, releases,
+quorum steps, offline codes, login codes, user access, views of usage and of the week of time use, the
+[weekly digest alert](#weekly-time-use-digest), MDM activity, dead-man alerts, releases,
 [refused sign-ins](#sign-in-attempts) by moderators, [refused alert destinations](#where-alerts-may-go),
 [alerts that were not delivered](#delivery-and-failures) and [replaced server keys](./trust-and-keys.md#lost-keys).
 
@@ -936,7 +975,7 @@ ID, kind, minimum severity and whether it is enabled, and never its destination 
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
 `MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
 `MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
-itself. A moderator's view of a user's usage is logged. Their other reads are not, because those routes
+itself. A moderator's view of a user's usage, or of their week of time use, is logged. Their other reads are not, because those routes
 [accept the cookie](#where-the-cookie-is-enough).
 
 ### Who sees which entries

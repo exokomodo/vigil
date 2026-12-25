@@ -68,6 +68,8 @@ pub enum NoticeKind {
     UnknownEventKind,
     /// Nobody confirmed for a long time that a passcode is still held.
     HeldPasscodeCheckDue,
+    /// The weekly summary of a user's time use, gaps and pauses.
+    WeeklyTimeUseDigest,
 }
 
 impl AlertKind {
@@ -80,6 +82,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
+            Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
         }
     }
 
@@ -97,6 +100,7 @@ impl AlertKind {
                 "Device reported something this server is too old to understand"
             }
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
+            Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
         }
     }
 }
@@ -173,6 +177,16 @@ pub enum AlertDetails {
         /// When they last confirmed it.
         confirmed_at: u64,
     },
+    /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
+    WeeklyTimeUse {
+        /// First day of the week, `YYYY-MM-DD`.
+        from: String,
+        /// Last day of the week.
+        to: String,
+        /// What `time_use::digest_text` wrote: categories, durations, weekdays and counts, never an
+        /// app, a website or anything a person or device wrote.
+        summary: String,
+    },
 }
 
 impl AlertDetails {
@@ -214,6 +228,15 @@ impl AlertDetails {
                 holder_id,
                 confirmed_at,
             } => serde_json::json!({ "holder_id": holder_id, "confirmed_at": confirmed_at }),
+            Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
+        }
+    }
+
+    fn body(&self) -> String {
+        const SIGN_IN: &str = "Sign in to the Vigil console to read the details.";
+        match self {
+            Self::WeeklyTimeUse { summary, .. } => format!("{summary}\n\n{SIGN_IN}"),
+            _ => SIGN_IN.to_owned(),
         }
     }
 }
@@ -259,7 +282,7 @@ impl AlertMessage {
             device_id: device_id.into(),
             user_id: user_id.into(),
             title: kind.headline().to_owned(),
-            body: "Sign in to the Vigil console to read the details.".to_owned(),
+            body: details.body(),
             timestamp,
             metadata: details.metadata(),
         }
@@ -1230,50 +1253,108 @@ impl AlertDispatcher {
         deliveries
     }
 
-    fn start_channel_deliveries(
+    /// Deliver `alert` to the channels of `user_id`'s moderators and to the registered notifiers, as
+    /// [`Self::dispatch_for_user`] does, except those named in `skip`, and wait for every delivery.
+    /// Returns the channels, by ID, and notifiers, as `notifier:<name>`, that got it, and the number of
+    /// deliveries that failed or could not start. Failures are recorded as they are for other alerts.
+    #[allow(clippy::missing_panics_doc)]
+    pub async fn deliver_to_user_except(
         &self,
         db: &Database,
         user_id: &str,
         alert: &AlertMessage,
-    ) -> Deliveries {
-        let mut deliveries = Deliveries::default();
+        skip: &[String],
+    ) -> (Vec<String>, usize) {
+        let (channels, errors) = Self::user_channels(db, user_id, alert);
+        let mut failed = errors.len();
+        let mut running = Vec::new();
+        for channel in channels.into_iter().filter(|c| !skip.contains(&c.id)) {
+            let id = channel.id.clone();
+            match self.start_channel_delivery(db, channel, alert) {
+                Ok(delivery) => running.push((id, delivery)),
+                Err(_) => failed += 1,
+            }
+        }
+        let sinks: Vec<Arc<dyn Notifier>> = {
+            let guard = self.sinks.lock().expect("dispatcher lock");
+            guard
+                .iter()
+                .filter(|(min_sev, n)| {
+                    alert.severity >= *min_sev && !skip.contains(&format!("notifier:{}", n.name()))
+                })
+                .map(|(_, n)| Arc::clone(n))
+                .collect()
+        };
+        for notifier in sinks {
+            let alert = alert.clone();
+            running.push((
+                format!("notifier:{}", notifier.name()),
+                tokio::spawn(async move { send_in_time(notifier.as_ref(), &alert).await }),
+            ));
+        }
+        let mut delivered = Vec::new();
+        for (id, delivery) in running {
+            if matches!(delivery.await, Ok(Ok(()))) {
+                delivered.push(id);
+            } else {
+                failed += 1;
+            }
+        }
+        (delivered, failed)
+    }
+
+    /// The enabled channels of `user_id`'s moderators that `alert` meets the severity of, and for each
+    /// list that could not be read, the user or moderator and the error.
+    fn user_channels(
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> (Vec<AlertChannelRecord>, Vec<(String, String)>) {
         let assignments = match db.list_assigned_moderators(user_id) {
             Ok(list) => list,
             Err(err) => {
                 tracing::error!(user_id, error = %err, "failed to load assigned moderators for alert fanout");
-                deliveries
-                    .errors
-                    .push((user_id.to_owned(), err.to_string()));
-                return deliveries;
+                return (Vec::new(), vec![(user_id.to_owned(), err.to_string())]);
             }
         };
-
+        let mut errors = Vec::new();
+        let mut found = Vec::new();
         for assignment in assignments {
-            let channels = match db.list_alert_channels(&assignment.moderator_id) {
-                Ok(channels) => channels,
+            match db.list_alert_channels(&assignment.moderator_id) {
+                Ok(channels) => found.extend(channels.into_iter().filter(|channel| {
+                    let min_severity = TelemetrySeverity::parse(&channel.min_severity)
+                        .unwrap_or(TelemetrySeverity::Warn);
+                    channel.enabled && alert.severity >= min_severity
+                })),
                 Err(err) => {
                     tracing::error!(
                         moderator_id = assignment.moderator_id,
                         error = %err,
                         "failed to load moderator alert channels"
                     );
-                    deliveries
-                        .errors
-                        .push((assignment.moderator_id, err.to_string()));
-                    continue;
+                    errors.push((assignment.moderator_id, err.to_string()));
                 }
-            };
-            for channel in channels {
-                let min_severity = TelemetrySeverity::parse(&channel.min_severity)
-                    .unwrap_or(TelemetrySeverity::Warn);
-                if !channel.enabled || alert.severity < min_severity {
-                    continue;
-                }
-                let label = format!("{}:{}", channel.moderator_id, channel.kind);
-                match self.start_channel_delivery(db, channel, alert) {
-                    Ok(delivery) => deliveries.running.push((label, delivery)),
-                    Err(reason) => deliveries.errors.push((label, reason.to_owned())),
-                }
+            }
+        }
+        (found, errors)
+    }
+
+    fn start_channel_deliveries(
+        &self,
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let (channels, errors) = Self::user_channels(db, user_id, alert);
+        let mut deliveries = Deliveries {
+            errors,
+            running: Vec::new(),
+        };
+        for channel in channels {
+            let label = format!("{}:{}", channel.moderator_id, channel.kind);
+            match self.start_channel_delivery(db, channel, alert) {
+                Ok(delivery) => deliveries.running.push((label, delivery)),
+                Err(reason) => deliveries.errors.push((label, reason.to_owned())),
             }
         }
         deliveries

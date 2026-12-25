@@ -12,6 +12,7 @@ import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
+import { timeUseNotesHtml, timeUseTableHtml } from "./time-use.js";
 let sessionToken = localStorage.getItem("vigil_mod_token");
 let userToken = localStorage.getItem("vigil_user_token");
 let signedInUserId = null;
@@ -190,6 +191,8 @@ function renderModeratorUnavailable() {
     }
     renderTriage(byId("triage-list"), undefined, []);
     renderCheckIns(byId("mod-checkins-list"), undefined);
+    latestModTimeUse++;
+    renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices.");
     byId("requests-list").innerHTML = mutedText("Could not load access requests.");
     byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
@@ -231,12 +234,14 @@ function populateModeratorUsers(users, digests) {
         select.innerHTML = `<option value="">Could not load protected users</option>`;
         syncSelectedUserRole(undefined);
         renderCheckIns(byId("mod-checkins-list"), undefined);
+        void loadModeratorTimeUse("");
         return;
     }
     if (users.length === 0) {
         select.innerHTML = `<option value="">No assigned protected users yet</option>`;
         syncSelectedUserRole(undefined);
         renderCheckIns(byId("mod-checkins-list"), []);
+        void loadModeratorTimeUse("");
         return;
     }
     select.innerHTML = users
@@ -250,6 +255,37 @@ function populateModeratorUsers(users, digests) {
     syncSelectedUserRole(selectedUser?.role);
     const selectedDigest = digests.find((d) => d.user_id === selectedId);
     renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins);
+    void loadModeratorTimeUse(selectedId);
+}
+// A week of time use, or `undefined` when it is unknown, with the reason.
+function renderTimeUse(view, week, reason) {
+    const table = byId(`${view}-time-use-table`);
+    const notes = byId(`${view}-time-use-notes`);
+    if (!week) {
+        table.innerHTML = "";
+        notes.innerHTML = mutedText(reason);
+        return;
+    }
+    table.innerHTML = timeUseTableHtml(week, formatDuration, escapeHtml);
+    notes.innerHTML = timeUseNotesHtml(week, formatDuration, escapeHtml);
+}
+let latestModTimeUse = 0;
+async function loadModeratorTimeUse(userId) {
+    const thisLoad = ++latestModTimeUse;
+    renderTimeUse("mod", undefined, userId ? "Loading the week of time use…" : "Select a protected user to see their week of time use.");
+    if (!userId)
+        return;
+    try {
+        const week = await apiFetch(`/api/v1/mod/users/${encodeURIComponent(userId)}/time-use`);
+        if (thisLoad === latestModTimeUse)
+            renderTimeUse("mod", week, "");
+    }
+    catch (err) {
+        if (thisLoad !== latestModTimeUse)
+            return;
+        renderTimeUse("mod", undefined, "The week of time use is unknown, because it could not be loaded.");
+        setStatus(reportFailure("mod_time_use", err), true);
+    }
 }
 async function loadModeratorCheckIns(userId) {
     if (!userId)
@@ -620,6 +656,7 @@ function renderUserUnavailable() {
     renderTriage(byId("user-triage-list"), undefined, []);
     renderCheckIns(byId("user-checkins-list"), undefined);
     renderGapsUnknown("user");
+    renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
     byId("user-devices-list").innerHTML = mutedText("Could not load devices.");
     byId("user-log-checkpoint").textContent = "Could not load a checkpoint.";
     byId("user-portal-output").textContent = "Could not load the summary.";
@@ -705,6 +742,7 @@ async function fetchUserSummary(userId, notice) {
         if (thisLoad !== latestUserLoad)
             return;
         renderUserSummary(summary);
+        void loadUserTimeUse(userId, thisLoad);
         setUserStatus(notice ?? `Loaded transparent accountability summary for ${summary.display_name}`);
     }
     catch (err) {
@@ -712,6 +750,20 @@ async function fetchUserSummary(userId, notice) {
             return;
         renderUserUnavailable();
         throw err;
+    }
+}
+async function loadUserTimeUse(userId, thisLoad) {
+    renderTimeUse("user", undefined, "Loading your week of time use…");
+    try {
+        const week = await userFetch(`/api/v1/user/${encodeURIComponent(userId)}/time-use`);
+        if (thisLoad === latestUserLoad)
+            renderTimeUse("user", week, "");
+    }
+    catch (err) {
+        if (thisLoad !== latestUserLoad)
+            return;
+        renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
+        setUserStatus(reportFailure("user_time_use", err), true);
     }
 }
 // The server says whose session it is, so no ID is stored that could belong to someone else.
@@ -915,6 +967,7 @@ window.addEventListener("DOMContentLoaded", () => {
         const selected = moderatorUsers.find((u) => u.id === target.value);
         syncSelectedUserRole(selected?.role);
         void loadModeratorCheckIns(target.value);
+        void loadModeratorTimeUse(target.value);
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
     byId("user-refresh-btn").addEventListener("click", () => void restoreUserView(null));

@@ -29,7 +29,10 @@ use log_chain::NewAuditEntry;
 mod pauses;
 mod usage;
 
-pub use usage::{UsageQuery, UsageSummary};
+pub use usage::{
+    DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
+    WEEKLY_DIGEST_RETRY_SECS, WeeklyTimeUse,
+};
 
 type HmacSha256 = Hmac<Sha256>;
 

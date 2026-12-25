@@ -24,6 +24,7 @@ pub mod pauses;
 pub mod rate_limit;
 pub mod refusals;
 pub mod reported;
+pub mod time_use;
 pub mod usage;
 pub mod web;
 

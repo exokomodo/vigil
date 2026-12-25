@@ -157,6 +157,9 @@ column users.display_name TEXT
 column users.email TEXT
 column users.id TEXT
 column users.status TEXT
+column weekly_digests.delivered_to TEXT
+column weekly_digests.state TEXT
+column weekly_digests.user_id TEXT
 field AccessRequestApiResponse.id: String
 field AccessRequestRecord.device_id: String
 field AccessRequestRecord.grant_id: Option<String>
@@ -537,6 +540,9 @@ field TamperEventRecord.metadata_json: String
 field TamperEventRecord.severity: String
 field TelemetryEvent.event_id: String
 field TelemetryEvent.metadata: serde_json::Value
+field TimeUseDay.categories: Option<BTreeMap<String, u64>>
+field TimeUseDay.date: String
+field TimeUseDay.weekday: String
 field TriageItem.category: String
 field TriageItem.device_id: String
 field TriageItem.device_name: String
@@ -619,6 +625,11 @@ field VerifySummary.moderator_key_id: String
 field VerifySummary.payload_sha256: String
 field VerifySummary.policy_id: String
 field VerifySummary.user_id: String
+field WeeklyTimeUse.from: String
+field WeeklyTimeUse.outliers: Vec<String>
+field WeeklyTimeUse.to: String
+field WeeklyTimeUse.user_id: String
+field WeeklyTimeUse.usual: Option<BTreeMap<String, u64>>
 field WfpFilterChangeEvent.change_type: String
 field WfpFilterChangeEvent.target_id: String
 field WfpFilterRule.id: String
