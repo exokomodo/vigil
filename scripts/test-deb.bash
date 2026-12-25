@@ -111,6 +111,7 @@ said() { grep -qF -- "$1" /test/output || fail "the package did not say: $1"; }
 property() { systemctl show --property "$1" --value "${unit}"; }
 running() { systemctl --quiet is-active "${unit}"; }
 enabled() { systemctl --quiet is-enabled "${unit}" 2>/dev/null; }
+runs_packaged_binary() { [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-daemon ]]; }
 rules() { nft list table inet vigil >/dev/null 2>&1; }
 mode() { stat --format '%a %U:%G' "$1"; }
 
@@ -229,8 +230,8 @@ inside() {
   [[ $(dpkg-query --show --showformat '${Version}' vigil-daemon) == *+next ]] || fail "it was not upgraded"
   running || fail "the daemon does not run after the upgrade"
   [[ $(property MainPID) != "${pid}" ]] || fail "the old daemon still runs"
-  [[ $(readlink "/proc/$(property MainPID)/exe") == /usr/bin/vigil-daemon ]] || fail "it runs another binary"
-  ok "the new daemon replaced the old one"
+  # systemd calls a simple service started before the new process has loaded the binary.
+  wait_for "the new daemon replaced the old one" 10 runs_packaged_binary
   [[ $(sha256sum "${settings}") == "${before}" && $(mode "${settings}") == "600 root:root" ]] || fail "the settings changed"
   ok "the settings are unchanged"
   wait_for "it reports again" 30 heartbeat_after "${seq}"
