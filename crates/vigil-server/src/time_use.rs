@@ -441,6 +441,8 @@ mod tests {
             baseline_days: 3,
             usual: None,
             outliers: Vec::new(),
+            uncategorized_apps: Vec::new(),
+            uncategorized_apps_not_shown: 0,
             signed_limits: Vec::new(),
             limits_reached: None,
             limits_overridden: Some(2),

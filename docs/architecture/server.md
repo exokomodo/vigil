@@ -960,6 +960,9 @@ by the UTC offset of their latest usage.
   `null` if there are none, because only the Linux daemon measures limits (F-013 in [features](./features.md)).
   `signed_limits` has the `apps.limits` of the latest policy that each enrolled device can verify, as it is now. It is
   `null` for a device without a policy, or with one that the server cannot read. The alert leaves it out.
+- **Apps without a category.** `uncategorized_apps` names the 20 apps with the most time that week among those stored as
+  `uncategorized`, over all devices, and `uncategorized_apps_not_shown` counts the rest. No limit on a category covers
+  them. The alert leaves them out.
 - **Gaps and pauses.** `silence` and `pauses` for the same week, as in the digest.
 - **Findings.** `findings` holds the [cross-check findings](#cross-checks) about time that starts in the week, with
   their evidence, oldest first.

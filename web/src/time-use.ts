@@ -35,6 +35,8 @@ export interface WeeklyTimeUse {
   baseline_days: number;
   usual: Record<string, number> | null;
   outliers: string[];
+  uncategorized_apps: { app_id: string; foreground_seconds: number }[];
+  uncategorized_apps_not_shown: number;
   signed_limits: DeviceLimits[];
   limits_reached: number | null;
   limits_overridden: number | null;
@@ -102,8 +104,9 @@ export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, es
   }
   const count = (n: number | null): string => (n === null ? "unknown" : String(n));
   parts.push(
-    `<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.</p>`
+    `<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far. Social and video sites opened in a browser count as browser time, not as social or video apps.</p>`
   );
+  parts.push(uncategorizedAppsHtml(week, format, escape));
   parts.push(signedLimitsHtml(week.signed_limits, escape));
   const s = week.silence;
   parts.push(
@@ -118,6 +121,25 @@ export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, es
     `<p>Pauses: ${format(p.paused_sec)} under a pause of filtering, ${format(p.travel_sec)} in a travel window.${unreadable}</p>`
   );
   return parts.join("");
+}
+
+// The apps that Vigil has no category for, so that a person can say what they are.
+function uncategorizedAppsHtml(week: WeeklyTimeUse, format: FormatDuration, escape: Escape): string {
+  const heading = "<h3>Apps Without a Category</h3>";
+  if (week.days.every((day) => day.categories === null)) {
+    return `${heading}<p>Unknown, because no device reported time use in this week.</p>`;
+  }
+  if (week.uncategorized_apps.length === 0) {
+    return `${heading}<p>None in the time that was reported.</p>`;
+  }
+  const items = week.uncategorized_apps
+    .map((app) => `<li>${escape(app.app_id)}: ${format(app.foreground_seconds)}</li>`)
+    .join("");
+  const more =
+    week.uncategorized_apps_not_shown > 0
+      ? `<p>${week.uncategorized_apps_not_shown} more with less time are not shown.</p>`
+      : "";
+  return `${heading}<p>Vigil does not know what these apps are for, so a limit on a kind of app, such as social or video, does not cover them. A limit can name one of them by the name shown here.</p><ul>${items}</ul>${more}`;
 }
 
 // The app limits in the policy that the moderator signed, by device. Devices with the same limits share a

@@ -112,7 +112,8 @@ every limit covering the app denies.
 
 The starter profiles each limit social and video apps: `standard` to 120 minutes a day in soft mode,
 `strict` to 60 minutes, 20 opens and a 15-minute cool-down, and `focus` to 90 minutes with a 10-minute
-cool-down.
+cool-down. They cover the [apps that the client recognises](./platforms.md#apps-the-daemon-recognises), and no
+website.
 
 The Linux daemon applies limits to app sessions (`crates/vigil-daemon/src/app_limits.rs`). Opens and the cool-down
 are checked when an app opens. The daily budget, blocked hours and grants are checked again while it runs. A

@@ -209,6 +209,7 @@ field AppLimit.apps: Vec<String>
 field AppLimit.id: String
 field AppLimitTracker.apps: BTreeMap<String, AppDay>
 field AppLimitTracker.reported: BTreeSet<String>
+field AppList.categories: BTreeMap<AppCategory, Vec<String>>
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
@@ -607,6 +608,7 @@ field TriageItem.headline: String
 field TriageItem.next_step: String
 field TriageItem.platform: String
 field TriageItem.severity: String
+field UncategorizedApp.app_id: String
 field UnknownEvent.event_id: String
 field UnknownEvent.kind: String
 field UnknownEvent.metadata: Value

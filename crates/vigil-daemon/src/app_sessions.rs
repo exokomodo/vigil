@@ -488,4 +488,45 @@ mod tests {
             assert_eq!(event.attributes.app_category, Some(AppCategory::System));
         }
     }
+
+    /// Events after samples of `id` in each starter profile: past the daily budget from noon on, and then
+    /// at the start of the nightly curfew of `focus` for a device that was not used before.
+    fn starter_events(kind: StarterProfileKind, id: &str) -> (Vec<&'static str>, bool) {
+        let policy = build_starter_policy(kind, "pol", "usr", None, NOON, 1);
+        let budget = policy.apps.limits[0].daily_budget_minutes.expect("budget");
+        let new =
+            || Device::with_curfews(policy.apps.limits.clone(), policy.apps.schedules.clone());
+
+        let mut day = new();
+        day.samples(u64::from(budget) * 60 / STEP - 1, Some(&focus(id)));
+        assert_eq!(day.events(), NO_EVENTS, "{kind} {id}: within the budget");
+        day.samples(3, Some(&focus(id)));
+
+        let mut night = new();
+        night.after(10 * HOUR, Some(&focus(id)));
+        (day.events(), !night.events().is_empty())
+    }
+
+    #[test]
+    fn the_limits_of_each_starter_profile_cover_known_social_and_video_apps() {
+        for kind in StarterProfileKind::all() {
+            for id in [
+                "tokodon",
+                "org.kde.tokodon",
+                "vlc",
+                "org.videolan.VLC",
+                "io.freetubeapp.FreeTube",
+            ] {
+                let (day, night) = starter_events(kind, id);
+                let mut day = day;
+                day.sort_unstable();
+                assert_eq!(day, [OVERRIDDEN, REACHED], "{kind} {id}");
+                assert_eq!(night, kind == StarterProfileKind::Focus, "{kind} {id}");
+            }
+            for id in ["code", "org.keepassxc.KeePassXC", "firefox"] {
+                let (day, night) = starter_events(kind, id);
+                assert_eq!((day, night), (NO_EVENTS.to_vec(), false), "{kind} {id}");
+            }
+        }
+    }
 }

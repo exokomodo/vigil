@@ -1,10 +1,12 @@
 //! Samples of which app has the input focus, and whether anyone is using the device.
 //!
-//! Only the process name of the focused window is read, never its title or contents. On Linux this works
-//! for an X11 session at `seat0` whose X server lets the daemon's user connect, for example after
-//! `xhost +si:localuser:_vigil`. Anything else, including a Wayland session, counts as unknown.
+//! Only the process of the focused window is read, never its title or contents: the name of the process, or
+//! the ID of its Flatpak app. On Linux this works for an X11 session at `seat0` whose X server lets the
+//! daemon's user connect, for example after `xhost +si:localuser:_vigil`. Anything else, including a Wayland
+//! session, counts as unknown.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
 use std::process::Command;
 use std::time::Duration;
 
@@ -79,9 +81,11 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
         return Some(nobody(false));
     }
     let pid = parse_window_pid(&xprop(&["-id", &window, "_NET_WM_PID"])?)?;
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let app = app_of_window(Path::new("/proc"), pid, || {
+        xprop(&["-id", &window, "WM_CLASS"])
+    })?;
     Some(ForegroundSample {
-        app: Some(app_id_from_process_name(&comm)?),
+        app: Some(app),
         idle: false,
         utc_offset_min,
     })
@@ -144,6 +148,70 @@ fn parse_window_pid(text: &str) -> Option<u32> {
         .parse()
         .ok()
         .filter(|pid| *pid > 0)
+}
+
+/// The app behind a window that says it belongs to process `pid`. `window_class` prints its `WM_CLASS`.
+///
+/// A Flatpak app has process IDs of its own and puts one of those on its windows, where it is usually the
+/// ID of a kernel thread outside. A kernel thread has no windows, so the process is then looked for in the
+/// Flatpak apps. The window class only tells apart several apps with the same process ID, and `None` is
+/// returned if it cannot.
+fn app_of_window(
+    proc_dir: &Path,
+    pid: u32,
+    window_class: impl FnOnce() -> Option<String>,
+) -> Option<AppId> {
+    let process = proc_dir.join(pid.to_string());
+    let runs_a_program = std::fs::read_to_string(process.join("status"))
+        .is_ok_and(|status| status.lines().any(|line| line.starts_with("VmSize:")));
+    if runs_a_program {
+        return flatpak_app(&process).or_else(|| {
+            app_id_from_process_name(&std::fs::read_to_string(process.join("comm")).ok()?)
+        });
+    }
+    let candidates: BTreeSet<String> = std::fs::read_dir(proc_dir)
+        .ok()?
+        .flatten()
+        .filter(|entry| {
+            std::fs::read_to_string(entry.path().join("status"))
+                .is_ok_and(|status| sandboxed_pid(&status) == Some(pid))
+        })
+        .filter_map(|entry| flatpak_app(&entry.path()))
+        .map(String::from)
+        .collect();
+    let mut found: Vec<String> = candidates.into_iter().collect();
+    if found.len() > 1 {
+        let class = window_class()?;
+        found.retain(|id| class_names_app(&class, id));
+    }
+    let id = found.pop().filter(|_| found.is_empty())?;
+    AppId::try_from(id).ok()
+}
+
+/// The process ID that a process in a PID namespace of its own sees, from `/proc/<pid>/status`.
+fn sandboxed_pid(status: &str) -> Option<u32> {
+    let ids = status.lines().find_map(|l| l.strip_prefix("NSpid:"))?;
+    ids.split_whitespace().skip(1).last()?.parse().ok()
+}
+
+/// The ID of the Flatpak app that a process belongs to, from the systemd scope that Flatpak starts it in.
+fn flatpak_app(process: &Path) -> Option<AppId> {
+    let cgroup = std::fs::read_to_string(process.join("cgroup")).ok()?;
+    let id = cgroup.lines().find_map(|line| {
+        let scope = line.rsplit('/').next()?.strip_prefix("app-flatpak-")?;
+        Some(scope.strip_suffix(".scope")?.rsplit_once('-')?.0)
+    })?;
+    AppId::try_from(id.replace(r"\x2d", "-")).ok()
+}
+
+/// Whether `WM_CLASS(STRING) = "freetube", "FreeTube"` has the ID of an app, or the last part of it.
+fn class_names_app(class: &str, app_id: &str) -> bool {
+    let short = app_id.rsplit('.').next().unwrap_or(app_id);
+    class
+        .split('"')
+        .skip(1)
+        .step_by(2)
+        .any(|name| name.eq_ignore_ascii_case(app_id) || name.eq_ignore_ascii_case(short))
 }
 
 /// An app ID made of a process name. Characters that an app ID cannot hold become `_`.
@@ -228,6 +296,79 @@ mod tests {
         assert_eq!(parse_window_pid("_NET_WM_PID(CARDINAL) = 0"), None);
         assert_eq!(parse_window_pid("_NET_WM_PID:  not found."), None);
         assert_eq!(parse_window_pid("_NET_WM_PID(CARDINAL) = -1"), None);
+    }
+
+    /// A `/proc` with kernel thread 2, a browser, and three Flatpak apps that each see themselves as 2 or 7.
+    fn proc_dir() -> tempfile::TempDir {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let add = |pid: &str, comm: &str, status: &str, scope: &str| {
+            let process = dir.path().join(pid);
+            std::fs::create_dir(&process).expect("process");
+            let user = "0::/user.slice/user-1000.slice/user@1000.service/app.slice";
+            for (file, text) in [
+                ("comm", format!("{comm}\n")),
+                ("status", format!("Name:\t{comm}\n{status}\n")),
+                ("cgroup", format!("{user}/{scope}\n")),
+            ] {
+                std::fs::write(process.join(file), text).expect("file");
+            }
+        };
+        let program = |ids: &str| format!("NSpid:\t{ids}\nVmSize:\t  100 kB");
+        add("2", "kthreadd", "NSpid:\t2", "");
+        add("900", "firefox", &program("900"), "app-firefox-900.scope");
+        add(
+            "1200",
+            "freetube",
+            &program("1200\t2"),
+            "app-flatpak-io.freetubeapp.FreeTube-1190.scope",
+        );
+        add(
+            "1300",
+            "dev.geopjr.Tuba",
+            &program("1300\t2"),
+            "app-flatpak-dev.geopjr.Tuba-1290.scope",
+        );
+        add(
+            "1400",
+            "jellyfinmediapl",
+            &program("1400\t7"),
+            r"app-flatpak-com.github.iwalton3.jellyfin\x2dmedia\x2dplayer-1390.scope",
+        );
+        dir
+    }
+
+    #[test]
+    fn a_window_of_a_flatpak_app_is_found_by_the_process_id_in_its_sandbox() {
+        let dir = proc_dir();
+        let app = |pid, class: Option<&str>| {
+            app_of_window(dir.path(), pid, || class.map(str::to_owned)).map(String::from)
+        };
+        assert_eq!(app(900, None).as_deref(), Some("firefox"));
+        let jellyfin = Some("com.github.iwalton3.jellyfin-media-player");
+        assert_eq!(app(7, None).as_deref(), jellyfin);
+        assert_eq!(
+            app(1400, None).as_deref(),
+            jellyfin,
+            "an X server may translate the process ID"
+        );
+        let freetube = r#"WM_CLASS(STRING) = "freetube", "FreeTube""#;
+        assert_eq!(
+            app(2, Some(freetube)).as_deref(),
+            Some("io.freetubeapp.FreeTube")
+        );
+        let tuba = r#"WM_CLASS(STRING) = "dev.geopjr.Tuba", "dev.geopjr.Tuba""#;
+        assert_eq!(app(2, Some(tuba)).as_deref(), Some("dev.geopjr.Tuba"));
+    }
+
+    #[test]
+    fn a_window_whose_app_cannot_be_told_is_unknown_and_never_a_kernel_thread() {
+        let dir = proc_dir();
+        let app =
+            |pid, class: Option<&str>| app_of_window(dir.path(), pid, || class.map(str::to_owned));
+        assert_eq!(app(2, None), None);
+        assert_eq!(app(2, Some("WM_CLASS:  not found.")), None);
+        assert_eq!(app(2, Some(r#"WM_CLASS(STRING) = "x", "Other""#)), None);
+        assert_eq!(app(55, None), None);
     }
 
     #[test]

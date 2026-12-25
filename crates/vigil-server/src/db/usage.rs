@@ -32,6 +32,9 @@ const MAX_EVENTS_PER_DAY: i64 = 1_000;
 /// Most apps, and most events, in one answer.
 const MAX_LISTED: usize = 200;
 
+/// Most apps without a category that the weekly time use names.
+pub const MAX_UNCATEGORIZED_APPS: usize = 20;
+
 /// Days in an answer when the request does not say.
 const DEFAULT_DAYS: i64 = 7;
 
@@ -204,6 +207,15 @@ pub struct DeviceLimits {
     pub limits: Option<Vec<AppLimit>>,
 }
 
+/// An app that no list and no policy sorts into a category.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct UncategorizedApp {
+    /// The app.
+    pub app_id: String,
+    /// Seconds with the input focus in the week, over all devices.
+    pub foreground_seconds: u64,
+}
+
 /// A user's week of time use: seven days on their calendar, with the gaps and pauses in them.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct WeeklyTimeUse {
@@ -225,6 +237,11 @@ pub struct WeeklyTimeUse {
     pub usual: Option<BTreeMap<String, u64>>,
     /// Days on which a category took far more time than usual, in plain words.
     pub outliers: Vec<String>,
+    /// The apps with the most time that week among those without a category, at most
+    /// [`MAX_UNCATEGORIZED_APPS`]. No limit on a category covers them.
+    pub uncategorized_apps: Vec<UncategorizedApp>,
+    /// Apps without a category that are left out of `uncategorized_apps`.
+    pub uncategorized_apps_not_shown: usize,
     /// The limits signed for each enrolled device, as they are now and not as they were in the week.
     pub signed_limits: Vec<DeviceLimits>,
     /// Limits that devices reported as reached, or null if none was reported. Null does not mean none:
@@ -835,6 +852,12 @@ fn read_week(
         Ok(Some(from_i64(count)).filter(|&n| n > 0))
     };
 
+    let mut uncategorized_apps = read_uncategorized_apps(conn, user_id, start, end)?;
+    let uncategorized_apps_not_shown = uncategorized_apps
+        .len()
+        .saturating_sub(MAX_UNCATEGORIZED_APPS);
+    uncategorized_apps.truncate(MAX_UNCATEGORIZED_APPS);
+
     Ok((
         start,
         WeeklyTimeUse {
@@ -849,6 +872,8 @@ fn read_week(
             days,
             baseline_days: baseline.iter().flatten().count() as u64,
             usual,
+            uncategorized_apps,
+            uncategorized_apps_not_shown,
             signed_limits: Vec::new(),
             limits_reached: limit_count(UsageEventName::LimitReached)?,
             limits_overridden: limit_count(UsageEventName::LimitOverridden)?,
@@ -858,6 +883,30 @@ fn read_week(
             findings: Vec::new(),
         },
     ))
+}
+
+/// The apps without a category that `user_id` used from day `start` to day `end`, most time first.
+fn read_uncategorized_apps(
+    conn: &Connection,
+    user_id: &str,
+    start: i64,
+    end: i64,
+) -> Result<Vec<UncategorizedApp>, DbError> {
+    read_rows(
+        conn,
+        "SELECT u.app_id, SUM(u.foreground_seconds)
+         FROM usage_records u JOIN devices d ON d.id = u.device_id
+         WHERE d.user_id = ?1 AND u.app_category = ?2 AND u.day BETWEEN ?3 AND ?4
+         GROUP BY u.app_id
+         ORDER BY 2 DESC, u.app_id",
+        params![user_id, AppCategory::Uncategorized.as_str(), start, end],
+        |r| {
+            Ok(UncategorizedApp {
+                app_id: r.get(0)?,
+                foreground_seconds: from_i64(r.get(1)?),
+            })
+        },
+    )
 }
 
 /// Add a pending digest for each full week of `user_id` after their latest digest, up to the latest week
