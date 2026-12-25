@@ -22,6 +22,7 @@ use vigil_daemon::templates::{
     CHROMIUM_DOH_POLICY_TEMPLATE, FIREFOX_DOH_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
     SYSTEMD_UNIT_TEMPLATE,
 };
+use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, sample_foreground};
 use vigil_daemon::{
     DaemonAgent, EnrollOptions, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend,
     NftablesBackend, NftablesConfig, StateStore, SystemMacosBackend, UdpUpstreamResolver,
@@ -30,8 +31,8 @@ use vigil_daemon::{
     try_render_launchdaemon_plist, try_render_macos_install_script, try_render_nftables_ruleset,
 };
 
-/// How often events and counters are saved between heartbeats.
-const CHECKPOINT_INTERVAL: Duration = Duration::from_secs(15);
+/// How often the foreground is sampled, and events, counters and usage saved between heartbeats.
+const CHECKPOINT_INTERVAL: Duration = USAGE_SAMPLE_INTERVAL;
 
 /// Wait before the next heartbeat when there is more to report than the last one could say.
 const FOLLOW_UP_DELAY: Duration = Duration::from_secs(1);
@@ -414,7 +415,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         tokio::select! {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
-                agent.checkpoint();
+                checkpoint(&mut agent, started.elapsed().as_secs()).await;
                 continue;
             }
             () = tokio::time::sleep_until(next_heartbeat) => {}
@@ -464,6 +465,16 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+/// Sample the foreground, then save what happened since the last heartbeat.
+async fn checkpoint(agent: &mut DaemonAgent, uptime: u64) {
+    let sample = tokio::task::spawn_blocking(sample_foreground)
+        .await
+        .ok()
+        .flatten();
+    agent.record_usage(sample.as_ref(), uptime, unix_now());
+    agent.checkpoint();
 }
 
 /// See that the server learns of a release, however long that takes. Enforcement has ended.

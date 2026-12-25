@@ -23,9 +23,11 @@ pub mod policy;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
+pub mod sensitive_apps;
 pub mod sni;
 pub mod url_filter;
 pub mod usage;
+pub mod usage_collect;
 
 pub use antibypass::{
     AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS, DOH_PROVIDERS, DohProvider,
@@ -135,3 +137,4 @@ pub use usage::{
     AppCategory, AppId, USAGE_SCHEMA_VERSION, UsageAttributes, UsageEvent, UsageEventId,
     UsageEventName, UsagePeriod, UsageRecord, UsageReport, read_usage_report,
 };
+pub use usage_collect::{SENSITIVE_APP_ID, UsageAggregator, categorize_app, reported_attributes};

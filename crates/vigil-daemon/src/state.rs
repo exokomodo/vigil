@@ -6,7 +6,7 @@ use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::{GrantUses, SignedEnvelope};
+use vigil_core::{GrantUses, SignedEnvelope, UsageAggregator};
 
 use crate::outbox::Outbox;
 
@@ -98,6 +98,9 @@ pub struct DaemonState {
     /// was recorded do not have it.
     #[serde(default)]
     pub last_heartbeat_ack_at: Option<u64>,
+    /// Foreground time the server has not acknowledged. Files from before it was measured do not have it.
+    #[serde(default)]
+    pub usage: UsageAggregator,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -131,6 +134,7 @@ impl DaemonState {
             unreadable_grants: BTreeSet::new(),
             grant_uses: GrantUses::default(),
             last_heartbeat_ack_at: None,
+            usage: UsageAggregator::default(),
             released: false,
             stopped_cleanly: false,
             saved_at: 0,
