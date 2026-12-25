@@ -102,7 +102,7 @@ export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, es
   }
   const count = (n: number | null): string => (n === null ? "unknown" : String(n));
   parts.push(
-    `<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. No Vigil client checks app limits yet, so none is reported.</p>`
+    `<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.</p>`
   );
   parts.push(signedLimitsHtml(week.signed_limits, escape));
   const s = week.silence;

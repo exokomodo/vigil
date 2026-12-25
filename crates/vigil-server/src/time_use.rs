@@ -175,7 +175,7 @@ pub fn digest_text(week: &WeeklyTimeUse) -> String {
     let count = |n: Option<u64>| n.map_or_else(|| "unknown".to_owned(), |n| n.to_string());
     let _ = writeln!(
         text,
-        "Limits reached: {}. Overrides used: {}. No Vigil client checks app limits yet, so none is reported.",
+        "Limits reached: {}. Overrides used: {}. Only Vigil on Linux measures app limits so far.",
         count(week.limits_reached),
         count(week.limits_overridden)
     );

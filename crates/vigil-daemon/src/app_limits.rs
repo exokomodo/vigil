@@ -10,6 +10,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::usage::local_day;
+use vigil_core::usage_collect::{categorize_app, reported_attributes};
 use vigil_core::{
     AppCategory, AppId, AppLimit, ClockHealth, Decision, DecisionReason, LimitKind, LimitUsage,
     LocalTimeContext, PolicyEvaluator, UsageAttributes, UsageEvent, UsageEventId, UsageEventName,
@@ -31,13 +32,25 @@ struct AppDay {
     opens: u32,
     /// When the last session ended.
     last_ended_at: Option<u64>,
-    /// When the session that is still open began, or local midnight if it began before.
+    /// Up to when the open session was counted: when it began, was last seen, or local midnight.
     open_since: Option<u64>,
-    /// Soft limits the open session was let past, so that each is reported once per session.
+    /// Limits and curfews that the open session went past, so that each is reported once per session.
     overridden: BTreeSet<String>,
+    /// What denied the open session when it was last checked, as [`rule_that_denied`] names it.
+    #[serde(default)]
+    denied_by: Option<String>,
 }
 
 impl AppDay {
+    fn begin(&mut self, categories: &[&str], now: u64) {
+        self.categories = categories.iter().map(|c| (*c).to_owned()).collect();
+        if self.open_since.is_none() {
+            self.open_since = Some(now);
+            self.opens = self.opens.saturating_add(1);
+            self.overridden.clear();
+        }
+    }
+
     fn foreground_at(&self, now: u64) -> u64 {
         self.foreground_secs + self.open_since.map_or(0, |since| now.saturating_sub(since))
     }
@@ -49,7 +62,7 @@ pub struct AppLimitTracker {
     /// The local day the counters are for, in days since 1970-01-01.
     day: Option<i64>,
     apps: BTreeMap<String, AppDay>,
-    /// Limits reached today, as `<limit>:<kind>`, so that each is reported once a day.
+    /// Limits reached today, as `<limit>:<kind>` or `<curfew>:curfew`, so that each is reported once a day.
     reported: BTreeSet<String>,
     pending: Vec<UsageEvent>,
 }
@@ -117,15 +130,61 @@ impl AppLimitTracker {
         );
         if let Decision::Allow(_) = decision {
             let day = self.apps.entry(app.as_str().to_owned()).or_default();
-            day.categories = categories.iter().map(|c| (*c).to_owned()).collect();
-            if day.open_since.is_none() {
-                day.open_since = Some(now);
-                day.opens = day.opens.saturating_add(1);
-                day.overridden.clear();
-            }
+            day.begin(categories, now);
+            day.denied_by = None;
         }
         self.report(&decision, app, categories, at);
         decision
+    }
+
+    /// Start the session of `app` although `decision` denied it, because the app runs and was not
+    /// stopped.
+    pub fn launch_denied(
+        &mut self,
+        decision: &Decision,
+        app: &AppId,
+        categories: &[&str],
+        at: Moment,
+    ) {
+        self.roll(at);
+        let day = self.apps.entry(app.as_str().to_owned()).or_default();
+        day.begin(categories, at.now());
+        day.denied_by = rule_that_denied(decision);
+    }
+
+    /// The apps with an open session.
+    #[must_use]
+    pub fn open_apps(&self) -> Vec<AppId> {
+        self.apps
+            .iter()
+            .filter(|(_, day)| day.open_since.is_some())
+            .filter_map(|(id, _)| AppId::try_from(id.clone()).ok())
+            .collect()
+    }
+
+    /// Count `secs` of foreground time for the open session of `app`, up to now. The rest of the time
+    /// since it was last counted was not seen, and is left out.
+    pub fn add_time(&mut self, app: &AppId, secs: u64, at: Moment) {
+        self.roll(at);
+        let now = at.now();
+        let today = at
+            .offset()
+            .map_or(secs, |offset| secs.min(since_midnight(now, offset)));
+        if let Some(day) = self.apps.get_mut(app.as_str())
+            && day.open_since.is_some()
+        {
+            day.foreground_secs = day.foreground_secs.saturating_add(today);
+            day.open_since = Some(now);
+        }
+    }
+
+    /// End the session of `app` at the time that [`Self::add_time`] last counted, or when it began.
+    pub fn end_where_counted(&mut self, app: &AppId) {
+        if let Some(day) = self.apps.get_mut(app.as_str())
+            && let Some(counted_until) = day.open_since
+        {
+            end_session(day, counted_until);
+        }
     }
 
     /// End the session of `app`.
@@ -136,9 +195,10 @@ impl AppLimitTracker {
         }
     }
 
-    /// Decide again for every open session, with the time it has run so far. A session that is now
-    /// denied is ended, and its app is returned for the caller to stop. The opens and the cool-down are
-    /// checked only when an app opens, so they never end a session that is running.
+    /// Decide again for every open session, with the time it has run so far. Returns the apps that are now
+    /// denied, for a caller that can stop them. Their sessions go on, and count, until they are closed. A
+    /// session that was denied before and still runs is reported once as overriding the limit. The opens and
+    /// the cool-down are checked only when an app opens, so they never deny a session that is running.
     pub fn recheck(
         &mut self,
         evaluator: &PolicyEvaluator,
@@ -167,10 +227,18 @@ impl AppLimitTracker {
                 Check::Running,
             );
             self.report(&decision, &app, &categories, at);
+            let granted = matches!(
+                decision,
+                Decision::Allow(DecisionReason::ActiveGrant { .. })
+            );
+            let went_on = self.apps.get_mut(app.as_str()).is_some_and(|day| {
+                let before = std::mem::replace(&mut day.denied_by, rule_that_denied(&decision));
+                before.is_some_and(|rule| !granted && day.overridden.insert(rule))
+            });
+            if went_on {
+                self.push(UsageEventName::LimitOverridden, &app, &categories, at);
+            }
             if decision.is_denied() {
-                if let Some(day) = self.apps.get_mut(app.as_str()) {
-                    end_session(day, at.now());
-                }
                 stopped.push((app, decision));
             }
         }
@@ -233,6 +301,12 @@ impl AppLimitTracker {
 
     /// Record the events that `decision` calls for.
     fn report(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
+        if let Decision::Deny(DecisionReason::ScheduleCurfew { .. }) = decision
+            && let Some(rule) = rule_that_denied(decision)
+            && self.reported.insert(rule)
+        {
+            self.push(UsageEventName::LimitReached, app, categories, at);
+        }
         let (Decision::Allow(DecisionReason::LimitReached { limit_id, kind })
         | Decision::Deny(DecisionReason::LimitReached { limit_id, kind })) = decision
         else {
@@ -263,19 +337,24 @@ impl AppLimitTracker {
     fn push(&mut self, name: UsageEventName, app: &AppId, categories: &[&str], at: Moment) {
         let event_id = UsageEventId::try_from(format!("evt_{}", Uuid::new_v4().simple()))
             .expect("a UUID in simple form is an event ID");
-        let app_category = categories
-            .iter()
-            .find_map(|c| serde_json::from_value::<AppCategory>(serde_json::json!(c)).ok());
+        let (_, sensitive) = categorize_app(app);
+        let attributes = if sensitive {
+            reported_attributes(app)
+        } else {
+            UsageAttributes {
+                app_id: Some(app.clone()),
+                app_category: categories
+                    .iter()
+                    .find_map(|c| serde_json::from_value::<AppCategory>(serde_json::json!(c)).ok()),
+                domain: None,
+            }
+        };
         self.pending.push(UsageEvent {
             event_id,
             ts: at.now(),
             utc_offset_min: at.offset().unwrap_or(0),
             name,
-            attributes: UsageAttributes {
-                app_id: Some(app.clone()),
-                app_category,
-                domain: None,
-            },
+            attributes,
         });
         // ponytail: drops the oldest past the bound and only logs it; aggregate the dropped ones into
         // one event, as the outbox does for tamper events, if devices stay offline that long.
@@ -296,11 +375,7 @@ impl AppLimitTracker {
         if self.day.is_some_and(|day| day >= today) {
             return;
         }
-        let since_midnight = i64::try_from(now)
-            .unwrap_or(i64::MAX)
-            .saturating_add(i64::from(offset) * 60)
-            .rem_euclid(SECS_PER_DAY);
-        let midnight = now.saturating_sub(since_midnight.unsigned_abs());
+        let midnight = now.saturating_sub(since_midnight(now, offset));
         self.day = Some(today);
         self.reported.clear();
         self.apps.retain(|_, day| day.open_since.is_some());
@@ -313,6 +388,27 @@ impl AppLimitTracker {
                 ..AppDay::default()
             };
         }
+    }
+}
+
+/// Seconds since local midnight.
+fn since_midnight(now: u64, utc_offset_min: i32) -> u64 {
+    i64::try_from(now)
+        .unwrap_or(i64::MAX)
+        .saturating_add(i64::from(utc_offset_min) * 60)
+        .rem_euclid(SECS_PER_DAY)
+        .unsigned_abs()
+}
+
+/// The limit or curfew that denied, if one did. A curfew is written as `<curfew>:curfew`, which no limit
+/// has as its ID.
+fn rule_that_denied(decision: &Decision) -> Option<String> {
+    match decision {
+        Decision::Deny(DecisionReason::LimitReached { limit_id, .. }) => Some(limit_id.clone()),
+        Decision::Deny(DecisionReason::ScheduleCurfew { schedule_id }) => {
+            Some(format!("{schedule_id}:curfew"))
+        }
+        _ => None,
     }
 }
 

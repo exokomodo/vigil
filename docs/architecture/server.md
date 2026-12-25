@@ -568,7 +568,7 @@ and `severe_events_not_shown` of the dashboard, which the console shows below th
 ## Usage
 
 The server stores the [usage](./protocol.md#usage) in a heartbeat, and can show and delete it. Only the Linux
-daemon reports any: hourly time, and limit events for the app sessions it is told about
+daemon reports any: hourly time, and limit events
 ([platforms](./platforms.md#linux)). The console shows it only in the [weekly time-use digest](#weekly-time-use-digest).
 
 - **Storing** happens after the heartbeat and its events are stored, in a transaction of its own, so nothing about
@@ -925,7 +925,7 @@ by the UTC offset of their latest usage.
   and at least twice its usual, or two hours in a category with no usual, as in "Tuesday: 7h 12m social, about four
   times your usual".
 - **Limits.** `limits_reached` and `limits_overridden` count the stored `vigil.limit.*` events of the week, or are
-  `null` if there are none, because no device enforces limits yet (F-013 in [features](./features.md)).
+  `null` if there are none, because only the Linux daemon measures limits (F-013 in [features](./features.md)).
   `signed_limits` has the `apps.limits` of the latest policy that each enrolled device can verify, as it is now. It is
   `null` for a device without a policy, or with one that the server cannot read. The alert leaves it out.
 - **Gaps and pauses.** `silence` and `pauses` for the same week, as in the digest.
