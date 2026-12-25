@@ -43,7 +43,7 @@ let starts = 0;
  * Start the background script as the browser does. `answer` replies to its read of managed storage.
  * Only the one started last works, because the scripts share the global `chrome`.
  */
-async function startBackground({ unsupported = false, local = {}, session = {} } = {}) {
+async function startBackground({ unsupported = false, installType = "development", local = {}, session = {} } = {}) {
   const reads = [];
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
@@ -75,6 +75,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
         return port;
       },
     },
+    management: { getSelf: (cb) => cb({ installType }) },
     storage: {
       managed: unsupported ? undefined : { get: (_keys, cb) => reads.push(cb) },
       onChanged: event(),
@@ -423,6 +424,50 @@ test("an embedded frame is blocked on its own and leaves the tab alone", async (
 
   await browser.navigate("https://embed.example.test/adult/video", 3);
   assert.deepEqual(browser.redirects, []);
+});
+
+/** How often the extension asks for its settings before it takes them as missing: every 250 ms for 10 seconds. */
+const SETTINGS_READS = 41;
+
+test("settings that arrive late are waited for when an administrator installed the extension", async () => {
+  const browser = await startBackground({ installType: "admin" });
+  await browser.navigate("https://managed.example.test/");
+  await browser.answer({});
+  browser.endWait();
+  await settled();
+  assert.deepEqual(browser.redirects, []);
+
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
+});
+
+test("every page is blocked when an administrator installed the extension and no settings arrive", async () => {
+  for (const answer of [[{}], [undefined, "Managed storage manifest not found"]]) {
+    const browser = await startBackground({ installType: "admin" });
+    await browser.navigate("https://docs.rs/");
+    for (let read = 1; read < SETTINGS_READS; read += 1) {
+      await browser.answer(...answer);
+      assert.deepEqual(browser.redirects, []);
+      browser.endWait();
+      await settled();
+    }
+    await browser.answer(...answer);
+    assert.deepEqual(reasons(browser), ["policy_unreadable"]);
+
+    browser.chrome.storage.onChanged.fire({}, "managed");
+    await browser.answer({ domains_deny: ["managed.example.test"] });
+    browser.redirects.length = 0;
+    await browser.navigate("https://docs.rs/");
+    assert.deepEqual(browser.redirects, []);
+  }
+});
+
+test("the policy is not read again when the extension stores its own data", async () => {
+  const browser = await startBackground();
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  browser.chrome.storage.onChanged.fire({}, "local");
+  await browser.navigate("https://managed.example.test/");
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
 });
 
 test("unmanaged browsers get the built-in rules", async () => {

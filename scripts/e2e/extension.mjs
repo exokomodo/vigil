@@ -16,7 +16,7 @@ import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 import { until } from "./extension.shared.mjs";
 
 const { DRIVER, WORK } = process.env;
-const { Browser, OWN_CHECKS = {} } = await import(`./extension.${DRIVER}.mjs`);
+const { Browser, OWN_CHECKS = {}, POLICY_RUNS = [], answerInstall } = await import(`./extension.${DRIVER}.mjs`);
 const REQUESTS = join(WORK, "requests");
 
 const DEVICE = "dev_e2e";
@@ -1012,6 +1012,12 @@ const REDIRECTS = new Map([
 ]);
 
 const server = createServer(async (request, response) => {
+  const install = answerInstall?.(request);
+  if (install) {
+    response.setHeader("content-type", install.type);
+    response.end(install.body);
+    return;
+  }
   // Firefox gives the whole address, because the server is its proxy.
   const { pathname } = new URL(request.url, "http://page.test");
   if (pathname === "/to-denied-article") {
@@ -1034,8 +1040,15 @@ const server = createServer(async (request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-async function run(checks, helper, settings = SETTINGS) {
-  const browser = await Browser.start(settings, helper, server.address().port);
+const UNMANAGED_CHECKS = {
+  async "an extension that somebody installed by hand opens pages without managed settings"(browser) {
+    await (await browser.open("http://fine.test/")).assertShown("http://fine.test/");
+    await (await browser.open("http://fine.test/adult/page")).assertBlocked("url_path_deny");
+  },
+};
+
+async function run(checks, helper, settings = SETTINGS, options = {}) {
+  const browser = await Browser.start(settings, helper, server.address().port, options);
   try {
     for (const [name, check] of Object.entries(checks)) {
       await check(browser).catch((error) => {
@@ -1057,6 +1070,8 @@ try {
   await run(ASKING_CHECKS, await writeAskingHelper("asking", true));
   await run(NOT_ASKING_CHECKS, await writeAskingHelper("not-asking", undefined));
   await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });
+  await run(UNMANAGED_CHECKS, listed, null);
+  for (const [checks, settings] of POLICY_RUNS) await run(checks, listed, settings, { byPolicy: true });
 } finally {
   server.closeAllConnections();
   server.close();

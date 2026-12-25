@@ -16,14 +16,17 @@ const { id: EXTENSION_ID } = JSON.parse(await readFile(join(EXTENSION, "manifest
 const EXTENSION_UUID = "5d0a4a1e-3f0c-4d53-9d55-6c1c7e0b1f00";
 const BLOCK_PAGE = `moz-extension://${EXTENSION_UUID}/blocked.html`;
 
-/** A browser whose extension has `settings` as its managed settings, and may start `helper`. */
+/** A browser whose extension has `settings` as its managed settings, if any, and may start `helper`. */
 export class Browser {
   static async start(settings, helper, port) {
     await mkdir(join(SETTINGS_DIR, "managed-storage"), { recursive: true });
-    await writeFile(
-      join(SETTINGS_DIR, "managed-storage", `${EXTENSION_ID}.json`),
-      JSON.stringify({ name: EXTENSION_ID, description: "Test", type: "storage", data: settings }),
-    );
+    const settingsFile = join(SETTINGS_DIR, "managed-storage", `${EXTENSION_ID}.json`);
+    if (settings) {
+      const manifest = { name: EXTENSION_ID, description: "Test", type: "storage", data: settings };
+      await writeFile(settingsFile, JSON.stringify(manifest));
+    } else {
+      await rm(settingsFile, { force: true });
+    }
     await mkdir(join(SETTINGS_DIR, "native-messaging-hosts"), { recursive: true });
     await writeFile(
       join(SETTINGS_DIR, "native-messaging-hosts", `${helper.name}.json`),

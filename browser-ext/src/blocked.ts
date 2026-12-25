@@ -67,6 +67,11 @@ showList(
   engineListEl,
   enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]),
 );
+if (params.get("reason") === "policy_unreadable") {
+  // Neither an exception nor the ally's rules can help until somebody repairs the settings.
+  document.getElementById("blocked-exception")?.setAttribute("hidden", "");
+  document.getElementById("blocked-settings")?.removeAttribute("hidden");
+}
 const words = kindWords(params);
 if (words) {
   showKindly(words);
