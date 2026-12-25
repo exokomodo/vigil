@@ -51,7 +51,8 @@ fn harness() -> Harness {
     let keypair = DeviceKeypair::generate();
 
     for id in [ALLY, STRANGER] {
-        db.create_moderator(id, id, id, "pw", id, id, T0)
+        let password = uuid::Uuid::new_v4().to_string();
+        db.create_moderator(id, id, id, &password, id, id, T0)
             .expect("moderator");
         db.create_moderator_session(&session(id), id, T0, T0 + 86_400)
             .expect("moderator session");
@@ -127,7 +128,8 @@ impl Harness {
     }
 
     async fn post(&self, user_id: &str, token: Option<&str>, body: &Value) -> (StatusCode, Value) {
-        let mut request = Request::post(format!("/api/v1/user/{user_id}/access-requests"));
+        let mut request = Request::post(format!("/api/v1/user/{user_id}/access-requests"))
+            .header(header::CONTENT_TYPE, "application/json");
         if let Some(token) = token {
             request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
         }

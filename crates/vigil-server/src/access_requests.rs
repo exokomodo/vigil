@@ -2,7 +2,7 @@
 
 use std::sync::Arc;
 
-use axum::body::Bytes;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{DefaultBodyLimit, Path, State};
 use axum::http::{HeaderMap, StatusCode};
 use axum::routing::post;
@@ -157,7 +157,7 @@ async fn user_create_access_request(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Path(user_id): Path<String>,
-    body: Bytes,
+    body: Result<Json<UserAccessRequestReq>, JsonRejection>,
 ) -> Result<(StatusCode, Json<AccessRequestRecord>), ApiError> {
     let (_, session_user_id) = authenticate_user(&state, &headers)?;
     if session_user_id != user_id {
@@ -165,8 +165,11 @@ async fn user_create_access_request(
             "not authorized for this user".to_owned(),
         ));
     }
-    let req: UserAccessRequestReq =
-        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    // Answering with the rejection itself would write what the user typed to the trace log.
+    let Json(req) = body.map_err(|rejection| match rejection.status() {
+        StatusCode::PAYLOAD_TOO_LARGE => ApiError::PayloadTooLarge(rejection.body_text()),
+        _ => ApiError::BadRequest(rejection.body_text()),
+    })?;
     let device = state
         .db
         .get_device(&req.device_id)?

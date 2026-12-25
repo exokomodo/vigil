@@ -23,7 +23,7 @@ use vigil_core::{
 };
 
 use crate::AppState;
-use crate::access_requests;
+use crate::access_requests::{self, CreateAccessRequestReq};
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::content_reports;
 use crate::db::{
@@ -108,6 +108,10 @@ pub enum ApiError {
     #[error("conflict: {0}")]
     Conflict(String),
 
+    /// The body is larger than the route accepts.
+    #[error("payload too large: {0}")]
+    PayloadTooLarge(String),
+
     /// Request budget exhausted for the current window.
     #[error("too many requests: {0}")]
     TooManyRequests(String),
@@ -143,6 +147,7 @@ impl IntoResponse for ApiError {
             Self::Forbidden(m) => (StatusCode::FORBIDDEN, m),
             Self::NotFound(m) => (StatusCode::NOT_FOUND, m),
             Self::Conflict(m) => (StatusCode::CONFLICT, m),
+            Self::PayloadTooLarge(m) => (StatusCode::PAYLOAD_TOO_LARGE, m),
             Self::TooManyRequests(m) => (StatusCode::TOO_MANY_REQUESTS, m),
             Self::Internal(m) => {
                 tracing::error!(error = m, "a request failed");
@@ -2267,8 +2272,9 @@ async fn device_create_access_request(
     body: Bytes,
 ) -> Result<(StatusCode, Json<AccessRequestRecord>), ApiError> {
     let device = authenticate_device_request(&state, &headers, "POST", uri.path(), &body)?;
-    let asked = serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
-    access_requests::submit(&state, device, asked).await
+    let req: CreateAccessRequestReq =
+        serde_json::from_slice(&body).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    access_requests::submit(&state, device, req).await
 }
 
 #[derive(Debug, Serialize)]
