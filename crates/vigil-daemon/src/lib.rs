@@ -12,11 +12,13 @@
 //! - The queue of unacknowledged reports (`outbox`) and the state directory that keeps it, the
 //!   device's identity and its sequence number across restarts (`state`);
 //! - The uses of single-use grants (`grant_ledger`);
+//! - Today's app sessions under the policy's app limits, and the limit events to report (`app_limits`);
 //! - The check whether people on the device can become root (`health`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Hardened `systemd`, Polkit, and managed Chromium/Firefox DoH-disable templates (`templates`).
 
 pub mod agent;
+pub mod app_limits;
 pub mod dns_proxy;
 pub mod firewall;
 pub mod grant_ledger;

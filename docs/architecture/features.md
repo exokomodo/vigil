@@ -23,12 +23,12 @@ the crate named in the section heading.
 | F-005 | Policy rollback protection | Partial | `src/crypto.rs`. The Linux daemon saves the last version. The shims do not |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
 | F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. No running client loads a list. The C ABI blocks undecided domains when a named list is missing |
-| F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). No client calls it |
+| F-008 | App blocking and curfew schedules | Partial | `src/policy.rs` (`evaluate_app`). The daemon's `open_app` calls it, but no collector feeds it app sessions yet (#32) |
 | F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. The Linux daemon saves the latest trusted time |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
 | F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
-| F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. No client evaluates them yet |
+| F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. `crates/vigil-daemon/src/app_limits.rs` decides limits for the app sessions it is told about, keeps the day's counts across restarts and reports limits reached and overridden. No collector tells it about sessions yet (#32), so no device enforces them |
 
 ## Linux client (`crates/vigil-daemon`)
 
@@ -114,9 +114,9 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. No client reports any. The console shows it only as the weekly totals of F-112 |
+| F-110 | Usage telemetry schema | Partial | `crates/vigil-core/src/usage.rs`, `crates/vigil-server/src/usage.rs`. The server stores, shows through its API and deletes it. The daemon sends limit events only, for the sessions it is told about (F-013). No client reports time. The console shows it only as the weekly totals of F-112 |
 | F-111 | Usage collectors | Partial | `browser-ext/src/usage.ts`. The browser extension keeps the time that the active tab of a focused window had the user, per registrable domain and local hour, and pauses while the user is idle. Banking, health and password manager sites are kept by category only, and no title, path or full address is kept. The records stay in the extension's local storage: nothing sends them to the server yet, and they are not reconciled with the desktop app's time (#32). No desktop, Android or iOS collector (#31, #32, #33) |
-| F-112 | Weekly time-use digest | Partial | `crates/vigil-server/src/time_use.rs`, `web/src/time-use.ts`. Hours per day by category over all devices, outliers in plain words, gaps and pauses, for the user and their moderators, and sent weekly to moderators' alert channels set to `INFO`. No client reports usage yet (#31, #32, #33), so every day shows as unknown. Limits reached and overrides used show as unknown until limits exist (#34). Users have no alert channel, so only moderators get the alert |
+| F-112 | Weekly time-use digest | Partial | `crates/vigil-server/src/time_use.rs`, `web/src/time-use.ts`. Hours per day by category over all devices, outliers in plain words, gaps and pauses, for the user and their moderators, and sent weekly to moderators' alert channels set to `INFO`. No client reports usage yet (#31, #32, #33), so every day shows as unknown. Limits reached and overrides used show as unknown until a device reports them, which needs a collector (#32). Users have no alert channel, so only moderators get the alert |
 | F-113 | On-device classifier pipeline | Partial | `crates/vigil-ai/src/pipeline.rs`. No model, and no client uses it |
 | F-114 | Label-only reporting contract | Implemented | `crates/vigil-core/src/content.rs`, enforced by the server. The state of content analysis in each heartbeat goes into the [gap ledger](server.md#content-analysis). No client sends findings yet, and the daemon always reports the state `disabled` (F-115). Whether an ally can see more than a label is open in #36 |
 | F-115 | Content analysis in clients | Planned | #55, #57, #58 |

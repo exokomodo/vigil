@@ -108,6 +108,12 @@ The starter profiles each limit social and video apps: `standard` to 120 minutes
 `strict` to 60 minutes, 20 opens and a 15-minute cool-down, and `focus` to 90 minutes with a 10-minute
 cool-down.
 
+The Linux daemon applies limits to the app sessions it is told about (`crates/vigil-daemon/src/app_limits.rs`).
+Opens and the cool-down are checked when an app opens. The daily budget, blocked hours and grants are checked
+again while it runs, so a session can end. A day starts at local midnight, and a day earlier than the one counted,
+as after a change of time zone, keeps the counts. [Platforms](./platforms.md#policy-sections-by-client) says
+what feeds it.
+
 ### Anti-rollback
 
 `PolicyVersionGuard::verify_and_apply` in `crates/vigil-core/src/crypto.rs` rejects:
@@ -211,7 +217,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `health_flags` | DNS proxy, network filter, owner/MDM, clock, and local AI state |
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
-| `usage` | Optional: [time spent in apps](#usage). No client sends it yet |
+| `usage` | Optional: [time spent in apps](#usage). The Linux daemon sends limit events only |
 
 ### Events
 
@@ -348,8 +354,9 @@ This has effects that are not faults:
 ### Usage
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
-`crates/vigil-core/src/usage.rs` defines and checks it. **No client collects or sends it yet** (#31, #32, #33),
-and nothing enforces a limit (#34). The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
+`crates/vigil-core/src/usage.rs` defines and checks it. **No client collects or sends time yet** (#31, #32, #33).
+The Linux daemon sends `vigil.limit.reached` and `vigil.limit.overridden` events, with no records, once the server's
+last answer had `usage_schema_version`, and only for app sessions it is told about, which nothing does yet (#32). The server sums it up in the [weekly time-use digest](./server.md#weekly-time-use-digest).
 
 ```json
 {

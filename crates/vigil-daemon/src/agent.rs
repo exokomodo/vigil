@@ -11,16 +11,19 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, DeviceKeypair,
-    GrantScope, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse, ModeratorPublicKey,
-    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyVersionGuard,
-    ProtectionTier, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, UnlockGrant, VerifiedPolicy, device_short_id,
+    AppId, Challenge, ClockGuard, ClockHealth, ContentAnalysisState, CryptoError, Decision,
+    DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
+    HeartbeatResponse, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret,
+    OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyVersionGuard, ProtectionTier,
+    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, UnlockGrant, UsageReport, VerifiedPolicy, device_short_id, records_use,
     sign_device_request, sign_heartbeat, verify_grant, verify_server_time,
 };
 
+use crate::app_limits::{AppLimitTracker, Moment};
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
+use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
@@ -250,6 +253,11 @@ pub struct DaemonAgent {
     last_heartbeat_ack_at: Option<u64>,
     /// Whether the firewall rules were in force at the last heartbeat. `None` if nobody could tell.
     last_firewall_check: Option<bool>,
+    /// Today's app sessions, and the limit events the server has not stored.
+    app_limits: AppLimitTracker,
+    /// Whether the server's last answer said that it stores usage. Until it does, usage is not sent,
+    /// because an older server refuses the whole heartbeat.
+    server_takes_usage: bool,
 }
 
 impl DaemonAgent {
@@ -360,6 +368,7 @@ impl DaemonAgent {
         agent.pending_events = state.outbox;
         agent.unreadable_grants = state.unreadable_grants;
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
+        agent.app_limits = state.app_limits;
         agent.released = released;
         if released {
             return Ok(agent);
@@ -554,6 +563,8 @@ impl DaemonAgent {
             firewall_unreadable: false,
             last_heartbeat_ack_at: None,
             last_firewall_check: None,
+            app_limits: AppLimitTracker::default(),
+            server_takes_usage: false,
         }
     }
 
@@ -635,6 +646,7 @@ impl DaemonAgent {
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
+        state.app_limits.clone_from(&self.app_limits);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -682,6 +694,7 @@ impl DaemonAgent {
     #[must_use]
     pub fn has_unsent_events(&self) -> bool {
         !self.pending_events.is_empty()
+            || (self.server_takes_usage && !self.app_limits.pending_events().is_empty())
     }
 
     /// Enrolled device identifier (`dev_...`).
@@ -737,6 +750,98 @@ impl DaemonAgent {
     #[must_use]
     pub const fn active_policy_version(&self) -> u64 {
         self.policy_guard.last_applied_version()
+    }
+
+    /// Decide whether `app`, in `categories`, may open now under the signed policy and the moderator's
+    /// grants, and start its session if it may. A `soft` limit that is reached allows, with
+    /// [`DecisionReason::LimitReached`] so that the caller can warn; the limit and the override are
+    /// reported with the next heartbeat. `utc_offset_min` is how far local time is ahead of UTC, or
+    /// `None` if unknown, which leaves any limit on the app reached.
+    pub fn open_app(
+        &mut self,
+        app: &AppId,
+        categories: &[&str],
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Decision {
+        if self.released || self.unenrolled {
+            return Decision::Allow(DecisionReason::DefaultAllow);
+        }
+        let at = self.moment(utc_offset_min, monotonic_secs, wall_unix_ts);
+        let (evaluator, single_use) = self.app_evaluators();
+        let ledger = self.dns_proxy.grant_ledger();
+        let decision = self.app_limits.launch(
+            &evaluator,
+            || first_permitted(&single_use, ledger, app, at),
+            app,
+            categories,
+            at,
+        );
+        self.save(false);
+        decision
+    }
+
+    /// End the session of `app`, which counts its time against its limits.
+    pub fn close_app(
+        &mut self,
+        app: &AppId,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        let at = self.moment(utc_offset_min, monotonic_secs, wall_unix_ts);
+        self.app_limits.close(app, at);
+        self.save(false);
+    }
+
+    /// Decide again for every open app session. Returns the apps whose sessions a limit, a schedule or
+    /// a grant running out has ended, for the caller to stop.
+    pub fn recheck_apps(
+        &mut self,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Vec<(AppId, Decision)> {
+        if self.released || self.unenrolled {
+            return Vec::new();
+        }
+        let at = self.moment(utc_offset_min, monotonic_secs, wall_unix_ts);
+        let (evaluator, single_use) = self.app_evaluators();
+        let ledger = self.dns_proxy.grant_ledger();
+        let stopped = self.app_limits.recheck(
+            &evaluator,
+            |app| first_permitted(&single_use, ledger, app, at),
+            at,
+        );
+        self.save(false);
+        stopped
+    }
+
+    fn moment(
+        &mut self,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Moment {
+        Moment {
+            clock: self.check_clock(monotonic_secs, wall_unix_ts),
+            utc_offset_min,
+        }
+    }
+
+    /// The policy with every grant except the single-use ones, and with only those.
+    fn app_evaluators(&self) -> (PolicyEvaluator, PolicyEvaluator) {
+        let policy = self
+            .active_policy
+            .clone()
+            .unwrap_or_else(|| default_placeholder_policy(&self.device_id));
+        let (single_use, others): (Vec<_>, Vec<_>) =
+            self.active_grants.iter().cloned().partition(records_use);
+        (
+            PolicyEvaluator::new(policy.clone()).with_grants(others),
+            PolicyEvaluator::new(policy).with_grants(single_use),
+        )
     }
 
     /// Sample [`ClockGuard`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
@@ -902,6 +1007,8 @@ impl DaemonAgent {
 
         self.collect_telemetry();
         let batch = self.pending_events.next_batch();
+        let usage = self.usage_to_send();
+        let usage_sent = usage.as_ref().map_or(0, |report| report.events.len());
         let seq = self.heartbeat_seq.saturating_add(1);
         // Saved before it is used, so that a restart never uses it a second time.
         self.heartbeat_seq = seq;
@@ -921,7 +1028,7 @@ impl DaemonAgent {
             health_flags,
             counters_since_last: self.pending_events.counters().clone(),
             events: batch.events.clone(),
-            usage: None,
+            usage,
         };
 
         let asked = Instant::now();
@@ -937,6 +1044,11 @@ impl DaemonAgent {
         };
         self.pending_events.acknowledge(&batch);
         self.pending_events.acknowledge_counters();
+        // Without the version, the server did not store the usage, and it is sent again.
+        self.server_takes_usage = hb_resp.usage_schema_version.is_some();
+        if self.server_takes_usage {
+            self.app_limits.acknowledge(usage_sent);
+        }
         self.last_heartbeat_ack_at = Some(wall_unix_ts);
         self.anchor_clock(
             hb_resp.server_unix_ts,
@@ -975,6 +1087,17 @@ impl DaemonAgent {
             unenrolled,
             more_to_report: self.has_unsent_events()
                 || (clock_was_unknown && self.server_time_known),
+        })
+    }
+
+    /// The limit events for the next heartbeat, if the server stores usage and there are any. Never an
+    /// empty report, which would say that the device measured usage and nothing was used, and no
+    /// records, because this daemon does not count time for reporting.
+    fn usage_to_send(&self) -> Option<UsageReport> {
+        let events = self.app_limits.pending_events();
+        (self.server_takes_usage && !events.is_empty()).then(|| UsageReport {
+            records: Vec::new(),
+            events: events.to_vec(),
         })
     }
 
@@ -1373,6 +1496,19 @@ impl DaemonAgent {
             .send()
             .await
     }
+}
+
+/// The first single-use grant for `app` whose use begins or runs, recorded in `ledger`.
+fn first_permitted(
+    single_use: &PolicyEvaluator,
+    ledger: &GrantLedger,
+    app: &AppId,
+    at: Moment,
+) -> Option<String> {
+    single_use
+        .active_app_grants(app.as_str(), at.clock)
+        .find(|grant| ledger.permits(grant, at.clock.trusted_now()))
+        .map(|grant| grant.grant_id.clone())
 }
 
 /// ID of a grant that the moderator signed and this version cannot read, such as one with a new scope.

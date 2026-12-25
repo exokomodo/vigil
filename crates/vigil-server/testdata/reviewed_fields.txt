@@ -194,9 +194,13 @@ field AlertMessage.user_id: String
 field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
+field AppDay.categories: Vec<String>
+field AppDay.overridden: BTreeSet<String>
 field AppId.0: String
 field AppLimit.apps: Vec<String>
 field AppLimit.id: String
+field AppLimitTracker.apps: BTreeMap<String, AppDay>
+field AppLimitTracker.reported: BTreeSet<String>
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
