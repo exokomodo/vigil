@@ -44,7 +44,7 @@ the crate named in the section heading.
 | F-027 | Measured health flags | Implemented | `src/agent.rs` (`measure_health`), `src/health.rs`. What cannot be measured is reported as not healthy |
 | F-028 | State that survives a restart | Implemented | `src/state.rs`, `src/outbox.rs`. Active grants are fetched again |
 | F-029 | Durable journal with backfill | Partial | `vigil-core/src/journal.rs`, `vigil-server/src/journal.rs`, `vigil-daemon/src/journal.rs`. The Linux daemon keeps the journal and sends it after each acknowledged heartbeat. The Apple and Android shims keep none (#25) |
-| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. Managed policies for Firefox and six [Chromium browsers](platforms.md#managed-policies-on-linux). `make test/deb` runs the unit in systemd and the rule in Polkit. No test in CI loads the policies in a browser |
+| F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. Managed policies for [seven Chromium browsers, Firefox and four browsers built on it](platforms.md#managed-policies-on-linux). `make test/deb` runs the unit in systemd and the rule in Polkit. No test in CI loads the policies in a browser |
 | F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
 | F-130 | Debian package for the Linux daemon and `vigilctl` | Implemented | `deb/`, `scripts/build-deb.bash`, tested by `scripts/test-deb.bash`. [What it installs and keeps](../linux-hardening.md#with-the-debian-package). Not signed. No package for the server and no `.rpm` (#202) |
 

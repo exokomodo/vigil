@@ -88,8 +88,12 @@ state=/var/lib/vigil/state.json
 settings=/etc/vigil/daemon.env
 firefox=/etc/firefox/policies/policies.json
 chromium=()
-for browser in chromium opt/chrome brave opt/edge vivaldi opt/opera; do
+for browser in chromium opt/chrome brave opt/edge vivaldi opt/opera opt/whale; do
   chromium+=("/etc/${browser}/policies/managed/vigil.json")
+done
+firefox_based=()
+for browser in librewolf zen waterfox floorp; do
+  firefox_based+=("/etc/${browser}/policies/policies.json")
 done
 server=http://127.0.0.1:8080
 
@@ -161,7 +165,7 @@ inside() {
 
   step "Purge before anything was enrolled"
   packages purge vigil-daemon
-  [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" || fail "files were left"
+  [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" "${firefox_based[@]}" || fail "files were left"
   grep -q DisablePocket "${firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
   getent passwd _vigil >/dev/null || fail "the account was deleted"
   ok "only the account and the other Firefox policy remain"
@@ -169,7 +173,9 @@ inside() {
   step "Install without a Firefox policy"
   rm "${firefox}"
   packages install /test/first.deb
-  cmp "${firefox}" /usr/share/vigil-daemon/firefox-policies.json || fail "there is no Firefox policy"
+  for policy in "${firefox}" "${firefox_based[@]}"; do
+    cmp "${policy}" /usr/share/vigil-daemon/firefox-policies.json || fail "${policy} is not the packaged policy"
+  done
   jq --exit-status '.DnsOverHttpsMode == "off"' "${chromium[@]}" >/dev/null || fail "a Chromium policy is missing"
   jq --exit-status .TorDisabled /etc/brave/policies/managed/vigil.json >/dev/null || fail "Brave got another browser's policy"
   ok "the policies for all browsers are in place"
@@ -242,7 +248,7 @@ inside() {
   packages remove vigil-daemon
   said "removing the package does not release it"
   [[ ! -e /usr/bin/vigil-daemon && -z $(pidof vigil-daemon) ]] || fail "the daemon is still there"
-  [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" || fail "files were deleted"
+  [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
   rules || fail "the firewall rules were removed"
   ok "the firewall rules stay"
@@ -253,7 +259,7 @@ inside() {
   before=$(sha256sum "${state}" "${settings}")
   packages purge vigil-daemon
   said "never released"
-  [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] || fail "purging deleted the device"
+  [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] && all_filled "${firefox_based[@]}" || fail "purging deleted the device"
   rules || fail "the firewall rules were removed"
   ok "the device, the settings and the firewall rules stay"
 
@@ -283,7 +289,7 @@ inside() {
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "it was started without a device"
   ok "installing over a released device does not start it"
   packages purge vigil-daemon
-  [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} ]] && none_exists "${chromium[@]}" || fail "files were left"
+  [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
   ok "nothing but the account is left"
 

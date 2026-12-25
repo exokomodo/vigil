@@ -13,4 +13,4 @@ Description: accountability and content filtering for a consenting user
  nftables, and reports to a server run by or for somebody the user trusts.
  .
  This package holds vigil-daemon, its systemd unit, a Polkit rule, managed
- policies for Firefox and browsers built on Chromium, and the vigilctl command.
+ policies for browsers built on Firefox and Chromium, and the vigilctl command.

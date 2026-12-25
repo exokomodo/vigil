@@ -3,7 +3,7 @@ set -e
 
 state=/var/lib/vigil
 settings=/etc/vigil/daemon.env
-firefox=/etc/firefox/policies/policies.json
+firefox_policies="@FIREFOX_POLICIES@"
 
 if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
     systemctl daemon-reload
@@ -15,18 +15,21 @@ fi
 if [ -e "$state/state.json" ]; then
     cat >&2 <<EOF
 vigil-daemon: this device was never released, so purging keeps its key and unsent reports in $state,
-its settings in $settings, and the Firefox policies. Install the package again to continue as the same device.
+its settings in $settings, and the policies of the Firefox browsers. Install the package again to continue as the same device.
 EOF
     exit 0
 fi
 
 rm -rf "$state"
 rm -f "$settings" /etc/systemd/system/multi-user.target.wants/vigil-daemon.service
-if [ -f "$firefox" ] && echo "@FIREFOX_SHA256@  $firefox" | sha256sum --check --status; then
-    rm -f "$firefox"
-fi
-for dir in /etc/vigil "${firefox%/*}" /etc/firefox; do
-    [ ! -d "$dir" ] || rmdir --ignore-fail-on-non-empty "$dir"
+[ ! -d /etc/vigil ] || rmdir --ignore-fail-on-non-empty /etc/vigil
+for policy in $firefox_policies; do
+    if [ -f "$policy" ] && echo "@FIREFOX_SHA256@  $policy" | sha256sum --check --status; then
+        rm -f "$policy"
+    fi
+    for dir in "${policy%/*}" "${policy%/policies/*}"; do
+        [ ! -d "$dir" ] || rmdir --ignore-fail-on-non-empty "$dir"
+    done
 done
 # The _vigil account stays: the firewall rules in the kernel exempt its number, which the next new account
 # could otherwise be given.

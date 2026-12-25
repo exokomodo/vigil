@@ -448,8 +448,13 @@ DNS over HTTPS, the built-in DNS client, and private and guest windows, and turn
 restricted mode of YouTube. The Debian
 package installs the files. They do not install the extension (#202).
 
-These were tried by hand, headless, with the packages for Debian. Each browser read only the directory listed, and
-the extension passed the checks of page loads, changed addresses, frames, searches and a stopped service worker.
+Firefox and the browsers built on it share one policy too, and `FIREFOX_BROWSERS` holds where each reads it. It turns
+off DNS over HTTPS, the built-in VPN and private windows. It replaces a policy file that came with the browser. In
+LibreWolf that one also installs an ad blocker.
+
+These Chromium browsers were tried by hand, headless, with their packages for Linux. Each read only the directory
+listed, and the extension passed the checks of page loads, changed addresses, frames, searches and a stopped service
+worker, except where the table says otherwise.
 
 | Browser | Version tried | Directory | Added to the base | Not covered |
 | --- | --- | --- | --- | --- |
@@ -457,6 +462,21 @@ the extension passed the checks of page loads, changed addresses, frames, search
 | Edge | 159.0.4402.72 | `/etc/opt/edge/policies/managed` | SafeSearch for Bing | No policy for its built-in VPN was found |
 | Vivaldi | 8.3.4191.64 | `/etc/vivaldi/policies/managed` | VPN off | |
 | Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | No policy for its built-in VPN was found. It has no page that lists policies. Of the policies, only DNS over HTTPS was seen to apply |
+| Whale | 5.41.429.7 | `/etc/opt/whale/policies/managed` | | A stopped service worker was not checked, because the test could not stop it. The check of a frame that changes its address ran with `--site-per-process`, because the test cannot reach the frame without it |
+| Helium | 0.23.4.1 | `/etc/chromium/policies/managed` | | |
+| Thorium | 138.0.7204.303 | `/etc/chromium/policies/managed` | | |
+| Ungoogled Chromium | 159.0.8154.112 | `/etc/chromium/policies/managed` | | |
+
+Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6 were tried the same way, without the
+extension. Each read only `/etc/<name>/policies/policies.json`, locked DNS over HTTPS and its VPN off, and had no private
+windows.
+
+These cannot be covered by a policy:
+
+| Browser | Version tried | Why |
+| --- | --- | --- |
+| Tor Browser, Mullvad Browser | 16.0.4 | They ignore managed policies |
+| Yandex Browser | 26.12.1.2530 | It reads `/etc/opt/yandex/browser/policies/managed` but ignores the policy that turns DNS over HTTPS off |
 
 The Chromium and Chrome policies were not tried this way. Neither were Snap and Flatpak packages, time per website,
 and whether the VPN and Tor features are really gone: the browsers accepted those policies, which is all that was

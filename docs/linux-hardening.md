@@ -50,8 +50,8 @@ continue with the [system resolver](#system-resolver). What it installs:
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
-| `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi and Opera in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
-| `/etc/firefox/policies/policies.json` | Browser policy, only if there was none. An existing file is left alone and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
+| `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera and Whale in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
+| `/etc/<name>/policies/policies.json` for Firefox, LibreWolf, Zen, Waterfox and Floorp | Browser policies, each only if there was none. An existing file is left alone and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
 
 **Upgrading** restarts the daemon and keeps the settings and the device. The Moderator sees a
 `DAEMON_KILLED_RESTARTED` event, as after any restart.
@@ -62,7 +62,7 @@ device:
 
 - `apt remove` keeps the device, the settings and the browser policies. The firewall rules stay in the kernel until
   the computer restarts. Installing the package again continues as the same device, without further steps.
-- `apt purge` keeps the device, its settings and the Firefox policy as well, against the habit of purging
+- `apt purge` keeps the device, its settings and the policies of the Firefox browsers as well, against the habit of purging
   everything. They hold the device's identity and reports that the server may not have yet. `dpkg` itself deletes the
   policies of the Chromium browsers.
 - After a [release that enough key holders signed](./architecture/trust-and-keys.md#release) the daemon has
@@ -177,10 +177,11 @@ To change the list, install the new file first and publish the new digest right 
 
 ### Managed Browser Policies
 
-The package installs these. By hand, install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi:
+The package installs these. By hand, install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi and Firefox:
 
 ```sh
-# Browsers built on Chromium. Each reads its own directory only.
+# Browsers built on Chromium. Each reads its own directory only. Ungoogled Chromium, Helium and
+# Thorium read the one of Chromium.
 while read -r kind dir; do
   sudo install -d -m 0755 "$dir/policies/managed"
   vigil-daemon print-templates --kind "$kind" | sudo tee "$dir/policies/managed/vigil.json"
@@ -191,18 +192,23 @@ brave    /etc/brave
 edge     /etc/opt/edge
 vivaldi  /etc/vivaldi
 opera    /etc/opt/opera
+whale    /etc/opt/whale
 LIST
 
-# Firefox
-sudo install -d -m 0755 /etc/firefox/policies
-vigil-daemon print-templates --kind firefox | sudo tee /etc/firefox/policies/policies.json
+# Firefox and the browsers built on it. The file replaces the policies that came with the browser.
+for kind in firefox librewolf zen waterfox floorp; do
+  sudo install -d -m 0755 "/etc/$kind/policies"
+  vigil-daemon print-templates --kind "$kind" | sudo tee "/etc/$kind/policies/policies.json"
+done
 ```
+
+Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser.
 
 Verify inside browsers:
 
-- Chromium, Chrome, Brave, Vivaldi and Edge: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
+- Chromium, Chrome, Brave, Vivaldi, Edge, Whale, Helium and Thorium: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
 - Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
-- Firefox: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`) and `DisablePrivateBrowsing = true`.
+- Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
 
 ---
 

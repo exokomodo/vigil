@@ -72,6 +72,10 @@ while read -r kind path; do
 done < <("${binaries[0]}" print-templates --kind all |
   sed -nE 's#^=== (/etc/(opt/)?([a-z]+)/policies/managed/vigil\.json) ===$#\3 \1#p')
 ((${#conffiles[@]} > 0)) || fail "the daemon printed no browser policies."
+# postinst installs the policy of Firefox and of each browser built on it.
+firefox_policies=$("${binaries[0]}" print-templates --kind all |
+  sed -nE 's#^=== (/etc/[a-z]+/policies/policies\.json) ===$#\1#p' | paste -sd ' ')
+[[ -n ${firefox_policies} ]] || fail "the daemon printed no policies for Firefox."
 install -D -m 0644 -t "${share}" "${templates}/firefox-policies.json" "${package}/daemon.env"
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 
@@ -82,9 +86,12 @@ mkdir "${root}/DEBIAN"
 sed -e "s/@VERSION@/${version}/" -e "s/@ARCH@/${arch}/" -e "s/@GLIBC@/${glibc}/" -e "s/@INSTALLED_SIZE@/${size}/" \
   "${package}/control.in" >"${root}/DEBIAN/control"
 printf '%s\n' "${conffiles[@]}" >"${root}/DEBIAN/conffiles"
-install -m 0755 "${package}/postinst" "${package}/prerm" "${root}/DEBIAN/"
-sed "s/@FIREFOX_SHA256@/${firefox}/" "${package}/postrm" >"${root}/DEBIAN/postrm"
-chmod 755 "${root}/DEBIAN/postrm"
+install -m 0755 "${package}/prerm" "${root}/DEBIAN/"
+for script in postinst postrm; do
+  sed -e "s/@FIREFOX_SHA256@/${firefox}/" -e "s#@FIREFOX_POLICIES@#${firefox_policies}#" \
+    "${package}/${script}" >"${root}/DEBIAN/${script}"
+  chmod 755 "${root}/DEBIAN/${script}"
+done
 ! grep -r '@[A-Z0-9_]*@' "${root}/DEBIAN" || fail "a placeholder was not filled in."
 
 # Not zstd, Ubuntu's default, which older versions of Debian cannot unpack.

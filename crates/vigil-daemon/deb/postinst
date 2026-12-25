@@ -5,7 +5,8 @@ unit=vigil-daemon.service
 state=/var/lib/vigil
 settings=/etc/vigil/daemon.env
 share=/usr/share/vigil-daemon
-firefox=/etc/firefox/policies/policies.json
+# Firefox and the browsers built on it. build-deb.bash fills in what the daemon knows.
+firefox_policies="@FIREFOX_POLICIES@"
 
 say() { echo "vigil-daemon: $*" >&2; }
 
@@ -25,14 +26,16 @@ if [ ! -e "$settings" ]; then
     install -m 0600 "$share/daemon.env" "$settings"
 fi
 
-# Firefox reads one file only, which may belong to somebody else, so an existing one stays.
-if [ ! -e "$firefox" ] && [ ! -L "$firefox" ]; then
-    install -d -m 0755 "${firefox%/*}"
-    install -m 0644 "$share/firefox-policies.json" "$firefox"
-elif [ "$(cat "$firefox")" != "$(cat "$share/firefox-policies.json")" ]; then
-    say "$firefox differs from the packaged policies and was left as it is. Unless it already"
-    say "holds those in $share/firefox-policies.json, add them, or Firefox can look names up without the filter."
-fi
+# Each of these browsers reads one file only, which may belong to somebody else, so an existing one stays.
+for policy in $firefox_policies; do
+    if [ ! -e "$policy" ] && [ ! -L "$policy" ]; then
+        install -d -m 0755 "${policy%/*}"
+        install -m 0644 "$share/firefox-policies.json" "$policy"
+    elif [ "$(cat "$policy")" != "$(cat "$share/firefox-policies.json")" ]; then
+        say "$policy differs from the packaged policies and was left as it is. Unless it already"
+        say "holds those in $share/firefox-policies.json, add them, or the browser can look names up without the filter."
+    fi
+done
 
 if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; then
     say "/etc/systemd/system/$unit overrides the unit in this package. If it is from an installation by hand,"
