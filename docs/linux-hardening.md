@@ -246,6 +246,8 @@ for kind in firefox librewolf zen waterfox floorp; do
 done
 ```
 
+**A search engine for the address bar.** If the policy denies `search-engines`, a browser whose own search engine is on that list can no longer search from its address bar. To set one, add `--search-engine duckduckgo` or `--search-engine google` to both `print-templates` commands above and run them again, also when the package installed the files. An upgrade of the package leaves them alone. If the packaged policies have changed as well, dpkg asks which to keep for the Chromium browsers, and it is best to run the commands once more. In the Chromium browsers the user cannot change it, and the address bar shows no suggestions from the search engine. In Firefox it is only the default: the user can choose another, and `search-engines` still blocks those on the list. Firefox needs version 139, or an ESR version.
+
 Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
 
 Verify inside browsers:
