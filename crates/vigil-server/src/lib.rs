@@ -6,6 +6,7 @@
 
 pub mod access_requests;
 pub mod alert_groups;
+pub mod alert_retries;
 pub mod api;
 pub mod block_suggestions;
 pub mod bootstrap;
