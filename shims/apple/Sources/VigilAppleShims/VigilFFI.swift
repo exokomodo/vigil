@@ -251,6 +251,68 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_key_holder_change)
     }
 
+    // Device client. `vigil_ffi.h` lists the fields of each request and answer.
+
+    /// Start trusted time again when the app or the device starts, before anything else about time.
+    public func resumeClock(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_resume_clock)
+    }
+
+    /// Look at both clocks, before each heartbeat and each decision that depends on time.
+    public func checkClock(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_check_clock)
+    }
+
+    /// Check the keys to pin and build the enrollment request. Nothing is sent, so the token is not used up.
+    public func prepareEnrollment(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_prepare_enrollment)
+    }
+
+    /// Check the server's answer against the pinned moderator key. On an error, pin and save nothing.
+    public func verifyEnrollment(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_enrollment)
+    }
+
+    /// Get the bytes that the device key has to sign for a request. Every request after enrollment needs it.
+    public func prepareDeviceRequest(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_prepare_device_request)
+    }
+
+    /// Check the signature and get the headers to send.
+    public func finishDeviceRequest(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_finish_device_request)
+    }
+
+    /// Number a heartbeat and get the bytes that the device key has to sign for it.
+    public func prepareHeartbeat(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_prepare_heartbeat)
+    }
+
+    /// Check the signature and get the body, which then goes out as a signed device request.
+    public func finishHeartbeat(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_finish_heartbeat)
+    }
+
+    /// Get the last_seq to save after a heartbeat without a verified answer.
+    public func settleFailedHeartbeat(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_settle_failed_heartbeat)
+    }
+
+    /// Check that the pinned server signed the answer for this device, and take over its time.
+    public func verifyHeartbeatAnswer(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_heartbeat_answer)
+    }
+
+    /// Check that the pinned moderator signed a grant for this device, and that it is not over or used up.
+    public func verifyGrant(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_grant)
+    }
+
+    /// Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now.
+    public func beginGrantUse(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_begin_grant_use)
+    }
+
     private func invokeRaw(
         _ requestJSON: String,
         fn: (UnsafePointer<CChar>?) -> UnsafeMutablePointer<CChar>?

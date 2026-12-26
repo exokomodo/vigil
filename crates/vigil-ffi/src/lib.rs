@@ -11,6 +11,8 @@
 //! - Success: `{"ok":true,"data":{...}}`
 //! - Failure: `{"ok":false,"error":"<message>"}`
 
+mod device;
+
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
@@ -39,7 +41,44 @@ struct FfiOkEnvelope<T: Serialize> {
 #[derive(Debug, Serialize)]
 struct FfiErrEnvelope {
     ok: bool,
-    error: String,
+    #[serde(flatten)]
+    error: FfiError,
+}
+
+/// Why a call was refused. Only the text is there for every function.
+#[derive(Debug, Default, Serialize)]
+struct FfiError {
+    #[serde(rename = "error")]
+    message: String,
+    /// The kind of refusal, for a caller that has to tell them apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    /// Kind of the tamper event to report for the refusal, with its severity and metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tamper_kind: Option<TamperEventKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tamper_severity: Option<TelemetrySeverity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tamper_metadata: Option<serde_json::Value>,
+}
+
+impl FfiError {
+    fn new(code: &'static str, reason: &impl ToString) -> Self {
+        Self {
+            message: reason.to_string(),
+            code: Some(code),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<String> for FfiError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
 }
 
 /// JSON request payload for `vigil_ffi_verify_policy`.
@@ -330,11 +369,8 @@ fn serialize_ok<T: Serialize>(data: T) -> *mut c_char {
     string_into_raw(&json)
 }
 
-fn serialize_err(msg: impl Into<String>) -> *mut c_char {
-    let envelope = FfiErrEnvelope {
-        ok: false,
-        error: msg.into(),
-    };
+fn serialize_err(error: FfiError) -> *mut c_char {
+    let envelope = FfiErrEnvelope { ok: false, error };
     let json = serde_json::to_string(&envelope)
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"internal serialization error\"}".to_owned());
     string_into_raw(&json)
@@ -365,26 +401,27 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
         .map_err(|e| format!("invalid UTF-8 input: {e}"))
 }
 
-fn run_ffi_json<Req, Resp, F>(request_json: *const c_char, handler: F) -> *mut c_char
+fn run_ffi_json<Req, Resp, E, F>(request_json: *const c_char, handler: F) -> *mut c_char
 where
     Req: for<'de> Deserialize<'de>,
     Resp: Serialize,
-    F: FnOnce(Req) -> Result<Resp, String>,
+    E: Into<FfiError>,
+    F: FnOnce(Req) -> Result<Resp, E>,
 {
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Resp, FfiError> {
         // SAFETY: `request_json` is checked for null inside `read_c_str` and must be a valid
         // NUL-terminated UTF-8 string supplied by the FFI caller.
         #[allow(unsafe_code)]
         let raw = unsafe { read_c_str(request_json)? };
         let req: Req =
             serde_json::from_str(&raw).map_err(|e| format!("invalid JSON request: {e}"))?;
-        handler(req)
+        handler(req).map_err(Into::into)
     }));
 
     match result {
         Ok(Ok(resp)) => serialize_ok(resp),
         Ok(Err(err)) => serialize_err(err),
-        Err(_) => serialize_err("internal panic across FFI boundary"),
+        Err(_) => serialize_err("internal panic across FFI boundary".to_owned().into()),
     }
 }
 
@@ -1206,7 +1243,7 @@ mod tests {
     };
 
     #[allow(unsafe_code)]
-    fn call_ffi(
+    pub(crate) fn call_ffi(
         func: unsafe extern "C" fn(*const c_char) -> *mut c_char,
         payload: &serde_json::Value,
     ) -> serde_json::Value {

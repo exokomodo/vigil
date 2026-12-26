@@ -20,15 +20,16 @@ use uuid::Uuid;
 use vigil_core::usage::local_day;
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
-    AppCategory, AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockGuard,
-    ClockHealth, ContentAnalysisState, CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
-    DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
-    HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
-    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
+    AppCategory, AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockHealth,
+    ContentAnalysisState, CryptoError, Decision, DecisionReason, DeviceClock, DeviceKeypair,
+    EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantUses, HealthFlags,
+    HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction,
+    OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
     PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
     TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
-    UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id, records_use,
-    sign_device_request, sign_heartbeat, verify_grant, verify_policy, verify_server_time,
+    UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant, check_release_holders,
+    device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
+    verify_policy, verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -121,6 +122,16 @@ pub enum DaemonError {
     InvalidState(String),
 }
 
+impl From<EnrollmentError> for DaemonError {
+    fn from(error: EnrollmentError) -> Self {
+        match error {
+            EnrollmentError::Crypto(err) => Self::Crypto(err),
+            EnrollmentError::Offline(err) => Self::Offline(err),
+            EnrollmentError::ModeratorNotAHolder => Self::InvalidState(error.to_string()),
+        }
+    }
+}
+
 /// Parameters for enrolling a Linux device with `vigil-server`.
 #[derive(Debug, Clone)]
 pub struct EnrollOptions {
@@ -145,18 +156,6 @@ pub struct EnrollOptions {
     /// Compiled `lists.blk` for the categories that the policy denies. It need not exist unless the
     /// policy names a list.
     pub category_list: PathBuf,
-}
-
-#[derive(Debug, Deserialize)]
-struct EnrollApiResponse {
-    device_id: String,
-    user_id: String,
-    moderator_pk_b64: String,
-    server_pk_b64: String,
-    offline_secret_b64: String,
-    initial_policy: Option<SignedEnvelope>,
-    server_unix_ts: u64,
-    server_time_sig_ed25519: String,
 }
 
 #[derive(Debug, Deserialize)]
@@ -255,13 +254,7 @@ pub struct DaemonAgent {
     offline_secret: OfflineSecret,
     offline_verifier: OfflineVerifier,
     policy_guard: PolicyVersionGuard,
-    clock_guard: ClockGuard,
-    /// Reading of the monotonic clock before the server was asked for the time of the current anchor.
-    anchor_asked_at: u64,
-    /// Reading at which the current anchor is placed: at least when the answer arrived.
-    anchor_placed_at: u64,
-    /// Whether the server confirmed the time since this process started.
-    server_time_known: bool,
+    clock: DeviceClock,
     nft_config: NftablesConfig,
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
@@ -396,8 +389,8 @@ impl DaemonAgent {
             .await;
         };
 
-        let clock_guard =
-            ClockGuard::new(wall_now_unix_ts, monotonic_now_secs, state.clock_high_water);
+        let clock =
+            DeviceClock::resume(wall_now_unix_ts, monotonic_now_secs, state.clock_high_water);
         let DaemonState {
             last_seq,
             offline_counter,
@@ -434,7 +427,7 @@ impl DaemonAgent {
                 offline_secret: OfflineSecret::parse_encoded(&state.offline_secret_b64)?,
                 server_pk: ServerPublicKey::from_base64url(&state.server_pk_b64)?,
             },
-            clock_guard,
+            clock,
             monotonic_now_secs,
             firewall_backend,
             upstream_resolver,
@@ -462,9 +455,7 @@ impl DaemonAgent {
         if let Some(envelope) = policy {
             agent.restore_policy(envelope, wall_now_unix_ts)?;
         }
-        let health = agent
-            .clock_guard
-            .sample(monotonic_now_secs, wall_now_unix_ts);
+        let health = agent.clock.check(monotonic_now_secs, wall_now_unix_ts);
         agent.dns_proxy.set_clock_health(health);
         agent.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
@@ -512,17 +503,20 @@ impl DaemonAgent {
         upstream_resolver: Arc<dyn UpstreamResolver>,
         store: Option<StateStore>,
     ) -> Result<Self, DaemonError> {
-        check_release_holders(&opts)?;
+        check_release_holders(&opts.release_holders, &opts.pinned_moderator_pk)?;
+        if opts.release_holders.has_only_one_holder() {
+            warn_about_single_holder();
+        }
         let device_keypair = DeviceKeypair::generate();
         let url = format!("{}/api/v1/enroll", opts.server_url.trim_end_matches('/'));
 
-        let body = serde_json::json!({
-            "enrollment_token": opts.enrollment_token,
-            "device_name": opts.device_name,
-            "platform": opts.platform,
-            "device_pk_b64": device_keypair.public_key().to_base64url(),
-            "protection_tier": opts.protection_tier,
-        });
+        let body = EnrollmentRequest::new(
+            opts.enrollment_token.clone(),
+            opts.device_name.clone(),
+            opts.platform.clone(),
+            device_keypair.public_key(),
+            opts.protection_tier,
+        );
 
         let asked = Instant::now();
         let resp = http_client()
@@ -539,55 +533,24 @@ impl DaemonAgent {
             )));
         }
 
-        let enrolled: EnrollApiResponse = resp
+        let answer: EnrollmentAnswer = resp
             .json()
             .await
             .map_err(|e| DaemonError::Http(e.to_string()))?;
         let answered_after = asked.elapsed();
 
-        // Verify the server's reported moderator key matches the out-of-band pinned key.
-        let server_mod_pk = ModeratorPublicKey::from_base64url(&enrolled.moderator_pk_b64)?;
-        if server_mod_pk != opts.pinned_moderator_pk {
-            return Err(DaemonError::Crypto(CryptoError::KeyIdMismatch {
-                envelope_key_id: server_mod_pk.key_id().to_owned(),
-                expected_key_id: opts.pinned_moderator_pk.key_id().to_owned(),
-            }));
-        }
-
-        let server_pk = ServerPublicKey::from_base64url(&enrolled.server_pk_b64)?;
-        let initial_ver = enrolled
-            .initial_policy
-            .as_ref()
-            .and_then(|env| {
-                serde_json::from_str::<PolicyBundle>(&env.payload_jcs)
-                    .ok()
-                    .map(|p| p.policy_version)
-            })
-            .unwrap_or(0);
-
-        verify_server_time(
-            &server_pk,
-            &enrolled.device_id,
-            enrolled.server_unix_ts,
-            initial_ver,
-            &enrolled.server_time_sig_ed25519,
-        )?;
-
-        let clock_guard = ClockGuard::new(
-            enrolled.server_unix_ts,
-            monotonic_now_secs,
-            enrolled.server_unix_ts,
-        );
+        let enrolled = answer.verify(&opts.pinned_moderator_pk)?;
+        let clock = DeviceClock::at_enrollment(enrolled.server_unix_ts, monotonic_now_secs);
         let mut agent = Self::assemble(
             opts,
             Identity {
                 device_id: enrolled.device_id,
                 user_id: Some(enrolled.user_id),
                 device_keypair,
-                offline_secret: OfflineSecret::parse_encoded(&enrolled.offline_secret_b64)?,
-                server_pk,
+                offline_secret: enrolled.offline_secret,
+                server_pk: enrolled.server_key,
             },
-            clock_guard,
+            clock,
             monotonic_now_secs,
             firewall_backend,
             upstream_resolver,
@@ -620,12 +583,12 @@ impl DaemonAgent {
     fn assemble(
         opts: EnrollOptions,
         identity: Identity,
-        clock_guard: ClockGuard,
+        clock: DeviceClock,
         monotonic_now_secs: u64,
         firewall_backend: Arc<dyn FirewallBackend>,
         upstream_resolver: Arc<dyn UpstreamResolver>,
     ) -> Self {
-        let trusted_now = clock_guard.high_water_unix_ts();
+        let trusted_now = clock.high_water_unix_ts();
         let mut dns_proxy = DnsProxy::new(
             default_placeholder_policy(&identity.device_id),
             ClockHealth::Verified { trusted_now },
@@ -653,10 +616,7 @@ impl DaemonAgent {
             ),
             offline_secret: identity.offline_secret,
             policy_guard: PolicyVersionGuard::default(),
-            clock_guard,
-            anchor_asked_at: monotonic_now_secs,
-            anchor_placed_at: monotonic_now_secs,
-            server_time_known: false,
+            clock,
             nft_config: opts.nft_config,
             firewall: FirewallWatchdog::new(firewall_backend),
             dns_proxy: Arc::new(dns_proxy),
@@ -734,7 +694,7 @@ impl DaemonAgent {
         let firewall = self
             .firewall
             .apply_policy(&verified.policy, &self.nft_config);
-        let now = self.clock_guard.high_water_unix_ts();
+        let now = self.clock.high_water_unix_ts();
         let (list, event) = self
             .category_list
             .load(&verified.policy, self.store.as_deref(), now);
@@ -768,11 +728,6 @@ impl DaemonAgent {
 
     /// Set trusted time to `server_unix_ts`, which answers a request made at `asked_at` after
     /// `answered_after`.
-    ///
-    /// Clocks are read in whole seconds. Anchored at `asked_at`, trusted time could therefore run ahead
-    /// of the server by a second and more, and the next honest server time would look like a rollback.
-    /// The anchor is placed at the first whole second after the answer instead, so trusted time is never
-    /// ahead of the server.
     fn anchor_clock(
         &mut self,
         server_unix_ts: u64,
@@ -780,17 +735,13 @@ impl DaemonAgent {
         answered_after: Duration,
         wall_unix_ts: u64,
     ) -> ClockHealth {
-        self.anchor_asked_at = asked_at;
-        self.anchor_placed_at = asked_at
-            .saturating_add(answered_after.as_secs())
-            .saturating_add(2);
-        let health = self.clock_guard.resync_server_time(
+        let health = self.clock.anchor(
             server_unix_ts,
-            self.anchor_placed_at,
+            asked_at,
+            answered_after.as_secs(),
             wall_unix_ts,
         );
         self.dns_proxy.set_clock_health(health);
-        self.server_time_known = true;
         self.note_server_time(server_unix_ts);
         health
     }
@@ -834,7 +785,7 @@ impl DaemonAgent {
         state.user_id.clone_from(&self.user_id);
         state.last_seq = self.heartbeat_seq;
         state.offline_counter = self.offline_counter;
-        state.clock_high_water = self.clock_guard.high_water_unix_ts();
+        state.clock_high_water = self.clock.high_water_unix_ts();
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
@@ -881,7 +832,7 @@ impl DaemonAgent {
         let Some(policy) = &self.active_policy else {
             return false;
         };
-        let now = self.clock_guard.high_water_unix_ts();
+        let now = self.clock.high_water_unix_ts();
         let (list, event) = self.category_list.load(policy, self.store.as_deref(), now);
         self.dns_proxy.set_category_list(list);
         let queued = event.is_some();
@@ -916,7 +867,7 @@ impl DaemonAgent {
         };
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
-            ts: self.clock_guard.high_water_unix_ts(),
+            ts: self.clock.high_water_unix_ts(),
             severity: kind.report_rule().min_severity,
             kind,
             metadata: serde_json::json!(report),
@@ -1046,7 +997,7 @@ impl DaemonAgent {
         let offset = utc_offset_min?;
         self.usage_day.start(wall_unix_ts, offset);
         let at = Moment {
-            clock: self.peek_clock(monotonic_secs, wall_unix_ts),
+            clock: self.clock.peek(monotonic_secs, wall_unix_ts),
             utc_offset_min,
         };
         // The limits go by the trusted time, which stands still while the computer sleeps. Until it is corrected
@@ -1082,7 +1033,7 @@ impl DaemonAgent {
             return;
         }
         let at = Moment {
-            clock: self.peek_clock(monotonic_secs, wall_unix_ts),
+            clock: self.clock.peek(monotonic_secs, wall_unix_ts),
             utc_offset_min: Some(sample.utc_offset_min),
         };
         let (evaluator, single_use) = self.app_evaluators();
@@ -1112,7 +1063,7 @@ impl DaemonAgent {
             return;
         }
         let at = Moment {
-            clock: self.peek_clock(monotonic_secs, wall_unix_ts),
+            clock: self.clock.peek(monotonic_secs, wall_unix_ts),
             utc_offset_min,
         };
         let (evaluator, _) = self.app_evaluators();
@@ -1156,7 +1107,7 @@ impl DaemonAgent {
         };
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
-            ts: self.clock_guard.high_water_unix_ts(),
+            ts: self.clock.high_water_unix_ts(),
             severity: kind.report_rule().min_severity,
             kind,
             metadata,
@@ -1338,50 +1289,17 @@ impl DaemonAgent {
         )
     }
 
-    fn clock_reading(&self, monotonic_secs: u64) -> u64 {
-        // A reading taken after the server was asked is no regression, even if the anchor lies a moment
-        // ahead of it.
-        if monotonic_secs >= self.anchor_asked_at {
-            monotonic_secs.max(self.anchor_placed_at)
-        } else {
-            monotonic_secs
-        }
-    }
-
-    /// The health of the clock, without an event for each look. A wall clock that is far off is remembered,
-    /// so that the next heartbeat reports it even if it was set right again by then.
-    fn peek_clock(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> ClockHealth {
-        let mut guard = self.clock_guard.clone();
-        let health = guard.sample(self.clock_reading(monotonic_secs), wall_unix_ts);
-        if health.is_tampered()
-            && wall_unix_ts.abs_diff(health.trusted_now()) > DEFAULT_MAX_WALL_DRIFT_SECS
-        {
-            self.clock_guard = guard;
-        }
-        health
-    }
-
-    /// Sample [`ClockGuard`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
+    /// Sample [`DeviceClock`], update [`DnsProxy`], and enqueue `CLOCK_TAMPER` if tampered.
     pub fn check_clock(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> ClockHealth {
-        let reading = self.clock_reading(monotonic_secs);
-        let health = self.clock_guard.sample(reading, wall_unix_ts);
+        let health = self.clock.check(monotonic_secs, wall_unix_ts);
         self.dns_proxy.set_clock_health(health);
-        if let ClockHealth::Tampered {
-            reason,
-            trusted_now,
-            detected_wall_ts,
-        } = health
-        {
+        if let Some(metadata) = health.tamper_metadata() {
             self.pending_events.push(TelemetryEvent {
                 event_id: format!("evt_{}", Uuid::new_v4().simple()),
-                ts: trusted_now,
+                ts: health.trusted_now(),
                 severity: TelemetrySeverity::HighTamper,
                 kind: TamperEventKind::ClockTamper,
-                metadata: serde_json::json!({
-                    "reason": reason,
-                    "trusted_now": trusted_now,
-                    "detected_wall_ts": detected_wall_ts,
-                }),
+                metadata,
             });
         }
         health
@@ -1449,7 +1367,7 @@ impl DaemonAgent {
             .await
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
-        let trusted_now = self.clock_guard.high_water_unix_ts().max(wall_unix_ts);
+        let trusted_now = self.clock.high_water_unix_ts().max(wall_unix_ts);
         // The guard counts a policy that waits for its list only when it is applied.
         let applied = self.policy_guard.clone();
         self.policy_guard = self.guard_for_new_policy();
@@ -1526,8 +1444,8 @@ impl DaemonAgent {
             }
         };
 
-        let health_flags = self.measure_health(clock_tamper_detected).await;
-        let clock_was_unknown = !self.server_time_known;
+        let health_flags = self.measure_health().await;
+        let clock_was_unknown = !self.clock.is_confirmed();
 
         self.collect_telemetry();
         let batch = self.pending_events.next_batch();
@@ -1614,7 +1532,7 @@ impl DaemonAgent {
             clock_tamper_detected,
             unenrolled,
             more_to_report: self.has_unsent_events()
-                || (clock_was_unknown && self.server_time_known),
+                || (clock_was_unknown && self.clock.is_confirmed()),
         })
     }
 
@@ -1769,13 +1687,13 @@ impl DaemonAgent {
     ///
     /// Whatever cannot be measured is false, and the server treats the device as degraded. Leaving a flag
     /// out would say "unknown", but servers up to 0.2.0 refuse such a heartbeat.
-    async fn measure_health(&mut self, clock_tamper_detected: bool) -> HealthFlags {
+    async fn measure_health(&mut self) -> HealthFlags {
         HealthFlags {
             dns_proxy_active: Some(self.dns_proxy.answers_queries().await),
             network_filter_active: Some(self.firewall_enforced()),
             device_owner_or_mdm_active: Some(people_lack_root()),
             // After a restart, the time is only what the wall clock says until the server confirms it.
-            clock_verified: Some(self.server_time_known && !clock_tamper_detected),
+            clock_verified: Some(self.clock.is_verified()),
             local_ai_state: Some(ContentAnalysisState::Disabled.into()),
         }
     }
@@ -1807,10 +1725,7 @@ impl DaemonAgent {
                 error: DaemonError::Http(format!(
                     "POST /api/v1/heartbeat failed ({status}): {text}"
                 )),
-                // The server stores nothing when it refuses a request. A conflict means that it already
-                // has the number, and an error on its side may come after it stored the heartbeat.
-                maybe_recorded: !status.is_client_error()
-                    || matches!(status, StatusCode::CONFLICT | StatusCode::REQUEST_TIMEOUT),
+                maybe_recorded: heartbeat_may_be_recorded(status.as_u16()),
             });
         }
 
@@ -1952,27 +1867,21 @@ impl DaemonAgent {
         let mut browser_grants = Vec::new();
         let mut unreadable = BTreeSet::new();
         for entry in payload.grants {
-            let verified = match serde_json::from_value::<SignedEnvelope>(entry.clone()) {
-                Ok(envelope) => verify_grant(&envelope, &self.pinned_moderator_pk)
-                    .map_err(|err| (err.to_string(), signed_grant_id(&envelope, &err)))
-                    .and_then(refuse_single_signature_release)
-                    .map(|verified| (verified, envelope)),
-                Err(err) => Err((err.to_string(), None)),
-            };
-            let (verified, envelope) = match verified {
+            let checked = check_device_grant(&entry, &self.pinned_moderator_pk, &self.device_id);
+            let (verified, envelope) = match checked {
                 Ok(verified) => verified,
-                Err((error, grant_id)) => {
+                Err(refusal) => {
+                    let Some(metadata) = refusal.report() else {
+                        continue;
+                    };
                     let fingerprint = sha256_hex(entry.to_string().as_bytes());
                     if !self.unreadable_grants.contains(&fingerprint) {
-                        self.report_unreadable_grant(&error, grant_id.as_deref(), wall_unix_ts);
+                        self.report_unreadable_grant(&refusal, metadata, wall_unix_ts);
                     }
                     unreadable.insert(fingerprint);
                     continue;
                 }
             };
-            if verified.grant.device_id != self.device_id {
-                continue;
-            }
             browser_grants.extend(BrowserGrant::new(&verified.grant, envelope));
             verified_grants.push(verified.grant);
         }
@@ -2028,22 +1937,19 @@ impl DaemonAgent {
     }
 
     /// Record that the server handed over a grant that this device does not apply.
-    ///
-    /// No event kind names this. `POLICY_ROLLBACK_ATTEMPT` is the closest: rules arrived that the device
-    /// refused.
-    fn report_unreadable_grant(&mut self, error: &str, grant_id: Option<&str>, now_ts: u64) {
-        tracing::warn!(error, grant_id, "skipped a grant");
+    fn report_unreadable_grant(
+        &mut self,
+        refusal: &GrantRefusal,
+        metadata: serde_json::Value,
+        now_ts: u64,
+    ) {
+        tracing::warn!(error = %refusal, grant_id = refusal.signed_grant_id(), "skipped a grant");
         self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
             ts: now_ts,
             severity: TelemetrySeverity::HighTamper,
             kind: TamperEventKind::PolicyRollbackAttempt,
-            metadata: serde_json::json!({
-                "reason": "grant_not_applied",
-                "signed_by_moderator": grant_id.is_some(),
-                "grant_id": grant_id,
-                "error": error,
-            }),
+            metadata,
         });
     }
 
@@ -2216,43 +2122,6 @@ fn first_permitted(
         .active_app_grants(app.as_str(), at.clock)
         .find(|grant| ledger.permits(grant, at.clock.trusted_now()))
         .map(|grant| grant.grant_id.clone())
-}
-
-/// ID of a grant that the moderator signed and this version cannot read, such as one with a new scope.
-/// `None` if the signature is not known to be good, because then nothing in the grant is to be read.
-fn signed_grant_id(envelope: &SignedEnvelope, err: &CryptoError) -> Option<String> {
-    // `verify_grant` reads the payload last, so this error means that everything before it was right.
-    let CryptoError::InvalidPayloadJson(_) = err else {
-        return None;
-    };
-    let payload: serde_json::Value = serde_json::from_str(&envelope.payload_jcs).ok()?;
-    Some(payload["grant_id"].as_str().unwrap_or_default().to_owned())
-}
-
-fn refuse_single_signature_release(
-    verified: VerifiedGrant,
-) -> Result<VerifiedGrant, (String, Option<String>)> {
-    if verified.grant.scope == GrantScope::Unenroll {
-        return Err((
-            "a release needs the signatures of several key holders".to_owned(),
-            Some(verified.grant.grant_id),
-        ));
-    }
-    Ok(verified)
-}
-
-/// Checked before the enrollment token is used up.
-fn check_release_holders(opts: &EnrollOptions) -> Result<(), DaemonError> {
-    let holders = &opts.release_holders;
-    if !holders.keys().contains(&opts.pinned_moderator_pk) {
-        return Err(DaemonError::InvalidState(
-            "the pinned moderator is not among the release key holders".to_owned(),
-        ));
-    }
-    if holders.has_only_one_holder() {
-        warn_about_single_holder();
-    }
-    Ok(())
 }
 
 fn warn_about_single_holder() {

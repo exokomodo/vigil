@@ -256,7 +256,8 @@ tells the daemon the end, which then holds for the whole device, also if the dae
 search results whose pictures are hidden is not blocked, so it begins no use. The daemon tells the extension the ends that it has
 saved, and the extension takes the earlier one. Neither can make the other's hour longer.
 
-The C ABI does not look at `single_use`, and no shim passes it a grant today.
+In the C ABI, `vigil_ffi_begin_grant_use` begins a use and returns the record to save. The functions that decide on
+traffic do not look at `single_use`, and no shim passes them a grant today.
 
 ## Key check-up
 
@@ -688,8 +689,8 @@ The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its
-`ClockGuard` (`crates/vigil-core/src/clock.rs`). The guard works out trusted time from the last
-anchor plus the monotonic clock. It reports tampering when:
+`ClockGuard` (`crates/vigil-core/src/clock.rs`), through `DeviceClock` in `device_clock.rs`. The guard works out
+trusted time from the last anchor plus the monotonic clock. It reports tampering when:
 
 - the wall clock moves backwards,
 - the wall clock drifts more than 300 seconds from trusted time,

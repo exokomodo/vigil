@@ -70,6 +70,22 @@ impl DevicePublicKey {
         self.verifying_key.to_bytes()
     }
 
+    /// Take a raw Ed25519 signature that something else made with the private key, such as the platform's key
+    /// store. Returns its unpadded base64url form.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CryptoError::InvalidSignature`] if this key did not sign `message`.
+    pub fn accept_signature(
+        &self,
+        message: &[u8],
+        signature: &[u8],
+    ) -> Result<String, CryptoError> {
+        let encoded = URL_SAFE_NO_PAD.encode(signature);
+        self.verify_raw(message, &encoded)?;
+        Ok(encoded)
+    }
+
     /// Verify a base64url Ed25519 signature over `message`.
     ///
     /// # Errors
@@ -355,12 +371,49 @@ pub fn sign_heartbeat(
     payload: HeartbeatPayload,
     keypair: &DeviceKeypair,
 ) -> Result<SignedHeartbeat, CryptoError> {
-    let msg = build_heartbeat_signing_message(&payload)?;
+    let msg = heartbeat_signing_message(&payload)?;
     let signature_ed25519 = keypair.sign_raw(&msg);
     Ok(SignedHeartbeat {
         payload,
         signature_ed25519,
     })
+}
+
+/// The bytes that the device key signs for `payload`, for a key that Vigil cannot read.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::Jcs`] if canonicalization fails.
+pub fn heartbeat_signing_message(payload: &HeartbeatPayload) -> Result<Vec<u8>, CryptoError> {
+    build_heartbeat_signing_message(payload)
+}
+
+/// Complete a heartbeat with a raw signature over [`heartbeat_signing_message`].
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] if `public_key` did not sign this payload.
+pub fn attach_heartbeat_signature(
+    payload: HeartbeatPayload,
+    signature: &[u8],
+    public_key: &DevicePublicKey,
+) -> Result<SignedHeartbeat, CryptoError> {
+    let msg = heartbeat_signing_message(&payload)?;
+    let signature_ed25519 = public_key.accept_signature(&msg, signature)?;
+    Ok(SignedHeartbeat {
+        payload,
+        signature_ed25519,
+    })
+}
+
+/// Whether the server may have stored a heartbeat that it answered with the HTTP status `status`, and not with a
+/// signed time. Its sequence number must then not be used again, because that would look like a replay.
+///
+/// The server stores nothing when it refuses a request. A conflict means that it already has the number, and an
+/// error on its side may come after it stored the heartbeat.
+#[must_use]
+pub const fn heartbeat_may_be_recorded(status: u16) -> bool {
+    !matches!(status, 400..=499) || matches!(status, 408 | 409)
 }
 
 /// Verify a [`SignedHeartbeat`] against the device's pinned [`DevicePublicKey`].
@@ -408,8 +461,9 @@ pub fn sign_device_request(
     timestamp: u64,
     body: &[u8],
 ) -> String {
-    let msg = build_device_request_message(method, path, timestamp, body);
-    keypair.sign_raw(&msg)
+    keypair.sign_raw(&device_request_signing_message(
+        method, path, timestamp, body,
+    ))
 }
 
 /// Verify an authenticated device HTTP request signature.
@@ -425,7 +479,7 @@ pub fn verify_device_request(
     body: &[u8],
     sig_b64: &str,
 ) -> Result<(), CryptoError> {
-    let msg = build_device_request_message(method, path, timestamp, body);
+    let msg = device_request_signing_message(method, path, timestamp, body);
     public_key.verify_raw(&msg, sig_b64)
 }
 
@@ -466,7 +520,14 @@ fn build_heartbeat_signing_message(payload: &impl Serialize) -> Result<Vec<u8>, 
     Ok(msg)
 }
 
-fn build_device_request_message(method: &str, path: &str, timestamp: u64, body: &[u8]) -> Vec<u8> {
+/// The bytes that the device key signs for a request, for a key that Vigil cannot read.
+#[must_use]
+pub fn device_request_signing_message(
+    method: &str,
+    path: &str,
+    timestamp: u64,
+    body: &[u8],
+) -> Vec<u8> {
     let body_hash = hex_encode(&Sha256::digest(body));
     let mut msg = Vec::new();
     msg.extend_from_slice(DEVICE_REQUEST_DOMAIN_PREFIX);
@@ -506,6 +567,22 @@ fn hex_encode(bytes: &[u8]) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_refused_heartbeat_frees_its_number() {
+        for (status, recorded) in [
+            (200, true),
+            (400, false),
+            (401, false),
+            (408, true),
+            (409, true),
+            (429, false),
+            (500, true),
+            (503, true),
+        ] {
+            assert_eq!(heartbeat_may_be_recorded(status), recorded, "{status}");
+        }
+    }
 
     #[test]
     fn device_heartbeat_and_request_and_server_time_signatures_round_trip() {

@@ -95,6 +95,121 @@ char *vigil_ffi_verify_release(const char *request_json);
  */
 char *vigil_ffi_verify_key_holder_change(const char *request_json);
 
+/*
+ * Device client. No function takes the device's private key: a "prepare" function returns the bytes to sign, the
+ * platform's key store signs them with Ed25519, and the "finish" function checks the signature. Binary values are
+ * standard base64. Keys (_pk_b64) are unpadded base64url, as the server sends them.
+ *
+ * On an error these functions may add a "code" beside "error": wrong_key, invalid_signature, invalid_key,
+ * unreadable, moderator_not_a_holder, invalid_holders, another_device, needs_cosigned_release, not_yet_valid,
+ * expired or already_used. If the refusal has to be reported, tamper_kind, tamper_severity and tamper_metadata are
+ * there too. Report the same refused message once.
+ */
+
+/**
+ * Start trusted time again when the app or the device starts, before anything else about time.
+ * high_water_unix_ts is the value that was saved last. monotonic_secs has to come from a clock that also counts
+ * during sleep, and always from the same one. clock_verified stays false until the server has answered.
+ * Request JSON: { high_water_unix_ts, monotonic_secs, wall_unix_ts }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_resume_clock(const char *request_json);
+
+/**
+ * Look at both clocks, before each heartbeat and each decision that depends on time.
+ * Store data.clock in place of the one passed in, and save data.high_water_unix_ts. Report a tamper_kind.
+ * Pass data.trusted_now and data.clock_tampered on to the evaluation functions.
+ * Request JSON: { clock, monotonic_secs, wall_unix_ts }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_check_clock(const char *request_json);
+
+/**
+ * Check the keys to pin and build the enrollment request. Nothing is sent, so the token is not used up.
+ * POST the decoded body to data.path as JSON, without device headers. Pin data.holders if the device enrolls.
+ * Request JSON: { enrollment_token, device_name, platform, device_pk_b64, protection_tier, moderator_pk_b64, release_holder_pks_b64, release_threshold }
+ * Response data: { path, body_b64, holders, only_one_holder }
+ */
+char *vigil_ffi_prepare_enrollment(const char *request_json);
+
+/**
+ * Check the server's answer against the pinned moderator key. On an error, pin and save nothing.
+ * The token is used up, so save the data before anything else. initial_policy is NOT verified: pass it to
+ * vigil_ffi_verify_policy.
+ * Request JSON: { answer, moderator_pk_b64, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts }
+ * Response data: { device_id, user_id, server_pk_b64, offline_secret_b64, device_short_id_hex, initial_policy, + the data of check_clock }
+ */
+char *vigil_ffi_verify_enrollment(const char *request_json);
+
+/**
+ * Get the bytes that the device key has to sign for a request. Every request after enrollment needs it.
+ * timestamp is the wall clock in Unix seconds.
+ * Request JSON: { method, path, timestamp, body_b64? }
+ * Response data: { message_b64 }
+ */
+char *vigil_ffi_prepare_device_request(const char *request_json);
+
+/**
+ * Check the signature and get the headers to send.
+ * signature_b64 holds the 64 bytes of the Ed25519 signature over the decoded message_b64.
+ * Request JSON: { method, path, timestamp, body_b64?, device_id, device_pk_b64, signature_b64 }
+ * Response data: { headers }
+ */
+char *vigil_ffi_finish_device_request(const char *request_json);
+
+/**
+ * Number a heartbeat and get the bytes that the device key has to sign for it.
+ * heartbeat is a HeartbeatPayload without seq. Leave out of its health_flags what was not measured; clock_verified
+ * is filled in from clock. Save data.seq as last_seq before the heartbeat is sent.
+ * Request JSON: { last_seq, clock, heartbeat }
+ * Response data: { seq, payload_json, message_b64 }
+ */
+char *vigil_ffi_prepare_heartbeat(const char *request_json);
+
+/**
+ * Check the signature and get the body, which then goes out as a signed device request.
+ * Pass payload_json back exactly as it came.
+ * Request JSON: { payload_json, device_pk_b64, signature_b64 }
+ * Response data: { path, body_b64 }
+ */
+char *vigil_ffi_finish_heartbeat(const char *request_json);
+
+/**
+ * Get the last_seq to save after a heartbeat without a verified answer.
+ * connected is false only if no connection was made. status is the HTTP status, if an answer arrived. Keep the
+ * events and send them again.
+ * Request JSON: { seq, connected, status? }
+ * Response data: { last_seq }
+ */
+char *vigil_ffi_settle_failed_heartbeat(const char *request_json);
+
+/**
+ * Check that the pinned server signed the answer for this device, and take over its time.
+ * Forget the events and counters that were sent only if data.acknowledged is true. Treat an error like a failed
+ * heartbeat, with its status.
+ * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, + the data of check_clock }
+ */
+char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
+
+/**
+ * Check that the pinned moderator signed a grant for this device, and that it is not over or used up.
+ * envelope is an entry of the server's list, unchanged. grant_uses is {} at first. Only data.grant may go to the
+ * evaluation functions. They do not look at single_use: if data.records_use is true, evaluate without the grant
+ * first, and use it only if that blocks and vigil_ffi_begin_grant_use then returns ok.
+ * Request JSON: { envelope, moderator_pk_b64, device_id, grant_uses, trusted_now }
+ * Response data: { grant, payload_sha256_hex, moderator_key_id, active, records_use }
+ */
+char *vigil_ffi_verify_grant(const char *request_json);
+
+/**
+ * Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now.
+ * Save data.grant_uses before the grant opens anything. If that fails, keep blocking.
+ * Request JSON: { envelope, moderator_pk_b64, device_id, grant_uses, trusted_now }
+ * Response data: { grant_uses, ends_at }
+ */
+char *vigil_ffi_begin_grant_use(const char *request_json);
+
 /**
  * Release a UTF-8 JSON string returned by any `vigil_ffi_*` function.
  * Passing NULL is a safe no-op.

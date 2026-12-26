@@ -1,0 +1,647 @@
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use serde_json::{Value, json};
+use vigil_core::{
+    DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, SINGLE_USE_SECS, ServerKeypair,
+    sign_grant, sign_server_time, verify_device_request, verify_heartbeat_json,
+};
+
+use super::*;
+use crate::tests::call_ffi;
+
+const NOW: u64 = 1_797_532_800;
+const DEVICE: &str = "dev_ffi_client";
+
+type Function = unsafe extern "C" fn(*const c_char) -> *mut c_char;
+
+fn accept(function: Function, request: &Value) -> Value {
+    let mut answer = call_ffi(function, request);
+    assert_eq!(answer["ok"], true, "{answer}");
+    answer["data"].take()
+}
+
+fn refuse(function: Function, request: &Value, code: &str) -> Value {
+    let answer = call_ffi(function, request);
+    assert_eq!(answer["ok"], false, "{answer}");
+    assert_eq!(answer["code"], code, "{answer}");
+    assert_eq!(answer.get("data"), None);
+    answer
+}
+
+/// `request` with one field replaced.
+fn with(request: &Value, field: &str, value: impl Into<Value>) -> Value {
+    let mut changed = request.clone();
+    changed[field] = value.into();
+    changed
+}
+
+fn decode(field: &Value) -> Vec<u8> {
+    BASE64_STANDARD
+        .decode(field.as_str().expect("text"))
+        .expect("base64")
+}
+
+/// Sign as a platform's key store does: it gets the bytes and gives back 64 raw ones.
+fn key_store_signs(key: &DeviceKeypair, message_b64: &Value) -> String {
+    let signature = key.sign_raw(&decode(message_b64));
+    BASE64_STANDARD.encode(URL_SAFE_NO_PAD.decode(signature).expect("base64url"))
+}
+
+fn assert_needs_every_field(function: Function, request: &Value) {
+    for field in request.as_object().expect("object").keys() {
+        let mut without = request.clone();
+        without.as_object_mut().expect("object").remove(field);
+        assert_eq!(call_ffi(function, &without)["ok"], false, "{field}");
+    }
+}
+
+fn enrollment_answer(moderator: &ModeratorKeypair, server: &ServerKeypair) -> Value {
+    json!({
+        "device_id": DEVICE,
+        "user_id": "usr_ffi",
+        "moderator_pk_b64": moderator.public_key().to_base64url(),
+        "moderator_key_id": moderator.key_id(),
+        "server_pk_b64": server.public_key().to_base64url(),
+        "offline_secret_b64": OfflineSecret::from_bytes([7; 32]).to_base64url(),
+        "initial_policy": null,
+        "server_unix_ts": NOW,
+        "server_time_sig_ed25519": sign_server_time(server, DEVICE, NOW, 0),
+    })
+}
+
+fn enrollment(moderator: &ModeratorKeypair, server: &ServerKeypair) -> Value {
+    json!({
+        "answer": enrollment_answer(moderator, server),
+        "moderator_pk_b64": moderator.public_key().to_base64url(),
+        "asked_at_monotonic_secs": 100,
+        "answered_after_secs": 1,
+        "wall_unix_ts": NOW,
+    })
+}
+
+/// The clock of a device that has just enrolled.
+fn enrolled_clock() -> Value {
+    let request = enrollment(&ModeratorKeypair::generate(), &ServerKeypair::generate());
+    accept(vigil_ffi_verify_enrollment, &request)["clock"].take()
+}
+
+fn check_clock(clock: &Value, monotonic_secs: u64, wall_unix_ts: u64) -> Value {
+    accept(
+        vigil_ffi_check_clock,
+        &json!({ "clock": clock, "monotonic_secs": monotonic_secs, "wall_unix_ts": wall_unix_ts }),
+    )
+}
+
+#[test]
+fn an_enrollment_request_is_built_only_with_keys_that_can_be_pinned() {
+    let device = DeviceKeypair::generate();
+    let [moderator, second] = [(); 2].map(|()| ModeratorKeypair::generate());
+    let keys = [&moderator, &second].map(|key| key.public_key().to_base64url());
+    let request = json!({
+        "enrollment_token": "token",
+        "device_name": "phone",
+        "platform": "android",
+        "device_pk_b64": device.public_key().to_base64url(),
+        "protection_tier": "TIER_1_STANDARD",
+        "moderator_pk_b64": keys[0],
+        "release_holder_pks_b64": keys,
+        "release_threshold": 2,
+    });
+    let data = accept(vigil_ffi_prepare_enrollment, &request);
+    assert_eq!(data["path"], "/api/v1/enroll");
+    assert_eq!(data["only_one_holder"], false);
+    assert_eq!(data["holders"]["holders"], json!(keys));
+    let body: Value = serde_json::from_slice(&decode(&data["body_b64"])).expect("JSON");
+    assert_eq!(
+        body,
+        json!({
+            "enrollment_token": "token",
+            "device_name": "phone",
+            "platform": "android",
+            "device_pk_b64": device.public_key().to_base64url(),
+            "protection_tier": "TIER_1_STANDARD",
+        })
+    );
+    let alone = with(&request, "release_holder_pks_b64", json!([keys[0]]));
+    let data = accept(vigil_ffi_prepare_enrollment, &alone);
+    assert_eq!(data["only_one_holder"], true);
+
+    for (field, value, code) in [
+        (
+            "release_holder_pks_b64",
+            json!([keys[1]]),
+            "moderator_not_a_holder",
+        ),
+        ("release_threshold", json!(1), "invalid_holders"),
+        ("release_threshold", json!(3), "invalid_holders"),
+        ("device_pk_b64", json!("AAAA"), "invalid_key"),
+        ("moderator_pk_b64", json!("AAAA"), "invalid_key"),
+    ] {
+        refuse(
+            vigil_ffi_prepare_enrollment,
+            &with(&request, field, value),
+            code,
+        );
+    }
+    assert_needs_every_field(vigil_ffi_prepare_enrollment, &request);
+}
+
+#[test]
+fn an_enrollment_answer_needs_the_pinned_moderator_and_the_server_that_it_names() {
+    let moderator = ModeratorKeypair::generate();
+    let server = ServerKeypair::generate();
+    let request = enrollment(&moderator, &server);
+    let data = accept(vigil_ffi_verify_enrollment, &request);
+    assert_eq!(data["device_id"], DEVICE);
+    assert_eq!(data["user_id"], "usr_ffi");
+    assert_eq!(data["server_pk_b64"], server.public_key().to_base64url());
+    let short_id = data["device_short_id_hex"].as_str().expect("text");
+    assert_eq!(
+        crate::parse_hex_4(short_id).expect("hex"),
+        device_short_id(DEVICE)
+    );
+    assert_eq!(data["initial_policy"], Value::Null);
+    assert_eq!(data["trusted_now"], NOW);
+    assert_eq!(data["clock_verified"], true);
+    assert_eq!(data["tamper_kind"], Value::Null);
+
+    let stranger = ModeratorKeypair::generate().public_key().to_base64url();
+    refuse(
+        vigil_ffi_verify_enrollment,
+        &with(&request, "moderator_pk_b64", stranger),
+        "wrong_key",
+    );
+    let answer = &request["answer"];
+    for changed in [
+        with(answer, "device_id", "dev_other"),
+        with(answer, "server_unix_ts", NOW + 1),
+        with(
+            answer,
+            "server_pk_b64",
+            ServerKeypair::generate().public_key().to_base64url(),
+        ),
+    ] {
+        refuse(
+            vigil_ffi_verify_enrollment,
+            &with(&request, "answer", changed),
+            "invalid_signature",
+        );
+    }
+    // A device whose own clock is wrong enrolls, and its clock counts as tampered with.
+    let data = accept(
+        vigil_ffi_verify_enrollment,
+        &with(&request, "wall_unix_ts", NOW - 7_200),
+    );
+    assert_eq!(data["clock_tampered"], true);
+    assert_eq!(data["clock_verified"], false);
+    assert_eq!(data["trusted_now"], NOW);
+    assert_needs_every_field(vigil_ffi_verify_enrollment, &request);
+}
+
+#[test]
+fn a_device_request_is_signed_outside_and_checked() {
+    let device = DeviceKeypair::generate();
+    let body = br#"{"events":[]}"#;
+    let request = json!({
+        "method": "POST",
+        "path": "/api/v1/events",
+        "timestamp": NOW,
+        "body_b64": BASE64_STANDARD.encode(body),
+    });
+    let message = accept(vigil_ffi_prepare_device_request, &request);
+    let mut finish = request.clone();
+    finish["device_id"] = DEVICE.into();
+    finish["device_pk_b64"] = device.public_key().to_base64url().into();
+    finish["signature_b64"] = key_store_signs(&device, &message["message_b64"]).into();
+    let data = accept(vigil_ffi_finish_device_request, &finish);
+    let headers = &data["headers"];
+    assert_eq!(headers["X-Device-Id"], DEVICE);
+    assert_eq!(headers["X-Device-Timestamp"], NOW.to_string());
+    verify_device_request(
+        device.public_key(),
+        "POST",
+        "/api/v1/events",
+        NOW,
+        body,
+        headers["X-Device-Signature"].as_str().expect("text"),
+    )
+    .expect("the server accepts it");
+
+    let other = DeviceKeypair::generate();
+    for (field, value) in [
+        ("device_pk_b64", json!(other.public_key().to_base64url())),
+        (
+            "signature_b64",
+            json!(key_store_signs(&other, &message["message_b64"])),
+        ),
+        ("signature_b64", json!("")),
+        ("timestamp", json!(NOW + 1)),
+        ("path", json!("/api/v1/heartbeat")),
+        ("method", json!("GET")),
+        ("body_b64", json!("")),
+    ] {
+        refuse(
+            vigil_ffi_finish_device_request,
+            &with(&finish, field, value),
+            "invalid_signature",
+        );
+    }
+    let not_base64 = with(&request, "body_b64", "!");
+    let answer = call_ffi(vigil_ffi_prepare_device_request, &not_base64);
+    assert_eq!(answer["ok"], false);
+}
+
+fn heartbeat_request(clock: &Value) -> Value {
+    json!({
+        "last_seq": 41,
+        "clock": clock,
+        "heartbeat": {
+            "device_id": DEVICE,
+            "device_unix_ts": NOW,
+            "monotonic_uptime_sec": 100,
+            "active_policy_version": 3,
+            "active_policy_sha256": "",
+            "platform": "android",
+            "os_version": "16",
+            "client_version": "0.3.0",
+            "protection_tier": "TIER_1_STANDARD",
+            // The caller cannot vouch for its own clock.
+            "health_flags": { "dns_proxy_active": true, "clock_verified": true },
+            "counters_since_last": {},
+            "events": [{
+                "event_id": "evt_1",
+                "ts": NOW,
+                "severity": "HIGH_TAMPER",
+                "kind": "CLOCK_TAMPER",
+                "metadata": { "ratio": 1.0 },
+            }],
+        },
+    })
+}
+
+#[test]
+fn a_heartbeat_is_signed_outside_and_checked() {
+    let device = DeviceKeypair::generate();
+    let request = heartbeat_request(&enrolled_clock());
+    let prepared = accept(vigil_ffi_prepare_heartbeat, &request);
+    assert_eq!(prepared["seq"], 42);
+    let finish = json!({
+        "payload_json": prepared["payload_json"],
+        "device_pk_b64": device.public_key().to_base64url(),
+        "signature_b64": key_store_signs(&device, &prepared["message_b64"]),
+    });
+    let data = accept(vigil_ffi_finish_heartbeat, &finish);
+    assert_eq!(data["path"], "/api/v1/heartbeat");
+    let body: Value = serde_json::from_slice(&decode(&data["body_b64"])).expect("JSON");
+    verify_heartbeat_json(&body, device.public_key()).expect("the server accepts it");
+    assert_eq!(body["seq"], 42);
+    assert_eq!(body["events"][0]["event_id"], "evt_1");
+    // What was not measured is left out, and never filled in.
+    assert_eq!(
+        body["health_flags"],
+        json!({ "dns_proxy_active": true, "clock_verified": true })
+    );
+
+    let other = DeviceKeypair::generate();
+    let renumbered = finish["payload_json"]
+        .as_str()
+        .expect("text")
+        .replace("\"seq\":42", "\"seq\":43");
+    for (field, value) in [
+        ("payload_json", renumbered),
+        ("device_pk_b64", other.public_key().to_base64url()),
+        (
+            "signature_b64",
+            key_store_signs(&other, &prepared["message_b64"]),
+        ),
+        // A signature over a device request does not pass for one over a heartbeat.
+        ("signature_b64", {
+            let message = accept(
+                vigil_ffi_prepare_device_request,
+                &json!({ "method": "POST", "path": "/api/v1/heartbeat", "timestamp": NOW }),
+            );
+            key_store_signs(&device, &message["message_b64"])
+        }),
+    ] {
+        refuse(
+            vigil_ffi_finish_heartbeat,
+            &with(&finish, field, value),
+            "invalid_signature",
+        );
+    }
+    assert_needs_every_field(vigil_ffi_finish_heartbeat, &finish);
+}
+
+#[test]
+fn a_heartbeat_tells_only_what_the_clock_shows_and_loses_no_field() {
+    let clock = enrolled_clock();
+    let moved = check_clock(&clock, 160, NOW - 3_600);
+    assert_eq!(moved["tamper_kind"], "CLOCK_TAMPER");
+    let restarted = accept(
+        vigil_ffi_resume_clock,
+        &json!({ "high_water_unix_ts": NOW, "monotonic_secs": 3, "wall_unix_ts": NOW + 60 }),
+    );
+    for unverified in [&moved["clock"], &restarted["clock"]] {
+        let prepared = accept(vigil_ffi_prepare_heartbeat, &heartbeat_request(unverified));
+        let payload = prepared["payload_json"].as_str().expect("text");
+        let payload: Value = serde_json::from_str(payload).expect("JSON");
+        assert_eq!(payload["health_flags"]["clock_verified"], false);
+    }
+
+    let request = heartbeat_request(&clock);
+    assert_needs_every_field(vigil_ffi_prepare_heartbeat, &request);
+    for field in request["heartbeat"].as_object().expect("object").keys() {
+        let mut heartbeat = request["heartbeat"].clone();
+        heartbeat.as_object_mut().expect("object").remove(field);
+        let answer = call_ffi(
+            vigil_ffi_prepare_heartbeat,
+            &with(&request, "heartbeat", heartbeat),
+        );
+        assert_eq!(answer["ok"], false, "{field}");
+    }
+    let last = with(&request, "last_seq", u64::MAX);
+    assert_eq!(call_ffi(vigil_ffi_prepare_heartbeat, &last)["ok"], false);
+}
+
+#[test]
+fn a_sequence_number_is_used_again_only_if_the_server_cannot_have_it() {
+    for (connected, status, last_seq) in [
+        (false, None, 41),
+        (true, None, 42),
+        (true, Some(400), 41),
+        (true, Some(409), 42),
+        (true, Some(503), 42),
+        // Answered, and the time in the answer had a wrong signature.
+        (true, Some(200), 42),
+    ] {
+        let data = accept(
+            vigil_ffi_settle_failed_heartbeat,
+            &json!({ "seq": 42, "connected": connected, "status": status }),
+        );
+        assert_eq!(data["last_seq"], last_seq, "{connected} {status:?}");
+    }
+    let unknown = call_ffi(vigil_ffi_settle_failed_heartbeat, &json!({ "seq": 42 }));
+    assert_eq!(unknown["ok"], false);
+}
+
+fn heartbeat_answer(server: &ServerKeypair, device_id: &str, server_unix_ts: u64) -> Value {
+    json!({
+        "server_unix_ts": server_unix_ts,
+        "latest_policy_version": 4,
+        "pending_grant_ids": ["grt_1"],
+        "server_time_sig_ed25519": sign_server_time(server, device_id, server_unix_ts, 4),
+        "usage_schema_version": 2,
+    })
+}
+
+#[test]
+fn a_heartbeat_answer_needs_the_pinned_server_and_a_time_from_after_the_request() {
+    let server = ServerKeypair::generate();
+    let clock = enrolled_clock();
+    let request = json!({
+        "answer": heartbeat_answer(&server, DEVICE, NOW + 600),
+        "device_id": DEVICE,
+        "server_pk_b64": server.public_key().to_base64url(),
+        "clock": check_clock(&clock, 700, NOW + 600)["clock"],
+        "asked_at_monotonic_secs": 700,
+        "answered_after_secs": 0,
+        "wall_unix_ts": NOW + 600,
+        "active_policy_version": 3,
+    });
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["fetch_policy"], true);
+    assert_eq!(data["fetch_grants"], true);
+    assert_eq!(data["usage_schema_version"], 2);
+    assert_eq!(data["trusted_now"], NOW + 600);
+    assert_eq!(data["clock_verified"], true);
+    let current = with(&request, "active_policy_version", 4);
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &current);
+    assert_eq!(data["fetch_policy"], false);
+
+    let stranger = ServerKeypair::generate();
+    let good = &request["answer"];
+    for (field, value) in [
+        (
+            "answer",
+            heartbeat_answer(&stranger, DEVICE, NOW + 600), // the wrong key
+        ),
+        (
+            "answer",
+            heartbeat_answer(&server, "dev_other", NOW + 600), // another device
+        ),
+        ("answer", with(good, "server_unix_ts", NOW + 601)),
+        ("answer", with(good, "latest_policy_version", 3)),
+        ("server_pk_b64", json!(stranger.public_key().to_base64url())),
+        ("device_id", json!("dev_other")),
+    ] {
+        refuse(
+            vigil_ffi_verify_heartbeat_answer,
+            &with(&request, field, value),
+            "invalid_signature",
+        );
+    }
+
+    // An earlier answer again, with and without a look at the clock before the request.
+    let earlier = with(
+        &request,
+        "answer",
+        heartbeat_answer(&server, DEVICE, NOW + 60),
+    );
+    for replayed in [earlier.clone(), with(&earlier, "clock", clock)] {
+        let data = accept(vigil_ffi_verify_heartbeat_answer, &replayed);
+        assert_eq!(data["acknowledged"], false);
+        assert_eq!(data["clock_tampered"], true);
+        assert_eq!(data["clock_verified"], false);
+        // The answer to the enrollment took a second, and the anchor lies two after it.
+        assert_eq!(data["trusted_now"], NOW + 597);
+        assert_eq!(data["tamper_kind"], "CLOCK_TAMPER");
+        assert_eq!(data["tamper_metadata"]["reason"], "trusted_time_regression");
+    }
+    assert_needs_every_field(vigil_ffi_verify_heartbeat_answer, &request);
+}
+
+#[test]
+fn a_changed_clock_is_found_and_trusted_time_does_not_follow_it() {
+    let clock = enrolled_clock();
+    let fine = check_clock(&clock, 160, NOW + 60);
+    assert_eq!(fine["clock_tampered"], false);
+    // The answer took a second, and the anchor lies two after it.
+    assert_eq!(fine["trusted_now"], NOW + 57);
+
+    for (monotonic_secs, wall_unix_ts, trusted_now) in [
+        (3_700, NOW, NOW + 3_597),
+        (160, NOW + 86_400, NOW + 57),
+        // The device was started again, and did not go through `vigil_ffi_resume_clock`.
+        (5, NOW + 60, NOW),
+    ] {
+        let found = check_clock(&clock, monotonic_secs, wall_unix_ts);
+        assert_eq!(found["clock_tampered"], true);
+        assert_eq!(found["trusted_now"], trusted_now);
+        assert_eq!(found["tamper_severity"], "HIGH_TAMPER");
+        assert_eq!(found["tamper_metadata"]["detected_wall_ts"], wall_unix_ts);
+        // Setting it right again does not hide that.
+        let later = check_clock(&found["clock"], monotonic_secs + 60, trusted_now + 60);
+        assert_eq!(later["clock_tampered"], true);
+    }
+
+    let resume = json!({
+        "high_water_unix_ts": NOW,
+        "monotonic_secs": 3,
+        "wall_unix_ts": NOW + 60,
+    });
+    let data = accept(vigil_ffi_resume_clock, &resume);
+    assert_eq!(data["clock_tampered"], false);
+    assert_eq!(data["clock_verified"], false);
+    let data = accept(
+        vigil_ffi_resume_clock,
+        &with(&resume, "wall_unix_ts", NOW - 1),
+    );
+    assert_eq!(data["clock_tampered"], true);
+    assert_eq!(data["trusted_now"], NOW);
+    assert_needs_every_field(vigil_ffi_resume_clock, &resume);
+    let check = json!({ "clock": clock, "monotonic_secs": 1, "wall_unix_ts": NOW });
+    assert_needs_every_field(vigil_ffi_check_clock, &check);
+}
+
+fn grant(scope: GrantScope) -> UnlockGrant {
+    UnlockGrant {
+        grant_id: "grt_ffi".to_owned(),
+        device_id: DEVICE.to_owned(),
+        issued_by_moderator_id: "mod_ffi".to_owned(),
+        scope,
+        reason: String::new(),
+        not_before: NOW,
+        expires_at: NOW + 10 * SINGLE_USE_SECS,
+        single_use: true,
+    }
+}
+
+fn grant_request(grant: &UnlockGrant, signer: &ModeratorKeypair) -> Value {
+    json!({
+        "envelope": sign_grant(grant, signer).expect("sign grant"),
+        "moderator_pk_b64": signer.public_key().to_base64url(),
+        "device_id": DEVICE,
+        "grant_uses": {},
+        "trusted_now": NOW,
+    })
+}
+
+#[test]
+fn a_grant_needs_the_pinned_moderator_this_device_and_its_time() {
+    let moderator = ModeratorKeypair::generate();
+    let site = grant(GrantScope::AllowDomain("docs.example.test".to_owned()));
+    let request = grant_request(&site, &moderator);
+    let data = accept(vigil_ffi_verify_grant, &request);
+    assert_eq!(data["grant"], json!(site));
+    assert_eq!(data["active"], true);
+    assert_eq!(data["records_use"], true);
+    assert_eq!(data["moderator_key_id"], moderator.key_id());
+
+    // A grant for later is kept, and opens nothing yet.
+    let early = with(&request, "trusted_now", NOW - 1);
+    assert_eq!(accept(vigil_ffi_verify_grant, &early)["active"], false);
+    refuse(vigil_ffi_begin_grant_use, &early, "not_yet_valid");
+
+    let stranger = ModeratorKeypair::generate();
+    let mut disguised = grant_request(&site, &stranger)["envelope"].clone();
+    disguised["moderator_key_id"] = moderator.key_id().into();
+    let release = grant_request(&grant(GrantScope::Unenroll), &moderator);
+    for function in [
+        vigil_ffi_verify_grant as Function,
+        vigil_ffi_begin_grant_use,
+    ] {
+        for (field, value, code, reported) in [
+            (
+                "envelope",
+                grant_request(&site, &stranger)["envelope"].clone(),
+                "wrong_key",
+                true,
+            ),
+            ("envelope", disguised.clone(), "invalid_signature", true),
+            ("envelope", json!({}), "unreadable", true),
+            (
+                "envelope",
+                release["envelope"].clone(),
+                "needs_cosigned_release",
+                true,
+            ),
+            ("device_id", json!("dev_other"), "another_device", false),
+            ("trusted_now", json!(site.expires_at + 1), "expired", false),
+            (
+                "grant_uses",
+                json!({ "grt_ffi": NOW - 1 }),
+                "already_used",
+                false,
+            ),
+        ] {
+            let refusal = refuse(function, &with(&request, field, value), code);
+            if reported {
+                assert_eq!(refusal["tamper_kind"], "POLICY_ROLLBACK_ATTEMPT");
+                assert_eq!(refusal["tamper_severity"], "HIGH_TAMPER");
+                assert_eq!(refusal["tamper_metadata"]["reason"], "grant_not_applied");
+            } else {
+                assert_eq!(refusal.get("tamper_kind"), None, "{code}");
+            }
+        }
+        assert_needs_every_field(function, &request);
+    }
+}
+
+#[test]
+fn a_single_use_grant_works_for_one_use() {
+    let moderator = ModeratorKeypair::generate();
+    let site = grant(GrantScope::AllowDomain("docs.example.test".to_owned()));
+    let request = grant_request(&site, &moderator);
+    let ends_at = NOW + SINGLE_USE_SECS;
+    let begun = accept(vigil_ffi_begin_grant_use, &request);
+    assert_eq!(begun["ends_at"], ends_at);
+    assert_eq!(begun["grant_uses"], json!({ "grt_ffi": ends_at }));
+
+    let request = with(&request, "grant_uses", begun["grant_uses"].clone());
+    let last = with(&request, "trusted_now", ends_at);
+    let again = accept(vigil_ffi_begin_grant_use, &last);
+    assert_eq!(again["ends_at"], ends_at, "the same use goes on");
+    let over = with(&request, "trusted_now", ends_at + 1);
+    refuse(vigil_ffi_verify_grant, &over, "already_used");
+    refuse(vigil_ffi_begin_grant_use, &over, "already_used");
+
+    let many = UnlockGrant {
+        single_use: false,
+        ..site
+    };
+    let request = grant_request(&many, &moderator);
+    let data = accept(vigil_ffi_begin_grant_use, &request);
+    assert_eq!(data["grant_uses"], json!({}));
+    assert_eq!(data["ends_at"], many.expires_at);
+}
+
+#[test]
+fn every_function_answers_a_call_without_a_request() {
+    for function in [
+        vigil_ffi_resume_clock as Function,
+        vigil_ffi_check_clock,
+        vigil_ffi_prepare_enrollment,
+        vigil_ffi_verify_enrollment,
+        vigil_ffi_prepare_device_request,
+        vigil_ffi_finish_device_request,
+        vigil_ffi_prepare_heartbeat,
+        vigil_ffi_finish_heartbeat,
+        vigil_ffi_settle_failed_heartbeat,
+        vigil_ffi_verify_heartbeat_answer,
+        vigil_ffi_verify_grant,
+        vigil_ffi_begin_grant_use,
+    ] {
+        assert_eq!(call_ffi(function, &json!("text"))["ok"], false);
+        // SAFETY: null is a documented input, and the answer is freed once, right after it is read.
+        #[allow(unsafe_code)]
+        let answer = unsafe {
+            let answer = function(std::ptr::null());
+            assert!(!answer.is_null());
+            let text = std::ffi::CStr::from_ptr(answer).to_str().expect("UTF-8");
+            let text = text.to_owned();
+            crate::vigil_ffi_string_free(answer);
+            text
+        };
+        assert!(answer.contains("null input pointer"), "{answer}");
+    }
+}
