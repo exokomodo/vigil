@@ -292,10 +292,12 @@ async fn a_burst_of_enrollments_from_one_source_is_limited_without_affecting_oth
         h.enroll(home, enroll_body()).await,
         StatusCode::TOO_MANY_REQUESTS
     );
-    assert_eq!(
-        h.enroll("203.0.113.9:4000", enroll_body()).await,
-        StatusCode::NOT_FOUND
-    );
+    // Two sources can share a counter, once in 65,536 times. Three others do not all share the one of `home`.
+    let mut others = Vec::new();
+    for source in ["203.0.113.9:1", "203.0.113.10:1", "203.0.113.11:1"] {
+        others.push(h.enroll(source, enroll_body()).await);
+    }
+    assert!(others.contains(&StatusCode::NOT_FOUND));
 
     h.clock.advance(ENROLL_SOURCE_LIMIT.window_secs);
     assert_eq!(h.enroll(home, enroll_body()).await, StatusCode::NOT_FOUND);
