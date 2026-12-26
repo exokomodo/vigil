@@ -1,0 +1,5 @@
+Package: maven org.jetbrains.kotlinx:kotlinx-coroutines-android 1.9.0
+Package: maven org.jetbrains.kotlinx:kotlinx-coroutines-core-jvm 1.9.0
+License: Apache-2.0
+Source: LICENSE.txt https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/d8d6f8f37978b8e202d93b34f23f101df9c5724d/LICENSE.txt
+Source: NOTICE.txt https://raw.githubusercontent.com/Kotlin/kotlinx.coroutines/d8d6f8f37978b8e202d93b34f23f101df9c5724d/license/NOTICE.txt

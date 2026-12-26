@@ -29,6 +29,7 @@ docs/                  architecture pages, onboarding, hardening guides (CC0)
 etc/nginx/             nginx config for the homepage
 git/hooks/             pre-commit and commit-msg hooks
 scripts/               scripts that the Makefile and the hooks call
+third-party/licenses/  licence texts of packages that come without one
 ```
 
 ### Nested guides
@@ -86,9 +87,11 @@ these matter day to day.
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
 | `make test/unit/desktop` | The KWin script and the GNOME Shell extension, against stand-ins for both desktops. Needs Node.js |
+| `make test/unit/licenses` | The script that collects licence texts. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium and a real Firefox with managed settings, in a namespace that leaves your browsers' settings alone. Needs Linux, both browsers and Node.js; add `/chromium` or `/firefox` for one of them. Not part of `make test` |
-| `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/` |
+| `make build/licenses` | The licence texts of the compiled-in packages, in `target/`. Run it after a dependency change: [`CONTRIBUTING.md`](CONTRIBUTING.md#licences-of-dependencies) |
+| `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/`. Needs Node.js |
 | `make test/deb` | Builds that package, then installs, upgrades and removes it in a container. Needs root (`SUDO=sudo`), `debootstrap` and `systemd-nspawn`. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
@@ -127,14 +130,14 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 
 | Job | What it runs |
 | --- | --- |
-| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, `test/unit/desktop` and `test/e2e/linux` |
+| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, `test/unit/desktop`, `test/unit/licenses` and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` and `test/e2e/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |
 | Spelling & Markdown | `check/spelling` and `check/markdown` |
 | Swift Package Build | `build/shims/apple`, `build/shims/apple/ios` and `test/unit/shims/apple`, on macOS |
 | Android Shim Build | Checks the Gradle wrapper jar against Gradle's published checksums, then `build/shims/android` and `test/unit/shims/android` |
-| Release Build | The release binaries for macOS, Linux and Windows |
+| Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
 | Debian Package | `test/deb` |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |

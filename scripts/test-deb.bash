@@ -167,6 +167,9 @@ inside() {
   all_filled /usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com/{metadata.json,extension.js,front.js} ||
     fail "the GNOME extension is missing"
   ok "the GNOME extension is there"
+  grep -q 'disclaims copyright' /usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt ||
+    fail "the licence texts of the dependencies are missing, or SQLite's is"
+  ok "the licence texts of the dependencies are there"
 
   step "Purge before anything was enrolled"
   packages purge vigil-daemon

@@ -48,6 +48,7 @@ vigil/
 ├── data/                      # CC0-1.0 SafeSearch rewrite maps & keyword taxonomies
 ├── docs/                      # CC0-1.0 OS hardening runbooks, DNS gateway guide, and local AI privacy spec
 ├── LICENSE                    # MIT-0 ("MIT No Attribution", Copyright 2026 ExoKomodo)
+├── third-party/licenses/      # Licence texts of packages that come without one
 └── .github/CODEOWNERS         # * @exokomodo/admins
 ```
 
@@ -160,3 +161,4 @@ make help              # List every target
 
 - **Code (`crates/`, scripts, tooling, shims, web assets, `browser-ext/`):** Dedicated to the public domain under **[MIT-0 (MIT No Attribution)](./LICENSE)** (`Copyright 2026 ExoKomodo`).
 - **Non-Code Data & Documentation (`data/`, `docs/`):** Dedicated to the public domain under **[CC0 1.0 Universal](./data/LICENSE)** (`CC0-1.0`).
+- **Dependencies** keep their own licences. Releases after 0.2.0 have the texts in `THIRD-PARTY-LICENSES.txt`, and [`CONTRIBUTING.md`](./CONTRIBUTING.md#licences-of-dependencies) says how that file is made.

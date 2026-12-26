@@ -1,0 +1,3 @@
+Package: maven org.jetbrains:annotations 23.0.0
+License: Apache-2.0
+Source: LICENSE.txt https://raw.githubusercontent.com/JetBrains/java-annotations/5d06c0c48e0a4fe44b2bc0d5d3e8b113c7a57de2/LICENSE.txt

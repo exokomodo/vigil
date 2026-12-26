@@ -122,6 +122,8 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
   not publish.
 - `make build/shims/android/ffi` puts `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. Gradle refuses
   to build an app without them, but does not notice that they are old. `make build/shims/android` does both steps.
+- Each build puts the licence texts of its libraries into the app, with Node.js. A new or updated library fails the build
+  until its text is there: [`CONTRIBUTING.md`](../CONTRIBUTING.md#licences-of-dependencies).
 - Never commit those libraries or Gradle's output. `.gitignore` lists both.
 - The bridge calls C symbols by name through JNA. A misspelled function compiles, and fails when it is first
   called. The unit tests call each function that `VigilDeviceClient` uses.
