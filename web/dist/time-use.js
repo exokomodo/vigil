@@ -44,7 +44,8 @@ export function timeUseNotesHtml(week, format, escape, label) {
     const parts = [
         `<p class="muted">From ${escape(week.from)} to ${escape(week.to)}, all devices together. A day marked incomplete overlaps a silent period, so a device may have used time it never reported. Time not measured is when a device was on, but could not tell which app was in front.</p>`,
     ];
-    if (week.days.some((day) => browserReported(day) > 0)) {
+    const fromBrowser = week.days.some((day) => browserReported(day) > 0);
+    if (fromBrowser) {
         parts.push('<p class="muted">Time marked as reported by the browser is part of the totals. It was not measured by the device.</p>');
     }
     if (week.days.some((day) => day.unread_not_stated)) {
@@ -60,7 +61,8 @@ export function timeUseNotesHtml(week, format, escape, label) {
         parts.push(`<ul>${week.outliers.map((line) => `<li>${escape(line)}</li>`).join("")}</ul>`);
     }
     const count = (n) => (n === null ? "unknown" : String(n));
-    parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.</p>`);
+    const notCounted = fromBrowser ? " A limit that names one browser does not count time that only the browser reported." : "";
+    parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.${notCounted}</p>`);
     parts.push(signedLimitsHtml(week.signed_limits, escape, label));
     const s = week.silence;
     parts.push(`<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`);

@@ -114,7 +114,9 @@ field ignores it. The Linux daemon measures and reports limits, and no client en
 | `mode` | `strict` (default) blocks once a rule is reached; `soft` only warns |
 
 `include_websites` needs a daily budget and a `category:` entry. A limit that covers the browser itself does not count
-websites on top, because all of the time in a browser that the device recognises counts already. A client older than the field counts apps only, and
+websites on top, because all of its time counts already, once. That holds with and without `include_websites`. Where the device
+cannot tell which app is in front and only the browser extension says that a browser is, a limit on `category:browsers`
+counts that time. A limit that names one browser does not, because the extension does not say which one it is. A client older than the field counts apps only, and
 so does every limit that was signed without it.
 
 A limit sets at least one rule, and a policy holds at most 64 limits. `check_policy_limits` in
@@ -574,7 +576,8 @@ Linux daemon sends it, with time in apps only from X11, Hyprland, sway, KDE Plas
 sessions it sends the time that a connected browser extension knows of, by category, with the app ID `web-browser`. The
 [Android app](./platforms.md#android) sends time in apps too. iOS, macOS
 and Windows do not send any (#32, #33), no client sends a website (#38), and nothing enforces a limit yet. The Linux daemon also sends
-two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only:
+two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only. For
+a browser that only its extension reported the app is `web-browser`:
 
 - `vigil.limit.reached`: a rule of a limit was reached, or the app was in use during blocked hours or a curfew. Sent
   once a day for each rule.

@@ -70,6 +70,7 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
     };
     assert.match(both(60), /60s reported<br>by the browser<\/span><br><span class="muted">90s not measured/);
     assert.match(both(60), /It was not measured by the device\./);
+    assert.match(both(60), /A limit that names one browser does not count time that only the browser reported\./);
     for (const too_little of [null, 0, 59]) {
       assert.doesNotMatch(both(too_little), /browser/);
     }

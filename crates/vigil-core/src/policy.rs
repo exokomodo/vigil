@@ -329,15 +329,15 @@ impl AppLimit {
     }
 
     /// Whether time on websites of `category` counts toward the daily budget, seen in the browser `browser_id`. It
-    /// does not when the limit covers that browser itself, because all of its time counts then. `None` is a browser
-    /// that the device cannot tell, whose own time it does not count.
+    /// does not when the limit covers that browser itself, because all of its time counts then, once. A browser that
+    /// the device cannot tell has the ID [`UNNAMED_BROWSER_APP_ID`](crate::UNNAMED_BROWSER_APP_ID), so
+    /// `category:browsers` covers it and the ID of one browser does not.
     #[must_use]
-    pub fn counts_websites(&self, browser_id: Option<&str>, category: AppCategory) -> bool {
-        let covers_browser = |id: &str| self.applies_to(id, &[AppCategory::Browsers.as_str()]);
+    pub fn counts_websites(&self, browser_id: &str, category: AppCategory) -> bool {
         self.include_websites
             && self.daily_budget_minutes.is_some()
             && targets_app(&self.apps, "", &[category.as_str()])
-            && !browser_id.is_some_and(covers_browser)
+            && !self.applies_to(browser_id, &[AppCategory::Browsers.as_str()])
     }
 
     fn budget_is_used_up(&self, usage: LimitUsage) -> bool {
@@ -1281,7 +1281,7 @@ impl PolicyEvaluator {
     #[must_use]
     pub fn evaluate_websites_with_usage(
         &self,
-        browser_id: Option<&str>,
+        browser_id: &str,
         category: AppCategory,
         clock: ClockHealth,
         usage: impl Fn(&AppLimit) -> Option<LimitUsage>,
@@ -2117,16 +2117,38 @@ mod tests {
         let old =
             r#"{"id":"video","apps":["category:video"],"daily_budget_minutes":60,"mode":"soft"}"#;
         let limit: AppLimit = serde_json::from_str(old).expect("limit");
-        assert!(!limit.counts_websites(Some("firefox"), AppCategory::Video));
+        assert!(!limit.counts_websites("firefox", AppCategory::Video));
         assert_eq!(serde_json::to_string(&limit).expect("json"), old);
 
         let new = AppLimit {
             include_websites: true,
             ..limit
         };
-        assert!(new.counts_websites(Some("firefox"), AppCategory::Video));
+        assert!(new.counts_websites("firefox", AppCategory::Video));
         let written = serde_json::to_string(&new).expect("json");
         assert!(written.contains(r#""include_websites":true"#), "{written}");
+    }
+
+    #[test]
+    fn websites_in_a_browser_that_nobody_can_name_count_unless_the_limit_covers_all_browsers() {
+        for (apps, on_top) in [
+            (&["category:video"][..], true),
+            (&["category:video", "firefox"][..], true),
+            (&["category:video", "category:browsers"][..], false),
+            (&["category:browsers"][..], false),
+        ] {
+            let limit = AppLimit {
+                apps: apps.iter().map(|&app| app.to_owned()).collect(),
+                include_websites: true,
+                ..limited_policy(LimitMode::Strict).apps.limits.remove(0)
+            };
+            let unnamed = crate::UNNAMED_BROWSER_APP_ID;
+            assert_eq!(
+                limit.counts_websites(unnamed, AppCategory::Video),
+                on_top,
+                "{apps:?}"
+            );
+        }
     }
 
     #[test]
@@ -2139,12 +2161,7 @@ mod tests {
         };
         let decide = |policy: &PolicyBundle, clock| {
             let evaluator = PolicyEvaluator::new(policy.clone());
-            evaluator.evaluate_websites_with_usage(
-                Some("firefox"),
-                AppCategory::Social,
-                clock,
-                |_| None,
-            )
+            evaluator.evaluate_websites_with_usage("firefox", AppCategory::Social, clock, |_| None)
         };
         assert!(decide(&policy, tampered).is_allowed());
         policy.apps.limits[0].include_websites = true;
