@@ -5,6 +5,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use serde::Serialize;
 use serde_json::Value;
 
 use crate::app_limits::is_app_target;
@@ -12,8 +13,8 @@ use crate::block_choices::BlockChoices;
 use crate::policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
     EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, LocalTimeContext,
-    PolicyBundle, SafeSearchConfig, SafeSearchLevel, Weekday, domain_matches_pattern,
-    normalize_rule_pattern, window_is_active,
+    PolicyBundle, SafeSearchConfig, SafeSearchLevel, Weekday, normalize_rule_pattern,
+    window_is_active,
 };
 use crate::url_filter::{KeywordListRegistry, normalize_path_pattern};
 
@@ -28,7 +29,8 @@ const WEEK: [Weekday; 7] = [
 ];
 
 /// Whether a change protects less or more. The order is the one to show them in.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
+#[serde(rename_all = "snake_case")]
 pub enum ChangeEffect {
     /// Something that was blocked, limited or reported is so no longer, or less.
     Loosens,
@@ -49,7 +51,7 @@ impl ChangeEffect {
 }
 
 /// One difference between two policies.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
 pub struct PolicyChange {
     /// Whether it protects less or more.
     pub effect: ChangeEffect,
@@ -816,11 +818,10 @@ fn named_apps(apps: &AppsConfig) -> Vec<String> {
 
 /// Whether one of `patterns` applies to everything that `site` does.
 fn covers(patterns: &BTreeSet<String>, site: &str) -> bool {
-    let subdomains = site.strip_prefix("*.");
-    patterns.iter().any(|pattern| {
-        subdomains.is_none_or(|_| pattern.starts_with("*."))
-            && domain_matches_pattern(subdomains.unwrap_or(site), pattern)
-    })
+    let name = site.strip_prefix("*.").unwrap_or(site);
+    let after_dots = name.match_indices('.').map(|(dot, _)| &name[dot + 1..]);
+    let mut parents = std::iter::once(name).chain(after_dots);
+    patterns.contains(site) || parents.any(|parent| patterns.contains(&format!("*.{parent}")))
 }
 
 fn curfew_window(curfew: &AppSchedule) -> LimitSchedule {

@@ -639,6 +639,11 @@ fn remaining_calls() -> Vec<Call> {
             "mod/alerts/channels/chn_1",
             json!({ "enabled": false }),
         ),
+        call(
+            Method::POST,
+            "mod/policies/compare",
+            json!({ "policy": {} }),
+        ),
         call(Method::POST, &passcode, Value::Null),
         call(Method::DELETE, &passcode, Value::Null),
         call(Method::POST, format!("{passcode}/confirm"), Value::Null),
