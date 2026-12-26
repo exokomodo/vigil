@@ -4,6 +4,7 @@
 
 pub mod antibypass;
 pub mod app_limits;
+pub mod app_time;
 pub mod block_choices;
 pub mod blocklist;
 pub mod browsers;
@@ -20,10 +21,12 @@ pub mod jcs;
 pub mod journal;
 pub mod key_check;
 pub mod key_text;
+pub mod limit_reports;
 pub mod list_sources;
 pub mod log_chain;
 pub mod media;
 pub mod mobileconfig;
+pub mod never_closed;
 pub mod offline;
 pub mod policy;
 pub mod policy_changes;
@@ -52,6 +55,7 @@ pub use app_limits::{
     MAX_LIMIT_ID_LEN, MAX_LIMIT_SCHEDULES, MAX_OPENS_PER_DAY, PolicyLimitError,
     check_policy_limits,
 };
+pub use app_time::{APP_TIME_LOOKAHEAD_SECS, AppTimeLeft};
 pub use block_choices::{BlockChoice, BlockChoices, SearchSwitch};
 pub use blocklist::{
     BLOCKLIST_ENTRY_LEN, BLOCKLIST_HEADER_LEN, BLOCKLIST_MAGIC, Blocklist, BlocklistBuilder,
@@ -109,6 +113,7 @@ pub use key_text::{
     KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,
     parse_moderator_key,
 };
+pub use limit_reports::{AppLimitReport, LimitProblemReason};
 pub use list_sources::{
     ListSource, ListSourceError, ListSourceSummary, ListSources, blocked_help_site,
     denied_help_sites, is_help_site, keep_help_sites_open,
@@ -125,6 +130,7 @@ pub use mobileconfig::{
     PlistError, PlistValue, deterministic_profile_uuid, parse_plist_dict, render_mdm_command_plist,
     render_mdm_enrollment_mobileconfig, render_mobileconfig, xml_escape, xml_unescape,
 };
+pub use never_closed::is_never_closed;
 pub use offline::{
     Challenge, DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR, OFFLINE_DOMAIN, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, RATE_LIMIT_WINDOW_SECS, compute_response_code,

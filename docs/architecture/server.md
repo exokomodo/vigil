@@ -370,6 +370,11 @@ labelled fields. No key is left out, and metadata that the fields cannot repeat 
 [report about browsers](./protocol.md#browsers) of each device, read from `tamper_events`. A device that never sent one is
 left out, and `not_covered` is `null` when the report cannot be read. `category_coverage` is the same for the
 [report about denied categories](./protocol.md#denied-categories), with a `report` that is `null` when it cannot be read.
+`limit_enforcement` is the same for the
+[report about enforcing app limits](./protocol.md#whether-app-limits-are-enforced). For each device the console shows
+"Enforced", "Only measured" or "Unknown". It is unknown if there is no report, if the report cannot be read or is about another
+version of the policy, and if a device that reported "Enforced" is missing now. No client sends these reports yet, so
+every real device shows "Unknown".
 
 Each entry in `users` on `/api/v1/mod/dashboard` carries the caller's assignment `role`. When that role is `viewer`,
 the console shows the read-only badge and disables ally check-in, sign-in code, request-resolution and offline-code

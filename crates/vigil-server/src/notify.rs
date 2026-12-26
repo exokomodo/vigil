@@ -107,6 +107,9 @@ impl AlertKind {
             Self::Event(TamperEventKind::CategoryNotBlocked) => {
                 "A category that the policy denies is not blocked"
             }
+            Self::Event(TamperEventKind::AppLimitNotEnforced) => {
+                "A strict app limit was not enforced"
+            }
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
             Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",

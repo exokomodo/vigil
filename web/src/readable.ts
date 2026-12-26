@@ -85,6 +85,19 @@ export interface CategoryCoverage {
   list_uploaded_at: number | null;
 }
 
+export interface LimitEnforcement {
+  device_id: string;
+  reported_at: number;
+  report: { policy_version: number; limit_id?: string; problem?: string } | null;
+}
+
+const LIMIT_PROBLEMS: Record<string, string> = {
+  helper_missing: "The part of Vigil that enforces them is not installed or cannot be reached.",
+  no_answer: "The part of Vigil that enforces them did not answer.",
+  refused: "The part of Vigil that enforces them refused.",
+  still_running: "An app went on running after its limit.",
+};
+
 const ACTING_ROLES = new Set(["primary", "backup", "quorum_cosigner"]);
 
 const ROLE_LABELS: Record<string, [string, string]> = {
@@ -138,6 +151,8 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   BROWSERS_COVERED: "Browsers covered, or fewer problems with them",
   CATEGORY_NOT_BLOCKED: "Denied category not blocked",
   CATEGORIES_CHECKED: "Denied categories checked",
+  APP_LIMIT_NOT_ENFORCED: "Strict app limit not enforced",
+  APP_LIMITS_ENFORCED: "Strict app limits can be enforced",
   BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
   BYPASS_VPN_ATTEMPT: "Unapproved VPN or Tor blocked",
   BYPASS_QUIC_ATTEMPT: "QUIC bypass blocked",
@@ -404,6 +419,38 @@ export function categoryCoverageHtml(
     return `<div>Denied categories: unknown, because the device cannot use the list that the policy names. Until it can, it blocks every site that no other rule allows, except places to get help, ${when}</div>`;
   }
   return `<div>Denied categories: unknown, ${when}</div>`;
+}
+
+/**
+ * Whether the device enforces the strict app limits and curfews of its policy, as it last reported it. Whatever is
+ * missing, old or not understood is unknown, and never enforced.
+ */
+export function limitEnforcementHtml(
+  limits: LimitEnforcement | undefined,
+  device: { active_policy_version: number; deadman_state: string },
+  format: TimeFormat = {}
+): string {
+  const line = (badge: string, word: string, text: string): string =>
+    `<div>App limits <span class="badge ${badge}">${word}</span> ${text}</div>`;
+  const unknown = (text: string): string => line("badge-warn", "Unknown", text);
+  if (!limits) return unknown("This device has not reported whether it enforces them.");
+
+  const { report } = limits;
+  const when = `<span class="muted">Reported ${timeHtml(limits.reported_at, format)}.</span>`;
+  if (!report) return unknown(`The report could not be read. ${when}`);
+  if (report.policy_version !== device.active_policy_version) {
+    return unknown(`The last report was about version ${report.policy_version} of the policy. ${when}`);
+  }
+  if (report.problem !== undefined) {
+    const known = Object.hasOwn(LIMIT_PROBLEMS, report.problem);
+    const reason = known ? LIMIT_PROBLEMS[report.problem] : `Reason: ${report.problem}.`;
+    const limit = report.limit_id === undefined ? "" : ` Limit: <strong>${escapeHtml(report.limit_id)}</strong>.`;
+    return line("badge-warn", "Only measured", `${escapeHtml(reason)}${limit} ${when}`);
+  }
+  if (device.deadman_state === "missing") {
+    return unknown(`The device is silent. Before that it reported that it enforces them. ${when}`);
+  }
+  return line("badge-ok", "Enforced", `The device reported that it can enforce strict limits. ${when}`);
 }
 
 function labelFor(key: string): string {

@@ -120,7 +120,8 @@ do not notice that the wall clock was changed.
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
   profiles are such policies.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
-  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). The Apple and
+  On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). It does not send the
+  [report about that](./protocol.md#whether-app-limits-are-enforced) yet, so the console shows "Unknown". The Apple and
   Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage. Only the switches in `safesearch` come from the signed

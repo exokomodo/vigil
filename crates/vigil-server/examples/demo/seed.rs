@@ -172,6 +172,11 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
                     "not_blocked": ["adult", "explicit-video", "proxy-bypass", "ai-companions"],
                 }),
             ),
+            event(
+                TamperEventKind::AppLimitNotEnforced,
+                TelemetrySeverity::Warn,
+                json!({ "policy_version": 1, "problem": "helper_missing" }),
+            ),
         ])
         .await?;
 

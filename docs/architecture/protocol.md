@@ -125,6 +125,11 @@ count usage or does not know the local time, a rule that needs it is reported as
 `unknown`, never as unmet. When the clock is tampered with and `fail_closed_on_clock_tamper` is set,
 every limit covering the app denies.
 
+`PolicyEvaluator::app_time_left` (`crates/vigil-core/src/app_time.rs`) says how long the app in front may go on: until a
+strict budget is used up, a curfew or blocked hours begin, or a grant ends, whichever counts first. It looks 24 hours
+ahead. `is_never_closed` (`crates/vigil-core/src/never_closed.rs`) lists the desktops, session managers, sign-in and
+lock screens that no limit may close. Both are for a client that closes apps, and no client uses them yet.
+
 `evaluate_websites_with_usage` decides about websites. It looks only at the budgets that include them, and of the
 grants only one that pauses filtering lifts them, because the device does not know which website it is.
 
@@ -317,8 +322,8 @@ applies `TamperEventKind::report_rule` to what it receives:
 
 | Lowest severity | Kinds |
 | --- | --- |
-| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `CLEAN_UNENROLL` |
-| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `CLEAN_UNENROLL` |
+| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN` |
 
@@ -366,6 +371,22 @@ The Linux daemon reports [whether the categories that the policy denies are bloc
 | `not_blocked` | The denied categories that nothing blocks, in lowercase. Empty with `unusable`, when nobody knows |
 
 The daemon sends none before a heartbeat response had `reads_category_reports`, for the reason given under
+[Browsers](#browsers).
+
+### Whether app limits are enforced
+
+A device can say whether it enforces the strict [app limits](#app-limits) and curfews of its policy:
+`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. **No client sends either yet**, because
+none closes apps (#262). The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
+
+| Field | Values |
+| --- | --- |
+| `policy_version` | The version of the policy that the report is about |
+| `limit_id` | The ID of the limit or curfew. Left out if the problem was found before one applied. No field names an app |
+| `problem` | `helper_missing`, `no_answer`, `refused` or `still_running`. Always there in `APP_LIMIT_NOT_ENFORCED`, and never in the other |
+
+A report that does not fit its kind counts as unreadable. The server says that it reads these reports with
+`reads_limit_reports` in every heartbeat response. A client must send none before that, for the reason given under
 [Browsers](#browsers).
 
 ### Content findings
@@ -663,7 +684,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_category_reports` and a server signature over the device ID, time and policy version. The enrollment
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_category_reports`, `reads_limit_reports` and a server signature over the device ID, time and policy version. The enrollment
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its

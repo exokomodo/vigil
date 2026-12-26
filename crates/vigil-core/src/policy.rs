@@ -1231,25 +1231,27 @@ impl PolicyEvaluator {
     }
 
     fn find_app_grant(&self, app_id: &str, trusted_now: u64) -> Option<String> {
-        let device_id = self.policy.device_id.as_deref();
-        for grant in &self.grants {
-            if !grant.is_active_at(device_id, trusted_now) {
-                continue;
-            }
-            match &grant.scope {
-                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => {
-                    return Some(grant.grant_id.clone());
+        self.app_grants_at(app_id, trusted_now)
+            .next()
+            .map(|grant| grant.grant_id.clone())
+    }
+
+    /// The attached grants that lift the rules about `app_id` at `trusted_now`, pauses included.
+    pub(crate) fn app_grants_at(
+        &self,
+        app_id: &str,
+        trusted_now: u64,
+    ) -> impl Iterator<Item = &UnlockGrant> {
+        self.grants.iter().filter(move |grant| {
+            grant.is_active_at(self.policy.device_id.as_deref(), trusted_now)
+                && match &grant.scope {
+                    GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => true,
+                    GrantScope::AllowApp(allowed_app) => allowed_app.trim() == app_id,
+                    GrantScope::AllowDomain(_)
+                    | GrantScope::TravelWindow
+                    | GrantScope::Unenroll => false,
                 }
-                GrantScope::AllowApp(allowed_app) if allowed_app.trim() == app_id => {
-                    return Some(grant.grant_id.clone());
-                }
-                GrantScope::AllowApp(_)
-                | GrantScope::AllowDomain(_)
-                | GrantScope::TravelWindow
-                | GrantScope::Unenroll => {}
-            }
-        }
-        None
+        })
     }
 }
 
@@ -1284,7 +1286,7 @@ fn schedule_applies_to_app(schedule: &AppSchedule, app_id: &str, app_categories:
     targets_app(&schedule.apps, app_id, app_categories)
 }
 
-fn targets_app(targets: &[String], app_id: &str, app_categories: &[&str]) -> bool {
+pub(crate) fn targets_app(targets: &[String], app_id: &str, app_categories: &[&str]) -> bool {
     for target in targets {
         let trimmed = target.trim();
         if let Some(cat) = trimmed.strip_prefix("category:") {

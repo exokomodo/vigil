@@ -18,9 +18,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{
-    BrowserProblem, BrowserReport, BrowserResolution, CategoryReport, ExtensionState, GrantScope,
-    LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope, SignedLogCheckpoint,
-    TamperEventKind,
+    AppLimitReport, BrowserProblem, BrowserReport, BrowserResolution, CategoryReport,
+    ExtensionState, GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret,
+    SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -426,10 +426,22 @@ pub struct CategoryCoverage {
     pub list_uploaded_at: Option<u64>,
 }
 
+/// What a device last reported about whether it enforces strict app limits.
+#[derive(Debug, Clone, Serialize)]
+pub struct LimitEnforcement {
+    /// The device.
+    pub device_id: String,
+    /// When the server received the report.
+    pub reported_at: u64,
+    /// What it said. `None` if the report could not be read.
+    pub report: Option<AppLimitReport>,
+}
+
 /// The latest event of some kinds from one device.
 struct LatestReport {
     device_id: String,
     received_at: u64,
+    kind: String,
     metadata_json: String,
 }
 
@@ -4040,7 +4052,7 @@ impl Database {
     ) -> Result<Vec<LatestReport>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT device_id, received_at, metadata_json
+            "SELECT device_id, received_at, kind, metadata_json
              FROM tamper_events
              WHERE device_id = ?1 AND kind IN (?2, ?3)
              ORDER BY rowid DESC
@@ -4054,7 +4066,8 @@ impl Database {
                     Ok(LatestReport {
                         device_id: r.get(0)?,
                         received_at: from_i64(r.get(1)?),
-                        metadata_json: r.get(2)?,
+                        kind: r.get(2)?,
+                        metadata_json: r.get(3)?,
                     })
                 })
                 .optional()?;
@@ -4135,6 +4148,32 @@ impl Database {
                 })
             })
             .collect()
+    }
+
+    /// The latest report about enforcing app limits from each of `devices`. A device that never sent one is left
+    /// out.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn limit_enforcement(
+        &self,
+        devices: &[DeviceRecord],
+    ) -> Result<Vec<LimitEnforcement>, DbError> {
+        let kinds = [
+            TamperEventKind::AppLimitNotEnforced,
+            TamperEventKind::AppLimitsEnforced,
+        ];
+        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        Ok(reports
+            .map(|latest| LimitEnforcement {
+                report: AppLimitReport::from_metadata(&latest.kind, &latest.metadata_json),
+                device_id: latest.device_id,
+                reported_at: latest.received_at,
+            })
+            .collect())
     }
 
     /// Compute a protected user's accountability digest (streak, posture score, triage, check-ins).
