@@ -421,7 +421,8 @@ and no route can assign a moderator to a user who has none with an acting role.
 
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
 whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `categories.list_bundle_sha256` is not a
-SHA-256 digest.
+SHA-256 digest. This route and the next also return 400 for a policy with
+[`unlisted_sites`](./protocol.md#unlisted-sites), which no device can enforce yet.
 
 `POST /api/v1/mod/policies/compare` says what a new policy loosens and tightens, for a moderator who may publish it. It
 stores nothing. The body is `{"policy": {…}}`, without the signature, so that the server cannot use a policy that

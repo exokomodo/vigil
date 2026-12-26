@@ -313,6 +313,7 @@ pub fn build_starter_policy(
         apps,
         keywords,
         local_ai: LocalAiConfig::default(),
+        unlisted_sites: None,
     }
 }
 

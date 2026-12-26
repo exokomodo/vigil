@@ -16,6 +16,13 @@ pub(crate) struct ReadPolicy {
     unknown: Vec<String>,
 }
 
+impl ReadPolicy {
+    /// The settings that this version does not know, to print, or `None`.
+    pub(crate) fn unknown_names(&self) -> Option<String> {
+        (!self.unknown.is_empty()).then(|| self.unknown.join(", ").escape_debug().to_string())
+    }
+}
+
 /// Read a policy file, or the policy in a signed envelope without checking its signature.
 pub(crate) fn read(path: &Path) -> Result<ReadPolicy, String> {
     let text = fs::read_to_string(path)
@@ -54,9 +61,8 @@ pub(crate) fn describe(old: &ReadPolicy, new: &ReadPolicy) -> Result<String, Str
     if refused {
         text.push_str("  has no higher version, so devices with the old one will refuse it\n");
     }
-    for (which, unknown) in [("old", &old.unknown), ("new", &new.unknown)] {
-        if !unknown.is_empty() {
-            let names = unknown.join(", ").escape_debug().to_string();
+    for (which, policy) in [("old", old), ("new", new)] {
+        if let Some(names) = policy.unknown_names() {
             let _ = writeln!(
                 text,
                 "  was not compared in full: this vigilctl does not know these settings of the {which} one: {names}"

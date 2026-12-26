@@ -2,11 +2,13 @@
 //
 // Checks an ally's grant and policy and the server's time inside the extension, so that whoever hands them over can
 // neither make nor change one. They can still hold one back: a signature does not say that a time is recent. These
-// are `verify_grant` and `verify_policy` in crates/vigil-core/src/crypto.rs and `verify_server_time` in protocol.rs. Both sides are tested with crates/vigil-core/testdata/browser_grants_kat.json.
+// are `verify_grant` and `verify_policy` in crates/vigil-core/src/crypto.rs and `verify_server_time` in protocol.rs. Both sides are tested with
+// crates/vigil-core/testdata/browser_grants_kat.json and unlisted_sites_kat.json.
 
 import type { UnlockGrant, UnlockGrantScope } from "./filter.js";
 
 const GRANT_DOMAIN_PREFIX = "exokomodo-vigil:grant:v1\n";
+/** Not `v2`, which is for a policy with `unlisted_sites`. */
 const POLICY_DOMAIN_PREFIX = "exokomodo-vigil:policy:v1\n";
 const SERVER_TIME_DOMAIN_PREFIX = "exokomodo-vigil:server-time:v1\n";
 /** How long a signed time is good for. */
@@ -146,7 +148,8 @@ function parseGrant(grant: unknown): VerifiedGrant | null {
 }
 
 function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
-  if (!isObject(policy)) {
+  // The daemon and this extension cannot block unlisted sites yet. Without this, the section would be ignored.
+  if (!isObject(policy) || "unlisted_sites" in policy) {
     return null;
   }
   const { user_id, policy_version, safesearch = {} } = policy;

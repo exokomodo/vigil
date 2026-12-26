@@ -384,6 +384,8 @@ test("only a newer policy of the same ally for the same person replaces the one 
     ["another one with this version", ally.signRules({ version: 5 })],
     ["for somebody else", ally.signRules({ version: 6, user_id: "usr_other" })],
     ["signed by a stranger", newSigner().signRules({ version: 6 })],
+    ["with rules for unlisted sites", ally.signListed("v2")],
+    ["with such rules in the older format", ally.signListed("v1")],
   ]) {
     await sendPolicy(browser, policy);
     assert.equal(await judge(browser, IMAGES), "image_search_deny", name);

@@ -24,6 +24,7 @@ valid for another. Every prefix ends with a newline byte.
 | Message | Signer | Prefix | Signed bytes after the prefix | Source |
 | --- | --- | --- | --- | --- |
 | Policy | Moderator | `exokomodo-vigil:policy:v1\n` | SHA-256 of the canonical payload | `crypto.rs` |
+| Policy with [`unlisted_sites`](#unlisted-sites) | Moderator | `exokomodo-vigil:policy:v2\n` | SHA-256 of the canonical payload | `crypto.rs` |
 | Grant | Moderator | `exokomodo-vigil:grant:v1\n` | SHA-256 of the canonical payload | `crypto.rs` |
 | Release | Several key holders | `exokomodo-vigil:release:v1\n` | SHA-256 of the canonical payload | `release.rs` |
 | Change of the key holders | Several key holders | `exokomodo-vigil:key-holders:v1\n` | SHA-256 of the canonical payload | `release.rs` |
@@ -45,7 +46,8 @@ payload behaves differently by type:
 
 - Policies and grants are verified over the `payload_jcs` text as received, then parsed. A device
   that does not know a new field accepts the signature and ignores the field, so a new restriction is
-  silently not enforced on that device.
+  silently not enforced on that device. A policy with [`unlisted_sites`](#unlisted-sites) has a prefix of its own for
+  that reason.
 - Releases and changes of the key holders are verified over the text as received too, but a device refuses one with a
   field that it does not know.
 - Heartbeats are verified over a re-serialization of the parsed payload. A field one side does not know
@@ -135,6 +137,42 @@ are checked when an app opens. The daily budget, blocked hours and grants are ch
 session that is denied goes on, and counts, until the app leaves the foreground. A day starts at local midnight, and a day earlier than the one counted,
 as after a change of time zone, keeps the counts. [Platforms](./platforms.md#policy-sections-by-client) says
 what feeds it.
+
+### Unlisted sites
+
+`unlisted_sites` is an optional section that blocks every site that is neither known nor approved (#281). **Only the
+format exists.** No device, server route, C function or browser extension accepts a policy with it. Each refuses it and
+keeps the rules it has. `vigilctl compare-policies` reads it, and `vigilctl sign-policy` does not sign it.
+
+| Field | Meaning | Bounds |
+| --- | --- | --- |
+| `mode` | `known_sites`: sites on the list of known sites and those in `domains.allow` open. `approved_only`: only those in `domains.allow` | Required. A policy with another value cannot be read |
+| `list_sha256` | Digest of the list of known sites and helper hosts | Required, exactly 64 hex digits in lowercase |
+| `starts_at` | When blocking starts, in Unix seconds. Without it, at once | Optional, at most 14 days after `not_before` |
+| `part_hosts` | Hosts that only deliver parts of other sites, and never open as a page | Optional, up to 500 |
+| `step_hosts` | Hosts that open as a step of another site, such as sign-in | Optional, up to 500 |
+
+A helper host is a full name in lowercase, without a wildcard, and is named only once in both lists together. A policy
+with the section takes at most 400,000 bytes. `check_unlisted_sites` in `crates/vigil-core/src/unlisted_sites.rs` holds
+these bounds. Unlike those of app limits, they are part of verifying the policy, so a device will check them too. They
+depend on nothing that a release changes, and must never get stricter, so that a signed policy stays valid. Whoever signs
+or publishes has to keep to one more rule, in `check_policy_limits`: a helper host is a name that a public website can
+have, and not one such as `printer.lan` or `co.uk`.
+
+A client from before the section would accept a signature under `v1` and ignore the section, and so allow every site.
+Therefore:
+
+- A policy with the section is signed under `exokomodo-vigil:policy:v2\n`, which such a client refuses. One without it
+  is signed under `v1` and keeps its bytes, hash and signature.
+- A `v1` policy with the section and a `v2` policy without it are refused. So is a section that is `null`.
+- `verify_policy` refuses both kinds of policy with the section. Only a caller that enforces it may use
+  `verify_policy_with_unlisted_sites`. Nothing does yet.
+- A field inside the section that a client does not know is ignored. A later field that has to be enforced needs
+  another way to keep older clients out.
+
+**Upgrade order:** the server, then the daemon and the extension, then whatever signs. Upgrade `vigilctl` before anybody
+writes the section into a policy file. One from before the section ignores it, and signs a plain `v1` policy that allows
+every unlisted site and that every client accepts.
 
 ### Anti-rollback
 

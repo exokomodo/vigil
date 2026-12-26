@@ -670,6 +670,7 @@ mod tests {
                 search_query_deny_lists: vec!["cc0-explicit-terms-v1".to_owned()],
             },
             local_ai: LocalAiConfig::default(),
+            unlisted_sites: None,
         }
     }
 

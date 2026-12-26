@@ -705,6 +705,9 @@ field TriageItem.severity: String
 field UnknownEvent.event_id: String
 field UnknownEvent.kind: String
 field UnknownEvent.metadata: Value
+field UnlistedSites.list_sha256: String
+field UnlistedSites.part_hosts: Vec<String>
+field UnlistedSites.step_hosts: Vec<String>
 field UnlockGrant.device_id: String
 field UnlockGrant.grant_id: String
 field UnlockGrant.issued_by_moderator_id: String

@@ -1,12 +1,16 @@
-//! The bounds of a policy: its app limits (`apps.limits`), and how long it lets a device be silent.
+//! The bounds of a policy: its app limits (`apps.limits`), how long it lets a device be silent, and what it says about
+//! [unlisted sites](crate::unlisted_sites).
 //!
 //! The server refuses a policy outside these bounds and `vigilctl sign-policy` will not sign one. A
-//! device evaluates whatever verified limits it receives.
+//! device evaluates whatever verified limits it receives. A device checks the bounds of `unlisted_sites` too, except whether
+//! the hosts in it are public.
 
 use std::collections::BTreeSet;
 
+use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
 use crate::silence_limits::{SilenceLimitError, check_silence_limits};
+use crate::unlisted_sites::{UnlistedSitesError, check_hosts_are_public, check_unlisted_sites};
 use crate::usage::{AppCategory, AppId};
 
 /// Most limits in one policy.
@@ -92,15 +96,24 @@ pub enum PolicyLimitError {
     /// The policy lets a device be silent for too long.
     #[error("enforcement: {0}")]
     Silence(#[from] SilenceLimitError),
+    /// The section about unlisted sites is outside its bounds.
+    #[error("unlisted_sites: {0}")]
+    UnlistedSites(#[from] UnlistedSitesError),
 }
 
-/// Check how long `policy` lets a device be silent, and every limit in `policy.apps.limits`.
+/// Check how long `policy` lets a device be silent, its `unlisted_sites`, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
 /// Returns [`PolicyLimitError`] for the first value outside the bounds.
 pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError> {
     check_silence_limits(&policy.enforcement)?;
+    if let Some(section) = &policy.unlisted_sites {
+        // A policy that has no canonical form cannot be signed either.
+        let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());
+        check_unlisted_sites(policy, payload_bytes)?;
+        check_hosts_are_public(section)?;
+    }
     let limits = &policy.apps.limits;
     if limits.len() > MAX_APP_LIMITS {
         return Err(PolicyLimitError::TooMany);

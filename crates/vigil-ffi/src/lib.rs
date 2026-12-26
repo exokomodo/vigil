@@ -17,7 +17,8 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use vigil_core::{
     AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, CosignedEnvelope,
     Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
@@ -25,8 +26,8 @@ use vigil_core::{
     ReleaseGrant, ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult,
     TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
     build_safesearch_cname_response, extract_client_hello_sni, extract_cname_targets,
-    inspect_quic_initial, parse_query, strip_ech_from_response, verify_key_holder_change,
-    verify_release,
+    inspect_quic_initial, parse_query, refuse_unlisted_sites, strip_ech_from_response,
+    verify_key_holder_change, verify_release,
 };
 
 #[derive(Debug, Serialize)]
@@ -82,9 +83,19 @@ struct ValidateModeratorKeyResponse {
     moderator_key_id: String,
 }
 
+/// Reads a policy that the evaluation functions can enforce. An error is a refusal to the caller.
+fn enforceable_policy<'de, D: Deserializer<'de>>(
+    deserializer: D,
+) -> Result<PolicyBundle, D::Error> {
+    let policy = PolicyBundle::deserialize(deserializer)?;
+    refuse_unlisted_sites(&policy).map_err(D::Error::custom)?;
+    Ok(policy)
+}
+
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
 #[derive(Debug, Deserialize)]
 struct EvaluateDnsRequest {
+    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -122,6 +133,7 @@ struct EvaluateDnsResponse {
 /// JSON request payload for `vigil_ffi_evaluate_sni`.
 #[derive(Debug, Deserialize)]
 struct EvaluateSniRequest {
+    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -171,6 +183,7 @@ struct EvaluateSniResponse {
 /// JSON request payload for `vigil_ffi_evaluate_url`.
 #[derive(Debug, Deserialize)]
 struct EvaluateUrlRequest {
+    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -201,6 +214,7 @@ struct EvaluateUrlResponse {
 /// JSON request payload for `vigil_ffi_check_antibypass`.
 #[derive(Debug, Deserialize)]
 struct CheckAntiBypassRequest {
+    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     dst_ip: Option<String>,
@@ -1242,6 +1256,7 @@ mod tests {
                 search_query_deny_lists: vec!["cc0-explicit-terms-v1".to_owned()],
             },
             local_ai: LocalAiConfig::default(),
+            unlisted_sites: None,
         }
     }
 
@@ -1284,6 +1299,90 @@ mod tests {
                 .expect("err")
                 .contains("rollback")
         );
+    }
+
+    #[test]
+    fn no_function_takes_a_policy_with_unlisted_sites() {
+        let mod_kp = ModeratorKeypair::generate();
+        let mut policy = sample_policy();
+        let requests = |policy: &PolicyBundle| {
+            let query = build_query(1, "unlisted.example.com", TYPE_A).expect("query");
+            [
+                (
+                    vigil_ffi_verify_policy as unsafe extern "C" fn(*const c_char) -> *mut c_char,
+                    serde_json::json!({
+                        "envelope": sign_policy(policy, &mod_kp).expect("sign policy"),
+                        "moderator_pk_b64": mod_kp.public_key().to_base64url(),
+                        "user_id": "usr_1",
+                        "device_id": "dev_ffi_1",
+                    }),
+                ),
+                (
+                    vigil_ffi_evaluate_dns_packet,
+                    serde_json::json!({
+                        "policy": policy, "packet_b64": BASE64_STANDARD.encode(query), "trusted_now": 2_000,
+                    }),
+                ),
+                (
+                    vigil_ffi_evaluate_sni,
+                    serde_json::json!({
+                        "policy": policy, "sni": "unlisted.example.com", "dst_port": 443, "trusted_now": 2_000,
+                    }),
+                ),
+                (
+                    vigil_ffi_evaluate_url,
+                    serde_json::json!({
+                        "policy": policy, "url": "https://unlisted.example.com/", "trusted_now": 2_000,
+                    }),
+                ),
+                (
+                    vigil_ffi_check_antibypass,
+                    serde_json::json!({ "policy": policy, "dst_port": 443 }),
+                ),
+            ]
+        };
+        for (function, request) in requests(&policy) {
+            let answer = call_ffi(function, &request);
+            assert_eq!(answer["ok"], true, "{answer}");
+        }
+        policy.unlisted_sites = Some(vigil_core::UnlistedSites {
+            mode: vigil_core::UnlistedSitesMode::KnownSites,
+            list_sha256: "a".repeat(64),
+            starts_at: None,
+            part_hosts: Vec::new(),
+            step_hosts: Vec::new(),
+        });
+        for (function, request) in requests(&policy) {
+            let answer = call_ffi(function, &request);
+            assert_eq!(answer["ok"], false, "{answer}");
+            let error = answer["error"].as_str().expect("error");
+            assert!(error.contains("unlisted_sites"), "{error}");
+        }
+    }
+
+    #[test]
+    fn unlisted_sites_are_refused_under_either_signature() {
+        let file: serde_json::Value = serde_json::from_str(include_str!(
+            "../../vigil-core/testdata/unlisted_sites_kat.json"
+        ))
+        .expect("examples");
+        let examples = &file["examples"];
+        let verify = |envelope: &serde_json::Value| {
+            let request = serde_json::json!({
+                "envelope": envelope,
+                "moderator_pk_b64": examples["ally_public_key"],
+                "device_id": examples["device_id"],
+            });
+            call_ffi(vigil_ffi_verify_policy, &request)
+        };
+        assert_eq!(verify(&examples["plain"])["ok"], true);
+        for example in [
+            &examples["refused"]["v1 with the section"],
+            &examples["refused"]["v2 without the section"],
+            &examples["readable"]["known sites"],
+        ] {
+            assert_eq!(verify(example)["ok"], false);
+        }
     }
 
     #[test]

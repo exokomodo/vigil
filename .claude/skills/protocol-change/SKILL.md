@@ -15,7 +15,7 @@ Ed25519 over a domain-separation prefix, then the message. Canonical JSON is RFC
 
 | Message | Prefix constant | Source | What the verifier hashes |
 | --- | --- | --- | --- |
-| `PolicyBundle` | `POLICY_DOMAIN_PREFIX` | `crypto.rs` | The received `payload_jcs` string |
+| `PolicyBundle` | `POLICY_DOMAIN_PREFIX`, or `POLICY_V2_DOMAIN_PREFIX` with `unlisted_sites` | `crypto.rs` | The received `payload_jcs` string |
 | `UnlockGrant` | `GRANT_DOMAIN_PREFIX` | `crypto.rs` | The received `payload_jcs` string |
 | `HeartbeatPayload` | `HEARTBEAT_DOMAIN_PREFIX` | `protocol.rs` | Its own re-serialization of the parsed struct |
 | Device request | `DEVICE_REQUEST_DOMAIN_PREFIX` | `protocol.rs` | Method, path, timestamp, body bytes |

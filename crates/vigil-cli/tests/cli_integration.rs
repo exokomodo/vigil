@@ -1020,6 +1020,38 @@ fn cli_makes_no_release_with_one_signature() {
 }
 
 #[test]
+fn cli_compares_unlisted_sites_but_does_not_sign_them() {
+    let dir = unique_temp_dir("unlisted-sites");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, plain, listed] = ["key.json", "plain.toml", "listed.toml"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+    let base = r#"
+policy_id = "pol_listed"
+policy_version = 1
+user_id = "usr_listed"
+issued_at = 1797532800
+not_before = 1797532800
+expires_at = 1800124800
+"#;
+    let digest = "a".repeat(64);
+    let section = format!("[unlisted_sites]\nmode = \"known_sites\"\nlist_sha256 = \"{digest}\"\n");
+    fs::write(&plain, base).expect("write policy");
+    fs::write(&listed, format!("{base}{section}")).expect("write policy");
+    run_ok(&["sign-policy", "--policy", &plain, "--key", &key]);
+    assert_refused(
+        &["sign-policy", "--policy", &listed, "--key", &key],
+        "unlisted_sites",
+    );
+    let changes = run_ok(&["compare-policies", "--old", &listed, "--new", &plain]);
+    let loosened = changes.split("loosens:").nth(1).expect("loosens");
+    assert!(
+        loosened.contains("No longer blocks sites that are neither known nor approved"),
+        "{changes}"
+    );
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_sign_policy_refuses_app_limits_outside_the_bounds() {
     let dir = unique_temp_dir("app-limits");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
@@ -1145,6 +1177,13 @@ fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
         shown.contains("settings of the old one: domains.denny"),
         "{shown}"
     );
+    let warned = |policy: &str| {
+        let (stdout, stderr) = run_shown(&["sign-policy", "--policy", policy, "--key", &key]);
+        assert!(!stdout.contains("denny"), "{stdout}");
+        stderr.contains("will not have them: domains.denny")
+    };
+    assert!(warned(&typo));
+    assert!(!warned(&new));
 
     assert_refused(&[&sign[..], &[&other]].concat(), "for different users");
     assert_refused(&[&sign[..], &[&key]].concat(), "failed to parse");

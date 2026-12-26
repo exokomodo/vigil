@@ -10,10 +10,12 @@ import { evaluateUrl } from "../src/filter.ts";
 import * as tsGrants from "../src/grants.ts";
 import { newSigner } from "./signing.mjs";
 
+const readExamples = (name) =>
+  JSON.parse(fs.readFileSync(new URL(`../../crates/vigil-core/testdata/${name}`, import.meta.url), "utf8"));
 // vigil-core judges the same examples in `crypto.rs`.
-const { examples, weak_keys: weakKeys } = JSON.parse(
-  fs.readFileSync(new URL("../../crates/vigil-core/testdata/browser_grants_kat.json", import.meta.url), "utf8"),
-);
+const { examples, weak_keys: weakKeys } = readExamples("browser_grants_kat.json");
+// And these in `unlisted_sites.rs`.
+const { examples: unlisted } = readExamples("unlisted_sites_kat.json");
 const { ally_public_key: ally, server_public_key: server, device_id: device, now } = examples;
 
 for (const [label, mod] of [
@@ -76,6 +78,16 @@ for (const [label, mod] of [
     assert.equal(await mod.verifyPolicy(good, server, device), null);
     assert.equal(await mod.verifyPolicy(examples.accepted["a site"], ally, device), null);
     assert.equal(await mod.verifyGrant(good, ally, device), null);
+  });
+
+  test(`[${label}] a policy with rules for unlisted sites is refused, however it is signed`, async () => {
+    const verify = (envelope) => mod.verifyPolicy(envelope, unlisted.ally_public_key, unlisted.device_id);
+    assert.equal((await verify(unlisted.plain))?.block_image_search, true);
+    const cases = Object.entries({ ...unlisted.readable, ...unlisted.refused });
+    assert.ok(cases.length > 10);
+    for (const [name, envelope] of cases) {
+      assert.equal(await verify(envelope), null, name);
+    }
   });
 
   test(`[${label}] only a time that the server signed for this device counts`, async () => {

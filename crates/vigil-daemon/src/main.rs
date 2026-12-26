@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use vigil_core::{
     MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
-    render_mobileconfig,
+    refuse_unlisted_sites, render_mobileconfig,
 };
 #[cfg(unix)]
 use vigil_daemon::browser_link;
@@ -439,9 +439,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
         } => {
             let raw = fs::read_to_string(&policy)
                 .map_err(|e| format!("failed to read {}: {e}", policy.display()))?;
-            let bundle: PolicyBundle = serde_json::from_str(&raw)
-                .or_else(|_| toml::from_str(&raw))
-                .map_err(|e| format!("failed to parse policy: {e}"))?;
+            let bundle = parse_policy_file(&raw)?;
             let cfg = NftablesConfig {
                 daemon_user,
                 ..NftablesConfig::default()
@@ -1240,9 +1238,42 @@ fn unix_now() -> u64 {
         .map_or(0, |d| d.as_secs())
 }
 
+/// Reads a policy file that this daemon could enforce.
+fn parse_policy_file(text: &str) -> Result<PolicyBundle, String> {
+    let policy: PolicyBundle = serde_json::from_str(text)
+        .or_else(|_| toml::from_str(text))
+        .map_err(|e| format!("failed to parse policy: {e}"))?;
+    refuse_unlisted_sites(&policy).map_err(|e| e.to_string())?;
+    Ok(policy)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_policy_file_with_unlisted_sites_gives_no_firewall_rules() {
+        let plain = r#"
+policy_id = "pol"
+policy_version = 1
+user_id = "usr"
+issued_at = 0
+not_before = 0
+expires_at = 1
+"#;
+        let policy = parse_policy_file(plain).expect("policy");
+        let digest = "a".repeat(64);
+        let toml = format!(
+            "{plain}[unlisted_sites]\nmode = \"known_sites\"\nlist_sha256 = \"{digest}\"\n"
+        );
+        let mut json = serde_json::to_value(policy).expect("json");
+        json["unlisted_sites"] =
+            serde_json::json!({ "mode": "approved_only", "list_sha256": digest });
+        for listed in [toml, json.to_string()] {
+            let refused = parse_policy_file(&listed).expect_err("refused");
+            assert!(refused.contains("unlisted_sites"), "{refused}");
+        }
+    }
 
     const SERVER: &str = "https://vigil.example";
     /// A valid moderator key that starts with `-`, as about one key in 64 does.
