@@ -22,6 +22,8 @@ use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::extension_setup::{ExtensionBrowser, setup_files};
 use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
 use vigil_daemon::macos::protection_tier_label;
+#[cfg(target_os = "linux")]
+use vigil_daemon::session_link::{self, receive_sessions};
 use vigil_daemon::state::read_saved;
 use vigil_daemon::status::{
     DNS_PROBE_TIMEOUT, probe_dns_proxy, probe_service_state, render_operational_lines,
@@ -31,7 +33,9 @@ use vigil_daemon::templates::{
     CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine,
     firefox_policy,
 };
-use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground};
+use vigil_daemon::usage::{
+    SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground,
+};
 #[cfg(unix)]
 use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
@@ -218,6 +222,12 @@ enum Commands {
         #[arg(long)]
         browser_socket: Option<PathBuf>,
 
+        /// Socket on which a Wayland session says which app is in front, with `vigil-daemon report-foreground`. When
+        /// omitted, `VIGIL_FOREGROUND_SOCKET` is read from the environment. Without either, that is unknown in a
+        /// Wayland session.
+        #[arg(long)]
+        foreground_socket: Option<PathBuf>,
+
         /// The account of this computer that may read today's screen time with `vigil-daemon usage-today`. When
         /// omitted, `VIGIL_USAGE_ACCOUNT` is read from the environment. Without either, nobody can.
         #[arg(long)]
@@ -230,6 +240,14 @@ enum Commands {
         /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
         heartbeat_secs: u64,
+    },
+
+    /// Tell the daemon which app is in front in this Wayland session, until the session ends. Start it with the
+    /// session, as the user. Works with Hyprland and sway.
+    ReportForeground {
+        /// Socket that the daemon got with `--foreground-socket`.
+        #[arg(long, default_value = "/run/vigil/foreground.sock")]
+        socket: PathBuf,
     },
 
     /// Print today's screen time by category, what is left of each daily limit, and whether protection works. The
@@ -430,6 +448,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             status_file,
             portal_url,
             browser_socket,
+            foreground_socket,
             usage_account,
             usage_socket,
             heartbeat_secs,
@@ -465,11 +484,9 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 state_dir,
                 status_file,
                 portal_url,
-                browser_socket: browser_socket.or_else(|| {
-                    std::env::var_os("VIGIL_BROWSER_SOCKET")
-                        .filter(|path| !path.is_empty())
-                        .map(PathBuf::from)
-                }),
+                browser_socket: browser_socket.or_else(|| path_from_env("VIGIL_BROWSER_SOCKET")),
+                foreground_socket: foreground_socket
+                    .or_else(|| path_from_env("VIGIL_FOREGROUND_SOCKET")),
                 usage_account: usage_account
                     .or_else(|| std::env::var("VIGIL_USAGE_ACCOUNT").ok())
                     .filter(|name| !name.is_empty()),
@@ -482,6 +499,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
             })
         }
+        Commands::ReportForeground { socket } => report_foreground(socket).await,
         Commands::UsageToday { json, svg, socket } => print_usage_today(json, svg, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
@@ -550,6 +568,7 @@ struct RunOptions {
     status_file: Option<PathBuf>,
     portal_url: Option<String>,
     browser_socket: Option<PathBuf>,
+    foreground_socket: Option<PathBuf>,
     usage_account: Option<String>,
     usage_socket: PathBuf,
     heartbeat_interval: Duration,
@@ -594,6 +613,8 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
+    let sessions = SessionReports::default();
+    let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
     let usage_link = link_usage(options.usage_account.as_deref(), &options.usage_socket);
     let write_status = |agent: &DaemonAgent| {
         if let Some(path) = &options.status_file
@@ -612,7 +633,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
                 let uptime = started.elapsed().as_secs();
-                let utc_offset_min = checkpoint(&mut agent, uptime, links.as_ref()).await;
+                let utc_offset_min = checkpoint(&mut agent, uptime, links.as_ref(), &sessions).await;
                 if let Some((today, _)) = &usage_link {
                     today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
                 }
@@ -651,7 +672,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         };
         if agent.is_released() {
             dns_task.abort();
-            drop((browser_link, usage_link));
+            drop((browser_link, session_link, usage_link));
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
@@ -704,6 +725,53 @@ fn serve_browsers(path: Option<&Path>, _: &DaemonAgent, _: &BrowserLinks) -> Joi
     JoinSet::new()
 }
 
+/// Open the socket on which a session says what is in front, until the returned set is dropped. Everything else goes
+/// on without it.
+#[cfg(target_os = "linux")]
+fn receive_foreground(path: Option<&Path>, sessions: &SessionReports) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    match path.map(browser_link::listen) {
+        None => {}
+        Some(Ok(listener)) => {
+            tasks.spawn(receive_sessions(listener, sessions.clone()));
+        }
+        Some(Err(err)) => tracing::warn!(
+            error = %err,
+            "no socket for Wayland sessions; what is in front there stays unknown"
+        ),
+    }
+    tasks
+}
+
+#[cfg(not(target_os = "linux"))]
+fn receive_foreground(path: Option<&Path>, _: &SessionReports) -> JoinSet<()> {
+    if path.is_some() {
+        tracing::warn!("--foreground-socket is not available on this system");
+    }
+    JoinSet::new()
+}
+
+#[cfg(target_os = "linux")]
+async fn report_foreground(socket: PathBuf) -> Result<ExitCode, String> {
+    let report = move || session_link::report_foreground(&socket, |name| std::env::var(name).ok());
+    let ended = tokio::task::spawn_blocking(report).await;
+    let ended = ended.map_err(|e| e.to_string())?;
+    ended
+        .map(|()| ExitCode::SUCCESS)
+        .map_err(|e| format!("cannot tell what is in front: {e}"))
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn report_foreground(_: PathBuf) -> Result<ExitCode, String> {
+    std::future::ready(Err("report-foreground works on Linux only".to_owned())).await
+}
+
+/// The path in the environment variable `name`, if it has one.
+fn path_from_env(name: &str) -> Option<PathBuf> {
+    let path = std::env::var_os(name).filter(|path| !path.is_empty());
+    path.map(PathBuf::from)
+}
+
 /// Sample the foreground, look for browsers that are not covered, then save what happened since the last heartbeat.
 /// Without `links`, nobody asked for the extension. Returns how many minutes local time is ahead of UTC, if that is
 /// known.
@@ -711,10 +779,12 @@ async fn checkpoint(
     agent: &mut DaemonAgent,
     uptime: u64,
     links: Option<&BrowserLinks>,
+    sessions: &SessionReports,
 ) -> Option<i32> {
     let front = links.is_some_and(|links| links.in_front(Instant::now()));
-    let look = || {
-        let sample = sample_foreground();
+    let sessions = sessions.clone();
+    let look = move || {
+        let sample = sample_foreground(&sessions);
         let offset = sample.as_ref().map(|sample| sample.utc_offset_min);
         let offset = offset.or_else(local_utc_offset);
         (sample, offset)

@@ -404,7 +404,7 @@ This has effects that are not faults:
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
 `crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
-Linux daemon sends it, with time in apps only from an X11 session ([platforms](./platforms.md#linux)). Android, iOS, macOS,
+Linux daemon sends it, with time in apps only from X11, Hyprland and sway sessions ([platforms](./platforms.md#linux)). Android, iOS, macOS,
 Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
 two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit:
 
@@ -469,7 +469,7 @@ There is no public suffix list, so a host below a suffix like `co.uk` has no dom
 - **Only the app with the input focus counts**, so everything in one hour adds up to at most 3,600 seconds. Round
   down. Time on a known website goes in a record with that domain and in no other record.
 - **`hours` says what could not be measured**: for how much of an hour the device ran and could not tell which app was
-  in front, as in a Wayland session. Zero says that it could tell all the time. An hour that is left out says nothing,
+  in front, as in a GNOME session on Wayland. Zero says that it could tell all the time. An hour that is left out says nothing,
   and time in which the device was off or silent is not in it. The total grows like that of a record. Added in version 2.
 - **An event is recognized by its ID**, which is random and stays the same when it is sent again.
 - **An empty report** says that the device measures usage and has nothing new. A client that could read nothing sends

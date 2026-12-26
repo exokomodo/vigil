@@ -160,7 +160,7 @@ mod socket {
 
     use serde::Deserialize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
-    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf, UCred};
     use tokio::net::{UnixListener, UnixStream};
     use tokio::sync::watch;
     use tokio::task::JoinSet;
@@ -202,6 +202,24 @@ mod socket {
         proxy: Arc<DnsProxy>,
         links: BrowserLinks,
     ) {
+        serve_each(listener, |stream, peer| {
+            let state = state.clone();
+            let proxy = Arc::clone(&proxy);
+            let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+            let link = links.open(Path::new("/proc"), pid);
+            async move { attend(stream, state, &proxy, &link).await }
+        })
+        .await;
+    }
+
+    /// Run `attend` for everybody who connects, side by side, up to a number for each account. Runs until its task is
+    /// aborted, which ends the connections too.
+    pub(crate) async fn serve_each<F>(
+        listener: UnixListener,
+        attend: impl Fn(UnixStream, UCred) -> F,
+    ) where
+        F: Future<Output = io::Result<()>> + Send + 'static,
+    {
         // Each task returns the account that it was for.
         let mut connections = JoinSet::new();
         let mut per_account: HashMap<u32, usize> = HashMap::new();
@@ -218,7 +236,7 @@ mod socket {
                 Ok(accepted) => accepted,
                 Err(err) => {
                     // Often too many open files, which passes.
-                    tracing::warn!(error = %err, "could not accept a connection from a browser");
+                    tracing::warn!(error = %err, "could not accept a connection");
                     tokio::time::sleep(Duration::from_secs(1)).await;
                     continue;
                 }
@@ -226,17 +244,14 @@ mod socket {
             let account = peer.uid();
             let of_account = per_account.get(&account).copied().unwrap_or(0);
             if connections.len() >= MAX_CONNECTIONS || of_account >= MAX_CONNECTIONS_PER_ACCOUNT {
-                tracing::debug!("too many connections from browsers; refused one");
+                tracing::debug!("too many connections; refused one");
                 continue;
             }
             per_account.insert(account, of_account + 1);
-            let state = state.clone();
-            let proxy = Arc::clone(&proxy);
-            let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
-            let link = links.open(Path::new("/proc"), pid);
+            let attended = attend(stream, peer);
             connections.spawn(async move {
-                if let Err(err) = attend(stream, state, &proxy, &link).await {
-                    tracing::debug!(error = %err, "a connection from a browser ended");
+                if let Err(err) = attended.await {
+                    tracing::debug!(error = %err, "a connection ended");
                 }
                 account
             });
@@ -322,6 +337,8 @@ mod socket {
     }
 }
 
+#[cfg(target_os = "linux")]
+pub(crate) use socket::serve_each;
 #[cfg(unix)]
 pub use socket::{listen, serve};
 

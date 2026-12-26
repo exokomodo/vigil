@@ -220,6 +220,7 @@ inside() {
   wait_for "the firewall rules are in place" 10 rules
   sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
   [[ ! -e /run/vigil/browser.sock ]] || fail "the socket for browsers is open without being asked for"
+  [[ ! -e /run/vigil/foreground.sock ]] || fail "the socket for Wayland sessions is open without being asked for"
 
   step "Connect the browser extension"
   sed -i 's/^#VIGIL_BROWSER_SOCKET=/VIGIL_BROWSER_SOCKET=/' "${settings}"
