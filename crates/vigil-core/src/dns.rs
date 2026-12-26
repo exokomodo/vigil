@@ -677,6 +677,32 @@ impl SafeSearchMap {
         }
     }
 
+    /// Whether `SafeSearch` answers with `name` for some domain, whatever a policy says about it.
+    #[must_use]
+    pub fn is_answer(&self, name: &str) -> bool {
+        let name = normalize_domain(name);
+        let is_name = |cname: &String| normalize_domain(cname) == name;
+        self.providers
+            .values()
+            .any(|p| is_name(&p.strict_cname) || p.moderate_cname.as_ref().is_some_and(is_name))
+    }
+
+    /// The domains that [`Self::lookup_rewrite`] answers with `name` under `config`.
+    pub fn domains_answered_with(
+        &self,
+        name: &str,
+        config: &SafeSearchConfig,
+    ) -> impl Iterator<Item = &str> {
+        let name = normalize_domain(name);
+        self.domain_index
+            .keys()
+            .map(String::as_str)
+            .filter(move |domain| {
+                self.lookup_rewrite(domain, config)
+                    .is_some_and(|answer| normalize_domain(answer) == name)
+            })
+    }
+
     /// Access all loaded providers.
     #[must_use]
     pub const fn providers(&self) -> &BTreeMap<String, SafeSearchProvider> {

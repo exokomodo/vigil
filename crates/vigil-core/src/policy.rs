@@ -9,15 +9,16 @@
 //! 6. Default allow.
 
 use std::collections::BTreeSet;
-use std::sync::Arc;
+use std::sync::{Arc, LazyLock};
 
 use serde::{Deserialize, Serialize};
 
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::blocklist::{Blocklist, BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
+use crate::dns::SafeSearchMap;
 use crate::list_sources::is_help_site;
-use crate::unlisted_sites::{UnlistedSites, decide_unlisted, section_that_is_there};
+use crate::unlisted_sites::{UnlistedSites, decide_unopened, section_that_is_there, why_open};
 use crate::usage::AppCategory;
 
 /// Verified OS enforcement tier reported by enrolled devices.
@@ -761,15 +762,17 @@ pub enum DecisionReason {
     BlocklistMissing,
     /// Permitted because it is in the built-in starter set ([`crate::is_starter_site`]).
     StarterSite,
-    /// Permitted because the list of known sites has it, in a category that opens in the mode of the policy.
+    /// Permitted because the list of known sites has it as an ordinary site, in the mode that opens those.
     KnownSite,
-    /// Permitted because the policy names it in `unlisted_sites.part_hosts` or `step_hosts`. It does not say that the
-    /// host may open as a page.
+    /// Permitted for pages of other sites or for programs, and not to be opened as a page of its own: a host of the
+    /// categories `page-part`, `page-step` or `system` in the list of known sites, one that the policy names in
+    /// `unlisted_sites.part_hosts` or `step_hosts`, or the name that `SafeSearch` answers with for an open site.
     HelperHost,
-    /// Permitted only because `unlisted_sites.starts_at` has not come yet. While the list of known sites cannot be
-    /// used, this is the answer for every name that needs it, so it does not say that the list lacks the name.
+    /// Permitted only because `unlisted_sites.starts_at` has not come yet. The name will be blocked then.
     LearningWeek,
-    /// Blocked because the list of known sites that the policy names cannot be used.
+    /// The list of known sites that the policy names cannot be used, so nobody can tell whether the name is on it. It is
+    /// blocked, or allowed if `unlisted_sites.starts_at` has not come yet. The reason does not say which, because it is
+    /// reported.
     KnownSitesMissing,
     /// Blocked because nobody listed or approved it, and the policy blocks such sites.
     NotListed,
@@ -827,6 +830,8 @@ impl Decision {
         matches!(self, Self::Deny(_))
     }
 }
+
+static SAFESEARCH: LazyLock<SafeSearchMap> = LazyLock::new(SafeSearchMap::bundled);
 
 /// Runtime evaluator for a compiled [`PolicyBundle`] plus active [`UnlockGrant`]s.
 #[derive(Debug, Clone)]
@@ -944,8 +949,9 @@ impl PolicyEvaluator {
     /// 3. Explicit `domains.allow` (overrides `categories.deny` and compiled `lists.blk` entries).
     /// 4. Denied categories matching `domain_categories` or `blocklist`.
     /// 5. If the policy has `unlisted_sites`: a blocklist that it needs and that is missing blocks, as in
-    ///    [`Self::evaluate_domain_requiring_blocklist`]. Then the starter set, the list of known sites and the helper
-    ///    hosts of the policy allow. Everything else is blocked from `starts_at` on, or if the clock is tampered.
+    ///    [`Self::evaluate_domain_requiring_blocklist`]. Then the starter set, the list of known sites, the helper
+    ///    hosts of the policy and the `SafeSearch` answers for open sites allow. Everything else is blocked from
+    ///    `starts_at` on, or if the clock is tampered.
     /// 6. Default allow.
     #[must_use]
     pub fn evaluate_domain_with_blocklist(
@@ -969,44 +975,8 @@ impl PolicyEvaluator {
         needs_list: bool,
         clock: ClockHealth,
     ) -> Decision {
-        if let Some(grant) = self.active_domain_grants(domain, clock).next() {
-            return Decision::Allow(DecisionReason::ActiveGrant {
-                grant_id: grant.grant_id.clone(),
-            });
-        }
-        let normalized = normalize_domain(domain);
-
-        if self
-            .deny_domains
-            .iter()
-            .any(|pattern| domain_matches_pattern(&normalized, pattern))
-        {
-            return Decision::Deny(DecisionReason::ExplicitDeny);
-        }
-
-        if self
-            .allow_domains
-            .iter()
-            .any(|pattern| domain_matches_pattern(&normalized, pattern))
-        {
-            return Decision::Allow(DecisionReason::ExplicitAllow);
-        }
-
-        for cat in domain_categories {
-            let norm_cat = cat.trim().to_ascii_lowercase();
-            if self.deny_categories.contains(&norm_cat) {
-                return Decision::Deny(DecisionReason::CategoryDeny { category: norm_cat });
-            }
-        }
-
-        if let Some(bl) = blocklist {
-            let denied_mask =
-                bl.mask_for_categories(self.deny_categories.iter().map(String::as_str));
-            if let Some(matched_cat) = bl.first_matching_category(&normalized, denied_mask) {
-                return Decision::Deny(DecisionReason::CategoryDeny {
-                    category: matched_cat.to_owned(),
-                });
-            }
+        if let Some(decision) = self.decide_by_rules(domain, domain_categories, blocklist, clock) {
+            return decision;
         }
 
         let needs_list = needs_list || self.policy.unlisted_sites.is_some();
@@ -1019,15 +989,110 @@ impl PolicyEvaluator {
         }
 
         // Many ordinary sites are an alias of a delivery network that is on no list.
-        let is_alias = !asked.is_empty() && normalize_domain(asked) != normalized;
+        let name = normalize_domain(domain);
+        let is_alias = !asked.is_empty() && normalize_domain(asked) != name;
+        let Some(section) = self.policy.unlisted_sites.as_ref().filter(|_| !is_alias) else {
+            return Decision::Allow(DecisionReason::DefaultAllow);
+        };
         let known_sites = self.known_sites.as_deref();
-        if !is_alias
-            && let Some(decision) = decide_unlisted(&self.policy, &normalized, known_sites, clock)
+        let open = if SAFESEARCH.is_answer(&name) {
+            self.is_answer_for_an_open_site(section, &name, blocklist, clock)
+                .then_some(DecisionReason::HelperHost)
+        } else {
+            why_open(section, &name, known_sites)
+        };
+        open.map_or_else(
+            || {
+                decide_unopened(
+                    section,
+                    self.policy.not_before,
+                    known_sites.is_none(),
+                    clock,
+                )
+            },
+            Decision::Allow,
+        )
+    }
+
+    /// Whether `SafeSearch` answers with `name` for a domain that is itself open under this policy.
+    ///
+    /// `SafeSearch` answers with an alias and no address, and an alias is never blocked for being unlisted. A resolver
+    /// that follows aliases itself, such as `systemd-resolved`, asks for `name` on its own though, and would find it
+    /// blocked. What the lists say about `name` does not count, so that a denial of the search engine closes it too.
+    ///
+    /// Only the domains that get the answer are looked at, and never an answer, so this cannot call itself.
+    fn is_answer_for_an_open_site(
+        &self,
+        section: &UnlistedSites,
+        name: &str,
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> bool {
+        SAFESEARCH
+            .domains_answered_with(name, &self.policy.safesearch)
+            .any(
+                |site| match self.decide_by_rules(site, &[], blocklist, clock) {
+                    Some(decision) => decision.is_allowed(),
+                    None => matches!(
+                        why_open(section, site, self.known_sites.as_deref()),
+                        Some(DecisionReason::KnownSite | DecisionReason::HelperHost)
+                    ),
+                },
+            )
+    }
+
+    /// What the grants, the rules for names and the denied categories say about `domain`, or `None` if none of them
+    /// decides it.
+    fn decide_by_rules(
+        &self,
+        domain: &str,
+        domain_categories: &[&str],
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> Option<Decision> {
+        if let Some(grant) = self.active_domain_grants(domain, clock).next() {
+            return Some(Decision::Allow(DecisionReason::ActiveGrant {
+                grant_id: grant.grant_id.clone(),
+            }));
+        }
+        let normalized = normalize_domain(domain);
+
+        if self
+            .deny_domains
+            .iter()
+            .any(|pattern| domain_matches_pattern(&normalized, pattern))
         {
-            return decision;
+            return Some(Decision::Deny(DecisionReason::ExplicitDeny));
         }
 
-        Decision::Allow(DecisionReason::DefaultAllow)
+        if self
+            .allow_domains
+            .iter()
+            .any(|pattern| domain_matches_pattern(&normalized, pattern))
+        {
+            return Some(Decision::Allow(DecisionReason::ExplicitAllow));
+        }
+
+        for cat in domain_categories {
+            let norm_cat = cat.trim().to_ascii_lowercase();
+            if self.deny_categories.contains(&norm_cat) {
+                return Some(Decision::Deny(DecisionReason::CategoryDeny {
+                    category: norm_cat,
+                }));
+            }
+        }
+
+        if let Some(bl) = blocklist {
+            let denied_mask =
+                bl.mask_for_categories(self.deny_categories.iter().map(String::as_str));
+            if let Some(matched_cat) = bl.first_matching_category(&normalized, denied_mask) {
+                return Some(Decision::Deny(DecisionReason::CategoryDeny {
+                    category: matched_cat.to_owned(),
+                }));
+            }
+        }
+
+        None
     }
 
     /// Evaluate a domain like [`Self::evaluate_domain_with_blocklist`], and block it when the answer

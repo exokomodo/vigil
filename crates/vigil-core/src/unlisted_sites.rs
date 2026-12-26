@@ -45,23 +45,11 @@ pub const CATEGORY_PAGE_PART: &str = "page-part";
 /// Category in the list of known sites: a host for sign-in or payment, which opens as a step of another site.
 pub const CATEGORY_PAGE_STEP: &str = "page-step";
 
-/// Category in the list of known sites: updates and common apps.
+/// Category in the list of known sites: what updates and common apps connect to, which is not a site to open.
 pub const CATEGORY_SYSTEM: &str = "system";
 
-impl UnlistedSitesMode {
-    /// The categories of the list of known sites that open in this mode.
-    const fn open_categories(self) -> &'static [&'static str] {
-        match self {
-            Self::KnownSites => &[
-                CATEGORY_KNOWN_SITE,
-                CATEGORY_PAGE_PART,
-                CATEGORY_PAGE_STEP,
-                CATEGORY_SYSTEM,
-            ],
-            Self::ApprovedOnly => &[CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM],
-        }
-    }
-}
+/// The categories of hosts that open in both modes, and that nobody should open as a page.
+const HELPER_CATEGORIES: [&str; 3] = [CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM];
 
 /// What happens to a site that no other rule decides. Without this section it is allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -166,44 +154,49 @@ pub(crate) fn check_hosts_are_public(section: &UnlistedSites) -> Result<(), Unli
     }
 }
 
-/// Decide a normalized name that no grant, no rule for a name and no denied category decides. `None` if `policy` does
-/// not have the section.
+/// Why a normalized name opens that no grant, no rule for a name and no denied category decides, or `None` if nothing
+/// opens it. `known_sites` is the list whose digest the section names, or `None` if there is none that can be used.
 ///
-/// `known_sites` is the list whose digest the section names, or `None` if there is none that can be used.
-pub(crate) fn decide_unlisted(
-    policy: &PolicyBundle,
+/// A name that is a helper host anywhere is one, also if the list has it as a site: a helper may not open as a page, so
+/// that is the stricter answer.
+pub(crate) fn why_open(
+    section: &UnlistedSites,
     name: &str,
     known_sites: Option<&Blocklist>,
-    clock: ClockHealth,
-) -> Option<Decision> {
-    let section = policy.unlisted_sites.as_ref()?;
+) -> Option<DecisionReason> {
     if is_starter_site(name) {
-        return Some(Decision::Allow(DecisionReason::StarterSite));
+        return Some(DecisionReason::StarterSite);
     }
-    let is_open = |list: &Blocklist| {
-        let list = list.view();
-        let open = list.mask_for_categories(section.mode.open_categories().iter().copied());
-        list.lookup_mask(name) & open != 0
-    };
+    let list = known_sites?.view();
+    let found = list.lookup_mask(name);
     let mut helpers = section.part_hosts.iter().chain(&section.step_hosts);
-    let blocked = match known_sites {
-        None => DecisionReason::KnownSitesMissing,
-        Some(list) if is_open(list) => return Some(Decision::Allow(DecisionReason::KnownSite)),
-        Some(_) if helpers.any(|host| host == name) => {
-            return Some(Decision::Allow(DecisionReason::HelperHost));
-        }
-        Some(_) => DecisionReason::NotListed,
-    };
+    if found & list.mask_for_categories(HELPER_CATEGORIES) != 0 || helpers.any(|host| host == name)
+    {
+        return Some(DecisionReason::HelperHost);
+    }
+    let is_site = found & list.category_bitmask(CATEGORY_KNOWN_SITE) != 0;
+    (is_site && section.mode == UnlistedSitesMode::KnownSites).then_some(DecisionReason::KnownSite)
+}
+
+/// Decide a name that nothing opens: it is blocked, or allowed as long as the learning week of `section` runs.
+/// `not_before` is that of the policy.
+pub(crate) fn decide_unopened(
+    section: &UnlistedSites,
+    not_before: u64,
+    list_is_missing: bool,
+    clock: ClockHealth,
+) -> Decision {
     // A time before the policy itself is no sign that the learning week still runs.
     let is_learning = !clock.is_tampered()
         && section
             .starts_at
-            .is_some_and(|start| (policy.not_before..start).contains(&clock.trusted_now()));
-    Some(if is_learning {
-        Decision::Allow(DecisionReason::LearningWeek)
-    } else {
-        Decision::Deny(blocked)
-    })
+            .is_some_and(|start| (not_before..start).contains(&clock.trusted_now()));
+    match (is_learning, list_is_missing) {
+        (true, true) => Decision::Allow(DecisionReason::KnownSitesMissing),
+        (true, false) => Decision::Allow(DecisionReason::LearningWeek),
+        (false, true) => Decision::Deny(DecisionReason::KnownSitesMissing),
+        (false, false) => Decision::Deny(DecisionReason::NotListed),
+    }
 }
 
 /// Reads a section that is there. `null` is an error, so that it cannot pass for a policy without the section.
@@ -559,7 +552,8 @@ mod decision_tests {
     use super::*;
     use crate::blocklist::{BlocklistBuilder, BlocklistError};
     use crate::clock::ClockTamperReason;
-    use crate::policy::{GrantScope, PolicyEvaluator, UnlockGrant};
+    use crate::dns::SafeSearchMap;
+    use crate::policy::{GrantScope, PolicyEvaluator, SafeSearchLevel, UnlockGrant};
     use crate::profiles::{StarterProfileKind, build_starter_policy};
     use DecisionReason as Why;
 
@@ -593,6 +587,7 @@ mod decision_tests {
             ("part.test", CATEGORY_PAGE_PART),
             ("step.test", CATEGORY_PAGE_STEP),
             ("updates.test", CATEGORY_SYSTEM),
+            ("img.known.test", CATEGORY_PAGE_PART),
             ("other.test", "something-else"),
         ])
     }
@@ -661,13 +656,14 @@ mod decision_tests {
                 ("bets.test", gambling()),
                 ("bets-part.test", gambling()),
                 ("deb.debian.org", Allow(Why::StarterSite)),
-                ("forcesafesearch.google.com", Allow(Why::StarterSite)),
                 ("988lifeline.org", Allow(Why::StarterSite)),
                 ("known.test", known_site.clone()),
                 ("WWW.Known.test.", known_site),
-                ("part.test", Allow(Why::KnownSite)),
-                ("step.test", Allow(Why::KnownSite)),
-                ("updates.test", Allow(Why::KnownSite)),
+                ("part.test", Allow(Why::HelperHost)),
+                ("step.test", Allow(Why::HelperHost)),
+                ("updates.test", Allow(Why::HelperHost)),
+                // A host below a known site that only delivers parts is still a helper.
+                ("img.known.test", Allow(Why::HelperHost)),
                 ("my-part.test", Allow(Why::HelperHost)),
                 ("My-Step.test.", Allow(Why::HelperHost)),
                 ("www.my-step.test", Deny(Why::NotListed)),
@@ -711,13 +707,14 @@ mod decision_tests {
         let mut trusting = policy.clone();
         trusting.enforcement.fail_closed_on_clock_tamper = false;
         for known in [Some(known_sites()), None] {
-            let blocked = match known {
-                Some(_) => Decision::Deny(Why::NotListed),
-                None => Decision::Deny(Why::KnownSitesMissing),
+            // A missing list is reported in the learning week too.
+            let (learning, blocked) = match known {
+                Some(_) => (Why::LearningWeek, Why::NotListed),
+                None => (Why::KnownSitesMissing, Why::KnownSitesMissing),
             };
+            let (learning, blocked) = (Decision::Allow(learning), Decision::Deny(blocked));
             let evaluator = evaluator(policy.clone(), known.clone());
             let name = "undecided.test";
-            let learning = Decision::Allow(Why::LearningWeek);
             assert_eq!(decide(&evaluator, name, BEFORE), learning);
             for clock in [AFTER, UNKNOWN, too_early] {
                 assert_eq!(decide(&evaluator, name, clock), blocked, "{clock:?}");
@@ -762,7 +759,7 @@ mod decision_tests {
                 for name in ["known.test", "part.test", "my-part.test", "undecided.test"] {
                     assert_eq!(decide(&evaluator, name, AFTER), missing, "{name}");
                 }
-                for name in ["approved.test", "988lifeline.org", "restrict.youtube.com"] {
+                for name in ["approved.test", "988lifeline.org", "deb.debian.org"] {
                     assert!(decide(&evaluator, name, AFTER).is_allowed(), "{name}");
                 }
                 assert_eq!(decide(&evaluator, "bets.test", AFTER), gambling());
@@ -840,6 +837,156 @@ mod decision_tests {
                 assert!(bytes.expect("no list to parse").is_denied());
             }
         }
+    }
+
+    /// The decision about `answer` in both modes, with `safesearch` strict for Google, off for Bing and moderate for
+    /// `YouTube`, after `edit`. `sites` are known sites.
+    fn answer(name: &str, sites: &[&str], edit: impl Fn(&mut PolicyBundle)) -> [Decision; 2] {
+        let rules: Vec<_> = sites.iter().map(|&s| (s, CATEGORY_KNOWN_SITE)).collect();
+        let known = list(&rules);
+        [
+            UnlistedSitesMode::KnownSites,
+            UnlistedSitesMode::ApprovedOnly,
+        ]
+        .map(|mode| {
+            let mut policy = policy(mode, None);
+            policy.safesearch.google = SafeSearchLevel::Strict;
+            policy.safesearch.bing = SafeSearchLevel::Off;
+            policy.safesearch.duckduckgo = SafeSearchLevel::Off;
+            policy.safesearch.youtube = SafeSearchLevel::Moderate;
+            let section = policy.unlisted_sites.as_mut().expect("section");
+            section.list_sha256 = known.view().payload_sha256_hex();
+            edit(&mut policy);
+            decide(&evaluator(policy, Some(known.clone())), name, AFTER)
+        })
+    }
+
+    #[test]
+    fn a_safesearch_answer_opens_only_with_an_open_domain_that_gets_it() {
+        const GOOGLE: &str = "forcesafesearch.google.com";
+        let (open, closed) = (
+            Decision::Allow(Why::HelperHost),
+            Decision::Deny(Why::NotListed),
+        );
+        let both = |decision: &Decision| [decision.clone(), decision.clone()];
+        let approve = |site: &'static str| {
+            move |policy: &mut PolicyBundle| policy.domains.allow.push(site.to_owned())
+        };
+
+        // Nobody opened the search engine.
+        assert_eq!(answer(GOOGLE, &["other.test"], |_| {}), both(&closed));
+        // A known site counts in the mode that opens known sites, and an approval in both.
+        assert_eq!(
+            answer(GOOGLE, &["www.google.com"], |_| {}),
+            [open.clone(), closed.clone()]
+        );
+        assert_eq!(
+            answer(GOOGLE, &["other.test"], approve("google.de")),
+            both(&open)
+        );
+
+        // The level has to be the one that gives the name.
+        let youtube = approve("www.youtube.com");
+        for (name, expected) in [
+            ("restrictmoderate.youtube.com", &open),
+            ("restrict.youtube.com", &closed),
+        ] {
+            assert_eq!(
+                answer(name, &["other.test"], youtube),
+                both(expected),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            answer("strict.bing.com", &["other.test"], approve("bing.com")),
+            both(&closed)
+        );
+        // Pixabay has no level of its own and follows the search engines.
+        let pixabay = "safesearch.pixabay.com";
+        assert_eq!(
+            answer(pixabay, &["other.test"], approve("pixabay.com")),
+            both(&open)
+        );
+        let all_off = |policy: &mut PolicyBundle| {
+            policy.domains.allow.push("pixabay.com".to_owned());
+            policy.safesearch.google = SafeSearchLevel::Off;
+        };
+        assert_eq!(answer(pixabay, &["other.test"], all_off), both(&closed));
+
+        // A denial of the domain closes the name, also if the list covers both.
+        let deny = |policy: &mut PolicyBundle| {
+            policy
+                .domains
+                .deny
+                .extend(["bing.com", "www.bing.com"].map(str::to_owned));
+            policy.safesearch.bing = SafeSearchLevel::Strict;
+        };
+        assert_eq!(
+            answer("strict.bing.com", &["*.bing.com"], deny),
+            both(&closed)
+        );
+        // One that names it wins, and so does an approval that names it.
+        let named = |policy: &mut PolicyBundle| {
+            approve("google.com")(policy);
+            policy.domains.deny.push(GOOGLE.to_owned());
+        };
+        assert_eq!(
+            answer(GOOGLE, &["other.test"], named),
+            both(&Decision::Deny(Why::ExplicitDeny))
+        );
+        assert_eq!(
+            answer(GOOGLE, &["other.test"], approve(GOOGLE)),
+            both(&Decision::Allow(Why::ExplicitAllow))
+        );
+    }
+
+    #[test]
+    fn a_safesearch_answer_follows_grants_categories_and_missing_lists() {
+        const GOOGLE: &str = "forcesafesearch.google.com";
+        let mut policy = policy(UnlistedSitesMode::ApprovedOnly, None);
+        policy.safesearch.google = SafeSearchLevel::Strict;
+        let grant = UnlockGrant {
+            grant_id: "grt".to_owned(),
+            device_id: "dev".to_owned(),
+            issued_by_moderator_id: "mod".to_owned(),
+            scope: GrantScope::AllowDomain("www.google.com".to_owned()),
+            reason: String::new(),
+            not_before: STARTS_AT,
+            expires_at: STARTS_AT + 60,
+            single_use: false,
+        };
+        // Neither a grant nor an approval needs the list of known sites.
+        for known in [Some(known_sites()), None] {
+            let granted = evaluator(policy.clone(), known.clone()).with_grants(vec![grant.clone()]);
+            assert_eq!(
+                decide(&granted, GOOGLE, AFTER),
+                Decision::Allow(Why::HelperHost)
+            );
+            assert!(decide(&granted, GOOGLE, UNKNOWN).is_denied());
+            assert!(decide(&evaluator(policy.clone(), known), GOOGLE, AFTER).is_denied());
+        }
+
+        // A category that blocks every domain of the search engine closes the name too.
+        let engines: Vec<_> = SafeSearchMap::bundled().providers()["google"]
+            .domains
+            .iter()
+            .map(|domain| (domain.clone(), "gambling"))
+            .collect();
+        let rules: Vec<_> = engines
+            .iter()
+            .map(|(name, cat)| (name.as_str(), *cat))
+            .collect();
+        let denied = list(&rules);
+        let known = list(&[("*.google.com", CATEGORY_KNOWN_SITE)]);
+        let section = policy.unlisted_sites.as_mut().expect("section");
+        section.mode = UnlistedSitesMode::KnownSites;
+        section.list_sha256 = known.view().payload_sha256_hex();
+        let evaluator = evaluator(policy, Some(known));
+        let with = |list: &Blocklist| {
+            evaluator.evaluate_domain_requiring_blocklist(GOOGLE, &[], Some(&list.view()), AFTER)
+        };
+        assert_eq!(with(&denied), Decision::Deny(Why::NotListed));
+        assert_eq!(with(&category_list()), Decision::Allow(Why::HelperHost));
     }
 
     #[test]

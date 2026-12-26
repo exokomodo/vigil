@@ -173,17 +173,21 @@ No client gets this far yet, because each refuses the policy. With the section, 
 like this:
 
 1. If the policy relies on a category list that cannot be used, everything is blocked except places to get help.
-2. A name in the built-in starter set is allowed (`crates/vigil-core/src/starter_sites.rs`): time, certificate checks,
-   system updates, the names that SafeSearch answers with, and places to get help.
-3. If the list that `list_sha256` names cannot be used, the rest is blocked (`KnownSitesMissing`).
-4. A name on that list is allowed if its category is `page-part`, `page-step` or `system`, and with `known_sites` also
-   if it is `known-site`.
-5. A host in `part_hosts` or `step_hosts` is allowed.
-6. Everything else is blocked (`NotListed`).
+2. A name that SafeSearch answers with, such as `forcesafesearch.google.com`, is allowed (`HelperHost`) if the policy
+   makes SafeSearch give that answer for a domain that is itself open, by a grant, an approval or the list of known
+   sites. Otherwise it goes on to 4 or 7, whatever the list says about it.
+3. A name in the built-in starter set is allowed (`crates/vigil-core/src/starter_sites.rs`): time, certificate checks,
+   system updates and places to get help.
+4. If the list that `list_sha256` names cannot be used, the rest is blocked (`KnownSitesMissing`).
+5. A host that the list has as `page-part`, `page-step` or `system`, or that `part_hosts` or `step_hosts` names, is
+   allowed (`HelperHost`). It is not meant to open as a page. That holds also if the list has the name as a site too.
+6. With `known_sites`, a name that the list has as `known-site` is allowed (`KnownSite`).
+7. Everything else is blocked (`NotListed`).
 
-Until `starts_at`, what 3 and 6 would block is allowed as `LearningWeek`. A clock that is not trusted, or a time before
+Until `starts_at`, what 7 would block is allowed as `LearningWeek`, and what 4 would block is allowed with the same
+reason, `KnownSitesMissing`, so that the missing list is still reported. A clock that is not trusted, or a time before
 `not_before`, counts as after `starts_at`. An alias (CNAME) that an allowed name leads to is checked by the grants, the
-denials, the denied categories and 1, but never blocked by 3 or 6. A caller hands over the list of known sites with
+denials, the denied categories and 1, but never blocked by 4 or 7. A caller hands over the list of known sites with
 `PolicyEvaluator::set_known_sites`, which refuses one with another digest. A caller that hands over none gets "blocked".
 
 #### Signing it

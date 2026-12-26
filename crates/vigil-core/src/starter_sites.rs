@@ -1,11 +1,10 @@
-//! The names that stay open when a policy blocks every site that nobody listed, whatever is missing.
+//! The names that stay open when a policy blocks every site that nobody listed, also while the list of known sites is
+//! missing. While the category list is missing, only the places to get help among them do.
 
-use std::collections::BTreeSet;
 use std::sync::LazyLock;
 
 use serde::Deserialize;
 
-use crate::dns::SafeSearchMap;
 use crate::list_sources::is_help_site;
 use crate::policy::{domain_matches_pattern, normalize_domain};
 
@@ -22,24 +21,12 @@ static STARTER_SITES: LazyLock<Vec<String>> = LazyLock::new(|| {
         .sites
 });
 
-/// The names that `SafeSearch` answers with. If they were blocked, an allowed search would lead nowhere.
-static SAFESEARCH_ANSWERS: LazyLock<BTreeSet<String>> = LazyLock::new(|| {
-    let map = SafeSearchMap::bundled();
-    let answers = |provider: &crate::SafeSearchProvider| {
-        let strict = provider.strict_cname.clone();
-        [Some(strict), provider.moderate_cname.clone()]
-    };
-    let names = map.providers().values().flat_map(answers).flatten();
-    names.map(|name| normalize_domain(&name)).collect()
-});
-
-/// Whether `domain` is in the built-in starter set: time, certificate checks, system updates, the names that
-/// `SafeSearch` answers with, and [places to get help](is_help_site).
+/// Whether `domain` is in the built-in starter set: time, certificate checks, system updates
+/// and [places to get help](is_help_site).
 #[must_use]
 pub fn is_starter_site(domain: &str) -> bool {
     let name = normalize_domain(domain);
     is_help_site(&name)
-        || SAFESEARCH_ANSWERS.contains(&name)
         || STARTER_SITES
             .iter()
             .any(|pattern| domain_matches_pattern(&name, pattern))
@@ -47,6 +34,8 @@ pub fn is_starter_site(domain: &str) -> bool {
 
 #[cfg(test)]
 mod tests {
+    use std::collections::BTreeSet;
+
     use super::*;
     use crate::site_request::{exact_site, is_shared_domain};
     use crate::{AntiBypassConfig, AntiBypassDetector};
@@ -56,13 +45,7 @@ mod tests {
         for name in [
             "2.arch.pool.ntp.org",
             "R10.c.lencr.org.",
-            "de.archive.ubuntu.com",
-            "forcesafesearch.google.com",
-            "restrict.youtube.com",
-            "restrictmoderate.youtube.com",
-            "strict.bing.com",
-            "safe.duckduckgo.com",
-            "safesearch.pixabay.com",
+            "archive.ubuntu.com",
             "chat.988lifeline.org",
         ] {
             assert!(is_starter_site(name), "{name}");
@@ -75,7 +58,8 @@ mod tests {
             "www.deb.debian.org",
             "google.com",
             "youtube.com",
-            "www.forcesafesearch.google.com",
+            "forcesafesearch.google.com",
+            "se.archive.ubuntu.com",
             "undecided.test",
         ] {
             assert!(!is_starter_site(name), "{name}");
