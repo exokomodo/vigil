@@ -14,7 +14,7 @@ import {
   parseUrlComponents,
   type ExtensionPolicy,
 } from "./filter.js";
-import { areImageResults, type PagePictures } from "./image-results.js";
+import { areImageResults, areVideoResults, type PagePictures } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
@@ -261,24 +261,32 @@ async function isAlreadyOpened(url: string, current: ExtensionPolicy, wait: bool
 }
 
 /**
- * Whether the page at `url` has to say what its pictures are, because image search is off and nothing but the page
- * itself can tell whether it is one.
+ * The searches that are off, if nothing but the page at `url` itself can tell whether it is one. None for a search
+ * engine whose addresses are known.
  */
-async function mustWatchPictures(url: string): Promise<boolean> {
+async function switchesForPage(url: string): Promise<MediaSearchPolicy> {
   const current = await policy;
-  if (!current || isSearchEngine(parseUrlComponents(url).host)) {
-    return false;
-  }
-  return (await searchSwitches(current, true)).block_image_search === true;
+  return !current || isSearchEngine(parseUrlComponents(url).host) ? {} : searchSwitches(current, true);
 }
 
-/** Whether to hide the pictures of `page`, which is the document at `url`. */
-async function mustHideResults(url: string, page: PagePictures): Promise<boolean> {
+/** Whether the page at `url` has to say what its pictures are. */
+async function mustWatchPictures(url: string): Promise<boolean> {
+  const { block_image_search, block_video_search } = await switchesForPage(url);
+  return block_image_search === true || block_video_search === true;
+}
+
+/** What to hide of `page`, which is the document at `url`. */
+async function judgePictures(
+  url: string,
+  page: PagePictures,
+): Promise<{ hidePictures: boolean; hidePlayers: boolean }> {
+  const { block_image_search, block_video_search } = await switchesForPage(url);
   const current = await policy;
-  if (!current || !areImageResults(page) || !(await mustWatchPictures(url))) {
-    return false;
-  }
-  return !(await isAlreadyOpened(url, current, true));
+  const isFound =
+    (block_image_search === true && areImageResults(page)) || (block_video_search === true && areVideoResults(page));
+  const hidePictures = isFound && current !== null && !(await isAlreadyOpened(url, current, true));
+  // Its next search, in place, may be one for videos.
+  return { hidePictures, hidePlayers: hidePictures && block_video_search === true };
 }
 
 function blockPage(host: string, reason: string, detail: string): string {
@@ -369,7 +377,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       return true;
     case "vigil:check_pictures":
       if (!message.page) return false;
-      void mustHideResults(sender.url ?? "", message.page).then((hidePictures) => sendResponse({ hidePictures }));
+      void judgePictures(sender.url ?? "", message.page).then(sendResponse);
       return true;
     case "vigil:get_safe_mode_selectors":
       void Promise.all([policy, exceptions(false)]).then(([current, allowed]) => {

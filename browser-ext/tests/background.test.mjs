@@ -462,9 +462,15 @@ const FOUND = "https://finder.example/find?q=lighthouse";
 /** What content.ts says about a page of `url` with pictures from many websites. */
 const grid = (url) => ({
   type: "vigil:check_pictures",
-  page: { url, searched: false, pictures: Array.from({ length: 20 }, (_, at) => [`www.site${at}.example`]) },
+  page: { url, searched: false, pictures: Array.from({ length: 20 }, (_, at) => [`www.site${at}.example`]), videos: [] },
 });
 const look = async (browser, url = FOUND) => (await browser.ask(grid(url), { url })).hidePictures;
+/** What is hidden of a page of videos that are all on one other website. */
+const lookAtVideos = (browser, url = FOUND) => {
+  const videos = Array.from({ length: 20 }, () => ["www.videos.example"]);
+  return browser.ask({ type: "vigil:check_pictures", page: { url, searched: false, pictures: videos, videos } }, { url });
+};
+const NOTHING = { hidePictures: false, hidePlayers: false };
 const isWatched = async (browser, url = FOUND) =>
   (await browser.ask({ type: "vigil:must_watch_pictures" }, { url })).watchPictures;
 
@@ -477,10 +483,38 @@ test("the pictures of an unknown image search are hidden only while image search
   assert.equal(await isWatched(browser, "https://www.google.com/maps"), false, "its addresses are known");
   assert.equal(await look(browser, "https://www.google.com/maps?q=lighthouse"), false);
 
+  assert.deepEqual(await lookAtVideos(browser), NOTHING, "video search is on");
+
   const open = await startBackground();
-  await open.answer({ block_video_search: true });
+  await open.answer({});
   assert.equal(await isWatched(open), false);
   assert.equal(await look(open), false);
+  assert.deepEqual(await lookAtVideos(open), NOTHING);
+});
+
+test("an unknown video search is hidden only while video search is off, with its players", async () => {
+  const browser = await startBackground();
+  await browser.answer({ block_video_search: true });
+  assert.equal(await isWatched(browser), true);
+  assert.deepEqual(await lookAtVideos(browser), { hidePictures: true, hidePlayers: true });
+  assert.deepEqual(await lookAtVideos(browser, "https://finder.example/"), NOTHING, "nobody searched");
+  assert.deepEqual(await lookAtVideos(browser, "https://www.google.com/maps?q=lighthouse"), NOTHING);
+  assert.equal(await look(browser), false, "image search is on");
+
+  const both = await startBackground();
+  await both.answer({ block_image_search: true, block_video_search: true });
+  const { page } = grid(FOUND);
+  const hidden = await both.ask({ type: "vigil:check_pictures", page }, { url: FOUND });
+  assert.deepEqual(hidden, { hidePictures: true, hidePlayers: true }, "the next search may be one for videos");
+});
+
+test("the signed policy hides an unknown video search too, and an ally can open the website", async () => {
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  await sendPolicy(browser, ally.signRules({ block_video_search: true }));
+  assert.equal((await lookAtVideos(browser)).hidePictures, true);
+  await sendFromDaemon(browser, [signedGrant({ type: "allow_domain", value: "finder.example" })]);
+  assert.deepEqual(await lookAtVideos(browser), NOTHING);
 });
 
 test("the signed policy turns this on too, and an ally can open one website", async () => {
@@ -829,7 +863,7 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   assert.equal(unanswered.style.get("visibility"), "hidden");
 });
 
-test("a page is watched only after it is allowed, and only when image search is off", () => {
+test("a page is watched only after it is allowed, and only when a search is off", () => {
   const page = startDocument();
   const asked = () => page.sent.filter(({ message }) => message.type === "vigil:must_watch_pictures");
   assert.equal(asked().length, 0);

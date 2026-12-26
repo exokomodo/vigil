@@ -1,16 +1,16 @@
-// Unit tests for recognising an image search by how the page is built (`node --test`).
+// Unit tests for recognising an image or video search by how the page is built (`node --test`).
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 
 import test from "node:test";
 import assert from "node:assert/strict";
 
-import { areImageResults } from "../dist/image-results.js";
+import { areImageResults, areVideoResults } from "../dist/media-results.js";
 
 const SEARCH = "https://finder.example/find?q=lighthouse";
 const times = (count, hostsOf) => Array.from({ length: count }, (_, at) => hostsOf(at));
 /** Pictures from `sites` other websites in turn. */
 const from = (sites, count) => times(count, (at) => ["finder.example", `www.site${at % sites}.example`]);
-const judge = (pictures, { url = SEARCH, searched = false } = {}) => areImageResults({ url, searched, pictures });
+const judge = (pictures, { url = SEARCH, searched = false } = {}) => areImageResults({ url, searched, pictures, videos: [] });
 
 test("a grid of pictures from many other websites is an image search", () => {
   assert.equal(judge(from(20, 40)), true);
@@ -53,4 +53,29 @@ test("hosts of one website count once, also below a shared ending", () => {
 test("a picture counts for one website, whatever its caption links to", () => {
   const many = times(8, (at) => `www.site${at}.example`);
   assert.equal(judge(times(20, () => many)), false);
+});
+
+const judgeVideos = (videos, { url = SEARCH, searched = false } = {}) =>
+  areVideoResults({ url, searched, pictures: videos, videos });
+const elsewhere = () => ["finder.example", "www.videos.example"];
+const here = () => ["www.finder.example"];
+
+test("videos that are on other websites are a video search, also when one website has them all", () => {
+  assert.equal(judgeVideos(times(5, elsewhere)), true, "the smallest that counts");
+  assert.equal(judgeVideos([...times(10, elsewhere), ...times(10, here)]), true, "half of the videos");
+  const home = "https://finder.example/";
+  assert.equal(judgeVideos(times(20, elsewhere), { url: home }), false, "nobody searched");
+  assert.equal(judgeVideos(times(20, elsewhere), { url: home, searched: true }), true);
+});
+
+test("ordinary pages with videos are not one", () => {
+  for (const [name, videos] of Object.entries({
+    "no videos": [],
+    "a video site": times(40, here),
+    "a video site that links to nothing else": times(40, () => []),
+    "a video site with advertisements": [...times(5, elsewhere), ...times(40, here)],
+    "ordinary results with a few videos": times(4, elsewhere),
+  })) {
+    assert.equal(judgeVideos(videos), false, name);
+  }
 });

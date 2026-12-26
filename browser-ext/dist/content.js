@@ -213,7 +213,24 @@ function hostsNamedIn(tile) {
         .map((part) => HOST_NAME.exec(part.textContent?.trim() ?? "")?.[1] ?? "")
         .filter((host) => host !== "" && !FILE_NAME.test(host));
 }
-/** The hosts that each larger picture may come from: where it leads, then its caption, then its own address. */
+/** The running time of a video, such as 3:05 or 1:02:45. */
+const RUNNING_TIME = /^(?:\d{1,2}:)?\d{1,3}:\d{2}$/;
+/** Whether a running time is on `picture`. A time beside it may be when something was written. */
+function hasRunningTime(picture, tile) {
+    const { left, right, top, bottom } = picture.getBoundingClientRect();
+    return Array.from(tile.querySelectorAll("*"))
+        .slice(0, MAX_TILE_ELEMENTS)
+        .filter((part) => part.childElementCount === 0 && RUNNING_TIME.test(part.textContent?.trim() ?? ""))
+        .some((part) => {
+        const box = part.getBoundingClientRect();
+        const [x, y] = [box.left + box.width / 2, box.top + box.height / 2];
+        return box.width > 0 && left <= x && x <= right && top <= y && y <= bottom;
+    });
+}
+/**
+ * The hosts that each larger picture may come from: where it leads, then its caption, then its own address. For a video
+ * without the last, because video sites often keep their pictures on a host with another name.
+ */
 function picturesOfPage() {
     const pictures = Array.from(document.querySelectorAll(PICTURES))
         .slice(0, MAX_PICTURES)
@@ -221,7 +238,7 @@ function picturesOfPage() {
         const { width, height } = picture.getBoundingClientRect();
         return width >= MIN_PICTURE_SIZE && height >= MIN_PICTURE_SIZE;
     });
-    return pictures.map((picture, at) => {
+    const found = pictures.map((picture, at) => {
         const neighbours = [pictures[at - 1], pictures[at + 1]].filter((other) => other !== undefined);
         let tile = picture;
         for (let level = 0; level < MAX_TILE_LEVELS; level++) {
@@ -233,19 +250,21 @@ function picturesOfPage() {
         const link = picture.closest("a[href]");
         const others = Array.from(tile.querySelectorAll("a[href]")).slice(0, MAX_TILE_LINKS);
         const own = picture instanceof HTMLImageElement ? picture.currentSrc || picture.src : "";
-        return [
-            ...new Set([
-                // The address of a link inside an SVG image is not text.
-                ...[link, ...others].flatMap((anchor) => (typeof anchor?.href === "string" ? hostsIn(anchor.href) : [])),
-                ...hostsNamedIn(tile),
-                ...hostsIn(own),
-            ]),
+        const origin = [
+            // The address of a link inside an SVG image is not text.
+            ...[link, ...others].flatMap((anchor) => (typeof anchor?.href === "string" ? hostsIn(anchor.href) : [])),
+            ...hostsNamedIn(tile),
         ];
+        return { origin, own: hostsIn(own), isVideo: hasRunningTime(picture, tile) };
     });
+    return {
+        pictures: found.map(({ origin, own }) => [...new Set([...origin, ...own])]),
+        videos: found.filter(({ isVideo }) => isVideo).map(({ origin }) => [...new Set(origin)]),
+    };
 }
 /**
- * Look at how the page is built while it loads, if image search is off, and hide its pictures once they turn out to be
- * the results of an image search. They stay hidden until the page is loaded again, because its next search replaces
+ * Look at how the page is built while it loads, if image or video search is off, and hide its pictures once they turn
+ * out to be the results of such a search. They stay hidden until the page is loaded again, because its next search replaces
  * them in place.
  */
 function watchPictures() {
@@ -260,7 +279,7 @@ function watchPictures() {
             const page = {
                 url: window.location.href,
                 searched: Array.from(boxes).some((box) => isSearchBox(box) && box.value.trim() !== ""),
-                pictures: picturesOfPage(),
+                ...picturesOfPage(),
             };
             const key = JSON.stringify(page);
             if (key === judged)
@@ -275,6 +294,7 @@ function watchPictures() {
                 if (!answer.hidePictures)
                     return;
                 hidePictures(true);
+                root?.toggleAttribute("data-vigil-hide-players", answer.hidePlayers === true);
                 observer.disconnect();
                 document.removeEventListener("load", lookSoon, true);
                 window.clearTimeout(timer);

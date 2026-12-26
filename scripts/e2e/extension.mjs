@@ -225,6 +225,33 @@ const CHECKS = {
     for (const [at, tab] of tabs.entries()) assert.equal(await tab.eval(shown), state("visible"), others[at]);
   },
 
+  async "a video search on an unknown website is recognised, and its pictures and players are hidden"(browser) {
+    const visibility = (selector) =>
+      `[...document.querySelectorAll("${selector}")].map((part) => getComputedStyle(part).visibility).join(" ")`;
+    const open = async (path) => {
+      const tab = await browser.open(`http://finder.test/${path}`);
+      await tab.assertShown(`http://finder.test/${path}`);
+      return tab;
+    };
+    const assertRecognised = async () => {
+      const tab = await open("videos?q=lighthouse");
+      const pictures = Array(12).fill("hidden").join(" ");
+      await until("the videos are hidden", async () => (await tab.eval(visibility(".tile img"))) === pictures);
+      return tab;
+    };
+    const results = await assertRecognised();
+    assert.equal(await results.eval(visibility("iframe")), "hidden visible", "the player, and not the other frame");
+
+    const others = ["videos", "own-videos?q=lighthouse", "clock?q=lighthouse"];
+    const tabs = [];
+    for (const path of others) tabs.push(await open(path));
+    // As above.
+    await assertRecognised();
+    for (const [at, tab] of tabs.entries()) {
+      assert.doesNotMatch(await tab.eval(visibility(".tile img, iframe")), /hidden/, others[at]);
+    }
+  },
+
   async "video search is blocked, because a policy that the ally signed says so"(browser) {
     const engine = "http://search.yahoo.co.jp";
     await (await browser.open(`${engine}/video/search?p=lighthouse`)).assertBlocked("video_search_deny");
@@ -280,18 +307,24 @@ const CHECKS = {
 function tiles(kind) {
   const picture = (size) =>
     `<img alt="" width="${size}" height="${size}" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">`;
+  const onPicture = (text) => `<span style="position: relative; left: -50px; top: -10px">${text}</span>`;
   const tile = {
     // Where an image search says that a picture comes from: its link, an address in its link, or its caption.
     linked: (at) => `<a href="http://www.site${at}.test/page">${picture(100)}</a>`,
     "passed-on": (at) => `<a href="/view?from=http%3A%2F%2Fwww.site${at}.test%2Fa.jpg&size=100%">${picture(100)}</a>`,
     named: (at) => `<a href="/view/${at}">${picture(100)}</a><p><span>A lighthouse</span> <span>site${at}.test</span></p>`,
-    // Pages that are no image search.
+    videos: (at) => `<a href="http://www.videos.test/${at}">${picture(100)}${onPicture("3:05")}</a>`,
+    // Pages that are neither an image search nor a video search.
+    "own-videos": (at) => `<a href="/watch/${at}">${picture(100)}${onPicture("1:02:45")}</a>`,
+    clock: (at) => `<a href="http://www.news.test/${at}">${picture(100)}</a><p>12:${10 + at}</p>`,
     shop: (at) => `<a href="/lamp/${at}">${picture(100)}</a><p>Lamp ${at}</p>`,
     files: (at) => `<a href="/file/${at}">${picture(100)}</a><p>lighthouse${at}.jpg</p>`,
     icons: (at) => `<a href="http://www.site${at}.test/page">${picture(16)} A result</a>`,
   }[kind];
   return Array.from({ length: 12 }, (_, at) => `<div class="tile">${tile(at)}</div>`).join("");
 }
+
+const PLAYER = '<iframe allow="autoplay; fullscreen"></iframe><iframe title="notice"></iframe>';
 
 /** What each page has besides. Every other path is a plain page. */
 const CONTENTS = new Map([
@@ -302,6 +335,7 @@ const CONTENTS = new Map([
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
   ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
   ...["linked", "passed-on", "named", "shop", "files", "icons"].map((kind) => [`/${kind}`, tiles(kind)]),
+  ...["videos", "own-videos", "clock"].map((kind) => [`/${kind}`, `${tiles(kind)}${PLAYER}`]),
   ["/empty", '<input type="search">'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);

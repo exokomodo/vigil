@@ -645,12 +645,16 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   settings or the [signed policy](./protocol.md#image-and-video-search) turn it on. Both are off otherwise. With
   image search blocked, `pictures.css` also hides the pictures among ordinary results, harmless ones included. For
   Google, Bing and Yandex that is below `/search`, and for the others on every page of the engine.
-- `image-results.ts` recognises an image search on any other site, while image search is blocked. The page has to show a
+- `media-results.ts` recognises an image search on any other site, while image search is blocked. The page has to show a
   search, in its address or in a search box, and at least 10 pictures from at least 6 other websites, which are half of
   its pictures or more. Then `pictures.css` hides the pictures, and the page itself stays. `content.ts` finds the website
   of a picture in its link, in a caption that is the name of a website, or in its own address. Icons do not count. Only
   the names of those websites and the address of the page go to `background.ts` in the same browser, and nothing of
   that is stored, logged or sent. An ally can allow the site for a time.
+- While video search is blocked, `media-results.ts` recognises that in the same way. The page has to show a search and at
+  least 5 videos that are on other websites, which are half of its videos or more. One website may have them all. A
+  picture counts as a video if a running time such as 3:05 is on it, and it is elsewhere if its link or its caption says
+  so. Then `pictures.css` hides the pictures and the video players in frames, and the page itself stays.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
   list. They are among the `help_sites` in `data/list-sources.toml`.
 - `daemon-link.ts` gets an ally's grants and the signed policy from the daemon, if the managed settings have the
@@ -689,12 +693,11 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
   that is open when a grant ends stays until it is loaded again or changes its address.
 - When it blocks one of the search engines above, the block page names those of DuckDuckGo, Google and Bing that its
   own settings leave open. It does not know what the policy blocks on the network.
-- The video switch knows only the engines above, and an engine may change its addresses. The switches of the
-  signed policy reach only an extension that is
-  [connected](../linux-hardening.md#exceptions-in-the-browser-extension) to the Linux daemon, from the first time
-  that the daemon hands them over. No other client applies them. Startpage may leave the kind of search out of its
-  address, and then only the pictures are hidden. Pictures that a style sheet draws, or that are in a shadow root or
-  an embedded frame of another website, are not hidden. With only video search blocked, ordinary results still show
+- An engine may change its addresses. The switches of the signed policy reach only an extension that is
+  [connected](../linux-hardening.md#exceptions-in-the-browser-extension) to the Linux daemon, from the first time that
+  the daemon hands them over. No other client applies them. Startpage may leave the kind of search out of its address,
+  and then only the pictures are hidden. Pictures that a style sheet draws, or that are in a shadow root or an
+  embedded frame of another website, are not hidden. With only video search blocked, ordinary results still show
   videos.
 - A search is missed if the page does not describe its field as one for searching, if the field is in a shadow root
   and the search starts with a button, or if the address uses a name that is not listed. Terms match whole words
@@ -703,13 +706,14 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
 - The search terms are tested with innocent searches about health, sex education, the law and getting help
   (`crates/vigil-core/testdata/explicit_searches.json`). Nobody has measured how often they block something harmless
   on real sites. "Porn addiction" and "safe sex videos" are known to be blocked.
-- An image search on an unknown site is recognised only if the page says where its pictures come from, and not in a
-  shadow root. Its pictures can show for a moment before they are hidden, and they stay hidden until the page is loaded
-  again. The ally is not told that an unknown search site was used (#280).
-- A search page that is built like an image search is treated as one, such as a site that collects pictures from many
-  museums or blogs. On 2026-12-26 the rule was tried in Chromium on 26 pages of shops, newspapers, photo libraries and
-  other sites with 10 pictures or more, nearly all of them search results. It hid the pictures of none. Many other sites
-  turned the automated browser away, so they are not measured.
+- An image or video search on an unknown site is recognised only if the page says where its pictures or videos come
+  from, and not in a shadow root. Its pictures can show for a moment before they are hidden, and they stay hidden until
+  the page is loaded again. The ally is not told that an unknown search site was used (#280).
+- A search page that is built like an image or video search is treated as one, such as a site that collects pictures from
+  many museums or blogs. On 2026-12-26 both rules were tried in Chromium on 69 pages of shops, newspapers, video sites,
+  photo libraries, forums and others, 58 of them with 5 pictures or more. The rule for videos hid nothing on any of them.
+  The rule for pictures hid those of one: the search of a forum whose posts link to pictures on many websites. Many
+  other sites turned the automated browser away, so they are not measured.
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
 
