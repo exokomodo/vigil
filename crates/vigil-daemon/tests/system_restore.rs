@@ -164,9 +164,12 @@ async fn only_a_reported_release_that_the_device_verified_lets_root_restore_anyt
     // Until then the system may have no other resolver, and it filters nothing any more.
     let query = build_query(7, "dns.google", TYPE_A).expect("query");
     let answer = agent.dns_proxy().handle_query(&query, now).await;
+    // The stand-in resolver gives the query back, marked as a response.
+    let mut expected = query;
+    expected[2] |= 0x80;
     assert_eq!(
         answer.expect("answer"),
-        query,
+        expected,
         "it is passed on as it stands"
     );
 
