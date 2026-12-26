@@ -11,7 +11,7 @@ use vigil_core::{
     StarterProfileKind, build_starter_policy, sign_device_request, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice, PolicyRecord};
+use vigil_server::db::{Database, NewDevice, PolicyRecord, TamperEventRecord};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, generate_master_key, spawn_http_server};
 
@@ -129,6 +129,10 @@ impl Harness {
     }
 
     fn publish(&self, version: u64, digest: &str) {
+        self.publish_for(None, version, digest);
+    }
+
+    fn publish_for(&self, device_id: Option<&str>, version: u64, digest: &str) {
         let mut policy =
             build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);
         policy.policy_version = version;
@@ -137,9 +141,9 @@ impl Harness {
         self.state
             .db
             .insert_policy(&PolicyRecord {
-                id: format!("pol_{version}"),
+                id: format!("pol_{version}_{device_id:?}"),
                 user_id: SAM.to_owned(),
-                device_id: None,
+                device_id: device_id.map(str::to_owned),
                 version,
                 payload_jcs: envelope.payload_jcs,
                 payload_sha256: String::new(),
@@ -244,4 +248,40 @@ async fn old_lists_go_but_never_one_that_a_policy_in_force_names() {
         "a later policy replaced the one that names it"
     );
     assert!(h.has(&digests[4]));
+}
+
+#[tokio::test]
+async fn the_console_learns_when_the_list_of_a_reported_policy_was_uploaded() {
+    let h = Harness::new().await;
+    let ally = h.moderator("mod_ally", SAM, "primary");
+    h.device("dev_sam", SAM);
+    let (bytes, digest) = list("bets.test");
+    h.clock.advance(5);
+    h.upload(&ally, SAM, bytes).await;
+    h.publish(1, &digest);
+    h.publish(2, &"ab".repeat(32));
+    // The device may have either policy of version 4, and only one of the lists is here.
+    h.publish(4, &digest);
+    h.publish_for(Some("dev_sam"), 4, &"ab".repeat(32));
+
+    let db = &h.state.db;
+    for (version, uploaded_at) in [(1, Some(T0 + 5)), (2, None), (3, None), (4, None)] {
+        let report = serde_json::json!({
+            "policy_version": version, "list": "in_use", "not_blocked": [],
+        });
+        db.insert_tamper_event(&TamperEventRecord {
+            id: format!("evt_{version}"),
+            device_id: "dev_sam".to_owned(),
+            severity: "INFO".to_owned(),
+            kind: "CATEGORIES_CHECKED".to_owned(),
+            seq: version,
+            event_ts: T0 + version,
+            received_at: T0 + version,
+            metadata_json: report.to_string(),
+        })
+        .expect("event");
+        let devices = db.list_devices_for_user(SAM).expect("devices");
+        let coverage = db.category_coverage(&devices).expect("coverage");
+        assert_eq!(coverage[0].list_uploaded_at, uploaded_at, "{version}");
+    }
 }

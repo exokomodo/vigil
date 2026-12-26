@@ -270,8 +270,18 @@ export function browserCoverageHtml(coverage, howToFix = false, format = {}) {
     });
     return `<div>Browsers not covered or not checked, ${when}<ul>${items.join("")}</ul>${resolved}</div>`;
 }
+const OLD_LIST_SECS = 60 * 86_400;
+function listAgeHtml(uploadedAt, nowSecs, format) {
+    if (uploadedAt === null) {
+        return "<div>It is unknown how old the list is, because this server does not have it.</div>";
+    }
+    const uploaded = `<div>The list was uploaded ${timeHtml(uploadedAt, format)}, and may have been made earlier`;
+    return nowSecs - uploadedAt < OLD_LIST_SECS
+        ? `${uploaded}.</div>`
+        : `${uploaded}. <span class="badge badge-warn">Old list</span> It lacks sites that are newer. The ally can make and publish a new one.</div>`;
+}
 /** Whether the categories that the policy denies are really blocked, as the device last reported it. */
-export function categoryCoverageHtml(coverage, activePolicyVersion, format = {}) {
+export function categoryCoverageHtml(coverage, activePolicyVersion, format = {}, nowSecs = Date.now() / 1000) {
     if (!coverage) {
         return `<div class="muted">Denied categories: not reported by this device, so it is unknown whether they are blocked</div>`;
     }
@@ -283,6 +293,7 @@ export function categoryCoverageHtml(coverage, activePolicyVersion, format = {})
     if (report.policy_version !== activePolicyVersion) {
         return `<div>Denied categories: unknown for the policy in force, because the last report was about version ${report.policy_version}, ${when}</div>`;
     }
+    const age = report.list === "in_use" ? listAgeHtml(coverage.list_uploaded_at, nowSecs, format) : "";
     if (report.not_blocked.length > 0) {
         const names = report.not_blocked.map((name) => `<strong>${escapeHtml(name)}</strong>`).join(", ");
         const advice = report.list === "not_named"
@@ -290,10 +301,10 @@ export function categoryCoverageHtml(coverage, activePolicyVersion, format = {})
             : report.list === "in_use"
                 ? "The list of sites on this device has none for them. The ally has to add some to the list, or take the category out of the policy."
                 : "";
-        return `<div>Denied categories <span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div></div>`;
+        return `<div>Denied categories <span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div>${age}</div>`;
     }
     if (report.list === "in_use")
-        return `<div>Denied categories: all have sites in the list, ${when}</div>`;
+        return `<div>Denied categories: all have sites in the list, ${when}${age}</div>`;
     if (report.list === "not_named")
         return `<div>Denied categories: the policy denies none, ${when}</div>`;
     if (report.list === "unusable") {

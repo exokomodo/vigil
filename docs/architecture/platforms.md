@@ -213,7 +213,8 @@ these categories by name, as [`CATEGORY_NOT_BLOCKED`](./protocol.md#denied-categ
 change of the list, and alerts the ally as `WARN`. It is a notice and does not count against the streak or the score.
 If all have sites, or the list cannot be used, it sends `CATEGORIES_CHECKED`. Having sites does not mean that a list is
 complete. The console shows the ally and the user the latest report of each device, and "unknown" for a device that sent
-none or whose report is about another version of the policy. `vigilctl sign-policy` warns about the same before the policy
+none or whose report is about another version of the policy. It adds when the list of that version was uploaded, or that this
+is unknown because the server does not have it. `vigilctl sign-policy` warns about the same before the policy
 is signed, and compares it with the list that it gets with `--category-list`.
 
 ### Firewall checks and DNS routing

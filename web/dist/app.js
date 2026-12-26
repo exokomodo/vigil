@@ -9,6 +9,7 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
+import { setupPublishRules } from "./publish-rules.js";
 import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
@@ -83,7 +84,7 @@ function triageBadgeClass(severity) {
 }
 async function apiFetch(path, init = {}, token = sessionToken) {
     const headers = new Headers(init.headers);
-    headers.set("Content-Type", "application/json");
+    headers.set("Content-Type", init.body instanceof Blob ? "application/octet-stream" : "application/json");
     if (token) {
         headers.set("Authorization", `Bearer ${token}`);
     }
@@ -139,6 +140,7 @@ const answerConsole = {
     reload: loadDashboard,
 };
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
+const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const askAccess = setupAskAccess({
     request: userFetch,
     setStatus: setUserStatus,
@@ -188,6 +190,7 @@ async function loadDashboard(notice) {
         renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
+        publishRules.show(data.moderator_id, users, data.devices);
         void heldPasscodes.load(data.moderator_id, users, data.devices);
         renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
@@ -197,9 +200,11 @@ async function loadDashboard(notice) {
         renderModeratorUnavailable();
         syncOfflineRoleControls([]);
         syncSelectedUserRole(undefined);
+        publishRules.showUnavailable();
         heldPasscodes.showUnavailable();
         if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
             sessionToken = null;
+            publishRules.clear();
             showSessionControls();
         }
         const failure = reportFailure("load_dashboard", err);
@@ -1068,6 +1073,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(byId("offline-form"), handleOfflineCalc);
     onSubmit(byId("user-login-form"), handleUserLogin);
     onSubmit(askAccess.form, askAccess.submit);
+    onSubmit(publishRules.form, publishRules.submit);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     onSubmit(byId("user-portal-form"), handleUserSummary);
     onSubmit(byId("mod-checkin-form"), handleModCheckIn);

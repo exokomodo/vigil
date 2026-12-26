@@ -66,14 +66,14 @@ export function signGrantCommand(request, moderatorId, onlyName = false) {
     ];
     return `vigilctl sign-grant ${options.join(" ")}`;
 }
-function holdsPrivateKey(text) {
+export function holdsPrivateKey(text) {
     const compact = text.replace(/[\s\p{C}-]/gu, "");
     return (/vigil_[a-z]+_v[0-9]/i.test(compact) ||
         /(?:secret|private)\w*\\?":/i.test(compact) ||
         /BEGIN[A-Z]*PRIVATEKEY/.test(compact) ||
         /^[A-Za-z0-9_+/=-]{40,70}$/.test(text.replace(/\s/g, "")));
 }
-function parseObject(text) {
+export function parseObject(text) {
     try {
         const value = JSON.parse(text);
         return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -84,7 +84,7 @@ function parseObject(text) {
         return null;
     }
 }
-function readEnvelope(text) {
+export function readEnvelope(text) {
     const { payload_jcs, moderator_key_id, signature_ed25519 } = parseObject(text) ?? {};
     if (typeof payload_jcs !== "string")
         return null;

@@ -413,6 +413,9 @@ pub struct CategoryCoverage {
     pub reported_at: u64,
     /// What it said. `None` if the report could not be read.
     pub report: Option<CategoryReport>,
+    /// When the list that the policy in the report names was uploaded. `None` if this server does not
+    /// have that list.
+    pub list_uploaded_at: Option<u64>,
 }
 
 /// The latest event of some kinds from one device.
@@ -4076,13 +4079,24 @@ impl Database {
             TamperEventKind::CategoriesChecked,
         ];
         let reports = self.latest_reports(devices, kinds)?.into_iter();
-        Ok(reports
-            .map(|latest| CategoryCoverage {
-                device_id: latest.device_id,
-                reported_at: latest.received_at,
-                report: serde_json::from_str(&latest.metadata_json).ok(),
+        reports
+            .map(|latest| {
+                let report: Option<CategoryReport> =
+                    serde_json::from_str(&latest.metadata_json).ok();
+                let list_uploaded_at = match &report {
+                    Some(report) => {
+                        self.category_list_uploaded_at(&latest.device_id, report.policy_version)?
+                    }
+                    None => None,
+                };
+                Ok(CategoryCoverage {
+                    device_id: latest.device_id,
+                    reported_at: latest.received_at,
+                    report,
+                    list_uploaded_at,
+                })
             })
-            .collect())
+            .collect()
     }
 
     /// Compute a protected user's accountability digest (streak, posture score, triage, check-ins).

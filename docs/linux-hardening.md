@@ -161,16 +161,7 @@ sudo chattr +i /etc/resolv.conf
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
    ```
 
-2. **Upload the list** to the server, for this user, from the machine that has the file. `$TOKEN` is the Moderator's session token:
-
-   ```sh
-   curl -fsS "$VIGIL/api/v1/mod/users/$USER_ID/category-lists" -H "Authorization: Bearer $TOKEN" \
-     --data-binary @lists.blk
-   ```
-
-   The devices fetch it from there. They use it only if its digest is the one in the signed policy, so the server cannot give them another. Behind nginx, `client_max_body_size` has to allow the size, as in [self-hosting.md](./self-hosting.md#nginx).
-
-3. **Put the digest in the policy**, raise `policy_version`, then sign and publish it. The digest is the `payload_sha256` that `fetch-lists` or `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
+2. **Put the digest in the policy**, raise `policy_version` and sign it. `fetch-lists` has done the first two in `policy-next.json`. For a list of your own, use the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
 
    ```toml
    [categories]
@@ -178,7 +169,23 @@ sudo chattr +i /etc/resolv.conf
    list_bundle_sha256 = "<payload_sha256>"
    ```
 
-   Sign it with `--category-list lists.blk`. `vigilctl sign-policy` then warns about every denied category that has no sites in the list, and if the digest is that of another list.
+   Sign it with `--category-list lists.blk`. `vigilctl sign-policy` then warns about every denied category that has no sites in the list, and if the digest is that of another list:
+
+   ```sh
+   vigilctl sign-policy --policy policy-next.json --key moderator.key.json --category-list lists.blk \
+     --out policy.signed.json
+   ```
+
+3. **Publish both** in the console, under "Publish Signed Rules". Choose `policy.signed.json` and `lists.blk`. The page says what the rules contain and refuses a list that they do not name. Without the console, upload the list and then the policy. `$TOKEN` is the Moderator's session token:
+
+   ```sh
+   curl -fsS "$VIGIL/api/v1/mod/users/$USER_ID/category-lists" -H "Authorization: Bearer $TOKEN" \
+     --data-binary @lists.blk
+   curl -fsS "$VIGIL/api/v1/mod/policies" -H "Authorization: Bearer $TOKEN" \
+     -H 'Content-Type: application/json' --data-binary @policy.signed.json
+   ```
+
+   The devices fetch the list from the server. They use it only if its digest is the one in the signed policy, so the server cannot give them another. Behind nginx, `client_max_body_size` has to allow the size, as in [self-hosting.md](./self-hosting.md#nginx).
 
 To change the list, do the same again. **A new policy waits until its list is on the device.** Until then the old policy and its list stay in force, and the console shows that the device has the old version. If the list cannot be fetched twice in a row, for example because nobody uploaded it, the device reports `FIREWALL_RULE_TAMPER` with the problem `not_delivered`, again every day, and goes on trying once a minute.
 
@@ -198,7 +205,7 @@ sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 | `gambling`, sports betting included | [HaGeZi gambling, mini](https://github.com/hagezi/dns-blocklists) | about 78,000 | GPL-3.0 |
 | `proxy-bypass`, `anonymizer` | [HaGeZi DoH/VPN/Tor/proxy bypass](https://github.com/hagezi/dns-blocklists) | about 15,000 | GPL-3.0 |
 
-Their maintainers change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
+Their maintainers change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
 
 - **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page.
 - **Places to get help stay open**: crisis lines, recovery groups and sex education. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them.

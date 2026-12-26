@@ -15,6 +15,7 @@ const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.j
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
+const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
 const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
 const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
@@ -102,6 +103,11 @@ pub async fn answer_request_js() -> Response {
 /// Serve the module with which a user asks for access and sees their requests.
 pub async fn ask_access_js() -> Response {
     script(ASK_ACCESS_JS)
+}
+
+/// Serve the module that publishes signed rules and the list of sites that they name.
+pub async fn publish_rules_js() -> Response {
+    script(PUBLISH_RULES_JS)
 }
 
 /// Serve the module that checks a pasted grant and writes the command that signs one.

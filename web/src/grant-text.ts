@@ -9,7 +9,7 @@ export interface RequestedAccess {
   user_reason: string;
 }
 
-export interface GrantEnvelope {
+export interface SignedEnvelope {
   payload_jcs: string;
   moderator_key_id: string;
   signature_ed25519: string;
@@ -36,7 +36,7 @@ export type GrantProblem =
 
 // `onlyName` is set when a whole site was asked for, and the grant allows a single name of it.
 export type GrantCheck =
-  | { envelope: GrantEnvelope; expiresAt: number; onlyName: string | null }
+  | { envelope: SignedEnvelope; expiresAt: number; onlyName: string | null }
   | { problem: GrantProblem };
 
 const SCOPE_NAMES: Record<string, GrantScope["type"]> = {
@@ -112,7 +112,7 @@ export function signGrantCommand(
   return `vigilctl sign-grant ${options.join(" ")}`;
 }
 
-function holdsPrivateKey(text: string): boolean {
+export function holdsPrivateKey(text: string): boolean {
   const compact = text.replace(/[\s\p{C}-]/gu, "");
   return (
     /vigil_[a-z]+_v[0-9]/i.test(compact) ||
@@ -122,7 +122,7 @@ function holdsPrivateKey(text: string): boolean {
   );
 }
 
-function parseObject(text: string): Record<string, unknown> | null {
+export function parseObject(text: string): Record<string, unknown> | null {
   try {
     const value: unknown = JSON.parse(text);
     return typeof value === "object" && value !== null && !Array.isArray(value)
@@ -133,7 +133,7 @@ function parseObject(text: string): Record<string, unknown> | null {
   }
 }
 
-function readEnvelope(text: string): GrantEnvelope | null {
+export function readEnvelope(text: string): SignedEnvelope | null {
   const { payload_jcs, moderator_key_id, signature_ed25519 } = parseObject(text) ?? {};
   if (typeof payload_jcs !== "string") return null;
   if (typeof moderator_key_id !== "string" || !/^modkey_[A-Za-z0-9_-]{16}$/.test(moderator_key_id)) {
