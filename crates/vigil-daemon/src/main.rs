@@ -22,8 +22,8 @@ use vigil_daemon::status::{
     saved_policy_version,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
-    SYSTEMD_UNIT_TEMPLATE,
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine,
+    firefox_policy,
 };
 use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, sample_foreground};
 use vigil_daemon::{
@@ -81,6 +81,11 @@ enum Commands {
         /// `whale`, `firefox`, `librewolf`, `zen`, `waterfox`, `floorp`, or `all`.
         #[arg(long, default_value = "all")]
         kind: String,
+
+        /// Search engine for the address bar, in the browser policies. Browsers built on Chromium do not let
+        /// the user change it. Without this option each browser keeps its own.
+        #[arg(long)]
+        search_engine: Option<SearchEngine>,
     },
 
     /// Render the declarative `inet vigil` `nftables` ruleset for a policy file (TOML or JSON).
@@ -243,7 +248,11 @@ async fn main() -> ExitCode {
 #[allow(clippy::too_many_lines)]
 async fn execute(cli: Cli) -> Result<ExitCode, String> {
     match cli.command {
-        Commands::PrintTemplates { kind } => {
+        Commands::PrintTemplates {
+            kind,
+            search_engine,
+        } => {
+            let firefox_policy = firefox_policy(search_engine).map_err(|e| e.to_string())?;
             match kind.as_str() {
                 "systemd" => println!("{SYSTEMD_UNIT_TEMPLATE}"),
                 "polkit" => println!("{POLKIT_RULE_TEMPLATE}"),
@@ -255,15 +264,15 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                         "=== /etc/polkit-1/rules.d/50-vigil-lockdown.rules ===\n{POLKIT_RULE_TEMPLATE}"
                     );
                     for browser in &CHROMIUM_BROWSERS {
-                        let policy = browser.policy().map_err(|e| e.to_string())?;
+                        let policy = browser.policy(search_engine).map_err(|e| e.to_string())?;
                         println!("=== {} ===\n{policy}", browser.path);
                     }
                     for browser in &FIREFOX_BROWSERS {
-                        println!("=== {} ===\n{FIREFOX_POLICY_TEMPLATE}", browser.path);
+                        println!("=== {} ===\n{firefox_policy}", browser.path);
                     }
                 }
                 other if FIREFOX_BROWSERS.iter().any(|b| b.kind == other) => {
-                    println!("{FIREFOX_POLICY_TEMPLATE}");
+                    println!("{firefox_policy}");
                 }
                 other => {
                     let Some(browser) = CHROMIUM_BROWSERS.iter().find(|b| b.kind == other) else {
@@ -273,7 +282,10 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                             "unknown template '{other}' (expected systemd, polkit, {chromium}, {firefox}, or all)"
                         ));
                     };
-                    println!("{}", browser.policy().map_err(|e| e.to_string())?);
+                    println!(
+                        "{}",
+                        browser.policy(search_engine).map_err(|e| e.to_string())?
+                    );
                 }
             }
             Ok(ExitCode::SUCCESS)

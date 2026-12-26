@@ -510,6 +510,10 @@ DNS over HTTPS, the built-in DNS client, and private and guest windows, and turn
 restricted mode of YouTube. The Debian
 package installs the files. They do not install the extension (#202).
 
+The files say nothing about the search engine of the address bar unless `--search-engine duckduckgo` or
+`--search-engine google` is given. Chromium 159 then used that engine and let no other be chosen. Firefox 162
+started with it, and lets the user choose another. The option was not tried with the other browsers.
+
 Firefox and the browsers built on it share one policy too, and `FIREFOX_BROWSERS` holds where each reads it. It turns
 off DNS over HTTPS, the built-in VPN and private windows. It replaces a policy file that came with the browser. In
 LibreWolf that one also installs an ad blocker.

@@ -1,7 +1,7 @@
 //! Bundled Linux hardening templates: systemd unit, Polkit lockdown rules, and
 //! managed browser policies.
 
-use serde_json::{Map, Value};
+use serde_json::{Map, Value, json};
 
 /// Hardened `systemd` service unit for `/etc/systemd/system/vigil-daemon.service`.
 pub const SYSTEMD_UNIT_TEMPLATE: &str = include_str!("../templates/vigil-daemon.service");
@@ -13,6 +13,34 @@ pub const POLKIT_RULE_TEMPLATE: &str = include_str!("../templates/50-vigil-lockd
 /// The managed policy that every Chromium browser starts from: built-in DNS and `DoH` off, `SafeSearch`
 /// on, and no private or guest windows, where the extension does not run.
 const CHROMIUM_BASE_POLICY: &str = include_str!("../templates/chromium-doh-policy.json");
+
+/// A search engine that the address bar of a managed browser can be set to. Vigil forces the `SafeSearch` of
+/// each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum SearchEngine {
+    /// `DuckDuckGo`.
+    #[value(name = "duckduckgo")]
+    DuckDuckGo,
+    /// Google.
+    Google,
+}
+
+impl SearchEngine {
+    /// Its name, which is also the one in Firefox.
+    const fn name(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "DuckDuckGo",
+            Self::Google => "Google",
+        }
+    }
+
+    const fn search_url(self) -> &'static str {
+        match self {
+            Self::DuckDuckGo => "https://duckduckgo.com/?q={searchTerms}",
+            Self::Google => "https://www.google.com/search?q={searchTerms}",
+        }
+    }
+}
 
 /// A browser built on Chromium that reads managed policies on Linux.
 #[derive(Debug)]
@@ -73,16 +101,25 @@ pub const CHROMIUM_BROWSERS: [ChromiumBrowser; 7] = [
 ];
 
 impl ChromiumBrowser {
-    /// The managed policy of this browser, as the JSON text of its file.
+    /// The managed policy of this browser, as the JSON text of its file. The user cannot change
+    /// `search_engine` in the browser. With `None` the policy says nothing about it.
     ///
     /// # Errors
     ///
     /// Returns [`serde_json::Error`] if a bundled template is not a JSON object.
-    pub fn policy(&self) -> Result<String, serde_json::Error> {
+    pub fn policy(&self, search_engine: Option<SearchEngine>) -> Result<String, serde_json::Error> {
         let mut policy: Map<String, Value> = serde_json::from_str(CHROMIUM_BASE_POLICY)?;
         let differences: Map<String, Value> = serde_json::from_str(self.differences)?;
         policy.extend(differences);
         policy.retain(|_, value| !value.is_null());
+        if let Some(engine) = search_engine {
+            policy.insert("DefaultSearchProviderEnabled".to_owned(), true.into());
+            policy.insert("DefaultSearchProviderName".to_owned(), engine.name().into());
+            policy.insert(
+                "DefaultSearchProviderSearchURL".to_owned(),
+                engine.search_url().into(),
+            );
+        }
         serde_json::to_string_pretty(&policy)
     }
 }
@@ -91,12 +128,27 @@ impl ChromiumBrowser {
 /// and no private windows.
 pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
 
+/// [`FIREFOX_POLICY_TEMPLATE`], with `search_engine` as the default one if there is one. Firefox lets the user
+/// choose another afterwards.
+///
+/// # Errors
+///
+/// Returns [`serde_json::Error`] if the bundled template is not a JSON object.
+pub fn firefox_policy(search_engine: Option<SearchEngine>) -> Result<String, serde_json::Error> {
+    let Some(engine) = search_engine else {
+        return Ok(FIREFOX_POLICY_TEMPLATE.to_owned());
+    };
+    let mut policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE)?;
+    policy["policies"]["SearchEngines"] = json!({ "Default": engine.name() });
+    serde_json::to_string_pretty(&policy)
+}
+
 /// Firefox, or a browser built on it that reads managed policies on Linux.
 #[derive(Debug)]
 pub struct FirefoxBrowser {
     /// Name of the template on the command line.
     pub kind: &'static str,
-    /// The file to write [`FIREFOX_POLICY_TEMPLATE`] to. It replaces a policy file that came with the
+    /// The file to write [`firefox_policy`] to. It replaces a policy file that came with the
     /// browser.
     pub path: &'static str,
 }
@@ -135,7 +187,7 @@ mod tests {
             .iter()
             .find(|b| b.kind == kind)
             .expect("known browser");
-        serde_json::from_str(&browser.policy().expect("policy")).expect("json")
+        serde_json::from_str(&browser.policy(None).expect("policy")).expect("json")
     }
 
     #[test]
@@ -174,6 +226,50 @@ mod tests {
         assert_eq!(policies["DNSOverHTTPS"]["Locked"], true);
         assert_eq!(policies["IPProtectionAvailable"], false);
         assert_eq!(policies["DisablePrivateBrowsing"], true);
+    }
+
+    #[test]
+    fn a_search_engine_is_set_only_when_asked_for_and_changes_nothing_else() {
+        for engine in [SearchEngine::DuckDuckGo, SearchEngine::Google] {
+            for browser in &CHROMIUM_BROWSERS {
+                let text = browser.policy(Some(engine)).expect("policy");
+                let mut policy: Map<String, Value> = serde_json::from_str(&text).expect("json");
+                assert_eq!(policy["DefaultSearchProviderEnabled"], true);
+                assert_eq!(policy["DefaultSearchProviderName"], engine.name());
+                assert_eq!(
+                    policy["DefaultSearchProviderSearchURL"],
+                    engine.search_url()
+                );
+                policy.retain(|name, _| !name.starts_with("DefaultSearchProvider"));
+                assert_eq!(Value::Object(policy), policy_of(browser.kind));
+            }
+
+            let text = firefox_policy(Some(engine)).expect("policy");
+            let mut policy: Value = serde_json::from_str(&text).expect("json");
+            let policies = policy["policies"].as_object_mut().expect("object");
+            let engines = policies.remove("SearchEngines");
+            assert_eq!(engines, Some(json!({ "Default": engine.name() })));
+            let plain: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE).expect("json");
+            assert_eq!(policy, plain);
+        }
+        assert_eq!(
+            firefox_policy(None).expect("policy"),
+            FIREFOX_POLICY_TEMPLATE
+        );
+    }
+
+    /// `data/search-engines.txt` leaves these two open because their `SafeSearch` can be forced.
+    #[test]
+    fn vigil_can_force_the_safesearch_of_each_engine() {
+        use vigil_core::dns::SafeSearchMap;
+        use vigil_core::policy::SafeSearchConfig;
+        let all_on = SafeSearchConfig::default();
+        let map = SafeSearchMap::bundled();
+        for engine in [SearchEngine::DuckDuckGo, SearchEngine::Google] {
+            let host = engine.search_url().split('/').nth(2).expect("host");
+            let rewrite = map.lookup_rewrite(host, &all_on);
+            assert!(rewrite.is_some(), "{host}");
+        }
     }
 
     #[test]

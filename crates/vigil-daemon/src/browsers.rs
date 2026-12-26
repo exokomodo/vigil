@@ -234,7 +234,7 @@ fn check_settings(root: &Path, kind: &str) -> Option<BrowserProblem> {
     let under_root = |path: &str| root.join(path.trim_start_matches('/'));
     let result = if let Some(browser) = CHROMIUM_BROWSERS.iter().find(|b| b.kind == kind) {
         browser
-            .policy()
+            .policy(None)
             .map_err(io::Error::from)
             .and_then(|policy| Ok(serde_json::from_str(&policy)?))
             .and_then(|expected| check_chromium(&under_root(browser.path), &expected))
@@ -408,7 +408,7 @@ mod tests {
     fn brave() -> (&'static str, Map<String, Value>) {
         let browser = CHROMIUM_BROWSERS.iter().find(|b| b.kind == "brave");
         let browser = browser.expect("brave");
-        let policy = browser.policy().expect("policy");
+        let policy = browser.policy(None).expect("policy");
         (browser.path, serde_json::from_str(&policy).expect("json"))
     }
 
@@ -442,7 +442,7 @@ mod tests {
             assert_eq!(device.problem(browser.name), Some(expected));
         }
         for browser in &CHROMIUM_BROWSERS {
-            device.write(browser.path, &browser.policy().expect("policy"));
+            device.write(browser.path, &browser.policy(None).expect("policy"));
         }
         for browser in &FIREFOX_BROWSERS {
             device.write(browser.path, FIREFOX_POLICY_TEMPLATE);
