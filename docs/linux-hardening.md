@@ -213,7 +213,7 @@ Their maintainers change them every day. A new site is blocked only after the Mo
 - **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page.
 - **Places to get help stay open**: crisis lines, recovery groups and sex education. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them.
 - **`proxy-bypass` blocks VPN services**, some of which people use for work. Allow such a site by name in `domains.allow`.
-- **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else.
+- **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else. [What blocking gambling covers](./architecture/platforms.md#what-blocking-gambling-covers) has the details, and what to use beside Vigil.
 - **Other sources**: copy `data/list-sources.toml`, change it, and pass it with `--sources`. Only `https` addresses are fetched, except on the same machine.
 - Vigil does not contain these lists and does not relicense them. If you pass a compiled list on to others, the licence of each list in it applies.
 
