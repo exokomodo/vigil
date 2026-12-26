@@ -113,7 +113,12 @@ async fn queries_from_one_address_share_a_limit_until_the_minute_ends() {
     assert_eq!(h.from("[::ffff:203.0.113.10]:50000").await, LIMITED);
     assert_eq!(h.upstream.0.load(Ordering::Relaxed), 4);
 
-    assert_eq!(h.from("203.0.113.11:50000").await, StatusCode::OK);
+    // Two addresses can share a counter, once in 65,536 times. Three others do not all share the one of `HOME`.
+    let mut others = Vec::new();
+    for source in ["203.0.113.11:1", "203.0.113.12:1", "203.0.113.13:1"] {
+        others.push(h.from(source).await);
+    }
+    assert!(others.contains(&StatusCode::OK));
     h.clock.advance(59);
     assert_eq!(h.from(HOME).await, LIMITED);
     h.clock.advance(1);
@@ -125,7 +130,16 @@ async fn ipv6_addresses_of_one_network_share_a_limit() {
     let h = harness(Some(1));
     assert_eq!(h.from("[2001:db8:0:1::1]:50000").await, StatusCode::OK);
     assert_eq!(h.from("[2001:db8:0:1:ffff::2]:50000").await, LIMITED);
-    assert_eq!(h.from("[2001:db8:0:2::1]:50000").await, StatusCode::OK);
+    // As above, another network can share a counter.
+    let mut others = Vec::new();
+    for source in [
+        "[2001:db8:0:2::1]:1",
+        "[2001:db8:0:3::1]:1",
+        "[2001:db8:0:4::1]:1",
+    ] {
+        others.push(h.from(source).await);
+    }
+    assert!(others.contains(&StatusCode::OK));
 }
 
 #[tokio::test]

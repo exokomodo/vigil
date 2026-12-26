@@ -191,11 +191,15 @@ async fn attempts_for_many_other_addresses_do_not_restore_the_attempts_of_an_acc
     for _ in 0..ATTEMPTS {
         assert_eq!(h.status(ALLY, &random()).await, StatusCode::UNAUTHORIZED);
     }
+    let limited = StatusCode::TOO_MANY_REQUESTS;
+    let mut sharing = 0;
     for _ in 0..50 {
         let status = h.status(&random(), &random()).await;
-        assert_eq!(status, StatusCode::UNAUTHORIZED);
+        assert!([StatusCode::UNAUTHORIZED, limited].contains(&status));
+        sharing += usize::from(status == limited);
     }
-    let limited = StatusCode::TOO_MANY_REQUESTS;
+    // Each has a chance of one in 65,536 to share the counter of the account.
+    assert!(sharing <= 2, "{sharing} of 50 were limited");
     assert_eq!(h.status(ALLY, &h.password).await, limited);
     assert_eq!(h.status(COLLEAGUE, &h.password).await, StatusCode::OK);
 }
