@@ -479,7 +479,7 @@ async fn a_channel_that_an_earlier_version_set_to_weekly_works_and_can_be_change
     assert!(created.get("digest_mode").is_none());
 }
 
-#[tokio::test(start_paused = true)]
+#[tokio::test]
 async fn a_test_says_whether_the_channel_took_it() {
     let (url, mut received) = sink().await;
     let h = harness(&[&url]);
@@ -497,6 +497,9 @@ async fn a_test_says_whether_the_channel_took_it() {
     );
     received.try_recv().expect("the test alert");
     assert!(received.try_recv().is_err(), "one alert, to one channel");
+
+    // Not before the real delivery: a stopped clock jumps to the timeout while the runtime waits for the network.
+    tokio::time::pause();
     for id in ["chn_silent", "chn_broken"] {
         let (status, answer) = h.test(id).await;
         assert_eq!(
