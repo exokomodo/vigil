@@ -39,11 +39,11 @@ async fn a_problem_is_reported_once_even_across_a_restart_and_so_is_its_end() {
     let mut agent = world.enroll(tmp.path()).await;
 
     // Until the server's first answer, it could be one that does not know these reports.
-    agent.report_browsers(opera_uncovered());
+    agent.report_browsers(opera_uncovered(), None);
     beat(&world, &mut agent, 10).await;
     assert_eq!(reports(&world), []);
 
-    agent.report_browsers(opera_uncovered());
+    agent.report_browsers(opera_uncovered(), None);
     beat(&world, &mut agent, 20).await;
     let first = (
         NOT_COVERED.to_owned(),
@@ -51,15 +51,15 @@ async fn a_problem_is_reported_once_even_across_a_restart_and_so_is_its_end() {
     );
     assert_eq!(reports(&world), std::slice::from_ref(&first));
 
-    agent.report_browsers(opera_uncovered());
+    agent.report_browsers(opera_uncovered(), None);
     beat(&world, &mut agent, 30).await;
     drop(agent);
     let mut agent = world.restart(tmp.path(), T0 + 40).await.expect("restart");
-    agent.report_browsers(opera_uncovered());
+    agent.report_browsers(opera_uncovered(), None);
     beat(&world, &mut agent, 50).await;
     assert_eq!(reports(&world), std::slice::from_ref(&first));
 
-    agent.report_browsers(BrowserSurvey::from([("Firefox", None)]));
+    agent.report_browsers(BrowserSurvey::from([("Firefox", None)]), None);
     beat(&world, &mut agent, 60).await;
     let fixed = (
         COVERED.to_owned(),
@@ -74,14 +74,14 @@ async fn a_problem_that_ends_before_the_server_can_be_reached_is_still_reported(
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;
     beat(&world, &mut agent, 10).await;
-    agent.report_browsers(BrowserSurvey::new());
+    agent.report_browsers(BrowserSurvey::new(), None);
     beat(&world, &mut agent, 20).await;
     drop(agent);
 
     // The new process has not heard from the server yet, and must not wait for that.
     let mut agent = world.restart(tmp.path(), T0 + 30).await.expect("restart");
-    agent.report_browsers(opera_uncovered());
-    agent.report_browsers(BrowserSurvey::new());
+    agent.report_browsers(opera_uncovered(), None);
+    agent.report_browsers(BrowserSurvey::new(), None);
     beat(&world, &mut agent, 40).await;
     let kinds: Vec<String> = reports(&world).into_iter().map(|(kind, _)| kind).collect();
     assert_eq!(kinds, [COVERED, NOT_COVERED, COVERED]);

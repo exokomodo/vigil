@@ -272,6 +272,8 @@ The [browser extension](./architecture/platforms.md#browser-extension) blocks pa
    For `chromium`, `chrome`, `brave` and `edge`, add `--extension-id` with the ID that `chrome://extensions` shows. Without `--file`, the command prints both files with the paths to write them to.
 3. Restart the browser.
 
+From then on the Moderator is told when one of these browsers [runs without the extension](./architecture/platforms.md#browsers-without-the-extension), so set up every one that is installed, or remove it.
+
 - **Rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.

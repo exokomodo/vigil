@@ -17,6 +17,7 @@
 //! - Today's app sessions under the policy's app limits, and the limit events to report (`app_limits`);
 //! - The socket that hands signed grants to the browser extension (`browser_link`);
 //! - The files that set that extension up in a browser (`extension_setup`);
+//! - Whether a browser runs without it (`extension_watch`);
 //! - Which app sessions a sample of the foreground starts, continues and ends (`app_sessions`);
 //! - The compiled list behind the policy's denied categories (`category_list`);
 //! - The check whether people on the device can become root (`health`);
@@ -32,6 +33,7 @@ pub mod browsers;
 pub mod category_list;
 pub mod dns_proxy;
 pub mod extension_setup;
+pub mod extension_watch;
 pub mod firewall;
 pub mod grant_ledger;
 pub mod health;

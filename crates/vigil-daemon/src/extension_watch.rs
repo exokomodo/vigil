@@ -1,0 +1,382 @@
+//! Notices a browser that runs without the Vigil extension.
+//!
+//! Browsers start `vigil-browser-helper` for the extension, so a connection from it belongs to the browser process
+//! above it. Only the names and parents of processes are read, and only the browsers in [`BROWSERS`] are looked for.
+//! A connection is a sign and not proof.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::fs;
+use std::io;
+use std::path::Path;
+use std::sync::{Arc, Mutex};
+
+use vigil_core::ExtensionState;
+
+/// The browsers that the extension can be set up in, and the names of their processes. The names of the browsers
+/// are those that `survey_browsers` uses.
+const BROWSERS: [(&str, &[&str]); 5] = [
+    ("Brave", &["brave"]),
+    ("Chrome", &["chrome"]),
+    ("Chromium", &["chromium", "chromium-browse"]),
+    ("Edge", &["msedge"]),
+    ("Firefox", &["firefox", "firefox-bin", "firefox-esr"]),
+];
+
+/// How many looks in a row a browser may run without the extension, which connects again once a minute. Looks are
+/// 15 seconds apart, so this is five minutes. Looks are counted because a computer can sleep between two of them.
+const LOOKS_WITHOUT_EXTENSION: u32 = 20;
+
+/// More processes above another one than there ever are.
+const MAX_DEPTH: usize = 32;
+
+/// What the last report says about the extension, by browser.
+pub type ExtensionStates = BTreeMap<String, ExtensionState>;
+
+/// The processes above each connection of `vigil-browser-helper` that is open.
+#[derive(Debug, Clone, Default)]
+pub struct BrowserLinks(Arc<Mutex<Vec<Arc<Vec<u32>>>>>);
+
+/// An open connection. It counts until this is dropped.
+#[derive(Debug)]
+pub struct BrowserLink {
+    links: BrowserLinks,
+    above: Arc<Vec<u32>>,
+}
+
+impl BrowserLinks {
+    /// Count a connection of the process `pid`.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn open(&self, proc: &Path, pid: Option<u32>) -> BrowserLink {
+        let above = Arc::new(pid.map_or_else(Vec::new, |pid| processes_above(proc, pid)));
+        let mut links = self.0.lock().expect("browser links lock");
+        links.push(Arc::clone(&above));
+        BrowserLink {
+            links: self.clone(),
+            above,
+        }
+    }
+
+    /// The nearest of `browsers` above each connection. One browser can have started another.
+    fn nearest(&self, browsers: &BTreeSet<u32>) -> BTreeSet<u32> {
+        let links = self.0.lock().expect("browser links lock");
+        let nearest =
+            |above: &Arc<Vec<u32>>| above.iter().copied().find(|pid| browsers.contains(pid));
+        links.iter().filter_map(nearest).collect()
+    }
+}
+
+impl Drop for BrowserLink {
+    fn drop(&mut self) {
+        if let Ok(mut links) = self.links.0.lock() {
+            links.retain(|above| !Arc::ptr_eq(above, &self.above));
+        }
+    }
+}
+
+/// The browsers that run now, and those of their processes that have a connection.
+#[derive(Debug, Clone, Default)]
+pub struct ExtensionLook {
+    /// The first process of each running browser, by name. `None` if the processes cannot be seen.
+    running: Option<BTreeMap<&'static str, BTreeSet<u32>>>,
+    linked: BTreeSet<u32>,
+}
+
+impl ExtensionLook {
+    /// Look at the processes in `proc`, which is `/proc` except in tests. This reads files and blocks.
+    #[must_use]
+    pub fn take(proc: &Path, links: &BrowserLinks) -> Self {
+        let running = running_browsers(proc)
+            .inspect_err(|err| tracing::debug!(error = %err, "could not look for running browsers"))
+            .ok();
+        let first = running.iter().flat_map(BTreeMap::values).flatten();
+        let linked = links.nearest(&first.copied().collect());
+        Self { running, linked }
+    }
+}
+
+/// Remembers how long each running browser has been without the extension.
+#[derive(Debug, Default)]
+pub struct ExtensionWatch {
+    looks_without: BTreeMap<u32, u32>,
+    failed_before: bool,
+}
+
+impl ExtensionWatch {
+    /// The state of the extension in each of `installed` that it can be set up in. `before` is what the last call
+    /// returned, also before a restart. A browser that does not run keeps its state.
+    pub fn update(
+        &mut self,
+        look: &ExtensionLook,
+        installed: impl IntoIterator<Item = &'static str>,
+        before: &ExtensionStates,
+    ) -> ExtensionStates {
+        // One failure is no reason to forget what is known.
+        let failed_again = look.running.is_none() && self.failed_before;
+        self.failed_before = look.running.is_none();
+        if look.running.is_none() && !failed_again {
+            return before.clone();
+        }
+        let running = look.running.as_ref();
+        let alone: BTreeMap<u32, u32> = running
+            .into_iter()
+            .flat_map(|running| running.values().flatten())
+            .filter(|pid| !look.linked.contains(pid))
+            .map(|pid| {
+                (
+                    *pid,
+                    self.looks_without
+                        .get(pid)
+                        .map_or(1, |looks| looks.saturating_add(1)),
+                )
+            })
+            .collect();
+        self.looks_without = alone;
+        installed
+            .into_iter()
+            .filter(|name| BROWSERS.iter().any(|(known, _)| known == name))
+            .map(|name| {
+                let state = running.map_or(ExtensionState::Unknown, |running| {
+                    self.judge(running.get(name), before.get(name).copied())
+                });
+                (name.to_owned(), state)
+            })
+            .collect()
+    }
+
+    fn judge(
+        &self,
+        processes: Option<&BTreeSet<u32>>,
+        before: Option<ExtensionState>,
+    ) -> ExtensionState {
+        let before = before
+            .filter(|state| *state != ExtensionState::Unknown)
+            .unwrap_or(ExtensionState::NotSeen);
+        let Some(processes) = processes else {
+            return before;
+        };
+        let looks = processes
+            .iter()
+            .filter_map(|pid| self.looks_without.get(pid));
+        match looks.max() {
+            None => ExtensionState::Connected,
+            Some(looks) if *looks > LOOKS_WITHOUT_EXTENSION => ExtensionState::Missing,
+            Some(_) => before,
+        }
+    }
+}
+
+/// The name of a process and the process that started it.
+fn process(proc: &Path, pid: u32) -> io::Result<(String, u32)> {
+    let stat = fs::read_to_string(proc.join(pid.to_string()).join("stat"))?;
+    // `1234 (name) S 1 …`. The name can hold anything, also parentheses and spaces.
+    let parsed = stat.split_once('(').and_then(|(_, rest)| {
+        let (name, rest) = rest.rsplit_once(')')?;
+        let parent = rest.split_whitespace().nth(1)?.parse().ok()?;
+        Some((name.to_owned(), parent))
+    });
+    parsed.ok_or_else(|| io::Error::other("the state of a process has another form"))
+}
+
+/// The processes above `pid`, nearest first.
+fn processes_above(proc: &Path, pid: u32) -> Vec<u32> {
+    let parent = |pid: &u32| Some(process(proc, *pid).ok()?.1).filter(|parent| *parent > 1);
+    std::iter::successors(parent(&pid), parent)
+        .take(MAX_DEPTH)
+        .collect()
+}
+
+/// The first process of each browser that runs. The others of a browser are below it and have the same name, or one
+/// that is not looked for.
+fn running_browsers(proc: &Path) -> io::Result<BTreeMap<&'static str, BTreeSet<u32>>> {
+    // Some systems show each account only its own processes. The first one is then missing.
+    process(proc, 1)?;
+    let mut found: BTreeMap<u32, &'static str> = BTreeMap::new();
+    for entry in fs::read_dir(proc)? {
+        let Some(pid) = entry?
+            .file_name()
+            .to_str()
+            .and_then(|name| name.parse().ok())
+        else {
+            continue;
+        };
+        // It may have ended meanwhile.
+        let Ok((name, _)) = process(proc, pid) else {
+            continue;
+        };
+        if let Some((browser, _)) = BROWSERS
+            .iter()
+            .find(|(_, names)| names.contains(&name.as_str()))
+        {
+            found.insert(pid, browser);
+        }
+    }
+    let mut first: BTreeMap<&'static str, BTreeSet<u32>> = BTreeMap::new();
+    for (pid, browser) in &found {
+        let is_below_its_own = processes_above(proc, *pid)
+            .iter()
+            .any(|above| found.get(above).is_some_and(|other| other == browser));
+        if !is_below_its_own {
+            first.entry(browser).or_default().insert(*pid);
+        }
+    }
+    Ok(first)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ExtensionState::{Connected, Missing, NotSeen, Unknown};
+
+    const PATIENCE: usize = LOOKS_WITHOUT_EXTENSION as usize;
+
+    struct Proc(tempfile::TempDir);
+
+    impl Proc {
+        fn new() -> Self {
+            let proc = Self(tempfile::tempdir().expect("tempdir"));
+            proc.start(1, "systemd", 0);
+            proc
+        }
+
+        fn start(&self, pid: u32, name: &str, parent: u32) {
+            let dir = self.0.path().join(pid.to_string());
+            fs::create_dir_all(&dir).expect("mkdir");
+            fs::write(dir.join("stat"), format!("{pid} ({name}) S {parent} 1 1 0")).expect("write");
+        }
+
+        fn stop(&self, pid: u32) {
+            fs::remove_dir_all(self.0.path().join(pid.to_string())).expect("remove");
+        }
+
+        fn running(&self) -> BTreeMap<&'static str, BTreeSet<u32>> {
+            running_browsers(self.0.path()).expect("look")
+        }
+    }
+
+    /// A device with Chromium and Falkon, and what was last found there.
+    struct Device {
+        proc: Proc,
+        links: BrowserLinks,
+        watch: ExtensionWatch,
+        states: ExtensionStates,
+    }
+
+    impl Device {
+        fn new() -> Self {
+            Self {
+                proc: Proc::new(),
+                links: BrowserLinks::default(),
+                watch: ExtensionWatch::default(),
+                states: ExtensionStates::new(),
+            }
+        }
+
+        fn look(&mut self, times: usize) -> ExtensionState {
+            for _ in 0..times {
+                let look = ExtensionLook::take(self.proc.0.path(), &self.links);
+                self.states = self
+                    .watch
+                    .update(&look, ["Chromium", "Falkon"], &self.states);
+            }
+            assert_eq!(self.states.len(), 1, "only where the extension can be");
+            self.states["Chromium"]
+        }
+
+        fn connect(&self, helper: u32) -> BrowserLink {
+            self.links.open(self.proc.0.path(), Some(helper))
+        }
+    }
+
+    #[test]
+    fn only_the_first_process_of_a_browser_counts() {
+        let proc = Proc::new();
+        proc.start(10, "bash", 1);
+        proc.start(11, "chromium", 10);
+        // Between two of its processes there can be one with another name.
+        proc.start(12, "chrome-sandbox", 11);
+        proc.start(13, "chromium", 12);
+        proc.start(20, "chromium", 1);
+        proc.start(30, "a) R (firefox", 1);
+        proc.start(31, "firefox-bin", 11);
+        let expected = BTreeMap::from([
+            ("Chromium", BTreeSet::from([11, 20])),
+            ("Firefox", BTreeSet::from([31])),
+        ]);
+        assert_eq!(proc.running(), expected);
+    }
+
+    #[test]
+    fn processes_that_are_their_own_parents_do_not_hang_it() {
+        let proc = Proc::new();
+        proc.start(10, "one", 11);
+        proc.start(11, "two", 10);
+        assert_eq!(processes_above(proc.0.path(), 10).len(), MAX_DEPTH);
+    }
+
+    #[test]
+    fn a_browser_without_the_extension_is_missing_it_after_five_minutes() {
+        let mut device = Device::new();
+        assert_eq!(device.look(1), NotSeen);
+        device.proc.start(11, "chromium", 1);
+        assert_eq!(device.look(PATIENCE), NotSeen, "it may still connect");
+        assert_eq!(device.look(1), Missing);
+
+        device.proc.stop(11);
+        assert_eq!(device.look(2 * PATIENCE), Missing, "it was only closed");
+
+        device.proc.start(21, "chromium", 1);
+        device.proc.start(22, "vigil-browser-h", 21);
+        assert_eq!(device.look(1), Missing);
+        let link = device.connect(22);
+        assert_eq!(device.look(1), Connected);
+        // A second one of the same browser has no extension.
+        device.proc.start(31, "chromium", 1);
+        assert_eq!(device.look(PATIENCE), Connected);
+        assert_eq!(device.look(1), Missing);
+        device.proc.stop(31);
+        assert_eq!(device.look(1), Connected);
+
+        drop(link);
+        assert_eq!(device.look(PATIENCE), Connected);
+        assert_eq!(device.look(1), Missing, "it was taken out");
+    }
+
+    #[test]
+    fn a_connection_that_no_browser_made_does_not_count() {
+        let mut device = Device::new();
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(21, "bash", 1);
+        device.proc.start(22, "vigil-browser-h", 21);
+        let _shell = device.connect(22);
+        let _nobody = device.links.open(device.proc.0.path(), None);
+        assert_eq!(device.look(PATIENCE + 1), Missing);
+    }
+
+    #[test]
+    fn processes_that_cannot_be_seen_make_it_unknown() {
+        let mut device = Device::new();
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(12, "vigil-browser-h", 11);
+        let _link = device.connect(12);
+        assert_eq!(device.look(1), Connected);
+        device.proc.stop(1);
+        assert_eq!(device.look(1), Connected, "once can be an accident");
+        assert_eq!(device.look(1), Unknown);
+        device.proc.stop(11);
+        device.proc.start(1, "systemd", 0);
+        assert_eq!(device.look(1), NotSeen);
+    }
+
+    #[test]
+    fn a_connection_counts_for_the_nearest_browser_only() {
+        let mut device = Device::new();
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(21, "firefox", 11);
+        device.proc.start(22, "vigil-browser-h", 21);
+        let _link = device.connect(22);
+        assert_eq!(device.look(PATIENCE + 1), Missing);
+        let look = ExtensionLook::take(device.proc.0.path(), &device.links);
+        assert_eq!(look.linked, BTreeSet::from([21]));
+    }
+}

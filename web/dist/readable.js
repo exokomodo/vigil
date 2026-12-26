@@ -36,11 +36,22 @@ const BROWSER_PROBLEMS = {
         "It is a Snap or Flatpak package, and nobody checked that it follows Vigil's settings",
         "Install the package of your distribution or of the browser's maker instead.",
     ],
+    extension_missing: [
+        "It ran without a connection from Vigil's extension",
+        "Check that the extension is turned on and set up as the hardening guide describes.",
+    ],
     unknown: ["The device could not check it", "Check that the settings files for it can be read and are valid JSON."],
 };
 const BROWSER_RESOLUTIONS = {
     settings_in_place: "Vigil's settings are in place",
     removed: "no longer installed",
+    extension_connected: "Vigil's extension is connected",
+};
+const EXTENSION_STATES = {
+    connected: "connected when it ran last",
+    missing: "not connected",
+    not_seen: "unknown, because it was not seen running for long enough",
+    unknown: "unknown, because the device cannot see which programs run",
 };
 const ACTING_ROLES = new Set(["primary", "backup", "quorum_cosigner"]);
 const ROLE_LABELS = {
@@ -246,6 +257,16 @@ export function supportCodesHtml(codes) {
     const shown = codes.map((code) => `<code>${escapeHtml(code)}</code>`).join("<br/>");
     return `<details class="support-codes"><summary>${codes.length === 1 ? "Code" : "Codes"} for support</summary>${shown}</details>`;
 }
+/** The extension in each browser that it can be set up in. Its connection is a sign and no proof. */
+function extensionHtml(states) {
+    if (!states)
+        return `<div class="muted">Vigil's browser extension: this device does not look for it</div>`;
+    const items = Object.entries(states).map(([name, raw]) => {
+        const text = Object.hasOwn(EXTENSION_STATES, raw) ? EXTENSION_STATES[raw] : raw;
+        return `${escapeHtml(name)} ${escapeHtml(text)}`;
+    });
+    return items.length === 0 ? "" : `<div>Vigil's browser extension: ${items.join("; ")}</div>`;
+}
 /** What a device last reported about its browsers. `howToFix` adds what can be done about each. */
 export function browserCoverageHtml(coverage, howToFix = false, format = {}) {
     if (!coverage)
@@ -257,18 +278,22 @@ export function browserCoverageHtml(coverage, howToFix = false, format = {}) {
     const problems = Object.entries(coverage.not_covered);
     const resolved = Object.entries(coverage.resolved ?? {})
         .map(([name, raw]) => {
+        if (raw === "extension_not_checked") {
+            return `<div>Unknown now: whether ${escapeHtml(name)} has Vigil's extension. It was not connected before.</div>`;
+        }
         const text = Object.hasOwn(BROWSER_RESOLUTIONS, raw) ? BROWSER_RESOLUTIONS[raw] : raw;
         return `<div class="muted">No longer a problem: ${escapeHtml(name)}, ${escapeHtml(text)}</div>`;
     })
         .join("");
+    const extension = extensionHtml(coverage.extension);
     if (problems.length === 0)
-        return `<div>Browsers: no problem found, ${when}${resolved}</div>`;
+        return `<div>Browsers: no problem found, ${when}${resolved}${extension}</div>`;
     const items = problems.map(([name, raw]) => {
         const [problem, fix] = Object.hasOwn(BROWSER_PROBLEMS, raw) ? BROWSER_PROBLEMS[raw] : [raw, ""];
         const advice = howToFix && fix ? ` ${escapeHtml(fix)}` : "";
         return `<li><strong>${escapeHtml(name)}:</strong> ${escapeHtml(problem)}.${advice}</li>`;
     });
-    return `<div>Browsers not covered or not checked, ${when}<ul>${items.join("")}</ul>${resolved}</div>`;
+    return `<div>Browsers not covered or not checked, ${when}<ul>${items.join("")}</ul>${resolved}${extension}</div>`;
 }
 const OLD_LIST_SECS = 60 * 86_400;
 function listAgeHtml(uploadedAt, nowSecs, format) {

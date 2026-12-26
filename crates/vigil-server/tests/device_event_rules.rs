@@ -642,7 +642,8 @@ async fn a_browser_report_alerts_only_about_a_problem_and_the_latest_one_counts(
     let coverage = || h.state.db.browser_coverage(&devices).expect("coverage");
     assert!(coverage().is_empty());
 
-    let missing = json!({ "not_covered": { "Opera": "settings_missing" } });
+    let extension = json!({ "Firefox": "connected" });
+    let missing = json!({ "not_covered": { "Opera": "settings_missing" }, "extension": extension });
     let kind = TamperEventKind::BrowserNotCovered;
     let report = event("evt_1", kind, TelemetrySeverity::Info, missing);
     h.heartbeat(1, &[report]).await;
@@ -660,6 +661,7 @@ async fn a_browser_report_alerts_only_about_a_problem_and_the_latest_one_counts(
         json!(latest.not_covered),
         json!({ "Opera": "settings_missing" })
     );
+    assert_eq!(json!(latest.extension), extension);
 
     let fixed = json!({ "not_covered": {}, "resolved": { "Opera": "settings_in_place" } });
     let kind = TamperEventKind::BrowsersCovered;
@@ -671,6 +673,7 @@ async fn a_browser_report_alerts_only_about_a_problem_and_the_latest_one_counts(
         json!(coverage()[0].resolved),
         json!({ "Opera": "settings_in_place" })
     );
+    assert_eq!(coverage()[0].extension, None, "not looked for");
 
     let unreadable = json!({ "not_covered": { "Opera": "a reason of the future" } });
     let report = event("evt_3", kind, TelemetrySeverity::Info, unreadable);

@@ -17,8 +17,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{
-    BrowserProblem, BrowserReport, BrowserResolution, CategoryReport, GrantScope, LogChainError,
-    MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
+    BrowserProblem, BrowserReport, BrowserResolution, CategoryReport, ExtensionState, GrantScope,
+    LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret, SignedEnvelope, SignedLogCheckpoint,
+    TamperEventKind,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -402,6 +403,8 @@ pub struct BrowserCoverage {
     pub not_covered: Option<BTreeMap<String, BrowserProblem>>,
     /// The browsers that this report says are no longer a problem.
     pub resolved: BTreeMap<String, BrowserResolution>,
+    /// The Vigil extension in each browser that it can be set up in. `None` if the device does not look for it.
+    pub extension: Option<BTreeMap<String, ExtensionState>>,
 }
 
 /// What a device last reported about the categories that its policy denies.
@@ -4072,18 +4075,20 @@ impl Database {
         let reports = self.latest_reports(devices, kinds)?.into_iter();
         Ok(reports
             .map(|latest| {
-                let (not_covered, resolved) = match serde_json::from_str(&latest.metadata_json) {
-                    Ok(BrowserReport {
-                        not_covered,
-                        resolved,
-                    }) => (Some(not_covered), resolved),
-                    Err(_) => (None, BTreeMap::new()),
-                };
+                let report: Option<BrowserReport> =
+                    serde_json::from_str(&latest.metadata_json).ok();
+                let is_readable = report.is_some();
+                let BrowserReport {
+                    not_covered,
+                    resolved,
+                    extension,
+                } = report.unwrap_or_default();
                 BrowserCoverage {
                     device_id: latest.device_id,
                     reported_at: latest.received_at,
-                    not_covered,
+                    not_covered: is_readable.then_some(not_covered),
                     resolved,
+                    extension,
                 }
             })
             .collect())

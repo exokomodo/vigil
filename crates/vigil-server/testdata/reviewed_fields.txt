@@ -243,11 +243,13 @@ field BlockChoice.leaves_open: String
 field BlockChoice.name: String
 field BlockChoices.license: String
 field BrowserCoverage.device_id: String
+field BrowserCoverage.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
 field BrowserCoverage.resolved: BTreeMap<String, BrowserResolution>
 field BrowserMessage.grants: Vec<&'a SignedEnvelope>
 field BrowserMessage.time: Option<BrowserTime<'a>>
 field BrowserMessage.uses: BTreeMap<&'a str, u64>
+field BrowserReport.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
 field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
 field BrowserRequest.begun: String
@@ -296,6 +298,7 @@ field CrossCheckRules.license: Option<String>
 field DaemonState.browsers_reported: Option<BTreeMap<String, BrowserProblem>>
 field DaemonState.device_id: String
 field DaemonState.device_key_b64: String
+field DaemonState.extension_reported: Option<ExtensionStates>
 field DaemonState.moderator_pk_b64: String
 field DaemonState.offline_secret_b64: String
 field DaemonState.refused_releases: BTreeSet<String>

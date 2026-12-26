@@ -10,8 +10,11 @@ use std::io::{self, ErrorKind};
 use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
-use vigil_core::{BrowserProblem, BrowserReport, BrowserResolution, TamperEventKind};
+use vigil_core::{
+    BrowserProblem, BrowserReport, BrowserResolution, ExtensionState, TamperEventKind,
+};
 
+use crate::extension_watch::ExtensionStates;
 use crate::templates::{CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE};
 
 /// Where programs are, under the root of the file system.
@@ -325,19 +328,30 @@ pub fn wait_for_second_failure(
     *failed_before = failed;
 }
 
-/// What to report about `survey` if the last report said that `reported` were not covered. `None` if that
-/// is still so. The first report is made even if every browser is covered, because without one nobody
+/// Make a browser without the extension a problem in `survey`, unless there is another one.
+pub fn add_missing_extensions(survey: &mut BrowserSurvey, extension: &ExtensionStates) {
+    for (name, problem) in survey {
+        if problem.is_none() && extension.get(*name) == Some(&ExtensionState::Missing) {
+            *problem = Some(BrowserProblem::ExtensionMissing);
+        }
+    }
+}
+
+/// What to report about `survey` and `extension` if the last report said that `reported` were not covered, and
+/// `extension_reported` about the extension. `None` if that is still so. The first report is made even if every browser is covered, because without one nobody
 /// could tell that from a device that never looked.
 #[must_use]
 pub fn browser_report(
     reported: Option<&BTreeMap<String, BrowserProblem>>,
+    extension_reported: Option<&ExtensionStates>,
     survey: &BrowserSurvey,
+    extension: Option<ExtensionStates>,
 ) -> Option<(TamperEventKind, BrowserReport)> {
     let not_covered: BTreeMap<String, BrowserProblem> = survey
         .iter()
         .filter_map(|(name, problem)| Some(((*name).to_owned(), (*problem)?)))
         .collect();
-    if reported == Some(&not_covered) {
+    if reported == Some(&not_covered) && extension_reported == extension.as_ref() {
         return None;
     }
     let before = reported.cloned().unwrap_or_default();
@@ -346,7 +360,14 @@ pub fn browser_report(
         .filter(|(name, _)| !not_covered.contains_key(*name))
         .filter_map(|(name, problem)| {
             let resolution = if survey.contains_key(name.as_str()) {
-                BrowserResolution::SettingsInPlace
+                let state = extension.as_ref().and_then(|states| states.get(name));
+                match (problem, state) {
+                    (BrowserProblem::ExtensionMissing, Some(ExtensionState::Connected)) => {
+                        BrowserResolution::ExtensionConnected
+                    }
+                    (BrowserProblem::ExtensionMissing, _) => BrowserResolution::ExtensionNotChecked,
+                    _ => BrowserResolution::SettingsInPlace,
+                }
             } else if *problem == BrowserProblem::Unknown {
                 return None;
             } else {
@@ -355,19 +376,27 @@ pub fn browser_report(
             Some((name.clone(), resolution))
         })
         .collect();
-    let kind = if not_covered
+    let is_missing = |states: Option<&ExtensionStates>, name: &str| {
+        states.and_then(|states| states.get(name)) == Some(&ExtensionState::Missing)
+    };
+    // Another problem of the same browser may hide this one.
+    let lost_extension = survey
+        .keys()
+        .any(|name| is_missing(extension.as_ref(), name) && !is_missing(extension_reported, name));
+    let new_problem = not_covered
         .iter()
-        .all(|(name, p)| before.get(name) == Some(p))
-    {
-        TamperEventKind::BrowsersCovered
-    } else {
+        .any(|(name, problem)| before.get(name) != Some(problem));
+    let kind = if new_problem || lost_extension {
         TamperEventKind::BrowserNotCovered
+    } else {
+        TamperEventKind::BrowsersCovered
     };
     Some((
         kind,
         BrowserReport {
             not_covered,
             resolved,
+            extension,
         },
     ))
 }
@@ -540,26 +569,34 @@ mod tests {
     fn a_report_is_made_first_and_then_only_when_something_changes() {
         use TamperEventKind::{BrowserNotCovered, BrowsersCovered};
         let covered = BrowserSurvey::from([("Firefox", None)]);
-        let (kind, report) = browser_report(None, &covered).expect("first report");
+        let (kind, report) = browser_report(None, None, &covered, None).expect("first report");
         assert_eq!(
             (kind, &report),
             (BrowsersCovered, &BrowserReport::default())
         );
-        assert_eq!(browser_report(Some(&report.not_covered), &covered), None);
+        assert_eq!(
+            browser_report(Some(&report.not_covered), None, &covered, None),
+            None
+        );
 
         let two = BrowserSurvey::from([
             ("Firefox", None),
             ("Falkon", Some(NotSupported)),
             ("Opera", Some(SettingsMissing)),
         ]);
-        let (kind, report) = browser_report(Some(&report.not_covered), &two).expect("report");
+        let (kind, report) =
+            browser_report(Some(&report.not_covered), None, &two, None).expect("report");
         assert_eq!(kind, BrowserNotCovered);
         assert_eq!(report.not_covered.len(), 2);
         assert!(report.resolved.is_empty());
-        assert_eq!(browser_report(Some(&report.not_covered), &two), None);
+        assert_eq!(
+            browser_report(Some(&report.not_covered), None, &two, None),
+            None
+        );
 
         let fixed = BrowserSurvey::from([("Firefox", None), ("Opera", None)]);
-        let (kind, report) = browser_report(Some(&report.not_covered), &fixed).expect("report");
+        let (kind, report) =
+            browser_report(Some(&report.not_covered), None, &fixed, None).expect("report");
         assert_eq!(kind, BrowsersCovered);
         assert!(report.not_covered.is_empty());
         assert_eq!(
@@ -578,7 +615,7 @@ mod tests {
             ("Opera".to_owned(), Unknown),
         ]);
         let survey = BrowserSurvey::from([("Opera", None)]);
-        let (kind, report) = browser_report(Some(&before), &survey).expect("report");
+        let (kind, report) = browser_report(Some(&before), None, &survey, None).expect("report");
         assert_eq!(kind, TamperEventKind::BrowsersCovered);
         assert_eq!(
             report.resolved,
@@ -612,8 +649,61 @@ mod tests {
             BrowserSurvey::from([("Opera", None), ("Falkon", Some(NotSupported))]),
             BrowserSurvey::from([("Opera", Some(SettingsChanged))]),
         ] {
-            let (kind, _) = browser_report(Some(&before), &survey).expect("report");
+            let (kind, _) = browser_report(Some(&before), None, &survey, None).expect("report");
             assert_eq!(kind, TamperEventKind::BrowserNotCovered);
+        }
+    }
+
+    #[test]
+    fn a_missing_extension_is_a_problem_until_it_connects_or_nobody_looks() {
+        use ExtensionState::{Connected, Missing, NotSeen};
+        let state = |state| ExtensionStates::from([("Brave".to_owned(), state)]);
+        let report = |reported: Option<&BrowserReport>, extension: Option<ExtensionStates>| {
+            let mut survey = BrowserSurvey::from([("Brave", None), ("Opera", Some(NotSupported))]);
+            if let Some(extension) = &extension {
+                add_missing_extensions(&mut survey, extension);
+            }
+            browser_report(
+                reported.map(|r| &r.not_covered),
+                reported.and_then(|r| r.extension.as_ref()),
+                &survey,
+                extension,
+            )
+        };
+        let (_, before) = report(None, Some(state(NotSeen))).expect("first report");
+        assert_eq!(before.extension, Some(state(NotSeen)));
+        assert_eq!(report(Some(&before), Some(state(NotSeen))), None);
+
+        let (kind, connected) = report(Some(&before), Some(state(Connected))).expect("report");
+        assert_eq!(kind, TamperEventKind::BrowsersCovered, "good news only");
+
+        let (kind, missing) = report(Some(&connected), Some(state(Missing))).expect("report");
+        assert_eq!(kind, TamperEventKind::BrowserNotCovered);
+        assert_eq!(
+            missing.not_covered["Brave"],
+            BrowserProblem::ExtensionMissing
+        );
+
+        // Opera has another problem, which stays.
+        let opera = |state| Some(ExtensionStates::from([("Opera".to_owned(), state)]));
+        let (_, before) = report(None, opera(Connected)).expect("report");
+        let (kind, after) = report(Some(&before), opera(Missing)).expect("report");
+        assert_eq!(kind, TamperEventKind::BrowserNotCovered);
+        assert_eq!(after.not_covered, before.not_covered);
+
+        for (extension, expected) in [
+            (
+                Some(state(Connected)),
+                BrowserResolution::ExtensionConnected,
+            ),
+            (None, BrowserResolution::ExtensionNotChecked),
+        ] {
+            let (kind, report) = report(Some(&missing), extension).expect("report");
+            assert_eq!(kind, TamperEventKind::BrowsersCovered);
+            assert_eq!(
+                report.resolved,
+                BTreeMap::from([("Brave".to_owned(), expected)])
+            );
         }
     }
 }

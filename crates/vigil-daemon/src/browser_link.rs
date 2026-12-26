@@ -156,6 +156,7 @@ mod socket {
 
     use super::BrowserState;
     use crate::dns_proxy::DnsProxy;
+    use crate::extension_watch::BrowserLinks;
 
     /// Every profile of a browser that runs has one connection.
     const MAX_CONNECTIONS: usize = 64;
@@ -183,11 +184,12 @@ mod socket {
     }
 
     /// Send `state` and the uses of its grants to everybody who connects, now and whenever they change, and tell
-    /// `proxy` which uses begin. Runs until its task is aborted, which ends the connections too.
+    /// `proxy` which uses begin. `links` has the open connections. Runs until its task is aborted, which ends the connections too.
     pub async fn serve(
         listener: UnixListener,
         state: watch::Receiver<BrowserState>,
         proxy: Arc<DnsProxy>,
+        links: BrowserLinks,
     ) {
         // Each task returns the account that it was for.
         let mut connections = JoinSet::new();
@@ -200,8 +202,8 @@ mod socket {
                 }
             }
             per_account.retain(|_, open| *open > 0);
-            let accepted = accepted.and_then(|(stream, _)| Ok((stream.peer_cred()?.uid(), stream)));
-            let (account, stream) = match accepted {
+            let accepted = accepted.and_then(|(stream, _)| Ok((stream.peer_cred()?, stream)));
+            let (peer, stream) = match accepted {
                 Ok(accepted) => accepted,
                 Err(err) => {
                     // Often too many open files, which passes.
@@ -210,6 +212,7 @@ mod socket {
                     continue;
                 }
             };
+            let account = peer.uid();
             let of_account = per_account.get(&account).copied().unwrap_or(0);
             if connections.len() >= MAX_CONNECTIONS || of_account >= MAX_CONNECTIONS_PER_ACCOUNT {
                 tracing::debug!("too many connections from browsers; refused one");
@@ -218,7 +221,10 @@ mod socket {
             per_account.insert(account, of_account + 1);
             let state = state.clone();
             let proxy = Arc::clone(&proxy);
+            let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
+            let link = links.open(Path::new("/proc"), pid);
             connections.spawn(async move {
+                let _link = link;
                 if let Err(err) = attend(stream, state, &proxy).await {
                     tracing::debug!(error = %err, "a connection from a browser ended");
                 }

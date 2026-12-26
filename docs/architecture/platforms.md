@@ -243,7 +243,7 @@ Vigil does not stop these:
 - **Apps.** No client closes a betting app or keeps it from being installed. An app whose servers are on the list may stop
   working, which nobody has measured (#334, and #262 for Linux).
 - **Searches**, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
-  `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#260). The terms are
+  `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#275). The terms are
   phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
   most searches for help stay open. A search for help that contains one of the phrases, such as "online casino
   addiction", is blocked, and the block page names places to get help.
@@ -581,10 +581,31 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
 - **Snap and Flatpak packages** are reported as `unverified_package`, because nobody tried whether they read the settings.
 - **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
   browser in the list.
-- **What "covered" does not mean:** the extension is not checked (#202).
+- **What "covered" does not mean:** the extension is there. That is checked only where an administrator
+  [connected it](../linux-hardening.md#exceptions-in-the-browser-extension), as described below. A device without that
+  says that it does not look (#202).
 
 The user and the ally see the same latest report in the console, and the user also sees how to fix each problem. The
 ally's list of events has the earlier reports too.
+
+### Browsers without the extension
+
+Once `VIGIL_BROWSER_SOCKET` is set, `crates/vigil-daemon/src/extension_watch.rs` also looks at whether Brave, Chrome,
+Chromium, Edge and Firefox run with the extension. Every 15 seconds it reads the names and parents of the running
+processes, and nothing else about them. A connection of `vigil-browser-helper` belongs to the browser process that
+started it.
+
+- **Missing:** a browser process ran for five minutes without a connection. That alerts the ally as the problem
+  `extension_missing`, also
+  when the browser has another problem already. It lasts until the browser runs with the extension. Closing the browser does not end it.
+- **Connected:** every process of that browser had a connection when it ran last. That is a
+  sign and not proof.
+- **Not seen:** the browser has not run for long enough since the daemon began to look. The console calls that
+  unknown.
+- **What "missing" does not say:** why. The extension can be off or not set up, and the daemon can have failed to open
+  its socket.
+- **Not looked at:** other browsers than the five, and which profile of a browser has the extension.
+- A browser that a program starts for its own tests counts too.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:

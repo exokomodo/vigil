@@ -273,11 +273,13 @@ fewer or none. The metadata of both is a `BrowserReport` (`crates/vigil-core/src
 
 | Field | Values |
 | --- | --- |
-| `not_covered` | Every browser that is not covered now, with `settings_missing`, `settings_changed`, `not_supported`, `unverified_package` or `unknown` |
-| `resolved` | Those that the last report had and this one does not, with `settings_in_place` or `removed`. Left out if there are none. A browser that was `unknown` and is not there now is not listed |
+| `not_covered` | Every browser that is not covered now, with `settings_missing`, `settings_changed`, `not_supported`, `unverified_package`, `extension_missing` or `unknown` |
+| `resolved` | Those that the last report had and this one does not, with `settings_in_place`, `removed`, `extension_connected` or `extension_not_checked`. Left out if there are none. A browser that was `unknown` and is not there now is not listed |
+| `extension` | [The Vigil extension](./platforms.md#browsers-without-the-extension) in each installed browser that it can be set up in: `connected`, `missing`, `not_seen` or `unknown`. Left out if the device does not look for it |
 
 The server says that it reads these reports with `reads_browser_reports` in every heartbeat response, and the daemon
-sends none before that. An older server would take a journal with an event kind it does not know for a broken one.
+sends none before that. `reads_extension_reports` says the same about the extension, and until then the daemon says
+nothing about that. An older server would take a journal with an event kind it does not know for a broken one.
 
 ### Denied categories
 
@@ -577,7 +579,7 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_category_reports` and a server signature over the device ID, time and policy version. The enrollment
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_category_reports` and a server signature over the device ID, time and policy version. The enrollment
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its

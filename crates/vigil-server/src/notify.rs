@@ -101,7 +101,7 @@ impl AlertKind {
             }
             Self::Event(TamperEventKind::MdmProfileRemoved) => "MDM profile removed",
             Self::Event(TamperEventKind::BrowserNotCovered) => {
-                "A browser is not confirmed to have Vigil's settings"
+                "A browser is not confirmed to be covered by Vigil"
             }
             Self::Event(TamperEventKind::CategoryNotBlocked) => {
                 "A category that the policy denies is not blocked"

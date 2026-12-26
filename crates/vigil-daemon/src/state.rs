@@ -5,6 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
+use crate::extension_watch::ExtensionStates;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     BrowserProblem, CategoryReport, DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders,
@@ -139,6 +140,9 @@ pub struct DaemonState {
     /// The browsers that were last reported as not covered. `None` before the first report.
     #[serde(default)]
     pub browsers_reported: Option<BTreeMap<String, BrowserProblem>>,
+    /// What that report said about the extension. `None` if the daemon did not look for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension_reported: Option<ExtensionStates>,
     /// What was last reported about the denied categories. `None` before the first report.
     #[serde(default)]
     pub categories_reported: Option<CategoryReport>,
@@ -183,6 +187,7 @@ impl DaemonState {
             app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
             browsers_reported: None,
+            extension_reported: None,
             categories_reported: None,
             released: false,
             stopped_cleanly: false,

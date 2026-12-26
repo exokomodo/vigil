@@ -55,7 +55,7 @@ pub use blocklist::{
     BlocklistError, BlocklistRef, ENTRY_KIND_EXACT, ENTRY_KIND_WILDCARD, MAX_BLOCKLIST_CATEGORIES,
     reverse_domain_into_buf,
 };
-pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution};
+pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution, ExtensionState};
 pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use content::{

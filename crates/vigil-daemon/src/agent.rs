@@ -33,9 +33,12 @@ use vigil_core::{
 use crate::app_limits::{AppLimitTracker, Moment};
 use crate::app_sessions;
 use crate::browser_link::{BrowserGrant, BrowserState};
-use crate::browsers::{BrowserSurvey, browser_report, wait_for_second_failure};
+use crate::browsers::{
+    BrowserSurvey, add_missing_extensions, browser_report, wait_for_second_failure,
+};
 use crate::category_list::CategoryListFile;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
+use crate::extension_watch::{ExtensionLook, ExtensionStates, ExtensionWatch};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
@@ -305,6 +308,11 @@ pub struct DaemonAgent {
     browsers_reported: Option<BTreeMap<String, BrowserProblem>>,
     /// The browsers that could not be checked the last time.
     browsers_failed: BTreeSet<&'static str>,
+    /// What that report said about the extension. `None` if the daemon did not look for it.
+    extension_reported: Option<ExtensionStates>,
+    extension_watch: ExtensionWatch,
+    /// Whether the server's last answer said that it reads what such a report says about the extension.
+    server_reads_extension: bool,
     /// Whether the server's last answer said that it reads reports about browsers.
     server_reads_browsers: bool,
     /// What was last reported about the denied categories. `None` before the first report.
@@ -437,6 +445,7 @@ impl DaemonAgent {
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
         agent.browsers_reported = state.browsers_reported;
+        agent.extension_reported = state.extension_reported;
         agent.categories_reported = state.categories_reported;
         agent.released = released;
         if released {
@@ -670,6 +679,9 @@ impl DaemonAgent {
             server_reads_usage: false,
             usage_unjournaled: false,
             browsers_reported: None,
+            extension_reported: None,
+            extension_watch: ExtensionWatch::default(),
+            server_reads_extension: false,
             browsers_failed: BTreeSet::new(),
             server_reads_browsers: false,
             categories_reported: None,
@@ -814,6 +826,9 @@ impl DaemonAgent {
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
         state.browsers_reported.clone_from(&self.browsers_reported);
+        state
+            .extension_reported
+            .clone_from(&self.extension_reported);
         state
             .categories_reported
             .clone_from(&self.categories_reported);
@@ -975,10 +990,12 @@ impl DaemonAgent {
         );
     }
 
-    /// Queue a report if the browsers that are not covered differ from the ones last reported.
+    /// Queue a report if the browsers that are not covered, or what is known about the extension in them, differ
+    /// from what was last reported. `look` is `None` if nobody asked for the extension to be looked for.
     ///
-    /// The first report waits until the server says that it reads these reports.
-    pub fn report_browsers(&mut self, mut survey: BrowserSurvey) {
+    /// The first report waits until the server says that it reads these reports, and so does the first word about
+    /// the extension.
+    pub fn report_browsers(&mut self, mut survey: BrowserSurvey, look: Option<&ExtensionLook>) {
         let too_early = self.browsers_reported.is_none() && !self.server_reads_browsers;
         if self.released || self.unenrolled || too_early {
             return;
@@ -986,7 +1003,18 @@ impl DaemonAgent {
         if let Some(reported) = &self.browsers_reported {
             wait_for_second_failure(&mut survey, reported, &mut self.browsers_failed);
         }
-        let Some((kind, report)) = browser_report(self.browsers_reported.as_ref(), &survey) else {
+        let reported = self.extension_reported.as_ref();
+        let look = look.filter(|_| self.server_reads_extension || reported.is_some());
+        let extension = look.map(|look| {
+            let before = reported.cloned().unwrap_or_default();
+            let installed = survey.keys().copied();
+            self.extension_watch.update(look, installed, &before)
+        });
+        if let Some(extension) = &extension {
+            add_missing_extensions(&mut survey, extension);
+        }
+        let browsers = self.browsers_reported.as_ref();
+        let Some((kind, report)) = browser_report(browsers, reported, &survey, extension) else {
             return;
         };
         let metadata = match serde_json::to_value(&report) {
@@ -1004,6 +1032,7 @@ impl DaemonAgent {
             metadata,
         });
         self.browsers_reported = Some(report.not_covered);
+        self.extension_reported = report.extension;
         self.save(false);
     }
 
@@ -1469,6 +1498,7 @@ impl DaemonAgent {
         now: u64,
     ) {
         self.server_reads_browsers = answer.reads_browser_reports;
+        self.server_reads_extension = answer.reads_extension_reports;
         self.server_reads_categories = answer.reads_category_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
