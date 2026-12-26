@@ -33,7 +33,7 @@ outside() {
   step "Build a system to test on"
   suite=$(. /etc/os-release && echo "${VERSION_CODENAME}")
   debootstrap --variant=minbase \
-    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,curl,jq "${suite}" "${root}" \
+    --include=systemd,systemd-sysv,dbus,libpam-systemd,polkitd,nftables,e2fsprogs,curl,jq "${suite}" "${root}" \
     >"${work}/debootstrap.log" 2>&1 || {
     tail -n 25 "${work}/debootstrap.log" >&2
     fail "debootstrap could not build ${suite}"
@@ -95,6 +95,7 @@ firefox_based=()
 for browser in librewolf zen waterfox floorp; do
   firefox_based+=("/etc/${browser}/policies/policies.json")
 done
+releases=/var/log/vigil-releases.jsonl
 server=http://127.0.0.1:8080
 
 wait_for() {
@@ -225,6 +226,16 @@ inside() {
   [[ ! -e /run/vigil/browser.sock ]] || fail "the socket for browsers is open without being asked for"
   [[ ! -e /run/vigil/foreground.sock ]] || fail "the socket for Wayland sessions is open without being asked for"
 
+  step "Point the system at the daemon, as the guide says"
+  rm -f /etc/resolv.conf
+  echo 'nameserver 192.0.2.1' >/etc/resolv.conf
+  mv --no-clobber /etc/resolv.conf /etc/vigil/resolv.conf.before
+  printf 'nameserver 127.0.0.1\noptions edns0\n' >/etc/resolv.conf
+  chattr +i /etc/resolv.conf
+  ! vigil-daemon restore-system || fail "the settings were restored without a release"
+  grep -q 127.0.0.1 /etc/resolv.conf || fail "the resolver was changed without a release"
+  ok "root cannot restore the settings of an enrolled device by accident"
+
   step "Connect the browser extension"
   sed -i 's/^#VIGIL_BROWSER_SOCKET=/VIGIL_BROWSER_SOCKET=/' "${settings}"
   systemctl restart "${unit}"
@@ -299,7 +310,8 @@ inside() {
   [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
   rules || fail "the firewall rules were removed"
-  ok "the firewall rules stay"
+  grep -q 127.0.0.1 /etc/resolv.conf && [[ ! -e ${releases} ]] || fail "the resolver was restored without a release"
+  ok "the firewall rules and the resolver stay"
   ! event CLEAN_UNENROLL || fail "the server took the removal for a release"
   ok "the server did not record a release"
 
@@ -327,10 +339,17 @@ inside() {
   released() { [[ $(property ActiveState) == inactive && ! -e ${state} ]]; }
   wait_for "the daemon ended and deleted its state" 30 released
   ! rules || fail "the firewall rules are still there"
+  [[ $(cat /etc/resolv.conf) == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
+  none_exists "${firefox}" "${chromium[@]}" "${firefox_based[@]}" || fail "browser policies were left"
+  jq --exit-status --arg d "${device}" '.device_id == $d and all(.steps[]; .outcome != "not_restored")' "${releases}" \
+    >/dev/null || fail "the record says: $(cat "${releases}")"
+  [[ $(mode "${releases}") == "600 root:root" ]] || fail "the record is $(mode "${releases}")"
+  ok "the unit restored the resolver and the browsers, and recorded that"
   ln -s /dev/null "/etc/systemd/system/${unit}"
   packages install --reinstall /test/next.deb
   said "not enrolled"
   said "/etc/systemd/system/${unit} overrides"
+  none_exists "${firefox}" "${firefox_based[@]}" || fail "installing over a released device brought policies back"
   unlink "/etc/systemd/system/${unit}"
   systemctl daemon-reload
   sleep 3
@@ -339,7 +358,8 @@ inside() {
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
-  ok "nothing but the account is left"
+  [[ $(wc -l <"${releases}") == 1 ]] || fail "the record of the release is gone, or was written twice"
+  ok "nothing but the account and the record of the release is left"
 
   printf '\nAll package checks passed.\n'
 }

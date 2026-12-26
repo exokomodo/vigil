@@ -613,6 +613,7 @@ field ReleaseGrant.release_id: String
 field ReleaseKeyHolders.keys: Vec<ModeratorPublicKey>
 field ReleaseKeyStatus.device_id: String
 field ReleaseKeyStatus.holders: Vec<String>
+field ReleaseProof.device_id: String
 field ReleaseSyncResponse.key_holder_change: Option<serde_json::Value>
 field ReleaseSyncResponse.release: Option<serde_json::Value>
 field ReportedAnalysisState.0: String
@@ -622,6 +623,8 @@ field RequestPageResp.user_name: String
 field ResolveRequestResp.grant_id: Option<String>
 field ResolveRequestResp.request_id: String
 field ResolveRequestResp.status: String
+field RestoreReport.device_id: String
+field RestoreReport.release_id: String
 field SafeSearchProvider.description: String
 field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
@@ -654,6 +657,8 @@ field StarterProfileMetadata.name: String
 field StarterProfileMetadata.safesearch_summary: String
 field StarterProfileMetadata.summary: String
 field StarterProfileMetadata.tagline: String
+field Step.detail: String
+field Step.what: String
 field StoredKeys.master_key: String
 field StoredKeys.signing_key: String
 field StoredUsageEvent.app_category: Option<String>

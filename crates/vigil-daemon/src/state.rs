@@ -8,8 +8,8 @@ use std::path::{Path, PathBuf};
 use crate::extension_watch::ExtensionStates;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BrowserProblem, CategoryReport, DevicePublicKey, GrantUses, JournalError, ReleaseKeyHolders,
-    SignedEnvelope, UsageAggregator,
+    BrowserProblem, CategoryReport, CosignedEnvelope, DevicePublicKey, GrantUses, JournalError,
+    ReleaseError, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, UsageAggregator, verify_release,
 };
 
 use crate::app_limits::AppLimitTracker;
@@ -34,6 +34,13 @@ const LIST_FILE_PREFIX: &str = "category-list-";
 const TEMPORARY_LIST_FILE: &str = "category-list.tmp";
 const LOCK_FILE: &str = "lock";
 
+/// Holds the [`ReleaseProof`]. It outlives [`STATE_FILE`] and goes when a device is enrolled again.
+const PROOF_FILE: &str = "release.json";
+const TEMPORARY_PROOF_FILE: &str = "release.json.tmp";
+
+/// Far more than a release with every possible signature takes.
+const MAX_PROOF_BYTES: u64 = 256 * 1024;
+
 /// Errors from [`StateStore`].
 #[derive(Debug, thiserror::Error)]
 pub enum StateError {
@@ -54,6 +61,15 @@ pub enum StateError {
     #[error("{path} cannot be read ({reason}). To enroll again as a new device, remove it")]
     Unreadable {
         /// The state file.
+        path: PathBuf,
+        /// Why it was refused.
+        reason: String,
+    },
+
+    /// The proof of a release is not something this version wrote.
+    #[error("{path} cannot be read ({reason})")]
+    UnreadableProof {
+        /// The file.
         path: PathBuf,
         /// Why it was refused.
         reason: String,
@@ -201,6 +217,36 @@ impl DaemonState {
     }
 }
 
+/// The release that ended enforcement and what it was checked with, so that it can be checked again after the
+/// device has been forgotten. It holds no secret.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReleaseProof {
+    /// The device that was released.
+    pub device_id: String,
+    /// The keys that the device had pinned.
+    pub holders: ReleaseKeyHolders,
+    /// The release with its signatures.
+    pub release: CosignedEnvelope,
+    /// When the device accepted it.
+    pub accepted_at: u64,
+}
+
+impl ReleaseProof {
+    /// Check the signatures and the terms again, as of the time when the device accepted them.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ReleaseError`] if the device should not have accepted this.
+    pub fn verify(&self) -> Result<ReleaseGrant, ReleaseError> {
+        verify_release(
+            &self.release,
+            &self.holders,
+            &self.device_id,
+            self.accepted_at,
+        )
+    }
+}
+
 /// A state directory, held by one daemon at a time.
 #[derive(Debug)]
 pub struct StateStore {
@@ -312,7 +358,32 @@ impl StateStore {
         Ok(())
     }
 
-    /// Forget the device after its release was reported.
+    /// Keep the proof of a release that was just verified.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the file cannot be written.
+    pub fn save_release_proof(&self, proof: &ReleaseProof) -> Result<(), StateError> {
+        let bytes = serde_json::to_vec(proof).map_err(io::Error::from);
+        bytes
+            .and_then(|bytes| replace_file(&self.dir, PROOF_FILE, TEMPORARY_PROOF_FILE, &bytes))
+            .map_err(|e| io_error(&self.dir.join(PROOF_FILE), e))
+    }
+
+    /// Remove the proof of an earlier release, which says nothing about a device that is enrolled now.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the file exists and cannot be removed.
+    pub fn remove_release_proof(&self) -> Result<(), StateError> {
+        let path = self.dir.join(PROOF_FILE);
+        match fs::remove_file(&path) {
+            Err(e) if e.kind() != io::ErrorKind::NotFound => Err(io_error(&path, e)),
+            _ => Ok(()),
+        }
+    }
+
+    /// Forget the device after its release was reported. The [`ReleaseProof`] stays.
     ///
     /// # Errors
     ///
@@ -397,6 +468,38 @@ pub fn read_saved(dir: &Path) -> Result<Option<DaemonState>, StateError> {
         }
         _ => Err(unreadable(format!("unknown format {format}"))),
     }
+}
+
+/// Whether `dir` holds a device, readable or not. Anything unclear counts as one.
+#[must_use]
+pub fn holds_device(dir: &Path) -> bool {
+    !matches!(fs::symlink_metadata(dir.join(STATE_FILE)), Err(e) if e.kind() == io::ErrorKind::NotFound)
+}
+
+/// Read the proof of a release that is kept in `dir`. It is not checked yet. `None` means that there is none.
+///
+/// # Errors
+///
+/// Returns [`StateError`] if the file exists but cannot be used.
+pub fn read_release_proof(dir: &Path) -> Result<Option<ReleaseProof>, StateError> {
+    let path = dir.join(PROOF_FILE);
+    let unreadable = |reason: &str| StateError::UnreadableProof {
+        path: path.clone(),
+        reason: reason.to_owned(),
+    };
+    // Root reads this from a directory that belongs to another account, so it follows no link.
+    let metadata = match fs::symlink_metadata(&path) {
+        Ok(metadata) => metadata,
+        Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(e) => return Err(io_error(&path, e)),
+    };
+    if !metadata.is_file() || metadata.len() > MAX_PROOF_BYTES {
+        return Err(unreadable("not a file that Vigil wrote"));
+    }
+    let raw = fs::read(&path).map_err(|e| io_error(&path, e))?;
+    serde_json::from_slice(&raw)
+        .map(Some)
+        .map_err(|e| unreadable(&format!("invalid at line {}", e.line())))
 }
 
 /// Options for a file that only the current user can read.

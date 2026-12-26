@@ -12,6 +12,7 @@ use vigil_core::{
 };
 
 use super::{DaemonAgent, DaemonError, sha256_hex};
+use crate::state::ReleaseProof;
 
 const SYNC_PATH: &str = "/api/v1/release/sync";
 
@@ -83,6 +84,7 @@ impl DaemonAgent {
                         &self.device_id,
                         wall_unix_ts,
                     )
+                    .map(|grant| (grant, envelope))
                 });
                 released = self.note_refusal(
                     "release_not_applied",
@@ -99,9 +101,10 @@ impl DaemonAgent {
             self.save(false);
         }
 
-        let Some(ReleaseGrant { release_id, .. }) = released else {
+        let Some((ReleaseGrant { release_id, .. }, envelope)) = released else {
             return Ok(false);
         };
+        self.keep_release_proof(envelope, wall_unix_ts);
         self.execute_clean_unenroll(
             wall_unix_ts,
             serde_json::json!({
@@ -111,6 +114,26 @@ impl DaemonAgent {
         )
         .await?;
         Ok(true)
+    }
+
+    /// Leave the release where [`crate::system_restore`] can check it again. A full disk does not hold back a
+    /// release.
+    fn keep_release_proof(&self, release: CosignedEnvelope, accepted_at: u64) {
+        let Some(store) = &self.store else {
+            return;
+        };
+        let proof = ReleaseProof {
+            device_id: self.device_id.clone(),
+            holders: self.release_holders.clone(),
+            release,
+            accepted_at,
+        };
+        if let Err(err) = store.save_release_proof(&proof) {
+            tracing::error!(
+                error = %err,
+                "could not keep the release; the settings of the system have to be restored by hand"
+            );
+        }
     }
 
     async fn ask_for_release(

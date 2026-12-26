@@ -3,7 +3,7 @@
 
 use std::collections::HashMap;
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, RwLock};
 use std::time::Duration;
 
@@ -145,6 +145,8 @@ pub struct DnsProxy {
     probe: Probe,
     grant_ledger: GrantLedger,
     server_host: Option<String>,
+    /// Whether a verified release ended filtering. Never set back.
+    released: AtomicBool,
 }
 
 /// What [`DnsProxy::answers_queries`] needs to recognize its own query.
@@ -213,7 +215,13 @@ impl DnsProxy {
             },
             grant_ledger: GrantLedger::default(),
             server_host: None,
+            released: AtomicBool::new(false),
         }
+    }
+
+    /// Pass every lookup on unchanged and uncounted from now on. Only for a device that verified its release.
+    pub(crate) fn stop_filtering(&self) {
+        self.released.store(true, Ordering::Release);
     }
 
     /// Name the host of the Vigil server, which stays reachable while the category list is missing.
@@ -396,6 +404,9 @@ impl DnsProxy {
         query_packet: &[u8],
         now_ts: u64,
     ) -> Result<Vec<u8>, DnsProxyError> {
+        if self.released.load(Ordering::Acquire) {
+            return self.upstream.forward(query_packet).await;
+        }
         let question = parse_query(query_packet)?;
         let is_probe = self.count_query(&question.name);
 

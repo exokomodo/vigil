@@ -31,5 +31,6 @@ for policy in $firefox_policies; do
         [ ! -d "$dir" ] || rmdir --ignore-fail-on-non-empty "$dir"
     done
 done
+# /var/log/vigil-releases.jsonl stays as the record of a release.
 # The _vigil account stays: the firewall rules in the kernel exempt its number, which the next new account
 # could otherwise be given.

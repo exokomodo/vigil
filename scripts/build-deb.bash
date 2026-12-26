@@ -62,8 +62,9 @@ fi
 install -D -m 0644 -t "${root}/usr/lib/systemd/system" "${templates}/vigil-daemon.service"
 unit="${root}/usr/lib/systemd/system/vigil-daemon.service"
 # Packages may not install to /usr/local, where the unit expects a daemon that was installed by hand.
-sed -i 's#^ExecStart=/usr/local/bin/vigil-daemon #ExecStart=/usr/bin/vigil-daemon #' "${unit}"
+sed -i -E 's#^(ExecStart=|ExecStopPost=\+)/usr/local/bin/vigil-daemon #\1/usr/bin/vigil-daemon #' "${unit}"
 grep -q '^ExecStart=/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStart line of the unit changed."
+grep -q '^ExecStopPost=+/usr/bin/vigil-daemon ' "${unit}" || fail "the ExecStopPost line of the unit changed."
 install -D -m 0644 -t "${root}/usr/share/polkit-1/rules.d" "${templates}/50-vigil-lockdown.rules"
 # One policy for each browser that the daemon knows. They are conffiles, so dpkg keeps an administrator's changes.
 conffiles=()

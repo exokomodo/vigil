@@ -373,10 +373,20 @@ stopped.
 
 **Release.** The daemon sends the report of a verified release before it removes the firewall table, and tries 4
 times over about 7 seconds. If that fails, enforcement ends all the same. The report stays in the state
-directory, and the daemon keeps trying, also after a restart, until it is delivered. Then it deletes the saved
+directory, and the daemon keeps trying, also after a restart, until it is delivered. In that time its DNS proxy
+passes every lookup on unfiltered, because the system may have no other resolver. Then it deletes the saved
 device and exits. The server compares the report with
 [releases that are valid when it arrives](./trust-and-keys.md#what-the-server-records), so one that arrives after
 the release expired is recorded as `UNINSTALL_ATTEMPT`.
+
+**Restoring the system.** The daemon's account cannot change the resolver or the browser policies. When it accepts a
+release, it keeps the signed release and the key holders it was checked with in `release.json` in the state
+directory. The unit's `ExecStopPost` runs `vigil-daemon restore-system` as root each time the daemon ends
+(`system_restore.rs`). It does nothing while the directory holds a device, or if there is no such release, and it
+verifies the release again before it changes anything. The files it may change are fixed. A resolver, a browser
+policy or a Polkit rule whose contents are not what this version of Vigil installs is reported and left alone. The result goes to the system journal and to
+`/var/log/vigil-releases.jsonl`. The [Linux guide](../linux-hardening.md#7-after-a-release) lists each setting.
+Enrolling again removes `release.json`.
 
 **Health.** What the daemon measures for each heartbeat is listed in [protocol.md](./protocol.md#health-flags).
 

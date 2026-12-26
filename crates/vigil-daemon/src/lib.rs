@@ -23,6 +23,7 @@
 //! - The check whether people on the device can become root (`health`);
 //! - The socket over which a Wayland session says what is in front (`session_link`), and how it finds out (`wayland`,
 //!   `desktop_front`, `session_bus`);
+//! - Putting back the settings of a released Linux system (`system_restore`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
@@ -52,6 +53,8 @@ pub mod session_bus;
 pub mod session_link;
 pub mod state;
 pub mod status;
+#[cfg(target_os = "linux")]
+pub mod system_restore;
 pub mod templates;
 pub mod usage;
 pub mod usage_chart;
