@@ -11,10 +11,13 @@ import { SignedClock, verifyGrant, verifyServerTime, type VerifiedGrant } from "
 const NATIVE_HOST = "org.exokomodo.vigil";
 /** How long a page that is blocked otherwise waits for the daemon after a start. */
 const ANSWER_TIMEOUT_MS = 2000;
+/** `SINGLE_USE_SECS` in crates/vigil-core/src/grant_use.rs. */
+const SINGLE_USE_SECS = 3600;
 
 export interface NativePort {
   onMessage: { addListener(cb: (message: unknown) => void): void };
   onDisconnect: { addListener(cb: () => void): void };
+  postMessage(message: unknown): void;
   disconnect(): void;
 }
 
@@ -26,6 +29,9 @@ export interface LinkHost {
   /** The time that `saveTime` was given last, whatever is stored there now. */
   loadTime(): Promise<unknown>;
   saveTime(time: number): Promise<void>;
+  /** The uses that `saveUses` was given last, whatever is stored there now. Fails when they cannot be read. */
+  loadUses(): Promise<unknown>;
+  saveUses(uses: [string, number][]): Promise<void>;
 }
 
 interface Keys {
@@ -37,7 +43,11 @@ interface Keys {
 /** The grants in force, and the time to compare them with. */
 export interface Exceptions {
   grants: readonly VerifiedGrant[];
+  /** Single-use grants whose use has not begun. */
+  unused: readonly VerifiedGrant[];
   clock: ClockContext;
+  /** Begins the use of one of `unused`. Returns whether the grant applies now. */
+  begin(grant: VerifiedGrant): Promise<boolean>;
 }
 
 function startClock(reached: unknown): SignedClock {
@@ -48,10 +58,31 @@ function startClock(reached: unknown): SignedClock {
   }
 }
 
+/** The end of each use that has begun, by grant ID. Entries stay, so that no grant looks unused again. */
+type Uses = Map<string, number>;
+
+/** Reads what `saveUses` stored. Throws on anything else, because a use that is forgotten could begin again. */
+function readUses(stored: unknown): Uses {
+  if (stored === undefined) {
+    return new Map();
+  }
+  if (
+    !Array.isArray(stored) ||
+    !stored.every((use) => Array.isArray(use) && typeof use[0] === "string" && Number.isFinite(use[1]))
+  ) {
+    throw new TypeError("these are not the uses of grants");
+  }
+  return new Map(stored as [string, number][]);
+}
+
 export class DaemonLink {
   readonly #keys: Keys;
   readonly #host: LinkHost;
   readonly #clock: Promise<SignedClock>;
+  /** `null` when they cannot be read. No single-use grant counts then. */
+  readonly #uses: Promise<Uses | null>;
+  /** Settles when the uses are saved. One after the other, so that an old list never replaces a newer one. */
+  #saving: Promise<unknown> = Promise.resolve();
   #port: NativePort | null = null;
   #grants: readonly VerifiedGrant[] = [];
   /** Settles when the daemon has answered, or will not. */
@@ -70,6 +101,10 @@ export class DaemonLink {
     this.#keys = keys;
     this.#host = host;
     this.#clock = host.loadTime().then(startClock, () => startClock(undefined));
+    this.#uses = host.loadUses().then(readUses).catch((error: unknown) => {
+      console.error("vigil: uses of grants not read", error);
+      return null;
+    });
   }
 
   isFor(policy: ExtensionPolicy | null): boolean {
@@ -115,10 +150,78 @@ export class DaemonLink {
   /** What an ally allows now, or `null` if nothing. With `wait`, it gives the daemon time to answer after a start. */
   async exceptions(wait: boolean): Promise<Exceptions | null> {
     if (wait) await this.#answered;
+    const uses = await this.#uses;
     const trustedNow = (await this.#clock).now();
-    return trustedNow === null || this.#grants.length === 0
-      ? null
-      : { grants: this.#grants, clock: { trustedNow } };
+    if (trustedNow === null || this.#grants.length === 0) {
+      return null;
+    }
+    const grants = this.#grants.filter(
+      (grant) => !recordsUse(grant) || (uses?.get(grant.grant_id) ?? 0) >= trustedNow,
+    );
+    const unused = this.#grants.filter((grant) => recordsUse(grant) && uses?.has(grant.grant_id) === false);
+    const begin = (grant: VerifiedGrant): Promise<boolean> => this.#begin(grant, trustedNow);
+    return { grants, unused, clock: { trustedNow }, begin };
+  }
+
+  /** Pages can need the same grant at once, so this waits for the one before. A use is saved before it counts. */
+  #begin(grant: VerifiedGrant, now: number): Promise<boolean> {
+    const id = grant.grant_id;
+    const begun = this.#saving.then(async () => {
+      const uses = await this.#uses;
+      if (!uses) {
+        return false;
+      }
+      if (!uses.has(id)) {
+        const end = Math.min(now + SINGLE_USE_SECS, grant.expires_at);
+        await this.#host.saveUses([...uses, [id, end]]);
+        // The daemon may have named an end meanwhile.
+        uses.set(id, Math.min(end, uses.get(id) ?? Infinity));
+        this.#report(id, end);
+      }
+      return (uses.get(id) ?? 0) >= now;
+    });
+    return this.#afterSaving(begun).then((applies) => applies === true);
+  }
+
+  /** Makes the next save wait for `work`, and logs its failure. */
+  #afterSaving<T>(work: Promise<T>): Promise<T | undefined> {
+    const done = work.catch((error: unknown) => {
+      console.error("vigil: uses of grants not saved", error);
+      return undefined;
+    });
+    this.#saving = done;
+    return done;
+  }
+
+  /** Tells the daemon that a use has begun, so that it ends for every program of the computer. */
+  #report(grantId: string, until: number): void {
+    try {
+      this.#port?.postMessage({ use: grantId, until });
+    } catch (error) {
+      // The daemon hears of it after its next message.
+      console.error("vigil: use of a grant not reported", error);
+    }
+  }
+
+  /** Takes over the ends in `reported` that are earlier, and tells the daemon which uses it does not know. */
+  #syncUses(uses: Uses, grants: readonly VerifiedGrant[], reported: unknown): void {
+    const ends = new Map(Object.entries((reported ?? {}) as Record<string, unknown>));
+    let changed = false;
+    for (const { grant_id: id } of grants.filter(recordsUse)) {
+      const known = uses.get(id);
+      if (!ends.has(id)) {
+        if (known !== undefined) this.#report(id, known);
+        continue;
+      }
+      const end = ends.get(id);
+      // An end that makes no sense is one that has passed.
+      const earlier = Math.min(known ?? Infinity, typeof end === "number" ? end : 0);
+      if (earlier !== known) {
+        uses.set(id, earlier);
+        changed = true;
+      }
+    }
+    if (changed) void this.#afterSaving(this.#saving.then(() => this.#host.saveUses([...uses])));
   }
 
   /** Grants count only while the daemon that sent them is there. */
@@ -128,16 +231,23 @@ export class DaemonLink {
   }
 
   async #take(port: NativePort, message: unknown): Promise<void> {
-    const { time, grants } = (message ?? {}) as { time?: { age_secs?: unknown } | null; grants?: unknown };
+    const { time, grants, uses } = (message ?? {}) as {
+      time?: { age_secs?: unknown } | null;
+      grants?: unknown;
+      uses?: unknown;
+    };
     const { ally, server, device } = this.#keys;
     const signedTime = await verifyServerTime(time, server, device);
     const clock = await this.#clock;
+    const knownUses = await this.#uses;
     const envelopes: unknown[] = Array.isArray(grants) ? grants : [];
     const verified = await Promise.all(envelopes.map((envelope) => verifyGrant(envelope, ally, device)));
     if (this.#port !== port) {
       return;
     }
-    this.#grants = verified.filter((grant) => grant !== null && isUsable(grant)) as VerifiedGrant[];
+    const usable = verified.filter((grant) => grant !== null && opensPages(grant)) as VerifiedGrant[];
+    if (knownUses) this.#syncUses(knownUses, usable, uses);
+    this.#grants = usable;
     if (signedTime !== null && clock.accept(signedTime, time?.age_secs)) {
       await this.saveTime();
     }
@@ -152,7 +262,12 @@ export class DaemonLink {
   }
 }
 
-/** The kinds that open pages. The extension cannot tell when a single use is over, so it takes none of those. */
-function isUsable({ scope, single_use }: VerifiedGrant): boolean {
-  return !single_use && (scope.type === "allow_domain" || scope.type === "pause_filtering");
+/** The kinds that open pages. */
+function opensPages({ scope }: VerifiedGrant): boolean {
+  return scope.type === "allow_domain" || scope.type === "pause_filtering";
+}
+
+/** `records_use` in crates/vigil-core/src/grant_use.rs. A pause lasts as long as its grant either way. */
+function recordsUse({ scope, single_use }: VerifiedGrant): boolean {
+  return single_use && scope.type === "allow_domain";
 }

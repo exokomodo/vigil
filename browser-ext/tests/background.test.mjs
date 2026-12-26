@@ -21,9 +21,8 @@ let starts = 0;
  * Start the background script as the browser does. `answer` replies to its read of managed storage.
  * Only the one started last works, because the scripts share the global `chrome`.
  */
-async function startBackground({ unsupported = false } = {}) {
+async function startBackground({ unsupported = false, local = {} } = {}) {
   const reads = [];
-  const local = {};
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
   const frameMessages = [];
@@ -34,7 +33,13 @@ async function startBackground({ unsupported = false } = {}) {
       onMessage: event(),
       connectNative: (name) => {
         assert.equal(name, "org.exokomodo.vigil");
-        const port = { onMessage: event(), onDisconnect: event(), disconnect: () => (port.closed = true) };
+        const port = {
+          onMessage: event(),
+          onDisconnect: event(),
+          disconnect: () => (port.closed = true),
+          sent: [],
+          postMessage: (message) => port.sent.push(structuredClone(message)),
+        };
         ports.push(port);
         return port;
       },
@@ -211,8 +216,8 @@ async function judge(browser, url = DENIED) {
   return blockedUrl && new URL(blockedUrl).searchParams.get("reason");
 }
 
-async function sendFromDaemon(browser, grants, time = server.signTime("dev_1", now())) {
-  browser.ports.at(-1).onMessage.fire({ time, grants });
+async function sendFromDaemon(browser, grants, time = server.signTime("dev_1", now()), uses = {}) {
+  browser.ports.at(-1).onMessage.fire({ time, grants, uses });
   await checked();
 }
 
@@ -268,7 +273,6 @@ test("the daemon cannot allow anything by itself", async () => {
     ["signed by a stranger", [signedGrant(SITE, {}, stranger)]],
     ["for another device", [signedGrant(SITE, { device_id: "dev_2" })]],
     ["ended", [signedGrant(SITE, { expires_at: now() - 1 })]],
-    ["for a single use", [signedGrant(SITE, { single_use: true })]],
     ["of a kind for other parts of Vigil", [signedGrant({ type: "captive_portal_bypass" })]],
     ["not signed", [JSON.parse(good.payload_jcs)]],
     ["not a list", good],
@@ -278,6 +282,112 @@ test("the daemon cannot allow anything by itself", async () => {
     assert.equal(await judge(browser), "domain_deny", name);
   }
   await sendFromDaemon(browser, [good]);
+  assert.equal(await judge(browser), null);
+});
+
+const HOUR = 3600;
+const once = (changes = {}) => signedGrant(SITE, { single_use: true, expires_at: now() + 10 * HOUR, ...changes });
+const sendUses = (browser, uses, grants = [once()]) =>
+  sendFromDaemon(browser, grants, server.signTime("dev_1", now()), uses);
+
+test("a single-use grant begins with the first page that needs it, and lasts an hour", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendUses(browser, {});
+  assert.equal(await judge(browser, "https://docs.rs/"), null);
+  await browser.ask({ type: "vigil:get_safe_mode_selectors", host: "www.denied.test" });
+  assert.equal(browser.local.vigil_grant_uses, undefined, "nothing needed it");
+
+  const pages = [judge(browser), judge(browser, "https://other.denied.test/")];
+  assert.deepEqual(await Promise.all(pages), [null, null]);
+  const [[id, end]] = browser.local.vigil_grant_uses;
+  assert.deepEqual(browser.ports[0].sent, [{ use: "grt_test", until: end }]);
+  assert.equal(id, "grt_test");
+  assert.ok(Math.abs(end - now() - HOUR) <= 2);
+
+  // After a restart of the worker, the daemon has not heard of the use and is told again.
+  const second = await startBackground({ local: browser.local });
+  await second.answer(RULES);
+  await sendUses(second, {});
+  assert.deepEqual(second.ports[0].sent, [{ use: "grt_test", until: end }]);
+  assert.equal(await judge(second), null);
+  assert.deepEqual(second.local.vigil_grant_uses, [["grt_test", end]]);
+
+  const third = await startBackground({ local: { vigil_grant_uses: [["grt_test", now() - 1]] } });
+  await third.answer(RULES);
+  // The daemon can make a use shorter, not longer.
+  await sendUses(third, { grt_test: now() + HOUR });
+  assert.equal(await judge(third), "domain_deny", "the hour is over");
+});
+
+test("a page of search results does not use up a grant, and an image search does", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  const search = signedGrant({ type: "allow_domain", value: "*.google.com" }, { single_use: true });
+  await sendUses(browser, {}, [search]);
+  const results = "https://www.google.com/search?q=lighthouse";
+  const look = () => browser.ask({ type: "vigil:check_document" }, { url: results });
+  assert.deepEqual(await look(), { blockedUrl: null, hidePictures: true });
+  assert.equal(browser.local.vigil_grant_uses, undefined);
+  assert.equal(await judge(browser, `${results}&udm=2`), null);
+  assert.equal(browser.local.vigil_grant_uses.length, 1);
+  assert.deepEqual(await look(), { blockedUrl: null, hidePictures: false });
+});
+
+test("a single use does not outlast its grant", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  const expires_at = now() + 60;
+  await sendUses(browser, {}, [once({ expires_at })]);
+  assert.equal(await judge(browser), null);
+  assert.deepEqual(browser.local.vigil_grant_uses, [["grt_test", expires_at]]);
+});
+
+test("a single-use grant that another program used up opens nothing", async () => {
+  for (const [name, end, reason] of [
+    ["running", now() + 600, null],
+    ["over", now() - 1, "domain_deny"],
+    ["nonsense", "tomorrow", "domain_deny"],
+  ]) {
+    const browser = await startBackground();
+    await browser.answer(RULES);
+    await sendUses(browser, { grt_test: end });
+    assert.equal(await judge(browser), reason, name);
+    assert.deepEqual(browser.ports[0].sent, [], name);
+    // What the daemon said is kept, also when it says something else later.
+    await sendUses(browser, {});
+    assert.equal(await judge(browser), reason, name);
+  }
+});
+
+test("a grant for longer is used before a single-use one", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendUses(browser, {}, [once(), signedGrant({ type: "pause_filtering" })]);
+  assert.equal(await judge(browser), null);
+  assert.equal(browser.local.vigil_grant_uses, undefined);
+});
+
+test("a use that cannot be read or saved does not begin", async (t) => {
+  t.mock.method(console, "error", () => {});
+  for (const stored of ["nonsense", [["grt_test"]], [7]]) {
+    const browser = await startBackground({ local: { vigil_grant_uses: stored } });
+    await browser.answer(RULES);
+    await sendUses(browser, {});
+    assert.equal(await judge(browser), "domain_deny", JSON.stringify(stored));
+  }
+
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendUses(browser, {});
+  const { set } = browser.chrome.storage.local;
+  browser.chrome.storage.local.set = async () => {
+    throw new Error("disk full");
+  };
+  assert.equal(await judge(browser), "domain_deny");
+  assert.equal(await judge(browser), "domain_deny", "the second page either");
+  assert.deepEqual(browser.ports[0].sent, []);
+  browser.chrome.storage.local.set = set;
   assert.equal(await judge(browser), null);
 });
 

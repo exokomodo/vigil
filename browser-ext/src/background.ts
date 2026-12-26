@@ -109,12 +109,15 @@ function loadPolicy(): Promise<ExtensionPolicy | null> {
 let policy = loadPolicy();
 
 const TIME_KEY = "vigil_time";
+const USES_KEY = "vigil_grant_uses";
 const linkHost: LinkHost = {
   connect: (name) => chrome.runtime.connectNative(name),
   // Reading the error marks it as handled. There is one whenever the daemon does not run.
   handleDisconnect: () => void chrome.runtime.lastError,
   loadTime: async () => (await chrome.storage.local.get(TIME_KEY))[TIME_KEY],
   saveTime: (time) => chrome.storage.local.set({ [TIME_KEY]: time }),
+  loadUses: async () => (await chrome.storage.local.get(USES_KEY))[USES_KEY],
+  saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
 };
 let link: DaemonLink | null = null;
 
@@ -140,10 +143,29 @@ async function exceptions(wait: boolean): Promise<Exceptions | null> {
   return (await linkFor(await policy)?.exceptions(wait)) ?? null;
 }
 
-/** Whether an ally allows `url`. */
+function isOpenedBy(
+  grants: Exceptions["grants"],
+  url: string,
+  current: ExtensionPolicy,
+  clock: Exceptions["clock"],
+): boolean {
+  return evaluateUrl(url, current, grants, clock).reason === "active_grant";
+}
+
+/**
+ * Whether an ally allows `url`, which is blocked otherwise. This begins the use of a single-use grant if no other
+ * allows it.
+ */
 async function isExcepted(url: string, current: ExtensionPolicy, wait: boolean): Promise<boolean> {
   const allowed = await exceptions(wait);
-  return allowed !== null && evaluateUrl(url, current, allowed.grants, allowed.clock).reason === "active_grant";
+  if (!allowed) {
+    return false;
+  }
+  if (isOpenedBy(allowed.grants, url, current, allowed.clock)) {
+    return true;
+  }
+  const unused = allowed.unused.find((grant) => isOpenedBy([grant], url, current, allowed.clock));
+  return unused !== undefined && allowed.begin(unused);
 }
 
 /** The address of the page to show in place of `url`, or null when `url` is allowed. For `wait`, see `exceptions`. */
@@ -165,11 +187,12 @@ async function blockedUrlFor(url: string, wait: boolean): Promise<string | null>
 
 async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {
   const current = await policy;
-  return (
-    current !== null &&
-    hidesPictures(parseUrlComponents(url), current) &&
-    !(await isExcepted(url, current, wait))
-  );
+  if (!current || !hidesPictures(parseUrlComponents(url), current)) {
+    return false;
+  }
+  // The page itself is open, so this begins no use.
+  const allowed = await exceptions(wait);
+  return !allowed || !isOpenedBy(allowed.grants, url, current, allowed.clock);
 }
 
 function blockPage(host: string, reason: string, detail: string): string {

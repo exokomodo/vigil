@@ -32,7 +32,7 @@ use vigil_core::{
 
 use crate::app_limits::{AppLimitTracker, Moment};
 use crate::app_sessions;
-use crate::browser_link::{BrowserState, is_for_browsers};
+use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{BrowserSurvey, browser_report, wait_for_second_failure};
 use crate::category_list::CategoryListFile;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -1807,9 +1807,7 @@ impl DaemonAgent {
             if verified.grant.device_id != self.device_id {
                 continue;
             }
-            if is_for_browsers(&verified.grant) {
-                browser_grants.push(envelope);
-            }
+            browser_grants.extend(BrowserGrant::new(&verified.grant, envelope));
             verified_grants.push(verified.grant);
         }
 

@@ -4,12 +4,18 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
+//! The extension says one thing: that the use of a single-use grant has begun. Somebody else who says so only ends
+//! that grant sooner.
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;
 
+use std::collections::BTreeMap;
+
 use serde::Serialize;
-use vigil_core::{GrantScope, HeartbeatResponse, SignedEnvelope, UnlockGrant};
+use vigil_core::{
+    GrantScope, GrantUses, HeartbeatResponse, SignedEnvelope, UnlockGrant, records_use,
+};
 
 /// How much of a message the grants may fill. Browsers end the connection over a message above 1 MiB.
 const MAX_GRANT_BYTES: usize = 1_000_000;
@@ -23,12 +29,42 @@ struct SignedTime {
     received: Instant,
 }
 
+/// A grant that the extension can do something with.
+#[derive(Debug, Clone)]
+pub(crate) struct BrowserGrant {
+    envelope: SignedEnvelope,
+    /// The ID, if one use can end before the grant expires.
+    single_use_id: Option<String>,
+}
+
+impl BrowserGrant {
+    /// `grant` is what `envelope` holds. `None` if no browser has a use for it.
+    pub(crate) fn new(grant: &UnlockGrant, envelope: SignedEnvelope) -> Option<Self> {
+        let opens_pages = matches!(
+            grant.scope,
+            GrantScope::AllowDomain(_) | GrantScope::PauseFiltering
+        );
+        opens_pages.then(|| Self {
+            envelope,
+            single_use_id: records_use(grant).then(|| grant.grant_id.clone()),
+        })
+    }
+
+    /// How much of a message it takes, with the end of its use.
+    fn length(&self) -> usize {
+        // The end is `"":,` and up to 20 digits.
+        let id = serde_json::to_vec(&self.single_use_id).map_or(usize::MAX, |json| json.len() + 24);
+        serde_json::to_vec(&self.envelope)
+            .map_or(usize::MAX, |json| (json.len() + 1).saturating_add(id))
+    }
+}
+
 /// What the extension gets, again whenever it changes.
 #[derive(Debug, Clone, Default)]
 pub struct BrowserState {
     /// `None` until the server has answered a heartbeat of this process.
     time: Option<SignedTime>,
-    grants: Vec<SignedEnvelope>,
+    grants: Vec<BrowserGrant>,
 }
 
 impl BrowserState {
@@ -45,10 +81,10 @@ impl BrowserState {
 
     /// Take over `grants`, oldest first. If they are too many for one message, the oldest are left out, and the
     /// pages that they open stay blocked.
-    pub(crate) fn set_grants(&mut self, mut grants: Vec<SignedEnvelope>) {
+    pub(crate) fn set_grants(&mut self, mut grants: Vec<BrowserGrant>) {
         let mut room = MAX_GRANT_BYTES;
         let fitting = grants.iter().rev().take_while(|grant| {
-            let length = serde_json::to_vec(grant).map_or(usize::MAX, |json| json.len() + 1);
+            let length = grant.length();
             let fits = length <= room;
             room = room.saturating_sub(length);
             fits
@@ -60,12 +96,12 @@ impl BrowserState {
         self.grants = grants.split_off(left_out);
     }
 
-    /// The message with its length before it.
+    /// The message with its length before it. Of `uses`, it has those of the grants in it.
     ///
     /// # Errors
     ///
     /// Returns [`serde_json::Error`] if a grant cannot be written as JSON.
-    pub fn to_message(&self) -> serde_json::Result<Vec<u8>> {
+    pub fn to_message(&self, uses: &GrantUses) -> serde_json::Result<Vec<u8>> {
         #[derive(Serialize)]
         struct BrowserTime<'a> {
             server_unix_ts: u64,
@@ -77,7 +113,9 @@ impl BrowserState {
         #[derive(Serialize)]
         struct BrowserMessage<'a> {
             time: Option<BrowserTime<'a>>,
-            grants: &'a [SignedEnvelope],
+            grants: Vec<&'a SignedEnvelope>,
+            /// When the use of a single-use grant ends, by grant ID, for those whose use has begun.
+            uses: BTreeMap<&'a str, u64>,
         }
         let time = self.time.as_ref().map(|time| BrowserTime {
             server_unix_ts: time.server_unix_ts,
@@ -85,22 +123,18 @@ impl BrowserState {
             server_time_sig_ed25519: &time.signature,
             age_secs: time.received.elapsed().as_secs(),
         });
-        let grants = &self.grants;
+        let grants = self.grants.iter().map(|grant| &grant.envelope).collect();
+        let ids = self
+            .grants
+            .iter()
+            .filter_map(|g| g.single_use_id.as_deref());
+        let uses = ids.filter_map(|id| Some((id, uses.ends_at(id)?))).collect();
         let mut message = vec![0; 4];
-        serde_json::to_writer(&mut message, &BrowserMessage { time, grants })?;
+        serde_json::to_writer(&mut message, &BrowserMessage { time, grants, uses })?;
         let length = u32::try_from(message.len() - 4).unwrap_or(u32::MAX);
         message[..4].copy_from_slice(&length.to_ne_bytes());
         Ok(message)
     }
-}
-
-/// Whether the extension can do something with `grant`. It cannot tell yet when a single use is over.
-pub(crate) const fn is_for_browsers(grant: &UnlockGrant) -> bool {
-    !grant.single_use
-        && matches!(
-            grant.scope,
-            GrantScope::AllowDomain(_) | GrantScope::PauseFiltering
-        )
 }
 
 #[cfg(unix)]
@@ -110,19 +144,25 @@ mod socket {
     use std::io;
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::Path;
+    use std::sync::Arc;
     use std::time::Duration;
 
+    use serde::Deserialize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
+    use tokio::net::unix::{OwnedReadHalf, OwnedWriteHalf};
     use tokio::net::{UnixListener, UnixStream};
     use tokio::sync::watch;
     use tokio::task::JoinSet;
 
     use super::BrowserState;
+    use crate::dns_proxy::DnsProxy;
 
     /// Every profile of a browser that runs has one connection.
     const MAX_CONNECTIONS: usize = 64;
     /// One account cannot take the connections of the others.
     const MAX_CONNECTIONS_PER_ACCOUNT: usize = 16;
+    /// The longest message that the extension may send.
+    const MAX_REQUEST_BYTES: u32 = 4096;
     /// How long the other side may take to read a message.
     const WRITE_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -142,9 +182,13 @@ mod socket {
         Ok(listener)
     }
 
-    /// Send `state` to everybody who connects, now and whenever it changes. Runs until its task is aborted, which
-    /// ends the connections too.
-    pub async fn serve(listener: UnixListener, state: watch::Receiver<BrowserState>) {
+    /// Send `state` and the uses of its grants to everybody who connects, now and whenever they change, and tell
+    /// `proxy` which uses begin. Runs until its task is aborted, which ends the connections too.
+    pub async fn serve(
+        listener: UnixListener,
+        state: watch::Receiver<BrowserState>,
+        proxy: Arc<DnsProxy>,
+    ) {
         // Each task returns the account that it was for.
         let mut connections = JoinSet::new();
         let mut per_account: HashMap<u32, usize> = HashMap::new();
@@ -173,8 +217,9 @@ mod socket {
             }
             per_account.insert(account, of_account + 1);
             let state = state.clone();
+            let proxy = Arc::clone(&proxy);
             connections.spawn(async move {
-                if let Err(err) = attend(stream, state).await {
+                if let Err(err) = attend(stream, state, &proxy).await {
                     tracing::debug!(error = %err, "a connection from a browser ended");
                 }
                 account
@@ -183,22 +228,63 @@ mod socket {
     }
 
     async fn attend(
-        mut stream: UnixStream,
-        mut state: watch::Receiver<BrowserState>,
+        stream: UnixStream,
+        state: watch::Receiver<BrowserState>,
+        proxy: &DnsProxy,
     ) -> io::Result<()> {
+        let (requests, messages) = stream.into_split();
+        tokio::select! {
+            ended = send_changes(messages, state, proxy) => ended,
+            ended = take_requests(requests, proxy) => ended,
+        }
+    }
+
+    async fn send_changes(
+        mut messages: OwnedWriteHalf,
+        mut state: watch::Receiver<BrowserState>,
+        proxy: &DnsProxy,
+    ) -> io::Result<()> {
+        let mut uses = proxy.grant_ledger().uses();
         loop {
-            // Copied, because the agent waits while it is borrowed.
+            // Copied, because the agent waits while they are borrowed.
             let latest = state.borrow_and_update().clone();
-            let message = latest.to_message()?;
-            tokio::time::timeout(WRITE_TIMEOUT, stream.write_all(&message)).await??;
-            tokio::select! {
-                changed = state.changed() => {
-                    if changed.is_err() {
-                        return Ok(());
-                    }
-                }
-                // The extension has nothing to say yet, so this is a browser that hangs up, or something else.
-                read = stream.read_u8() => return read.map(drop),
+            let latest_uses = uses.borrow_and_update().clone();
+            let message = latest.to_message(&latest_uses)?;
+            tokio::time::timeout(WRITE_TIMEOUT, messages.write_all(&message)).await??;
+            let changed = tokio::select! {
+                changed = state.changed() => changed,
+                changed = uses.changed() => changed,
+            };
+            if changed.is_err() {
+                return Ok(());
+            }
+        }
+    }
+
+    /// What the extension says.
+    #[derive(Deserialize)]
+    struct BrowserRequest {
+        /// The ID of a single-use grant that it has begun to use.
+        #[serde(rename = "use")]
+        begun: String,
+        /// When that use ends.
+        until: u64,
+    }
+
+    /// Runs until the browser hangs up, or sends something else.
+    async fn take_requests(mut requests: OwnedReadHalf, proxy: &DnsProxy) -> io::Result<()> {
+        loop {
+            let mut length = [0; 4];
+            requests.read_exact(&mut length).await?;
+            let length = u32::from_ne_bytes(length);
+            if length > MAX_REQUEST_BYTES {
+                return Err(io::Error::other("the message is too long"));
+            }
+            let mut json = vec![0; length as usize];
+            requests.read_exact(&mut json).await?;
+            let request: BrowserRequest = serde_json::from_slice(&json)?;
+            if !proxy.begun_in_browser(&request.begun, request.until) {
+                tracing::debug!("the use of a grant in a browser was not recorded");
             }
         }
     }
@@ -211,11 +297,14 @@ pub use socket::{listen, serve};
 mod tests {
     use super::*;
 
-    fn envelope(length: usize) -> SignedEnvelope {
-        SignedEnvelope {
-            payload_jcs: "x".repeat(length),
-            moderator_key_id: String::new(),
-            signature_ed25519: String::new(),
+    fn envelope(length: usize) -> BrowserGrant {
+        BrowserGrant {
+            envelope: SignedEnvelope {
+                payload_jcs: "x".repeat(length),
+                moderator_key_id: String::new(),
+                signature_ed25519: String::new(),
+            },
+            single_use_id: None,
         }
     }
 
@@ -228,7 +317,11 @@ mod tests {
             envelope(500_000),
             envelope(2),
         ]);
-        let lengths: Vec<_> = state.grants.iter().map(|g| g.payload_jcs.len()).collect();
+        let lengths: Vec<_> = state
+            .grants
+            .iter()
+            .map(|g| g.envelope.payload_jcs.len())
+            .collect();
         assert_eq!(lengths, [500_000, 2]);
         state.set_grants(vec![envelope(3), envelope(4)]);
         assert_eq!(state.grants.len(), 2);
@@ -241,7 +334,7 @@ mod tests {
         let mut state = BrowserState::default();
         state.set_grants(vec![envelope(MAX_GRANT_BYTES - 1_000)]);
         assert_eq!(state.grants.len(), 1);
-        let message = state.to_message().expect("message");
+        let message = state.to_message(&GrantUses::default()).expect("message");
         let (length, json) = message.split_at(4);
         let length = u32::from_ne_bytes(length.try_into().expect("four bytes"));
         assert_eq!(length as usize, json.len());

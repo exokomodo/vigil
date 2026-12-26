@@ -202,7 +202,8 @@ Three known duplicates exist, because the extension does not call Rust. `browser
 reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs` and the record shape in
 `crates/vigil-core/src/usage.rs`. `browser-ext/src/grants.ts` reimplements `verify_grant` in
 `crates/vigil-core/src/crypto.rs` and `verify_server_time` in `protocol.rs`, and both sides are tested with
-`crates/vigil-core/testdata/browser_grants_kat.json`. Change each pair together.
+`crates/vigil-core/testdata/browser_grants_kat.json`. `browser-ext/src/daemon-link.ts` has the rules of
+`crates/vigil-core/src/grant_use.rs`. Change each pair together.
 
 ### Verification before claiming done
 

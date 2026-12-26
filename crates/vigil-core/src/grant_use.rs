@@ -52,10 +52,25 @@ impl GrantUses {
         }
     }
 
+    /// The end of the use of the grant with this ID, if it has begun.
+    #[must_use]
+    pub fn ends_at(&self, grant_id: &str) -> Option<u64> {
+        self.0.get(grant_id).copied()
+    }
+
     /// Begin the use of `grant` at `now`. A use that has begun already keeps its end.
     pub fn begin(&mut self, grant: &UnlockGrant, now: u64) {
         let ends_at = now.saturating_add(SINGLE_USE_SECS).min(grant.expires_at);
         self.0.entry(grant.grant_id.clone()).or_insert(ends_at);
+    }
+
+    /// Take over that the use of `grant` has begun elsewhere on the device and ends at `ends_at`. That can make
+    /// it shorter than `begin` at `now` would, and never longer.
+    pub fn begun_elsewhere(&mut self, grant: &UnlockGrant, ends_at: u64, now: u64) {
+        self.begin(grant, now);
+        if let Some(end) = self.0.get_mut(&grant.grant_id) {
+            *end = ends_at.min(*end);
+        }
     }
 }
 
@@ -87,8 +102,10 @@ mod tests {
         let grant = grant(site(), 10 * SINGLE_USE_SECS);
         let mut uses = GrantUses::default();
         assert_eq!(uses.of(&grant, NOW), GrantUse::Unused);
+        assert_eq!(uses.ends_at("grt_use"), None);
         uses.begin(&grant, NOW);
         let end = NOW + SINGLE_USE_SECS;
+        assert_eq!(uses.ends_at("grt_use"), Some(end));
         assert_eq!(uses.of(&grant, end), GrantUse::Running);
         uses.begin(&grant, end);
         assert_eq!(uses.of(&grant, end + 1), GrantUse::Spent);
@@ -103,6 +120,22 @@ mod tests {
         uses.begin(&grant, NOW + 30);
         assert_eq!(uses.of(&grant, NOW + 60), GrantUse::Running);
         assert_eq!(uses.of(&grant, NOW + 61), GrantUse::Spent);
+    }
+
+    #[test]
+    fn a_use_that_began_elsewhere_only_gets_shorter() {
+        let grant = grant(site(), 10 * SINGLE_USE_SECS);
+        let mut uses = GrantUses::default();
+        uses.begun_elsewhere(&grant, u64::MAX, NOW);
+        assert_eq!(uses.ends_at("grt_use"), Some(NOW + SINGLE_USE_SECS));
+        uses.begun_elsewhere(&grant, NOW + 60, NOW);
+        assert_eq!(uses.ends_at("grt_use"), Some(NOW + 60));
+        uses.begun_elsewhere(&grant, NOW + 120, NOW);
+        assert_eq!(uses.ends_at("grt_use"), Some(NOW + 60));
+
+        let mut uses = GrantUses::default();
+        uses.begun_elsewhere(&grant, NOW - 1, NOW);
+        assert_eq!(uses.of(&grant, NOW), GrantUse::Spent, "told too late");
     }
 
     #[test]

@@ -181,6 +181,34 @@ async fn a_use_that_cannot_be_saved_does_not_start() {
 }
 
 #[tokio::test]
+async fn a_use_that_began_in_a_browser_ends_for_the_whole_device() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = blocking_daemon(&world, tmp.path()).await;
+    store(&world, grant(&agent, "grt_once", site()));
+    let mut ended = grant(&agent, "grt_ended", site());
+    ended.expires_at = T0 + 20;
+    store(&world, ended);
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    beat(&world, &mut agent, UPTIME + 60, T0 + 60).await;
+    let proxy = agent.dns_proxy();
+    assert!(!proxy.begun_in_browser("grt_ended", T0 + 600));
+    assert!(!proxy.begun_in_browser("grt_unknown", T0 + 600));
+
+    let blocker = tmp.path().join("state.json.tmp");
+    std::fs::create_dir(&blocker).expect("block the file");
+    assert!(!proxy.begun_in_browser("grt_once", T0 + 120), "not saved");
+    std::fs::remove_dir(&blocker).expect("unblock");
+    assert!(proxy.begun_in_browser("grt_once", T0 + 120));
+    assert!(proxy.begun_in_browser("grt_once", T0 + 600));
+    let uses = &vigil_state(tmp.path())["grant_uses"];
+    assert_eq!(*uses, serde_json::json!({ "grt_once": T0 + 120 }));
+    assert!(opens(&agent, SITE).await);
+    beat(&world, &mut agent, UPTIME + 130, T0 + 130).await;
+    assert!(!opens(&agent, SITE).await);
+}
+
+#[tokio::test]
 async fn state_saved_before_uses_were_recorded_still_loads() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");

@@ -141,8 +141,10 @@ do not notice that the wall clock was changed.
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`). It
-  sends the last time that the server signed, and the signed `allow_domain` and `pause_filtering` grants, whenever they change. Single-use
-  grants and offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  sends the last time that the server signed, the signed `allow_domain` and `pause_filtering` grants, and the ends of
+  the single uses that have begun, whenever they change. It takes one message, that the use of a single-use grant has
+  begun. Any local account can send it, which only ends that grant sooner. Offline codes are not sent. The browser
+  starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the grants, with their reasons,
   so it is off until an administrator [turns it on](../linux-hardening.md#exceptions-in-the-browser-extension).
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
@@ -506,7 +508,7 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of
   `print-extension-setup` were tried with Chromium 159, Brave 1.101 and Firefox 162, not with Chrome or Edge. Brave
-  reads the one for the helper from the directory of Chrome. The extension takes no single-use grant (#260). A page
+  reads the one for the helper from the directory of Chrome. A page
   that is open when a grant ends stays until it is loaded again or changes its address.
 - The image and video switches know only the engines above, and an engine may change its addresses. They are managed
   settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
