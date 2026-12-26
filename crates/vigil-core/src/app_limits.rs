@@ -164,7 +164,7 @@ fn check_limit(limit: &AppLimit) -> Result<(), LimitProblem> {
     Ok(())
 }
 
-fn is_app_target(target: &str) -> bool {
+pub(crate) fn is_app_target(target: &str) -> bool {
     match target.strip_prefix("category:") {
         Some(name) => AppCategory::ALL.iter().any(|c| c.as_str() == name),
         None => AppId::try_from(target.to_owned()).is_ok(),

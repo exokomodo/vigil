@@ -25,6 +25,7 @@ pub mod media;
 pub mod mobileconfig;
 pub mod offline;
 pub mod policy;
+pub mod policy_changes;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
@@ -126,6 +127,7 @@ pub use policy::{
     PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel, UnlockGrant,
     Weekday, merge_policy_layers, normalize_domain,
 };
+pub use policy_changes::{ChangeEffect, OtherUser, PolicyChange, policy_changes, unknown_settings};
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
 };

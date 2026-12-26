@@ -452,7 +452,7 @@ fn normalize_url_path(raw_path: &str) -> String {
     collapsed
 }
 
-fn normalize_path_pattern(raw_pattern: &str) -> String {
+pub(crate) fn normalize_path_pattern(raw_pattern: &str) -> String {
     let trimmed = raw_pattern.trim();
     if trimmed.is_empty() {
         return String::new();
