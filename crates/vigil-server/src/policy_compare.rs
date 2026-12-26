@@ -11,7 +11,8 @@ use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use vigil_core::{
-    PolicyBundle, PolicyChange, check_policy_limits, policy_changes, unknown_settings,
+    PolicyBundle, PolicyChange, check_policy_limits, policy_changes, refuse_unlisted_sites,
+    unknown_settings,
 };
 
 use crate::AppState;
@@ -73,6 +74,7 @@ async fn mod_compare_policy(
     let (new, unknown) = read(&body.policy)
         .map_err(|e| ApiError::BadRequest(format!("this is not a policy: {e}")))?;
     ensure_moderator_signing_role(&state, &moderator.id, &new.user_id)?;
+    refuse_unlisted_sites(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     check_policy_limits(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     if new.apps.schedules.len() > MAX_CURFEWS || new.categories.deny.len() > MAX_CATEGORIES {
         return Err(too_long());

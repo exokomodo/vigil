@@ -114,6 +114,7 @@ do not notice that the wall clock was changed.
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session | No | No |
+| `unlisted_sites` | No. A policy with it [is refused](./protocol.md#unlisted-sites) | No. Refused | No. Refused |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter

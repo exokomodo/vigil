@@ -1,7 +1,8 @@
 //! Ed25519 signing, verification, domain separation, and monotonic policy anti-rollback.
 //!
 //! Per Design 0001 Sections 4.1–4.2:
-//! - Policy signing message: `"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`
+//! - Policy signing message: `"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`, with `v2` for a policy that has
+//!   `unlisted_sites`
 //! - Grant signing message:  `"exokomodo-vigil:grant:v1\n" || SHA256(payload_jcs)`
 
 use std::fmt::Write as _;
@@ -17,9 +18,14 @@ use zeroize::Zeroizing;
 
 use crate::jcs::{JcsError, canonicalize_json_str, to_canonical_string};
 use crate::policy::{PolicyBundle, UnlockGrant};
+use crate::unlisted_sites::{UnlistedSitesError, check_unlisted_sites};
 
-/// Domain separation prefix for signed policy bundles.
+/// Domain separation prefix for signed policy bundles without `unlisted_sites`.
 pub const POLICY_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:policy:v1\n";
+
+/// Domain separation prefix for signed policy bundles with `unlisted_sites`. A client from before that section would
+/// ignore it, and this prefix makes it refuse the policy.
+pub const POLICY_V2_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:policy:v2\n";
 
 /// Domain separation prefix for signed temporary unlock grants.
 pub const GRANT_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:grant:v1\n";
@@ -104,6 +110,18 @@ pub enum CryptoError {
         /// Device that the policy names, if it is not for all of the user's devices.
         device_id: Option<String>,
     },
+
+    /// Policy has `unlisted_sites` and is signed as one without it, or the other way round.
+    #[error("policy is signed as another version of the format than its content")]
+    PolicyFormatMismatch,
+
+    /// Policy has `unlisted_sites`, and the caller cannot enforce that.
+    #[error("policy has unlisted_sites, which this version of Vigil cannot enforce yet")]
+    UnlistedSitesNotEnforced,
+
+    /// The section `unlisted_sites` of a policy is outside its bounds.
+    #[error("unlisted_sites: {0}")]
+    UnlistedSites(#[from] UnlistedSitesError),
 }
 
 /// The user and device that a policy has to be for.
@@ -297,7 +315,8 @@ pub struct VerifiedGrant {
     pub moderator_key_id: String,
 }
 
-/// Canonicalize and sign a [`PolicyBundle`] with `"exokomodo-vigil:policy:v1\n"` domain separation.
+/// Canonicalize and sign a [`PolicyBundle`], under [`POLICY_V2_DOMAIN_PREFIX`] if it has `unlisted_sites` and under
+/// [`POLICY_DOMAIN_PREFIX`] if not.
 ///
 /// # Errors
 ///
@@ -307,7 +326,12 @@ pub fn sign_policy(
     keypair: &ModeratorKeypair,
 ) -> Result<SignedEnvelope, CryptoError> {
     let payload_jcs = to_canonical_string(policy)?;
-    let sig_b64 = sign_domain_separated(POLICY_DOMAIN_PREFIX, &payload_jcs, keypair);
+    let prefix = if policy.unlisted_sites.is_some() {
+        POLICY_V2_DOMAIN_PREFIX
+    } else {
+        POLICY_DOMAIN_PREFIX
+    };
+    let sig_b64 = sign_domain_separated(prefix, &payload_jcs, keypair);
     Ok(SignedEnvelope {
         payload_jcs,
         moderator_key_id: keypair.key_id().to_owned(),
@@ -315,7 +339,8 @@ pub fn sign_policy(
     })
 }
 
-/// Verify a signed policy envelope against a pinned [`ModeratorPublicKey`].
+/// Verify a signed policy envelope against a pinned [`ModeratorPublicKey`], for a caller that cannot enforce
+/// `unlisted_sites`. No client can yet.
 ///
 /// Checks canonical JCS integrity, `moderator_key_id`, and strict Ed25519 signature over
 /// `"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`.
@@ -323,13 +348,55 @@ pub fn sign_policy(
 /// # Errors
 ///
 /// Returns [`CryptoError`] if the key ID mismatches, the payload is non-canonical or invalid JSON,
-/// or the Ed25519 signature fails verification.
+/// the Ed25519 signature fails verification, or the policy has `unlisted_sites`, however it is signed.
 pub fn verify_policy(
     envelope: &SignedEnvelope,
     public_key: &ModeratorPublicKey,
 ) -> Result<VerifiedPolicy, CryptoError> {
-    let digest = verify_envelope_signature(envelope, POLICY_DOMAIN_PREFIX, public_key)?;
+    let verified = verify_policy_with_unlisted_sites(envelope, public_key)?;
+    refuse_unlisted_sites(&verified.policy)?;
+    Ok(verified)
+}
+
+/// Refuse a policy that has `unlisted_sites`, for a caller that cannot enforce it and would allow every site instead.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::UnlistedSitesNotEnforced`] if the policy has the section.
+pub const fn refuse_unlisted_sites(policy: &PolicyBundle) -> Result<(), CryptoError> {
+    if policy.unlisted_sites.is_some() {
+        return Err(CryptoError::UnlistedSitesNotEnforced);
+    }
+    Ok(())
+}
+
+/// Verify a signed policy envelope like [`verify_policy`], for a caller that enforces `unlisted_sites`.
+///
+/// A policy with the section has to be signed under [`POLICY_V2_DOMAIN_PREFIX`] and one without it under
+/// [`POLICY_DOMAIN_PREFIX`], so that nobody can pass one off as the other. The bounds of the section are checked too.
+///
+/// # Errors
+///
+/// Returns [`CryptoError`] as [`verify_policy`] does, [`CryptoError::PolicyFormatMismatch`] if the prefix does not fit
+/// the content, and [`CryptoError::UnlistedSites`] if the section is outside its bounds.
+pub fn verify_policy_with_unlisted_sites(
+    envelope: &SignedEnvelope,
+    public_key: &ModeratorPublicKey,
+) -> Result<VerifiedPolicy, CryptoError> {
+    // The payload says which of the two it is, but it is not read before its signature is checked.
+    let (digest, signed_as_v2) =
+        match verify_envelope_signature(envelope, POLICY_DOMAIN_PREFIX, public_key) {
+            Err(CryptoError::InvalidSignature) => (
+                verify_envelope_signature(envelope, POLICY_V2_DOMAIN_PREFIX, public_key)?,
+                true,
+            ),
+            checked => (checked?, false),
+        };
     let policy: PolicyBundle = serde_json::from_str(&envelope.payload_jcs)?;
+    if policy.unlisted_sites.is_some() != signed_as_v2 {
+        return Err(CryptoError::PolicyFormatMismatch);
+    }
+    check_unlisted_sites(&policy, envelope.payload_jcs.len())?;
     Ok(VerifiedPolicy {
         policy,
         payload_sha256_hex: hex_encode(&digest),
@@ -585,6 +652,7 @@ mod tests {
             apps: AppsConfig::default(),
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
+            unlisted_sites: None,
         }
     }
 

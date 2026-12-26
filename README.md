@@ -92,7 +92,7 @@ To keep the key in a password manager instead of a file, see [docs/signing-key-s
 ./target/debug/vigilctl verify-policy --envelope policy.signed.json --pubkey moderator.pub --min-version 1
 ```
 
-Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separated Ed25519 (`"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`). Rollbacks (`policy_version < min_version`) are rejected.
+Policies are canonicalized with **RFC 8785 JCS** and signed with domain-separated Ed25519 (`"exokomodo-vigil:policy:v1\n" || SHA256(payload_jcs)`, or [`v2`](docs/architecture/protocol.md#unlisted-sites) for a policy with `unlisted_sites`). Rollbacks (`policy_version < min_version`) are rejected.
 
 ### 3. Compute an Offline Break-Glass Code
 

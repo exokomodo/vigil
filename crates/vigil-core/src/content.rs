@@ -188,10 +188,20 @@ impl From<RegistrableDomain> for String {
 pub(crate) fn public_host(host: &str) -> Option<String> {
     let host = host.strip_suffix('.').unwrap_or(host).to_ascii_lowercase();
     let (_, top) = host.rsplit_once('.')?;
-    let is_top_level = top.len() >= 2
-        && (top.bytes().all(|b| b.is_ascii_alphabetic()) || top.starts_with("xn--"))
-        && !PRIVATE_TOP_LEVELS.contains(&top);
-    (host.len() <= 253 && is_top_level && host.split('.').all(is_host_label)).then_some(host)
+    (!PRIVATE_TOP_LEVELS.contains(&top) && is_host_name(&host)).then_some(host)
+}
+
+/// Whether `host` is written like a full host name in lowercase, which says nothing about whether it exists or is
+/// public. Verifying a signed policy depends on this, so it must never look at a list or get stricter.
+pub(crate) fn is_host_name(host: &str) -> bool {
+    let is_top_level = |top: &str| {
+        top.len() >= 2 && (top.bytes().all(|b| b.is_ascii_alphabetic()) || top.starts_with("xn--"))
+    };
+    host.len() <= 253
+        && host
+            .rsplit_once('.')
+            .is_some_and(|(_, top)| is_top_level(top))
+        && host.split('.').all(is_host_label)
 }
 
 /// Whether `domain` is a suffix like `co.uk`.

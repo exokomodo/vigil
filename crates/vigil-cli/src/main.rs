@@ -24,8 +24,9 @@ use vigil_core::{
     StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, blocked_help_site,
     build_starter_policy, check_grant_limits, check_policy_limits, compute_response_code,
     denied_help_sites, keep_help_sites_open, moderator_key_json, moderator_key_text,
-    parse_moderator_key, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
-    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
+    parse_moderator_key, refuse_unlisted_sites, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -875,6 +876,11 @@ fn cmd_sign_policy(
         .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
     let read = policy_changes::parse(policy_path, &policy_raw)?;
     let policy = &read.policy;
+    if let Some(names) = read.unknown_names() {
+        eprintln!(
+            "warning: this vigilctl does not know these settings, and the signed policy will not have them: {names}"
+        );
+    }
     if let Some(device_id) = policy.device_id.as_deref() {
         check_device_id(device_id)?;
     }
@@ -882,6 +888,8 @@ fn cmd_sign_policy(
         validate_sha256_hex(digest)
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
+    refuse_unlisted_sites(policy)
+        .map_err(|e| format!("not signed: {e}, and neither can any device"))?;
     check_policy_limits(policy).map_err(|e| {
         format!("the server will not accept this policy: {e}. Fix the limit and sign again")
     })?;

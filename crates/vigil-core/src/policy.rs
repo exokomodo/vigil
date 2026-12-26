@@ -15,6 +15,7 @@ use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::blocklist::{BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
 use crate::list_sources::is_help_site;
+use crate::unlisted_sites::{UnlistedSites, section_that_is_there};
 use crate::usage::AppCategory;
 
 /// Verified OS enforcement tier reported by enrolled devices.
@@ -506,6 +507,14 @@ pub struct PolicyBundle {
     /// Optional on-device local AI settings.
     #[serde(default)]
     pub local_ai: LocalAiConfig,
+    /// What happens to a site that no other rule decides. Left out when it is not set, so that a policy without it
+    /// keeps its bytes. A policy that has it is signed under another prefix, and nothing enforces it yet.
+    #[serde(
+        default,
+        skip_serializing_if = "Option::is_none",
+        deserialize_with = "section_that_is_there"
+    )]
+    pub unlisted_sites: Option<UnlistedSites>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -1387,6 +1396,7 @@ mod tests {
             },
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
+            unlisted_sites: None,
         }
     }
 

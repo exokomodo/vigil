@@ -1029,6 +1029,7 @@ mod tests {
             apps: AppsConfig::default(),
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
+            unlisted_sites: None,
         }
     }
 

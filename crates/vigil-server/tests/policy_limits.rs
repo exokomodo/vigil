@@ -5,11 +5,12 @@ use std::sync::Arc;
 
 use axum::http::StatusCode;
 use reqwest::Client;
+use serde::Deserialize;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
-    ModeratorKeypair, PolicyBundle, ServerKeypair, StarterProfileKind, build_starter_policy,
-    sign_policy,
+    ModeratorKeypair, ModeratorPublicKey, PolicyBundle, ServerKeypair, SignedEnvelope,
+    StarterProfileKind, UnlistedSites, UnlistedSitesMode, build_starter_policy, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
@@ -35,10 +36,15 @@ impl Drop for Harness {
 }
 
 async fn harness() -> Harness {
+    let keypair = ModeratorKeypair::generate();
+    let key = keypair.public_key().clone();
+    harness_with(keypair, &key).await
+}
+
+/// A server that knows `key` as the key of the moderator.
+async fn harness_with(keypair: ModeratorKeypair, key: &ModeratorPublicKey) -> Harness {
     let db = Database::open_in_memory(generate_master_key()).expect("db");
     db.create_user(SAM, SAM, None, T0).expect("user");
-    let keypair = ModeratorKeypair::generate();
-    let key = keypair.public_key();
     let random = || Uuid::new_v4().simple().to_string();
     db.create_moderator(
         MODERATOR,
@@ -75,12 +81,16 @@ async fn harness() -> Harness {
 
 impl Harness {
     async fn publish(&self, policy: &PolicyBundle) -> (StatusCode, Value) {
-        let envelope = sign_policy(policy, &self.keypair).expect("sign");
+        self.send(&sign_policy(policy, &self.keypair).expect("sign"))
+            .await
+    }
+
+    async fn send(&self, envelope: &SignedEnvelope) -> (StatusCode, Value) {
         let response = self
             .http
             .post(format!("{}/api/v1/mod/policies", self.base_url))
             .bearer_auth(&self.session)
-            .json(&envelope)
+            .json(envelope)
             .send()
             .await
             .expect("publish");
@@ -146,4 +156,65 @@ async fn limits_outside_the_bounds_are_refused() {
         h.publish(&starter(StarterProfileKind::Strict, 1)).await.0,
         StatusCode::CREATED
     );
+}
+
+#[tokio::test]
+async fn a_policy_with_unlisted_sites_is_neither_stored_nor_compared() {
+    let h = harness().await;
+    let plain = starter(StarterProfileKind::Standard, 1);
+    let mut listed = plain.clone();
+    listed.unlisted_sites = Some(UnlistedSites {
+        mode: UnlistedSitesMode::KnownSites,
+        list_sha256: "a".repeat(64),
+        starts_at: None,
+        part_hosts: Vec::new(),
+        step_hosts: Vec::new(),
+    });
+    let (status, body) = h.publish(&listed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.to_string().contains("unlisted_sites"), "{body}");
+
+    let compare = async |policy: &PolicyBundle| {
+        let response = h
+            .http
+            .post(format!("{}/api/v1/mod/policies/compare", h.base_url))
+            .bearer_auth(&h.session)
+            .json(&json!({ "policy": policy }))
+            .send()
+            .await
+            .expect("compare");
+        let status = response.status();
+        (status, response.text().await.expect("text"))
+    };
+    let (status, body) = compare(&listed).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    assert!(body.contains("unlisted_sites"), "{body}");
+    let (status, body) = compare(&plain).await;
+    assert_eq!(status, StatusCode::OK, "{body}");
+    // Nothing was stored under this version.
+    assert_eq!(h.publish(&plain).await.0, StatusCode::CREATED);
+}
+
+#[tokio::test]
+async fn unlisted_sites_are_refused_under_either_signature() {
+    let file: Value = serde_json::from_str(include_str!(
+        "../../vigil-core/testdata/unlisted_sites_kat.json"
+    ))
+    .expect("examples");
+    let examples = &file["examples"];
+    let key = examples["ally_public_key"].as_str().expect("key");
+    let key = ModeratorPublicKey::from_base64url(key).expect("key");
+    let h = harness_with(ModeratorKeypair::generate(), &key).await;
+    let read = |example: &Value| SignedEnvelope::deserialize(example).expect("envelope");
+    // The signature is right, and only the user is somebody else.
+    let (status, body) = h.send(&read(&examples["plain"])).await;
+    assert_eq!(status, StatusCode::FORBIDDEN, "{body}");
+    for example in [
+        &examples["refused"]["v1 with the section"],
+        &examples["refused"]["v2 without the section"],
+        &examples["readable"]["known sites"],
+    ] {
+        let (status, body) = h.send(&read(example)).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{body}");
+    }
 }

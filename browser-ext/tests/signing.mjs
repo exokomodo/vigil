@@ -9,10 +9,10 @@ const sha256 = (data) => createHash("sha256").update(data).digest();
 export function newSigner() {
   const { publicKey, privateKey } = generateKeyPairSync("ed25519");
   const rawKey = Buffer.from(publicKey.export({ format: "jwk" }).x, "base64url");
-  const signEnvelope = (kind, payload_jcs) => ({
+  const signEnvelope = (kind, payload_jcs, format = "v1") => ({
     payload_jcs,
     moderator_key_id: `modkey_${sha256(rawKey).subarray(0, 12).toString("base64url")}`,
-    signature_ed25519: signText(Buffer.concat([Buffer.from(`exokomodo-vigil:${kind}:v1\n`), sha256(payload_jcs)])),
+    signature_ed25519: signText(Buffer.concat([Buffer.from(`exokomodo-vigil:${kind}:${format}\n`), sha256(payload_jcs)])),
   });
   const signText = (message) => sign(null, message, privateKey).toString("base64url");
   return {
@@ -21,6 +21,13 @@ export function newSigner() {
     /** Signs what the extension reads of a policy. A real one has more. */
     signRules: ({ version = 1, user_id = "usr_test", ...safesearch }) =>
       signEnvelope("policy", JSON.stringify({ policy_version: version, safesearch, user_id })),
+    /** A policy with rules for unlisted sites, signed as `v2` or as `v1`. */
+    signListed: (format) =>
+      signEnvelope(
+        "policy",
+        JSON.stringify({ policy_version: 6, unlisted_sites: { list_sha256: "a".repeat(64), mode: "known_sites" }, user_id: "usr_test" }),
+        format,
+      ),
     signTime: (device, server_unix_ts, age_secs = 0) => ({
       server_unix_ts,
       latest_policy_version: 1,

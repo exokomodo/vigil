@@ -16,6 +16,7 @@ use crate::policy::{
     PolicyBundle, SafeSearchConfig, SafeSearchLevel, Weekday, normalize_rule_pattern,
     window_is_active,
 };
+use crate::unlisted_sites::{UnlistedSites, UnlistedSitesMode};
 use crate::url_filter::{KeywordListRegistry, normalize_path_pattern};
 
 const WEEK: [Weekday; 7] = [
@@ -92,6 +93,7 @@ pub fn policy_changes(
         apps,
         keywords,
         local_ai,
+        unlisted_sites: _,
     } = old;
     if *user_id != new.user_id {
         return Err(OtherUser);
@@ -116,6 +118,7 @@ pub fn policy_changes(
     changes.apps(apps, &new.apps);
     changes.keywords(keywords, &new.keywords);
     changes.local_ai(local_ai, &new.local_ai);
+    changes.unlisted_sites(old, new);
     changes.0.sort_by_key(|change| change.effect);
     Ok(changes.0)
 }
@@ -770,6 +773,159 @@ impl Changes {
             ],
         );
     }
+
+    fn unlisted_sites(&mut self, old: &PolicyBundle, new: &PolicyBundle) {
+        let (was, is) = match (&old.unlisted_sites, &new.unlisted_sites) {
+            (None, None) => return,
+            (None, Some(is)) => {
+                return self.add(
+                    ChangeEffect::Tightens,
+                    format!(
+                        "Blocks every site that is {}. Starts: {}",
+                        unlisted(is.mode),
+                        start_text(open_until(is, new.not_before), new.not_before)
+                    ),
+                );
+            }
+            (Some(was), None) => {
+                return self.add(
+                    ChangeEffect::Loosens,
+                    format!("No longer blocks sites that are {}", unlisted(was.mode)),
+                );
+            }
+            (Some(was), Some(is)) => (was, is),
+        };
+        let UnlistedSites {
+            mode,
+            list_sha256,
+            starts_at: _,
+            part_hosts: _,
+            step_hosts: _,
+        } = was;
+        self.level(
+            "Blocks every site that is",
+            mode,
+            &is.mode,
+            ChangeEffect::Tightens,
+            |mode| unlisted(*mode).to_owned(),
+        );
+        if *list_sha256 != is.list_sha256 {
+            self.unclear(
+                "Uses another list of known sites and helper hosts. The entries of the two lists were not compared"
+                    .to_owned(),
+            );
+        }
+        // Until the new policy begins, the old one is in force either way.
+        let start = |section| open_until(section, new.not_before);
+        self.level(
+            "Start of blocking sites that are not listed",
+            &start(was),
+            &start(is),
+            ChangeEffect::Loosens,
+            |start| start_text(*start, new.not_before),
+        );
+        self.helper_hosts([old, new], [was, is]);
+    }
+
+    /// Compare the hosts that `sections` let other sites use.
+    fn helper_hosts(&mut self, policies: [&PolicyBundle; 2], sections: [&UnlistedSites; 2]) {
+        let names = |names: &[String]| -> BTreeSet<String> {
+            names
+                .iter()
+                .map(|name| normalize_rule_pattern(name))
+                .collect()
+        };
+        let [old_allow, new_allow] = policies.map(|policy| names(&policy.domains.allow));
+        let [old_deny, new_deny] = policies.map(|policy| names(&policy.domains.deny));
+        let [old_parts, new_parts] = sections.map(|section| names(&section.part_hosts));
+        let [old_steps, new_steps] = sections.map(|section| names(&section.step_hosts));
+        // A host that is denied opens nowhere, and one that is allowed opens everywhere.
+        let stays_allowed = |host: &str| covers(&old_allow, host) && covers(&new_allow, host);
+        let gains = |host: &str| !covers(&new_deny, host) && !stays_allowed(host);
+        let loses = |host: &str| !covers(&old_deny, host) && !covers(&new_allow, host);
+        for host in new_steps.difference(&old_steps).filter(|host| gains(host)) {
+            self.add(
+                ChangeEffect::Loosens,
+                format!(
+                    "Opens as a step of other sites, such as sign-in, the host {}",
+                    quoted(host)
+                ),
+            );
+        }
+        for host in new_parts.difference(&old_parts).filter(|host| gains(host)) {
+            if !old_steps.contains(host) {
+                self.add(
+                    ChangeEffect::Loosens,
+                    format!("Lets other sites load parts from the host {}", quoted(host)),
+                );
+            }
+        }
+        for host in old_steps.difference(&new_steps).filter(|host| loses(host)) {
+            let rest = if new_parts.contains(host) {
+                ". Other sites can still load parts from it"
+            } else {
+                ""
+            };
+            self.add(
+                ChangeEffect::Tightens,
+                format!(
+                    "No longer opens as a step of other sites the host {}{rest}",
+                    quoted(host)
+                ),
+            );
+        }
+        for host in old_parts.difference(&new_parts).filter(|host| loses(host)) {
+            if !new_steps.contains(host) {
+                self.add(
+                    ChangeEffect::Tightens,
+                    format!(
+                        "No longer lets other sites load parts from the host {}",
+                        quoted(host)
+                    ),
+                );
+            }
+        }
+    }
+}
+
+const fn unlisted(mode: UnlistedSitesMode) -> &'static str {
+    match mode {
+        UnlistedSitesMode::KnownSites => "neither known nor approved",
+        UnlistedSitesMode::ApprovedOnly => "not approved",
+    }
+}
+
+/// Until when `section` leaves unlisted sites open, for somebody who looks from `from` on.
+fn open_until(section: &UnlistedSites, from: u64) -> u64 {
+    section.starts_at.unwrap_or(0).max(from)
+}
+
+fn start_text(start: u64, from: u64) -> String {
+    if start == from {
+        "at once".to_owned()
+    } else {
+        date_text(start)
+    }
+}
+
+/// `unix_secs` as a date and time in UTC.
+fn date_text(unix_secs: u64) -> String {
+    // Counts from 1 March of the year 0, so that a leap day is the last of its year.
+    let days = unix_secs / 86_400 + 719_468;
+    let (era, day_of_era) = (days / 146_097, days % 146_097);
+    let year_of_era =
+        (day_of_era - day_of_era / 1_460 + day_of_era / 36_524 - day_of_era / 146_096) / 365;
+    let day_of_year = day_of_era - (365 * year_of_era + year_of_era / 4 - year_of_era / 100);
+    let months = (5 * day_of_year + 2) / 153;
+    let day = day_of_year - (153 * months + 2) / 5 + 1;
+    let (month, next_year) = if months < 10 {
+        (months + 3, 0)
+    } else {
+        (months - 9, 1)
+    };
+    let year = era * 400 + year_of_era + next_year;
+    let (hour, minute) = (unix_secs / 3_600 % 24, unix_secs / 60 % 60);
+    format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
 }
 
 fn quoted(text: &str) -> String {
@@ -1508,5 +1664,166 @@ mod tests {
         let effects: Vec<ChangeEffect> = found.iter().map(|(effect, _)| *effect).collect();
         assert_eq!(effects, [Loosens, Unclear, Tightens]);
         assert!(found[0].1.contains("\\u{1b}"), "{found:?}");
+    }
+
+    fn listed_policy() -> PolicyBundle {
+        let mut policy = policy();
+        policy.not_before = 1_797_532_800;
+        policy.unlisted_sites = Some(UnlistedSites {
+            mode: UnlistedSitesMode::KnownSites,
+            list_sha256: "a".repeat(64),
+            starts_at: None,
+            part_hosts: vec!["img.shop.example".to_owned()],
+            step_hosts: vec!["login.example".to_owned()],
+        });
+        policy
+    }
+
+    fn section(policy: &mut PolicyBundle) -> &mut UnlistedSites {
+        policy.unlisted_sites.as_mut().expect("section")
+    }
+
+    #[test]
+    fn each_setting_for_unlisted_sites_has_an_effect() {
+        let cases: [Case; 9] = [
+            (
+                |p| p.unlisted_sites = None,
+                Loosens,
+                "No longer blocks sites that are neither known nor approved",
+            ),
+            (
+                |p| section(p).mode = UnlistedSitesMode::ApprovedOnly,
+                Tightens,
+                "Blocks every site that is: not approved, was neither known nor approved",
+            ),
+            (
+                |p| section(p).list_sha256 = "b".repeat(64),
+                Unclear,
+                "Uses another list of known sites and helper hosts. The entries of the two lists were not compared",
+            ),
+            (
+                |p| section(p).starts_at = Some(p.not_before + 7 * 86_400),
+                Loosens,
+                "Start of blocking sites that are not listed: 2026-12-24 18:40 UTC, was at once",
+            ),
+            (
+                |p| section(p).part_hosts.push("cdn.example".to_owned()),
+                Loosens,
+                "Lets other sites load parts from the host \"cdn.example\"",
+            ),
+            (
+                |p| section(p).step_hosts.push("pay.example".to_owned()),
+                Loosens,
+                "Opens as a step of other sites, such as sign-in, the host \"pay.example\"",
+            ),
+            (
+                |p| section(p).part_hosts.clear(),
+                Tightens,
+                "No longer lets other sites load parts from the host \"img.shop.example\"",
+            ),
+            (
+                |p| section(p).step_hosts.clear(),
+                Tightens,
+                "No longer opens as a step of other sites the host \"login.example\"",
+            ),
+            (
+                |p| {
+                    let host = section(p).step_hosts.remove(0);
+                    section(p).part_hosts.push(host);
+                },
+                Tightens,
+                "No longer opens as a step of other sites the host \"login.example\". Other sites can still load \
+                 parts from it",
+            ),
+        ];
+        for (change, effect, text) in cases {
+            let (old, mut new) = (listed_policy(), listed_policy());
+            change(&mut new);
+            assert_eq!(changes(&old, &new), [(effect, text.to_owned())]);
+            let back = changes(&new, &old);
+            assert_eq!(back.len(), 1, "{text}: {back:?}");
+            assert_eq!(back[0].0, effect.opposite(), "{text}: {back:?}");
+        }
+    }
+
+    #[test]
+    fn a_start_counts_from_when_the_new_policy_begins() {
+        let begins = listed_policy().not_before;
+        let compare = |old_start: Option<u64>, new_start: Option<u64>| {
+            let (mut old, mut new) = (listed_policy(), listed_policy());
+            old.not_before = begins - 100;
+            section(&mut old).starts_at = old_start;
+            section(&mut new).starts_at = new_start;
+            let found = changes(&old, &new);
+            found
+                .into_iter()
+                .map(|(effect, _)| effect)
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(compare(Some(begins + 50), Some(begins + 50)), []);
+        assert_eq!(compare(Some(begins + 50), Some(begins + 90)), [Loosens]);
+        assert_eq!(compare(Some(begins + 50), None), [Tightens]);
+        assert_eq!(compare(None, Some(begins + 1)), [Loosens]);
+        // Both block by the time that the new one begins.
+        assert_eq!(compare(Some(begins - 50), None), []);
+        assert_eq!(compare(None, Some(begins)), []);
+        // A second learning week.
+        assert_eq!(compare(Some(begins - 50), Some(begins + 90)), [Loosens]);
+    }
+
+    #[test]
+    fn turning_it_on_says_when_blocking_starts() {
+        let mut old = listed_policy();
+        old.unlisted_sites = None;
+        let mut new = listed_policy();
+        let text = "Blocks every site that is neither known nor approved. Starts: at once";
+        assert_eq!(changes(&old, &new), [(Tightens, text.to_owned())]);
+        section(&mut new).mode = UnlistedSitesMode::ApprovedOnly;
+        section(&mut new).starts_at = Some(1_798_761_540);
+        let text = "Blocks every site that is not approved. Starts: 2026-12-31 23:59 UTC";
+        assert_eq!(changes(&old, &new), [(Tightens, text.to_owned())]);
+    }
+
+    #[test]
+    fn a_helper_host_that_is_denied_or_allowed_anyway_is_no_change() {
+        let compare = |allow: [&[&str]; 2], deny: &[&str], parts: [&[&str]; 2]| {
+            let owned = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+            let [old, new] = [0, 1].map(|which| {
+                let mut policy = listed_policy();
+                policy.domains.allow = owned(allow[which]);
+                policy.domains.deny = owned(deny);
+                section(&mut policy).part_hosts = owned(parts[which]);
+                policy
+            });
+            changes(&old, &new)
+        };
+        let (none, host, all) = (&[][..], &["a.example"][..], &["*.a.example"][..]);
+        assert_eq!(compare([none, none], all, [none, host]), []);
+        assert_eq!(compare([none, none], all, [host, none]), []);
+        assert_eq!(compare([all, all], none, [none, host]), []);
+        assert_eq!(compare([all, all], none, [host, none]), []);
+        // It opens as a page now, so nothing about it is stricter.
+        let opened = compare([none, host], none, [host, none]);
+        assert_eq!(opened.len(), 1, "{opened:?}");
+        assert_eq!(opened[0].0, Loosens);
+        // It opened as a page and is only a helper now. Both are said.
+        let closed = compare([host, none], none, [none, host]);
+        let effects: Vec<ChangeEffect> = closed.iter().map(|(effect, _)| *effect).collect();
+        assert_eq!(effects, [Loosens, Tightens]);
+    }
+
+    #[test]
+    fn dates_are_right_around_leap_days_and_years() {
+        for (secs, text) in [
+            (0, "1970-01-01 00:00 UTC"),
+            (951_782_400, "2000-02-29 00:00 UTC"),
+            (951_868_800, "2000-03-01 00:00 UTC"),
+            (1_797_532_800, "2026-12-17 18:40 UTC"),
+            (1_798_761_600, "2027-01-01 00:00 UTC"),
+            (4_107_542_400, "2100-03-01 00:00 UTC"),
+        ] {
+            assert_eq!(date_text(secs), text);
+        }
+        date_text(u64::MAX);
     }
 }

@@ -35,6 +35,7 @@ pub mod sensitive_apps;
 pub mod silence_limits;
 pub mod site_request;
 pub mod sni;
+pub mod unlisted_sites;
 pub mod url_filter;
 pub mod usage;
 pub mod usage_collect;
@@ -71,8 +72,9 @@ pub use cross_check::{
 };
 pub use crypto::{
     CryptoError, GRANT_DOMAIN_PREFIX, ModeratorKeypair, ModeratorPublicKey, POLICY_DOMAIN_PREFIX,
-    PolicyRollbackError, PolicyTarget, PolicyVersionGuard, SignedEnvelope, VerifiedGrant,
-    VerifiedPolicy, sign_grant, sign_policy, verify_grant, verify_policy,
+    POLICY_V2_DOMAIN_PREFIX, PolicyRollbackError, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
+    VerifiedGrant, VerifiedPolicy, refuse_unlisted_sites, sign_grant, sign_policy, verify_grant,
+    verify_policy, verify_policy_with_unlisted_sites,
 };
 pub use dns::{
     CLASS_IN, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
@@ -160,6 +162,10 @@ pub use site_request::{SiteRequestError, exact_site, is_shared_domain, whole_sit
 pub use sni::{
     SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,
     extract_handshake_sni, wrap_tls_records,
+};
+pub use unlisted_sites::{
+    MAX_HELPER_HOSTS, MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, UnlistedSites,
+    UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites,
 };
 pub use url_filter::{
     KeywordList, KeywordListRegistry, ParsedUrl, SEARCH_QUERY_PARAMS, UrlDecisionReason,
