@@ -157,7 +157,7 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
                 json!({
                     "not_covered": {
                         "Chromium": "extension_missing",
-                        "Opera": "settings_missing",
+                        "Vivaldi": "settings_missing",
                         "Tor Browser": "not_supported",
                     },
                     "extension": { "Chromium": "missing", "Firefox": "connected" },

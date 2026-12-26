@@ -88,7 +88,7 @@ pub const CHROMIUM_BROWSERS: [ChromiumBrowser; 7] = [
         path: "/etc/vivaldi/policies/managed/vigil.json",
         differences: r#"{ "VivaldiVPNEnabled": false }"#,
     },
-    // Opera has no policy for its VPN.
+    // Its VPN works with this policy and no other was found, so `browsers.rs` never calls Opera covered.
     ChromiumBrowser {
         kind: "opera",
         path: "/etc/opt/opera/policies/managed/vigil.json",
@@ -179,16 +179,24 @@ pub const FIREFOX_BROWSERS: [FirefoxBrowser; 5] = [
     },
 ];
 
+/// The settings that a browser has on Linux, which its templates for Windows and macOS must have too.
+#[cfg(test)]
+pub(crate) fn linux_settings(kind: &str) -> Map<String, Value> {
+    if kind == "firefox" {
+        let policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE).expect("json");
+        return policy["policies"].as_object().expect("object").clone();
+    }
+    let browser = CHROMIUM_BROWSERS.iter().find(|b| b.kind == kind);
+    let policy = browser.expect("known browser").policy(None);
+    serde_json::from_str(&policy.expect("policy")).expect("json")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     fn policy_of(kind: &str) -> Value {
-        let browser = CHROMIUM_BROWSERS
-            .iter()
-            .find(|b| b.kind == kind)
-            .expect("known browser");
-        serde_json::from_str(&browser.policy(None).expect("policy")).expect("json")
+        Value::Object(linux_settings(kind))
     }
 
     #[test]

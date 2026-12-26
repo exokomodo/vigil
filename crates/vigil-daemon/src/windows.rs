@@ -876,19 +876,22 @@ impl Default for WindowsBrowserPolicyOptions {
 /// - `DnsOverHttpsMode = "off"`
 /// - `BuiltInDnsClientEnabled = dword:00000000`
 /// - `QuicAllowed = dword:00000000`
+/// - `ProxySettings` without a proxy, and `SafeSearch` on
 /// - Optional Guest/Incognito disable & forced Vigil `WebExtension` install.
 #[must_use]
 pub fn render_windows_browser_policies_reg(opts: &WindowsBrowserPolicyOptions) -> String {
     let mut out = String::from("Windows Registry Editor Version 5.00\r\n\r\n");
 
-    for (browser_key, incognito_key) in [
+    for (browser_key, incognito_key, own_settings) in [
         (
             r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Google\Chrome",
             "IncognitoModeAvailability",
+            "",
         ),
         (
             r"HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge",
             "InPrivateModeAvailability",
+            "\"ForceBingSafeSearch\"=dword:00000002\r\n",
         ),
     ] {
         let _ = write!(
@@ -896,7 +899,11 @@ pub fn render_windows_browser_policies_reg(opts: &WindowsBrowserPolicyOptions) -
             "[{browser_key}]\r\n\
 \"DnsOverHttpsMode\"=\"off\"\r\n\
 \"BuiltInDnsClientEnabled\"=dword:00000000\r\n\
-\"QuicAllowed\"=dword:00000000\r\n"
+\"QuicAllowed\"=dword:00000000\r\n\
+\"ProxySettings\"=\"{{\\\"ProxyMode\\\":\\\"direct\\\"}}\"\r\n\
+\"ForceGoogleSafeSearch\"=dword:00000001\r\n\
+\"ForceYouTubeRestrict\"=dword:00000001\r\n\
+{own_settings}"
         );
         if opts.disable_guest_mode {
             out.push_str("\"BrowserGuestModeEnabled\"=dword:00000000\r\n");
@@ -918,7 +925,7 @@ pub fn render_windows_browser_policies_reg(opts: &WindowsBrowserPolicyOptions) -
     out
 }
 
-/// Render Windows Firefox Enterprise `distribution\policies.json` disabling `DoH`,
+/// Render Windows Firefox Enterprise `distribution\policies.json` disabling `DoH`, proxies and the built-in VPN,
 /// optionally disabling Private Browsing, and force-installing the Vigil `WebExtension`.
 #[must_use]
 pub fn render_windows_firefox_policies_json(opts: &WindowsBrowserPolicyOptions) -> String {
@@ -930,6 +937,12 @@ pub fn render_windows_firefox_policies_json(opts: &WindowsBrowserPolicyOptions) 
             "Locked": true,
         }),
     );
+    policies.insert(
+        "Proxy".to_owned(),
+        serde_json::json!({ "Mode": "none", "Locked": true }),
+    );
+    policies.insert("IPProtectionAvailable".to_owned(), false.into());
+    policies.insert("DisableTelemetry".to_owned(), true.into());
     if opts.disable_incognito {
         policies.insert(
             "DisablePrivateBrowsing".to_owned(),
@@ -1276,6 +1289,37 @@ mod tests {
             parsed["policies"]["ExtensionSettings"]["vigil@exokomodo.org"]["installation_mode"],
             "force_installed"
         );
+    }
+
+    #[test]
+    fn every_setting_of_the_linux_templates_is_in_the_windows_ones() {
+        use crate::templates::linux_settings;
+        use serde_json::Value;
+
+        let opts = WindowsBrowserPolicyOptions::default();
+        let reg = render_windows_browser_policies_reg(&opts);
+        for (kind, key) in [("chrome", r"Google\Chrome"), ("edge", r"Microsoft\Edge")] {
+            let header = format!("[HKEY_LOCAL_MACHINE\\SOFTWARE\\Policies\\{key}]\r\n");
+            let (_, section) = reg.split_once(&header).expect("section");
+            let (section, _) = section.split_once("\r\n\r\n").expect("end");
+            for (name, value) in linux_settings(kind) {
+                let value = match &value {
+                    Value::Bool(on) => format!("dword:{:08x}", u8::from(*on)),
+                    Value::Number(number) => format!("dword:{:08x}", number.as_u64().expect("u64")),
+                    Value::String(text) => format!("\"{text}\""),
+                    // The vendors keep a dictionary as the text of a JSON object.
+                    other => format!("\"{}\"", other.to_string().replace('"', "\\\"")),
+                };
+                let line = format!("\"{name}\"={value}");
+                assert!(section.lines().any(|l| l == line), "{kind} lacks {line}");
+            }
+        }
+
+        let firefox = render_windows_firefox_policies_json(&opts);
+        let firefox: Value = serde_json::from_str(&firefox).expect("json");
+        for (name, value) in linux_settings("firefox") {
+            assert_eq!(firefox["policies"][&name], value, "{name}");
+        }
     }
 
     #[test]

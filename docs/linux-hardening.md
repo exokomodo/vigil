@@ -280,7 +280,7 @@ Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser igno
 Verify inside browsers:
 
 - Chromium, Chrome, Brave, Vivaldi, Edge, Whale, Helium and Thorium: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off` and `ProxySettings = {"ProxyMode":"direct"}`.
-- Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
+- Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed. Its built-in VPN works even so, and no setting against it is known. Vigil therefore reports Opera as not covered. Remove it.
 - Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `Proxy.Mode = none` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
 
 ### Exceptions in the Browser Extension

@@ -103,7 +103,7 @@ fn device_states(devices: &Value) -> BTreeMap<&str, &str> {
 fn check_coverage(dashboard: &Value, summary: &Value) {
     assert_eq!(summary["release_keys"], dashboard["release_keys"]);
     let coverage = &dashboard["browser_coverage"];
-    assert_eq!(coverage[0]["not_covered"]["Opera"], "settings_missing");
+    assert_eq!(coverage[0]["not_covered"]["Vivaldi"], "settings_missing");
     assert_eq!(&summary["browser_coverage"], coverage);
     let coverage = &dashboard["category_coverage"];
     assert_eq!(coverage[0]["report"]["not_blocked"][0], "adult");

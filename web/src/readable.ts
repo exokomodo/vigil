@@ -44,7 +44,10 @@ const BROWSER_PROBLEMS: Record<string, [string, string]> = {
     "Vigil's settings for it were changed",
     "Install them again as the hardening guide describes.",
   ],
-  not_supported: ["Vigil has no settings for it", "Remove it and use a browser that Vigil covers."],
+  not_supported: [
+    "Vigil cannot cover it. It has no settings that Vigil can use, or a VPN of its own that they do not turn off",
+    "Remove it and use a browser that Vigil covers.",
+  ],
   unverified_package: [
     "It is a Snap or Flatpak package, and nobody checked that it follows Vigil's settings",
     "Install the package of your distribution or of the browser's maker instead.",
