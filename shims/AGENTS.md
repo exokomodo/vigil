@@ -46,7 +46,7 @@ Swift.
   decides what to block and flags it. Do not check for it in the shim.
 - **Never use the wall clock as trusted time.** Count forward from the time handed over with the policy on a
   monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to
-  `vigil_ffi_check_clock`, which no shim calls yet.
+  `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`, which no shim calls yet.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
   `VigilRuntimeState.applySignedPolicy`. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
   a grant only from `vigil_ffi_verify_grant`. No shim does yet.

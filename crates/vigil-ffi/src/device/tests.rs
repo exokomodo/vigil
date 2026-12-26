@@ -134,6 +134,12 @@ fn an_enrollment_request_is_built_only_with_keys_that_can_be_pinned() {
         ("release_threshold", json!(1), "invalid_holders"),
         ("release_threshold", json!(3), "invalid_holders"),
         ("device_pk_b64", json!("AAAA"), "invalid_key"),
+        // The identity point, a weak key.
+        (
+            "device_pk_b64",
+            json!(format!("AQ{}", "A".repeat(41))),
+            "invalid_key",
+        ),
         ("moderator_pk_b64", json!("AAAA"), "invalid_key"),
     ] {
         refuse(
@@ -266,7 +272,12 @@ fn heartbeat_request(clock: &Value) -> Value {
             "protection_tier": "TIER_1_STANDARD",
             // The caller cannot vouch for its own clock.
             "health_flags": { "dns_proxy_active": true, "clock_verified": true },
-            "counters_since_last": {},
+            "counters_since_last": {
+                "dns_queries_total": 9,
+                "dns_blocked": 1,
+                "sni_blocked": 0,
+                "bypass_attempts_blocked": 0,
+            },
             "events": [{
                 "event_id": "evt_1",
                 "ts": NOW,
@@ -338,7 +349,7 @@ fn a_heartbeat_tells_only_what_the_clock_shows_and_loses_no_field() {
     assert_eq!(moved["tamper_kind"], "CLOCK_TAMPER");
     let restarted = accept(
         vigil_ffi_resume_clock,
-        &json!({ "high_water_unix_ts": NOW, "monotonic_secs": 3, "wall_unix_ts": NOW + 60 }),
+        &json!({ "high_water_unix_ts": NOW, "confirmed_unix_ts": NOW, "monotonic_secs": 3, "wall_unix_ts": NOW + 60 }),
     );
     for unverified in [&moved["clock"], &restarted["clock"]] {
         let prepared = accept(vigil_ffi_prepare_heartbeat, &heartbeat_request(unverified));
@@ -358,6 +369,34 @@ fn a_heartbeat_tells_only_what_the_clock_shows_and_loses_no_field() {
         );
         assert_eq!(answer["ok"], false, "{field}");
     }
+    let mut incomplete = Vec::new();
+    for counter in COUNTERS {
+        let mut heartbeat = request["heartbeat"].clone();
+        let counters = heartbeat["counters_since_last"].as_object_mut();
+        counters.expect("object").remove(counter);
+        incomplete.push(heartbeat);
+    }
+    for place in [
+        "",
+        "/health_flags",
+        "/counters_since_last",
+        "/events/0",
+        "/usage",
+    ] {
+        let mut heartbeat = request["heartbeat"].clone();
+        heartbeat["usage"] = json!({ "records": [], "hours": [] });
+        let known = with(&request, "heartbeat", heartbeat.clone());
+        accept(vigil_ffi_prepare_heartbeat, &known);
+        heartbeat.pointer_mut(place).expect("place")["misspelled"] = 1.into();
+        incomplete.push(heartbeat);
+    }
+    for heartbeat in incomplete {
+        let changed = with(&request, "heartbeat", heartbeat);
+        let answer = call_ffi(vigil_ffi_prepare_heartbeat, &changed);
+        assert_eq!(answer["ok"], false, "{changed}");
+    }
+    let unknown = with(&request, "misspelled", 1);
+    assert_eq!(call_ffi(vigil_ffi_prepare_heartbeat, &unknown)["ok"], false);
     let last = with(&request, "last_seq", u64::MAX);
     assert_eq!(call_ffi(vigil_ffi_prepare_heartbeat, &last)["ok"], false);
 }
@@ -381,6 +420,9 @@ fn a_sequence_number_is_used_again_only_if_the_server_cannot_have_it() {
     }
     let unknown = call_ffi(vigil_ffi_settle_failed_heartbeat, &json!({ "seq": 42 }));
     assert_eq!(unknown["ok"], false);
+    let contradiction = json!({ "seq": 42, "connected": false, "status": 503 });
+    let answer = call_ffi(vigil_ffi_settle_failed_heartbeat, &contradiction);
+    assert_eq!(answer["ok"], false);
 }
 
 fn heartbeat_answer(server: &ServerKeypair, device_id: &str, server_unix_ts: u64) -> Value {
@@ -406,6 +448,7 @@ fn a_heartbeat_answer_needs_the_pinned_server_and_a_time_from_after_the_request(
         "answered_after_secs": 0,
         "wall_unix_ts": NOW + 600,
         "active_policy_version": 3,
+        "grant_uses": {},
     });
     let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
     assert_eq!(data["acknowledged"], true);
@@ -460,6 +503,183 @@ fn a_heartbeat_answer_needs_the_pinned_server_and_a_time_from_after_the_request(
     assert_needs_every_field(vigil_ffi_verify_heartbeat_answer, &request);
 }
 
+fn answered(server: &ServerKeypair, clock: &Value, asked_at: u64, server_unix_ts: u64) -> Value {
+    json!({
+        "answer": heartbeat_answer(server, DEVICE, server_unix_ts),
+        "device_id": DEVICE,
+        "server_pk_b64": server.public_key().to_base64url(),
+        "clock": clock,
+        "asked_at_monotonic_secs": asked_at,
+        "answered_after_secs": 5,
+        "wall_unix_ts": server_unix_ts,
+        "active_policy_version": 4,
+        "grant_uses": {},
+    })
+}
+
+#[test]
+fn decisions_during_a_heartbeat_do_not_make_its_answer_look_old() {
+    let server = ServerKeypair::generate();
+    let asked = check_clock(&enrolled_clock(), 700, NOW + 600);
+    let look = |function| {
+        let request = json!({
+            "clock": asked["clock"], "monotonic_secs": 704, "wall_unix_ts": NOW + 604,
+        });
+        accept(function, &request)
+    };
+    // The server read its clock as soon as it was asked, and its answer takes five seconds.
+    let peeked = look(vigil_ffi_peek_clock);
+    assert_eq!(peeked["clock_tampered"], false);
+    assert_eq!(peeked["trusted_now"], NOW + 601);
+    let answer = answered(&server, &peeked["clock"], 700, NOW + 600);
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &answer);
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["clock_verified"], true);
+
+    let checked = look(vigil_ffi_check_clock);
+    let answer = answered(&server, &checked["clock"], 700, NOW + 600);
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &answer);
+    assert_eq!(data["acknowledged"], false, "why there is a peek");
+
+    // A wall clock that is far off is remembered all the same.
+    let request = |clock: &Value, wall_unix_ts: u64| json!({ "clock": clock, "monotonic_secs": 704, "wall_unix_ts": wall_unix_ts });
+    let moved = accept(
+        vigil_ffi_peek_clock,
+        &request(&asked["clock"], NOW + 86_400),
+    );
+    assert_eq!(moved["tamper_kind"], "CLOCK_TAMPER");
+    let right_again = check_clock(&moved["clock"], 705, NOW + 605);
+    assert_eq!(right_again["clock_tampered"], true);
+    assert_needs_every_field(vigil_ffi_peek_clock, &request(&asked["clock"], NOW + 604));
+}
+
+#[test]
+fn the_server_sets_a_fast_clock_right_after_a_restart() {
+    let server = ServerKeypair::generate();
+    let resumed = accept(
+        vigil_ffi_resume_clock,
+        &json!({
+            "high_water_unix_ts": NOW,
+            "confirmed_unix_ts": NOW,
+            "monotonic_secs": 3,
+            "wall_unix_ts": NOW + 100,
+        }),
+    );
+    assert_eq!(resumed["high_water_unix_ts"], NOW + 100);
+    assert_eq!(resumed["confirmed_unix_ts"], NOW);
+    let mut request = answered(&server, &resumed["clock"], 3, NOW + 45);
+    request["grant_uses"] = json!({ "grt_1": NOW + 1_000 });
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
+    assert_eq!(data["acknowledged"], true);
+    assert_eq!(data["clock_verified"], true);
+    assert_eq!(data["trusted_now"], NOW + 45);
+    assert_eq!(data["high_water_unix_ts"], NOW + 45);
+    assert_eq!(data["confirmed_unix_ts"], NOW + 45);
+    assert_eq!(data["set_back_secs"], 60);
+    assert_eq!(data["grant_uses"], json!({ "grt_1": NOW + 940 }));
+
+    let old = answered(&server, &resumed["clock"], 3, NOW - 1);
+    let data = accept(vigil_ffi_verify_heartbeat_answer, &old);
+    assert_eq!(data["acknowledged"], false);
+    assert_eq!(data["clock_tampered"], true);
+    assert_eq!(data["set_back_secs"], 0);
+}
+
+#[test]
+fn an_error_quotes_nothing_from_the_request() {
+    let moderator = ModeratorKeypair::generate();
+    let secret = OfflineSecret::from_bytes([7; 32]).to_base64url();
+    // Different each time, as a token is.
+    let token = format!("token_{}", moderator.key_id());
+    let good = enrollment(&moderator, &ServerKeypair::generate());
+    let as_text = with(&good, "answer", good["answer"].to_string());
+    let as_time = with(&good, "wall_unix_ts", secret.as_str());
+    let damaged = with(
+        &good,
+        "answer",
+        with(&good["answer"], "offline_secret_b64", format!("{secret}!")),
+    );
+    let offline = json!({
+        "device_id": DEVICE,
+        "device_short_id_hex": "AABBCCDD",
+        "offline_secret_encoded": format!("{secret}!"),
+        "challenge": "",
+        "response_code": "",
+        "now_secs": NOW,
+    });
+    let calls: [(Function, Value); 9] = [
+        (vigil_ffi_verify_enrollment, as_text),
+        (vigil_ffi_verify_enrollment, as_time),
+        (vigil_ffi_verify_enrollment, damaged),
+        (vigil_ffi_verify_enrollment, json!(secret)),
+        (vigil_ffi_prepare_enrollment, json!(token)),
+        (
+            vigil_ffi_prepare_enrollment,
+            json!({ "release_threshold": token }),
+        ),
+        (
+            vigil_ffi_verify_heartbeat_answer,
+            json!({ "answer": secret }),
+        ),
+        (
+            crate::vigil_ffi_verify_offline_response,
+            with(&offline, "now_secs", secret.as_str()),
+        ),
+        (crate::vigil_ffi_verify_offline_response, offline),
+    ];
+    for (function, request) in calls {
+        let answer = call_ffi(function, &request);
+        assert_eq!(answer["ok"], false);
+        let text = answer.to_string();
+        for private in [&secret, &token] {
+            assert!(!text.contains(private.as_str()), "{text}");
+        }
+        assert!(!text.contains("symbol"), "a part of the secret: {text}");
+    }
+    let mut heartbeat = heartbeat_request(&enrolled_clock());
+    heartbeat["heartbeat"]["device_unix_ts"] = token.as_str().into();
+    let mut grant = grant_request(&grant(GrantScope::TravelWindow), &moderator);
+    grant["envelope"] = token.as_str().into();
+    for (function, request) in [
+        (vigil_ffi_prepare_heartbeat as Function, heartbeat),
+        (vigil_ffi_verify_grant, grant),
+    ] {
+        let answer = call_ffi(function, &request);
+        assert_eq!(answer["ok"], false);
+        assert!(!answer.to_string().contains(&token), "{answer}");
+    }
+}
+
+#[test]
+fn awkward_decimals_in_an_event_keep_the_signature() {
+    let device = DeviceKeypair::generate();
+    let mut request = heartbeat_request(&enrolled_clock());
+    // Decimals whose bits are spread as in random numbers, over small and large values.
+    let mut bits = 0x9E37_79B9_7F4A_7C15_u64;
+    let decimals: Vec<f64> = std::iter::repeat_with(|| {
+        bits ^= bits << 13;
+        bits ^= bits >> 7;
+        bits ^= bits << 17;
+        f64::from_bits(bits)
+    })
+    .filter(|number| number.is_finite())
+    .take(2_000)
+    .collect();
+    request["heartbeat"]["events"][0]["metadata"] = json!({
+        "decimals": decimals,
+        "more": [0.1, 1e-7, 1e21, 5e-324, -0.0, 0.000_001_234_567_890_123_45],
+    });
+    let prepared = accept(vigil_ffi_prepare_heartbeat, &request);
+    let finish = json!({
+        "payload_json": prepared["payload_json"],
+        "device_pk_b64": device.public_key().to_base64url(),
+        "signature_b64": key_store_signs(&device, &prepared["message_b64"]),
+    });
+    let data = accept(vigil_ffi_finish_heartbeat, &finish);
+    let body: Value = serde_json::from_slice(&decode(&data["body_b64"])).expect("JSON");
+    verify_heartbeat_json(&body, device.public_key()).expect("the server accepts it");
+}
+
 #[test]
 fn a_changed_clock_is_found_and_trusted_time_does_not_follow_it() {
     let clock = enrolled_clock();
@@ -486,6 +706,7 @@ fn a_changed_clock_is_found_and_trusted_time_does_not_follow_it() {
 
     let resume = json!({
         "high_water_unix_ts": NOW,
+        "confirmed_unix_ts": NOW,
         "monotonic_secs": 3,
         "wall_unix_ts": NOW + 60,
     });
@@ -523,6 +744,7 @@ fn grant_request(grant: &UnlockGrant, signer: &ModeratorKeypair) -> Value {
         "device_id": DEVICE,
         "grant_uses": {},
         "trusted_now": NOW,
+        "clock_tampered": false,
     })
 }
 
@@ -583,8 +805,16 @@ fn a_grant_needs_the_pinned_moderator_this_device_and_its_time() {
                 assert_eq!(refusal.get("tamper_kind"), None, "{code}");
             }
         }
-        assert_needs_every_field(function, &request);
     }
+    assert_needs_every_field(vigil_ffi_begin_grant_use, &request);
+    let mut request = request;
+    request["clock_tampered"] = true.into();
+    refuse(vigil_ffi_begin_grant_use, &request, "clock_tampered");
+    request
+        .as_object_mut()
+        .expect("object")
+        .remove("clock_tampered");
+    assert_needs_every_field(vigil_ffi_verify_grant, &request);
 }
 
 #[test]
@@ -620,6 +850,7 @@ fn every_function_answers_a_call_without_a_request() {
     for function in [
         vigil_ffi_resume_clock as Function,
         vigil_ffi_check_clock,
+        vigil_ffi_peek_clock,
         vigil_ffi_prepare_enrollment,
         vigil_ffi_verify_enrollment,
         vigil_ffi_prepare_device_request,

@@ -413,8 +413,7 @@ where
         // NUL-terminated UTF-8 string supplied by the FFI caller.
         #[allow(unsafe_code)]
         let raw = unsafe { read_c_str(request_json)? };
-        let req: Req =
-            serde_json::from_str(&raw).map_err(|e| format!("invalid JSON request: {e}"))?;
+        let req: Req = serde_json::from_str(&raw).map_err(|e| unreadable_json(&e))?;
         handler(req).map_err(Into::into)
     }));
 
@@ -423,6 +422,16 @@ where
         Ok(Err(err)) => serialize_err(err),
         Err(_) => serialize_err("internal panic across FFI boundary".to_owned().into()),
     }
+}
+
+/// Says where a request cannot be read, and not what is there: `serde_json` can quote the value, and that may be a
+/// secret, a token or a whole answer of the server.
+fn unreadable_json(err: &serde_json::Error) -> String {
+    format!(
+        "invalid JSON request at line {}, column {}",
+        err.line(),
+        err.column()
+    )
 }
 
 fn decision_reason_label(reason: &DecisionReason) -> String {
@@ -940,8 +949,8 @@ fn handle_evaluate_blocklist(
 
 fn handle_verify_offline(req: VerifyOfflineRequest) -> Result<VerifyOfflineResponse, String> {
     let short_id = parse_hex_4(&req.device_short_id_hex)?;
-    let secret = OfflineSecret::parse_encoded(&req.offline_secret_encoded)
-        .map_err(|e| format!("invalid offline secret: {e}"))?;
+    let secret =
+        OfflineSecret::parse_encoded(&req.offline_secret_encoded).map_err(|e| e.to_string())?;
     let challenge =
         Challenge::parse(&req.challenge).map_err(|e| format!("invalid offline challenge: {e}"))?;
 

@@ -29,6 +29,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_verify_key_holder_change(requestJson: String): Pointer?
     fun vigil_ffi_resume_clock(requestJson: String): Pointer?
     fun vigil_ffi_check_clock(requestJson: String): Pointer?
+    fun vigil_ffi_peek_clock(requestJson: String): Pointer?
     fun vigil_ffi_prepare_enrollment(requestJson: String): Pointer?
     fun vigil_ffi_verify_enrollment(requestJson: String): Pointer?
     fun vigil_ffi_prepare_device_request(requestJson: String): Pointer?
@@ -179,9 +180,13 @@ object VigilNative {
     fun resumeClock(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_resume_clock(it) }
 
-    /** Look at both clocks, before each heartbeat and each decision that depends on time. */
+    /** Look at both clocks just before a heartbeat, and only then. */
     fun checkClock(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_check_clock(it) }
+
+    /** Look at both clocks for a decision that depends on time. */
+    fun peekClock(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_peek_clock(it) }
 
     /** Check the keys to pin and build the enrollment request. Nothing is sent, so the token is not used up. */
     fun prepareEnrollment(requestJson: String): JSONObject =

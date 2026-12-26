@@ -7,8 +7,8 @@ use crate::policy::{GrantScope, UnlockGrant};
 /// Why a device does not apply a grant.
 #[derive(Debug, thiserror::Error)]
 pub enum GrantRefusal {
-    /// What arrived is not a signed envelope.
-    #[error("{0}")]
+    /// What arrived is not a signed envelope. The text does not say more, because the cause can quote what arrived.
+    #[error("not a signed envelope")]
     NotAnEnvelope(serde_json::Error),
 
     /// The pinned moderator did not sign it.

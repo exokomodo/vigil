@@ -84,7 +84,7 @@ pub use crypto::{
     VerifiedGrant, VerifiedPolicy, refuse_unlisted_sites, sign_grant, sign_policy, verify_grant,
     verify_policy, verify_policy_with_unlisted_sites,
 };
-pub use device_clock::DeviceClock;
+pub use device_clock::{Anchored, DeviceClock};
 pub use dns::{
     CLASS_IN, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
     MAX_DNS_MESSAGE_LEN, MAX_DNS_QUESTIONS, MAX_DNS_RECORDS_PER_SECTION, RCODE_NOERROR,

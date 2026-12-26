@@ -23,6 +23,14 @@ use base64::Engine as _;
 const ENROLL_PATH: &str = "/api/v1/enroll";
 const HEARTBEAT_PATH: &str = "/api/v1/heartbeat";
 
+/// The fields of `TelemetryCounters`.
+const COUNTERS: [&str; 4] = [
+    "dns_queries_total",
+    "dns_blocked",
+    "sni_blocked",
+    "bypass_attempts_blocked",
+];
+
 impl From<CryptoError> for FfiError {
     fn from(err: CryptoError) -> Self {
         let code = match &err {
@@ -92,6 +100,8 @@ struct ClockReading {
     clock_verified: bool,
     /// Latest trusted time, to keep for the next start.
     high_water_unix_ts: u64,
+    /// Latest trusted time that goes back to an answer of the server, to keep as well.
+    confirmed_unix_ts: u64,
     tamper_kind: Option<TamperEventKind>,
     tamper_severity: Option<TelemetrySeverity>,
     tamper_metadata: Option<serde_json::Value>,
@@ -105,6 +115,7 @@ impl ClockReading {
             clock_tampered: tampered,
             clock_verified: clock.is_verified(),
             high_water_unix_ts: clock.high_water_unix_ts(),
+            confirmed_unix_ts: clock.confirmed_unix_ts(),
             tamper_kind: tampered.then_some(TamperEventKind::ClockTamper),
             tamper_severity: tampered.then_some(TelemetrySeverity::HighTamper),
             tamper_metadata: health.tamper_metadata(),
@@ -118,11 +129,13 @@ impl ClockReading {
 struct ResumeClockRequest {
     /// The `high_water_unix_ts` that was saved last.
     high_water_unix_ts: u64,
+    /// The `confirmed_unix_ts` that was saved with it.
+    confirmed_unix_ts: u64,
     monotonic_secs: u64,
     wall_unix_ts: u64,
 }
 
-/// JSON request payload for `vigil_ffi_check_clock`. Every field is required.
+/// JSON request payload for `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`. Every field is required.
 #[derive(Debug, Deserialize)]
 struct CheckClockRequest {
     clock: DeviceClock,
@@ -243,6 +256,7 @@ struct DeviceHeaders {
 
 /// JSON request payload for `vigil_ffi_prepare_heartbeat`. Every field is required.
 #[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
 struct PrepareHeartbeatRequest {
     /// The highest number the server may have seen, or 0.
     last_seq: u64,
@@ -307,6 +321,8 @@ struct VerifyHeartbeatAnswerRequest {
     answered_after_secs: u64,
     wall_unix_ts: u64,
     active_policy_version: u64,
+    /// The uses that the device has saved.
+    grant_uses: GrantUses,
 }
 
 /// JSON response data for `vigil_ffi_verify_heartbeat_answer`.
@@ -319,20 +335,34 @@ struct VerifyHeartbeatAnswerResponse {
     /// Whether the server has grants for the device.
     fetch_grants: bool,
     usage_schema_version: Option<u32>,
+    /// To save together with the time. Uses end sooner if time was set back.
+    grant_uses: GrantUses,
+    /// By how much the server's time set trusted time back.
+    set_back_secs: u64,
     #[serde(flatten)]
     reading: ClockReading,
 }
 
-/// JSON request payload for `vigil_ffi_verify_grant` and `vigil_ffi_begin_grant_use`. Every field is required.
+/// JSON request payload for `vigil_ffi_verify_grant`, and part of the one for `vigil_ffi_begin_grant_use`. Every field
+/// is required.
 #[derive(Debug, Deserialize)]
 struct GrantRequest {
     /// The signed envelope, as the server sent it.
     envelope: serde_json::Value,
     moderator_pk_b64: String,
     device_id: String,
-    /// The uses that the device has saved, or `{}`.
+    /// The uses that the device has saved.
     grant_uses: GrantUses,
     trusted_now: u64,
+}
+
+/// JSON request payload for `vigil_ffi_begin_grant_use`. Every field is required.
+#[derive(Debug, Deserialize)]
+struct BeginGrantUseRequest {
+    #[serde(flatten)]
+    request: GrantRequest,
+    /// As `vigil_ffi_peek_clock` returned it for this decision.
+    clock_tampered: bool,
 }
 
 /// JSON response data for `vigil_ffi_verify_grant`.
@@ -356,14 +386,23 @@ struct BeginGrantUseResponse {
 }
 
 fn handle_resume_clock(req: &ResumeClockRequest) -> ClockReading {
-    let mut clock =
-        DeviceClock::resume(req.wall_unix_ts, req.monotonic_secs, req.high_water_unix_ts);
+    let mut clock = DeviceClock::resume(
+        req.wall_unix_ts,
+        req.monotonic_secs,
+        req.high_water_unix_ts,
+        req.confirmed_unix_ts,
+    );
     let health = clock.check(req.monotonic_secs, req.wall_unix_ts);
     ClockReading::new(clock, health)
 }
 
 fn handle_check_clock(mut req: CheckClockRequest) -> ClockReading {
     let health = req.clock.check(req.monotonic_secs, req.wall_unix_ts);
+    ClockReading::new(req.clock, health)
+}
+
+fn handle_peek_clock(mut req: CheckClockRequest) -> ClockReading {
+    let health = req.clock.peek(req.monotonic_secs, req.wall_unix_ts);
     ClockReading::new(req.clock, health)
 }
 
@@ -408,7 +447,7 @@ fn handle_verify_enrollment(
     let enrolled = req.answer.verify(&moderator)?;
     let mut clock =
         DeviceClock::at_enrollment(enrolled.server_unix_ts, req.asked_at_monotonic_secs);
-    let health = clock.anchor(
+    let anchored = clock.anchor(
         enrolled.server_unix_ts,
         req.asked_at_monotonic_secs,
         req.answered_after_secs,
@@ -422,7 +461,7 @@ fn handle_verify_enrollment(
         server_pk_b64: enrolled.server_key.to_base64url(),
         offline_secret_b64: enrolled.offline_secret.to_base64url(),
         initial_policy: enrolled.initial_policy,
-        reading: ClockReading::new(clock, health),
+        reading: ClockReading::new(clock, anchored.health),
     })
 }
 
@@ -448,17 +487,35 @@ fn handle_prepare_heartbeat(
     req: PrepareHeartbeatRequest,
 ) -> Result<PrepareHeartbeatResponse, FfiError> {
     let mut fields = req.heartbeat;
-    // The payload type takes heartbeats without them. A misspelled name would lose tamper events here.
+    // The payload type fills these in, because an older device may leave them out. Here, what was not counted must
+    // not be signed as 0, or as no events.
     if !fields.contains_key("events") {
         return Err("the heartbeat has no events field".to_owned().into());
+    }
+    for counter in COUNTERS {
+        if fields
+            .get("counters_since_last")
+            .and_then(|counters| counters.get(counter))
+            .is_none()
+        {
+            return Err(format!("the heartbeat has no {counter} in counters_since_last").into());
+        }
     }
     let seq = req
         .last_seq
         .checked_add(1)
         .ok_or_else(|| "no sequence number is left".to_owned())?;
     fields.insert("seq".to_owned(), seq.into());
-    let mut payload: HeartbeatPayload =
-        serde_json::from_value(fields.into()).map_err(|e| format!("invalid heartbeat: {e}"))?;
+    let given = serde_json::Value::from(fields);
+    // The cause can quote the heartbeat, so it is left out.
+    let mut payload = HeartbeatPayload::deserialize(&given)
+        .map_err(|_| "a field of the heartbeat is missing or has a wrong value".to_owned())?;
+    let taken = serde_json::to_value(&payload).map_err(|e| e.to_string())?;
+    if !keeps_every_field(&given, &taken) {
+        return Err("the heartbeat has a field that is not known"
+            .to_owned()
+            .into());
+    }
     payload.health_flags.clock_verified = Some(req.clock.is_verified());
     Ok(PrepareHeartbeatResponse {
         seq,
@@ -467,11 +524,31 @@ fn handle_prepare_heartbeat(
     })
 }
 
+/// Whether `taken` has every field of `given`. A field without a value may be missing, because it says nothing.
+fn keeps_every_field(given: &serde_json::Value, taken: &serde_json::Value) -> bool {
+    use serde_json::Value;
+    match (given, taken) {
+        (Value::Object(given), Value::Object(taken)) => given.iter().all(|(name, value)| {
+            taken
+                .get(name)
+                .map_or(value.is_null() || *value == serde_json::json!([]), |kept| {
+                    keeps_every_field(value, kept)
+                })
+        }),
+        (Value::Array(given), Value::Array(taken)) => {
+            given.len() == taken.len()
+                && std::iter::zip(given, taken)
+                    .all(|(given, taken)| keeps_every_field(given, taken))
+        }
+        _ => true,
+    }
+}
+
 fn handle_finish_heartbeat(
     req: &FinishHeartbeatRequest,
 ) -> Result<FinishHeartbeatResponse, FfiError> {
     let payload: HeartbeatPayload =
-        serde_json::from_str(&req.payload_json).map_err(|e| format!("invalid heartbeat: {e}"))?;
+        serde_json::from_str(&req.payload_json).map_err(|e| crate::unreadable_json(&e))?;
     let device_key = DevicePublicKey::from_base64url(&req.device_pk_b64)?;
     let signature = decode_b64("signature_b64", &req.signature_b64)?;
     let signed = attach_heartbeat_signature(payload, &signature, &device_key)?;
@@ -483,15 +560,18 @@ fn handle_finish_heartbeat(
 
 fn handle_settle_failed_heartbeat(
     req: &SettleFailedHeartbeatRequest,
-) -> SettleFailedHeartbeatResponse {
+) -> Result<SettleFailedHeartbeatResponse, FfiError> {
+    if !req.connected && req.status.is_some() {
+        return Err("a status needs a connection".to_owned().into());
+    }
     let maybe_recorded = req.connected && req.status.is_none_or(heartbeat_may_be_recorded);
-    SettleFailedHeartbeatResponse {
+    Ok(SettleFailedHeartbeatResponse {
         last_seq: if maybe_recorded {
             req.seq
         } else {
             req.seq.saturating_sub(1)
         },
-    }
+    })
 }
 
 fn handle_verify_heartbeat_answer(
@@ -505,19 +585,22 @@ fn handle_verify_heartbeat_answer(
         req.answer.latest_policy_version,
         &req.answer.server_time_sig_ed25519,
     )?;
-    let health = req.clock.anchor(
+    let anchored = req.clock.anchor(
         req.answer.server_unix_ts,
         req.asked_at_monotonic_secs,
         req.answered_after_secs,
         req.wall_unix_ts,
     );
+    req.grant_uses.set_back(anchored.set_back_secs);
     Ok(VerifyHeartbeatAnswerResponse {
         // A time from before the request does not belong to an answer to it.
-        acknowledged: req.answer.server_unix_ts >= health.trusted_now(),
+        acknowledged: req.answer.server_unix_ts >= anchored.health.trusted_now(),
         fetch_policy: req.answer.latest_policy_version > req.active_policy_version,
         fetch_grants: !req.answer.pending_grant_ids.is_empty(),
         usage_schema_version: req.answer.usage_schema_version,
-        reading: ClockReading::new(req.clock, health),
+        grant_uses: req.grant_uses,
+        set_back_secs: anchored.set_back_secs,
+        reading: ClockReading::new(req.clock, anchored.health),
     })
 }
 
@@ -538,7 +621,14 @@ fn handle_verify_grant(req: &GrantRequest) -> Result<VerifyGrantResponse, FfiErr
     })
 }
 
-fn handle_begin_grant_use(mut req: GrantRequest) -> Result<BeginGrantUseResponse, FfiError> {
+fn handle_begin_grant_use(req: BeginGrantUseRequest) -> Result<BeginGrantUseResponse, FfiError> {
+    if req.clock_tampered {
+        return Err(FfiError::new(
+            "clock_tampered",
+            &"no grant is used while the clock counts as tampered with",
+        ));
+    }
+    let mut req = req.request;
     let moderator = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)?;
     let (verified, _) = check_device_grant(&req.envelope, &moderator, &req.device_id)?;
     let grant = verified.grant;
@@ -571,7 +661,7 @@ pub unsafe extern "C" fn vigil_ffi_resume_clock(request_json: *const c_char) -> 
     })
 }
 
-/// Look at both clocks, and return the clock to store with what it says.
+/// Look at both clocks just before a heartbeat, and return the clock to store with what it says.
 ///
 /// # Safety
 ///
@@ -582,6 +672,23 @@ pub unsafe extern "C" fn vigil_ffi_resume_clock(request_json: *const c_char) -> 
 pub unsafe extern "C" fn vigil_ffi_check_clock(request_json: *const c_char) -> *mut c_char {
     run_ffi_json(request_json, |req| {
         Ok::<_, FfiError>(handle_check_clock(req))
+    })
+}
+
+/// Look at both clocks for a decision between two heartbeats, and return the clock to store with what it says.
+///
+/// Unlike `vigil_ffi_check_clock`, this does not move the time that the server's next answer has to reach, so it can
+/// run while a heartbeat is under way.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `CheckClockRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_peek_clock(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, |req| {
+        Ok::<_, FfiError>(handle_peek_clock(req))
     })
 }
 
@@ -672,9 +779,7 @@ pub unsafe extern "C" fn vigil_ffi_finish_heartbeat(request_json: *const c_char)
 pub unsafe extern "C" fn vigil_ffi_settle_failed_heartbeat(
     request_json: *const c_char,
 ) -> *mut c_char {
-    run_ffi_json(request_json, |req| {
-        Ok::<_, FfiError>(handle_settle_failed_heartbeat(&req))
-    })
+    run_ffi_json(request_json, |req| handle_settle_failed_heartbeat(&req))
 }
 
 /// Check that the pinned server signed the answer to a heartbeat for this device, and take over its time.
@@ -708,7 +813,7 @@ pub unsafe extern "C" fn vigil_ffi_verify_grant(request_json: *const c_char) -> 
 /// # Safety
 ///
 /// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
-/// `GrantRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
+/// `BeginGrantUseRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_begin_grant_use(request_json: *const c_char) -> *mut c_char {

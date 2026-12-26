@@ -252,6 +252,16 @@ impl AppLimitTracker {
         self.website_session = Some(session);
     }
 
+    /// Move the sessions `secs` back, because trusted time was set back by as much. Otherwise an open session would not
+    /// count until trusted time has caught up.
+    pub fn set_back(&mut self, secs: u64) {
+        for day in self.apps.values_mut() {
+            for at in [&mut day.open_since, &mut day.last_ended_at] {
+                *at = at.map(|at| at.saturating_sub(secs));
+            }
+        }
+    }
+
     /// End the session of `app` at the time that [`Self::add_time`] last counted, or when it began.
     pub fn end_where_counted(&mut self, app: &AppId) {
         if let Some(day) = self.apps.get_mut(app.as_str())
@@ -573,6 +583,21 @@ mod tests {
             clock: ClockHealth::Verified { trusted_now: ts },
             utc_offset_min: Some(0),
         }
+    }
+
+    #[test]
+    fn a_session_goes_on_counting_when_time_is_set_back() {
+        let rules = evaluator(vec![limit(LimitMode::Strict)], Vec::new());
+        let games = limit(LimitMode::Strict);
+        let mut tracker = AppLimitTracker::default();
+        let noon = MIDNIGHT + 720 * MIN;
+        tracker.launch(&rules, || None, &app(GAME), &["games"], at(noon));
+        tracker.set_back(60 * MIN);
+        tracker.close(&app(GAME), at(noon - 50 * MIN));
+        assert_eq!(
+            tracker.used_on_day(&games, at(noon - 50 * MIN)),
+            Some(10 * MIN)
+        );
     }
 
     #[test]

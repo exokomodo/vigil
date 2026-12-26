@@ -182,9 +182,10 @@ mod tests {
         let other_server = ServerKeypair::generate();
         let pinned = moderator.public_key();
 
-        let enrolled = answer(&moderator, &server, &server, "dev_enroll", 0)
-            .verify(pinned)
-            .unwrap_or_else(|e| panic!("accepted: {e}"));
+        let accepted = answer(&moderator, &server, &server, "dev_enroll", 0).verify(pinned);
+        let Ok(enrolled) = accepted else {
+            panic!("a good answer was refused");
+        };
         assert_eq!(enrolled.device_id, "dev_enroll");
         assert_eq!(&enrolled.server_key, server.public_key());
 

@@ -50,6 +50,9 @@ use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, UsageDay, UsageToday};
 
+/// Issuer of the grants that the device makes for an offline code.
+const OFFLINE_ISSUER: &str = "offline_moderator";
+
 /// Longest wait for a connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
 
@@ -389,8 +392,7 @@ impl DaemonAgent {
             .await;
         };
 
-        let clock =
-            DeviceClock::resume(wall_now_unix_ts, monotonic_now_secs, state.clock_high_water);
+        let clock = state.resume_clock(wall_now_unix_ts, monotonic_now_secs);
         let DaemonState {
             last_seq,
             offline_counter,
@@ -735,15 +737,33 @@ impl DaemonAgent {
         answered_after: Duration,
         wall_unix_ts: u64,
     ) -> ClockHealth {
-        let health = self.clock.anchor(
+        let anchored = self.clock.anchor(
             server_unix_ts,
             asked_at,
             answered_after.as_secs(),
             wall_unix_ts,
         );
-        self.dns_proxy.set_clock_health(health);
+        if anchored.set_back_secs > 0 {
+            self.shorten_what_runs(anchored.set_back_secs);
+        }
+        self.dns_proxy.set_clock_health(anchored.health);
         self.note_server_time(server_unix_ts);
-        health
+        anchored.health
+    }
+
+    /// Trusted time was set back by `secs`. Whatever was begun by it ends that much sooner, so that it does not last
+    /// longer than it would have.
+    fn shorten_what_runs(&mut self, secs: u64) {
+        self.dns_proxy.grant_ledger().set_back(secs);
+        self.app_limits.set_back(secs);
+        for grant in &mut self.active_grants {
+            // The device gave these their times itself. The others have theirs from the moderator.
+            if grant.issued_by_moderator_id == OFFLINE_ISSUER {
+                grant.not_before = grant.not_before.saturating_sub(secs);
+                grant.expires_at = grant.expires_at.saturating_sub(secs);
+            }
+        }
+        self.dns_proxy.update_grants(self.active_grants.clone());
     }
 
     fn use_store(&mut self, store: Option<StateStore>, uses: GrantUses) {
@@ -786,6 +806,7 @@ impl DaemonAgent {
         state.last_seq = self.heartbeat_seq;
         state.offline_counter = self.offline_counter;
         state.clock_high_water = self.clock.high_water_unix_ts();
+        state.clock_confirmed = Some(self.clock.confirmed_unix_ts());
         state.policy.clone_from(&self.policy_envelope);
         state.outbox = self.pending_events.clone();
         state.unreadable_grants.clone_from(&self.unreadable_grants);
@@ -1994,7 +2015,7 @@ impl DaemonAgent {
         self.active_grants.push(UnlockGrant {
             grant_id: format!("grt_offline_{}", challenge.counter),
             device_id: self.device_id.clone(),
-            issued_by_moderator_id: "offline_moderator".to_owned(),
+            issued_by_moderator_id: OFFLINE_ISSUER.to_owned(),
             scope,
             reason: format!("Offline break-glass action {}", action.name()),
             not_before: now_secs,

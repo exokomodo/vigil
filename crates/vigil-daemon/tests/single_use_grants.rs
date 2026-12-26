@@ -91,6 +91,51 @@ async fn a_domain_opens_for_one_hour_and_a_restart_does_not_open_it_again() {
 }
 
 #[tokio::test]
+async fn a_restart_with_a_fast_clock_is_set_right_by_the_server_and_lengthens_no_use() {
+    for ahead in [30, 2 * HOUR] {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut agent = blocking_daemon(&world, tmp.path()).await;
+        store(&world, grant(&agent, "grt_once", site()));
+        beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+        assert!(opens(&agent, SITE).await);
+        let end = vigil_state(tmp.path())["grant_uses"]["grt_once"].clone();
+        drop(agent);
+
+        // Started twice, so that the time of the fast clock has been saved.
+        for _ in 0..2 {
+            let restarted = world.restart(tmp.path(), T0 + 60 + ahead).await;
+            drop(restarted.expect("restart"));
+        }
+        let state = vigil_state(tmp.path());
+        assert_eq!(state["clock_high_water"], T0 + 60 + ahead);
+        let confirmed = state["clock_confirmed"].as_u64().expect("number");
+        assert!((T0..=T0 + 10).contains(&confirmed), "{confirmed}");
+
+        let wall = T0 + 60 + ahead;
+        let mut agent = world.restart(tmp.path(), wall).await.expect("restart");
+        world.clock.set(T0 + 70);
+        // The server refuses a request that is hours off, so that clock has to be set right first.
+        let wall = if ahead == 30 { wall + 10 } else { T0 + 70 };
+        agent.send_heartbeat(10, wall).await.expect("answer");
+        let state = vigil_state(tmp.path());
+        assert_eq!(state["clock_high_water"], T0 + 70);
+        assert_eq!(state["clock_confirmed"], T0 + 70);
+        // The use is as far from its end as it was by the fast clock.
+        let ends_at = state["grant_uses"]["grt_once"].as_u64().expect("number");
+        assert_eq!(ends_at, end.as_u64().expect("number") - ahead);
+        assert_eq!(opens(&agent, SITE).await, ahead == 30);
+
+        // Nothing is wrong from now on.
+        let before = world.event_kinds().len();
+        for minute in 1..4 {
+            beat(&world, &mut agent, 10 + 60 * minute, T0 + 70 + 60 * minute).await;
+        }
+        assert_eq!(world.event_kinds().len(), before, "{:?}", world.events());
+    }
+}
+
+#[tokio::test]
 async fn a_use_ends_without_the_server() {
     let mut world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");

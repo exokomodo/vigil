@@ -258,9 +258,14 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_resume_clock)
     }
 
-    /// Look at both clocks, before each heartbeat and each decision that depends on time.
+    /// Look at both clocks just before a heartbeat, and only then.
     public func checkClock(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_check_clock)
+    }
+
+    /// Look at both clocks for a decision that depends on time.
+    public func peekClock(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_peek_clock)
     }
 
     /// Check the keys to pin and build the enrollment request. Nothing is sent, so the token is not used up.

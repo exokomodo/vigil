@@ -87,7 +87,8 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_verify_release` | Check a release that several key holders signed |
 | `vigil_ffi_verify_key_holder_change` | Check a change of the key holders and return the new set |
 | `vigil_ffi_resume_clock` | Start trusted time again after a restart |
-| `vigil_ffi_check_clock` | Compare the wall clock with trusted time |
+| `vigil_ffi_check_clock` | Compare the wall clock with trusted time, just before a heartbeat |
+| `vigil_ffi_peek_clock` | The same for a decision, also while a heartbeat is under way |
 | `vigil_ffi_prepare_enrollment` | Check the keys to pin and build the enrollment request |
 | `vigil_ffi_verify_enrollment` | Check the server's answer to an enrollment and return what to save |
 | `vigil_ffi_prepare_device_request` | Return the bytes to sign for a request |
@@ -130,9 +131,12 @@ changed.
   kind, severity and metadata of the event.
 - **An answer to a heartbeat with a time from before the request is not taken as an answer.** The clock then counts as
   tampered with, and `acknowledged` is false, so the caller keeps its events and sends them again.
+- **The calls that change the clock or the grant uses run one after the other.** A result that is stored late would
+  overwrite a newer one. State that cannot be read blocks, and is not replaced by an empty one.
+- **A heartbeat with a missing counter or an unknown field is refused** before it is signed.
 - **`clock_verified` in a heartbeat comes from the clock state**, whatever the caller writes there.
 - **A single-use grant is not limited by the evaluation functions.** The caller begins its use with
-  `vigil_ffi_begin_grant_use` and saves that first.
+  `vigil_ffi_begin_grant_use` and saves that first. No use begins while the clock counts as tampered with.
 
 Fetching over the network, storing, and the time between two heartbeats are left to the client.
 

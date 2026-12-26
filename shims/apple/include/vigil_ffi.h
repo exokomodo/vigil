@@ -102,27 +102,47 @@ char *vigil_ffi_verify_key_holder_change(const char *request_json);
  *
  * On an error these functions may add a "code" beside "error": wrong_key, invalid_signature, invalid_key,
  * unreadable, moderator_not_a_holder, invalid_holders, another_device, needs_cosigned_release, not_yet_valid,
- * expired or already_used. If the refusal has to be reported, tamper_kind, tamper_severity and tamper_metadata are
- * there too. Report the same refused message once.
+ * expired, already_used or clock_tampered. If the refusal has to be reported, tamper_kind, tamper_severity and tamper_metadata are
+ * there too. Report the same refused message once. A request that cannot be read gives only its line and column.
+ *
+ * Stored state. The caller keeps the clock, last_seq, high_water_unix_ts, confirmed_unix_ts, grant_uses and the
+ * pinned keys. Empty values, {} for grant_uses and 0 for a time or number, are right only for a device that has just
+ * enrolled. State that is missing or cannot be read later is not empty: keep blocking, and report it.
+ *
+ * Order. Run every call that takes a clock or grant_uses one after the other, from reading the stored value to
+ * storing the new one. A result that is stored late overwrites a newer time of the server, or forgets a use. The wait
+ * for the server's answer is not part of that: pass the clock that is stored when the answer arrives.
  */
 
 /**
  * Start trusted time again when the app or the device starts, before anything else about time.
- * high_water_unix_ts is the value that was saved last. monotonic_secs has to come from a clock that also counts
+ * high_water_unix_ts and confirmed_unix_ts are the values that were saved last. Never go on with a stored clock after
+ * the device was started again, because the monotonic clock began anew and that is not always noticed. monotonic_secs has to come from a clock that also counts
  * during sleep, and always from the same one. clock_verified stays false until the server has answered.
- * Request JSON: { high_water_unix_ts, monotonic_secs, wall_unix_ts }
- * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ * Request JSON: { high_water_unix_ts, confirmed_unix_ts, monotonic_secs, wall_unix_ts }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_resume_clock(const char *request_json);
 
 /**
- * Look at both clocks, before each heartbeat and each decision that depends on time.
- * Store data.clock in place of the one passed in, and save data.high_water_unix_ts. Report a tamper_kind.
- * Pass data.trusted_now and data.clock_tampered on to the evaluation functions.
+ * Look at both clocks just before a heartbeat, and only then. The server's answer must not be older than this look,
+ * so a call while a heartbeat is under way can make its answer look old. Decisions use vigil_ffi_peek_clock.
+ * Store data.clock in place of the one passed in, and save data.high_water_unix_ts and data.confirmed_unix_ts
+ * together. Report a tamper_kind.
  * Request JSON: { clock, monotonic_secs, wall_unix_ts }
- * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
  */
 char *vigil_ffi_check_clock(const char *request_json);
+
+/**
+ * Look at both clocks for a decision that depends on time. It may run while a heartbeat is under way.
+ * Store data.clock in place of the one passed in, because it remembers a wall clock that is far off. Pass
+ * data.trusted_now and data.clock_tampered on to the evaluation and grant functions. The next check_clock finds what
+ * has to be reported.
+ * Request JSON: { clock, monotonic_secs, wall_unix_ts }
+ * Response data: { clock, trusted_now, clock_tampered, clock_verified, high_water_unix_ts, confirmed_unix_ts, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_peek_clock(const char *request_json);
 
 /**
  * Check the keys to pin and build the enrollment request. Nothing is sent, so the token is not used up.
@@ -160,7 +180,8 @@ char *vigil_ffi_finish_device_request(const char *request_json);
 /**
  * Number a heartbeat and get the bytes that the device key has to sign for it.
  * heartbeat is a HeartbeatPayload without seq. Leave out of its health_flags what was not measured; clock_verified
- * is filled in from clock. Save data.seq as last_seq before the heartbeat is sent.
+ * is filled in from clock. All four counters in counters_since_last are required, and a field that is not known is an
+ * error, so that nothing misspelled is signed as 0 or left out. Save data.seq as last_seq before the heartbeat is sent.
  * Request JSON: { last_seq, clock, heartbeat }
  * Response data: { seq, payload_json, message_b64 }
  */
@@ -176,7 +197,7 @@ char *vigil_ffi_finish_heartbeat(const char *request_json);
 
 /**
  * Get the last_seq to save after a heartbeat without a verified answer.
- * connected is false only if no connection was made. status is the HTTP status, if an answer arrived. Keep the
+ * connected is false only if no connection was made, and then a status is an error. status is the HTTP status, if an answer arrived. Keep the
  * events and send them again.
  * Request JSON: { seq, connected, status? }
  * Response data: { last_seq }
@@ -187,16 +208,21 @@ char *vigil_ffi_settle_failed_heartbeat(const char *request_json);
  * Check that the pinned server signed the answer for this device, and take over its time.
  * Forget the events and counters that were sent only if data.acknowledged is true. Treat an error like a failed
  * heartbeat, with its status.
- * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version }
- * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, + the data of check_clock }
+ * The first answer after a restart can set trusted time back, if the wall clock was ahead. data.grant_uses then ends
+ * sooner, so save it with the clock. End everything else that you timed by trusted time data.set_back_secs sooner.
+ * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, grant_uses }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, grant_uses, set_back_secs, + the data of check_clock }
  */
 char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 
 /**
  * Check that the pinned moderator signed a grant for this device, and that it is not over or used up.
- * envelope is an entry of the server's list, unchanged. grant_uses is {} at first. Only data.grant may go to the
- * evaluation functions. They do not look at single_use: if data.records_use is true, evaluate without the grant
- * first, and use it only if that blocks and vigil_ffi_begin_grant_use then returns ok.
+ * envelope is an entry of the server's list, unchanged. Only data.grant may go to the evaluation functions. They do
+ * not look at single_use, so if data.records_use is true:
+ * 1. Evaluate without the grant. If that allows, the grant is not needed and its use does not begin.
+ * 2. Evaluate again with the grant. Go on only if that allows and the reason is "active_grant:<grant_id>" with the ID
+ *    of this grant. Otherwise the grant does not cover this, and the first answer stands.
+ * 3. Call vigil_ffi_begin_grant_use. Allow only if it returns ok and data.grant_uses is saved.
  * Request JSON: { envelope, moderator_pk_b64, device_id, grant_uses, trusted_now }
  * Response data: { grant, payload_sha256_hex, moderator_key_id, active, records_use }
  */
@@ -204,8 +230,9 @@ char *vigil_ffi_verify_grant(const char *request_json);
 
 /**
  * Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now.
- * Save data.grant_uses before the grant opens anything. If that fails, keep blocking.
- * Request JSON: { envelope, moderator_pk_b64, device_id, grant_uses, trusted_now }
+ * Save data.grant_uses before the grant opens anything. If that fails, keep blocking. While the clock counts as
+ * tampered with, this is an error. trusted_now and clock_tampered are those of the decision.
+ * Request JSON: { envelope, moderator_pk_b64, device_id, grant_uses, trusted_now, clock_tampered }
  * Response data: { grant_uses, ends_at }
  */
 char *vigil_ffi_begin_grant_use(const char *request_json);

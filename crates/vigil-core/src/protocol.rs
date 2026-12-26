@@ -38,10 +38,14 @@ impl DevicePublicKey {
     ///
     /// # Errors
     ///
-    /// Returns [`CryptoError::InvalidKey`] if the point is invalid.
+    /// Returns [`CryptoError::InvalidKey`] if the point is invalid, or weak. No signature is accepted under a weak
+    /// key, so a device must not enroll with one.
     pub fn from_bytes(bytes: &[u8; 32]) -> Result<Self, CryptoError> {
         let verifying_key =
             VerifyingKey::from_bytes(bytes).map_err(|e| CryptoError::InvalidKey(e.to_string()))?;
+        if verifying_key.is_weak() {
+            return Err(CryptoError::InvalidKey("weak public key".to_owned()));
+        }
         Ok(Self { verifying_key })
     }
 
@@ -895,11 +899,17 @@ mod tests {
             Err(CryptoError::InvalidSignature)
         ));
 
-        // The identity point is a public key that decodes, and with R set to the identity and a
-        // zero scalar the non-strict equation holds for every message.
+        // The identity point decodes, and with R set to the identity and a zero scalar the non-strict equation
+        // holds for every message. It is no device key, and strict verification would refuse it too.
         let mut identity = [0u8; 32];
         identity[0] = 1;
-        let weak_key = DevicePublicKey::from_bytes(&identity).expect("identity point decodes");
+        assert!(matches!(
+            DevicePublicKey::from_bytes(&identity),
+            Err(CryptoError::InvalidKey(_))
+        ));
+        let weak_key = DevicePublicKey {
+            verifying_key: VerifyingKey::from_bytes(&identity).expect("identity point decodes"),
+        };
         let mut forged = [0u8; 64];
         forged[0] = 1;
         assert!(matches!(
