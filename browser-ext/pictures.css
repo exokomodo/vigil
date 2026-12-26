@@ -1,0 +1,7 @@
+/* Copyright 2026 ExoKomodo - Dedicated under MIT-0 (MIT No Attribution). */
+
+/* content.ts sets the attribute on pages of search results while image search is turned off. */
+:root[data-vigil-hide-pictures]
+  :is(img, picture, video, canvas, input[type="image"], svg image, [style*="url("]) {
+  visibility: hidden !important;
+}

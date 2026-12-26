@@ -5,6 +5,8 @@ const SENTENCES = {
     domain_deny: "This website is blocked.",
     url_path_deny: "This part of the website is blocked.",
     search_query_keyword_deny: "The search contains a word or phrase that is blocked.",
+    image_search_deny: "Searching for images is blocked.",
+    video_search_deny: "Searching for videos is blocked.",
     policy_unreadable: "The settings of the extension cannot be read. Until they can, it blocks every page.",
 };
 /** A sentence for `reason`, which comes from the address of the block page and can be anything. */

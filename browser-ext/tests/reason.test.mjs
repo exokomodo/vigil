@@ -12,7 +12,14 @@ for (const [label, { describeReason }] of [
   ["src/reason.ts", tsReason],
 ]) {
   test(`[${label}] each reason is a sentence of its own, and anything else is unknown`, () => {
-    const reasons = ["domain_deny", "url_path_deny", "search_query_keyword_deny", "policy_unreadable"];
+    const reasons = [
+      "domain_deny",
+      "url_path_deny",
+      "search_query_keyword_deny",
+      "image_search_deny",
+      "video_search_deny",
+      "policy_unreadable",
+    ];
     const sentences = reasons.map(describeReason);
     assert.equal(new Set(sentences).size, reasons.length);
     for (const sentence of sentences) assert.match(sentence, /^[A-Z].*\.$/);

@@ -470,6 +470,10 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   otherwise. Right after the browser starts, that can take a few seconds.
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
+- `media-search.ts` holds the addresses of image and video search for Google, DuckDuckGo, Bing, Brave Search, Yahoo,
+  Yandex, Startpage and Ecosia. The managed settings `block_image_search` and `block_video_search` block them. Both
+  are off unless set. With image search blocked, `pictures.css` also hides the pictures among ordinary results, harmless
+  ones included. For Google, Bing and Yandex that is below `/search`, and for the others on every page of the engine.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
   list. They are among the `help_sites` in `data/list-sources.toml`. Time on them is kept as `health`, or without a
   category of its own, and never by name.
@@ -490,6 +494,11 @@ one needs the same change in the other.
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
   does not reach it.
+- The image and video switches know only the engines above, and an engine may change its addresses. They are managed
+  settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
+  then only the pictures are hidden. Pictures that a style sheet draws, or that are in a
+  shadow root or an embedded frame of another website, are not hidden. With only video search blocked, ordinary
+  results still show videos.
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
 

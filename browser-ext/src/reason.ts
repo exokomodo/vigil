@@ -3,16 +3,20 @@
 // Why a page was blocked, in the words that `blocked.html` shows.
 
 import type { UrlEvaluationResult } from "./filter.js";
+import type { MediaSearchBlock } from "./media-search.js";
 
 /** What `background.ts` can give as the reason of a block. */
 export type BlockReason =
   | Exclude<UrlEvaluationResult["reason"], "active_grant" | "default_allow">
+  | MediaSearchBlock["reason"]
   | "policy_unreadable";
 
 const SENTENCES: Readonly<Record<BlockReason, string>> = {
   domain_deny: "This website is blocked.",
   url_path_deny: "This part of the website is blocked.",
   search_query_keyword_deny: "The search contains a word or phrase that is blocked.",
+  image_search_deny: "Searching for images is blocked.",
+  video_search_deny: "Searching for videos is blocked.",
   policy_unreadable: "The settings of the extension cannot be read. Until they can, it blocks every page.",
 };
 
