@@ -370,6 +370,26 @@ pub const fn refuse_unlisted_sites(policy: &PolicyBundle) -> Result<(), CryptoEr
     Ok(())
 }
 
+/// Refuse a policy that has ended at `trusted_now` or has not begun. A device checks this before it puts a policy in
+/// force, and the server before it lets a device use up an enrollment token.
+///
+/// # Errors
+///
+/// Returns [`CryptoError::PolicyExpiredOrNotYetValid`] if `trusted_now` is outside `[not_before, expires_at]`.
+pub const fn check_policy_validity(
+    policy: &PolicyBundle,
+    trusted_now: u64,
+) -> Result<(), CryptoError> {
+    if trusted_now < policy.not_before || trusted_now > policy.expires_at {
+        return Err(CryptoError::PolicyExpiredOrNotYetValid {
+            not_before: policy.not_before,
+            expires_at: policy.expires_at,
+            trusted_now,
+        });
+    }
+    Ok(())
+}
+
 /// Verify a signed policy envelope like [`verify_policy`], for a caller that enforces `unlisted_sites`.
 ///
 /// A policy with the section has to be signed under [`POLICY_V2_DOMAIN_PREFIX`] and one without it under
@@ -520,14 +540,8 @@ impl PolicyVersionGuard {
             });
         }
 
-        if let Some(now) = trusted_now
-            && (now < verified.policy.not_before || now > verified.policy.expires_at)
-        {
-            return Err(CryptoError::PolicyExpiredOrNotYetValid {
-                not_before: verified.policy.not_before,
-                expires_at: verified.policy.expires_at,
-                trusted_now: now,
-            });
+        if let Some(now) = trusted_now {
+            check_policy_validity(&verified.policy, now)?;
         }
 
         self.last_applied_version = incoming_ver;

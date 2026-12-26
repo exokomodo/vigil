@@ -2187,16 +2187,14 @@ async fn device_enroll(
     refuse_binary_data("device_name", &req.device_name)?;
     refuse_binary_data("platform", &req.platform)?;
 
-    let token_rec = state
+    // Whatever can be refused is refused before the token is used up, so that it still works afterwards.
+    let token = state
         .db
-        .consume_enrollment_token(&req.enrollment_token, now)?;
+        .usable_enrollment_token(&req.enrollment_token, now)?;
     let moderator = state
         .db
-        .get_moderator_by_id(&token_rec.moderator_id)?
+        .get_moderator_by_id(&token.moderator_id)?
         .ok_or_else(|| ApiError::Internal("issuing moderator missing".to_owned()))?;
-
-    let device_id = format!("dev_{}", Uuid::new_v4().simple());
-
     // Derive K_offline via HKDF-SHA256 using client-provided IKM (if supplied) or fresh CSPRNG material.
     let ikm = if let Some(ref b64) = req.offline_ikm_b64 {
         URL_SAFE_NO_PAD
@@ -2207,22 +2205,31 @@ async fn device_enroll(
         OsRng.fill_bytes(&mut buf);
         buf.to_vec()
     };
+    let initial_policy = state
+        .db
+        .get_latest_policy_signed_by(&token.user_id, &moderator.signing_key_id)?;
+    let initial_bundle = initial_policy
+        .as_ref()
+        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
+    if let Some(policy) = &initial_bundle {
+        refuse_unusable_rules(&state, policy, &token.user_id, &req.platform, now)?;
+    }
+
+    let token_rec = state
+        .db
+        .consume_enrollment_token(&req.enrollment_token, now)?;
+
+    let device_id = format!("dev_{}", Uuid::new_v4().simple());
     let mut salt = [0u8; 16];
     OsRng.fill_bytes(&mut salt);
     let offline_secret = derive_offline_secret(&ikm, &salt, &device_id)
         .map_err(|e| ApiError::Internal(format!("offline secret derivation failed: {e}")))?;
 
-    let initial_policy = state
-        .db
-        .get_latest_policy_signed_by(&token_rec.user_id, &moderator.signing_key_id)?;
-    let grace_sec = initial_policy
-        .as_ref()
-        .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok())
-        .map_or(14_400, |b| {
-            b.enforcement
-                .heartbeat_grace_sec
-                .min(MAX_HEARTBEAT_GRACE_SECS)
-        });
+    let grace_sec = initial_bundle.map_or(14_400, |b| {
+        b.enforcement
+            .heartbeat_grace_sec
+            .min(MAX_HEARTBEAT_GRACE_SECS)
+    });
 
     let tier_str = tier_to_str(req.protection_tier);
     state.db.create_device(&NewDevice {
@@ -2270,6 +2277,47 @@ async fn device_enroll(
             server_time_sig_ed25519: server_time_sig,
         }),
     ))
+}
+
+/// Refuse an enrollment whose device would stop at `policy`, because the rules have ended or not begun.
+///
+/// Without any rules a device enrolls and waits for the first ones, so that is not refused. Neither is an Apple
+/// device: one that only MDM manages never reads the rules, and works whatever their dates are. A device that says
+/// it is one gains nothing, because it checks the dates itself.
+fn refuse_unusable_rules(
+    state: &AppState,
+    policy: &vigil_core::PolicyBundle,
+    user_id: &str,
+    platform: &str,
+    now: u64,
+) -> Result<(), ApiError> {
+    if matches!(platform, "ios" | "macos") || vigil_core::check_policy_validity(policy, now).is_ok()
+    {
+        return Ok(());
+    }
+    let (reason, message) = if now < policy.not_before {
+        (
+            "rules_not_begun",
+            "the rules for this person have not begun yet, so the setup could not finish. Try again once they \
+             have begun, or ask the moderator to publish rules that are valid now. The enrollment token was not \
+             used up",
+        )
+    } else {
+        (
+            "rules_ended",
+            "the rules for this person have ended, so the setup could not finish. The moderator has to sign and \
+             publish new rules. Then try again. The enrollment token was not used up",
+        )
+    };
+    state.refusals.record(
+        &state.db,
+        &Refusal::EnrollmentRules {
+            user_id: user_id.to_owned(),
+            reason,
+        },
+        now,
+    )?;
+    Err(ApiError::Conflict(message.to_owned()))
 }
 
 /// `platform` as it may appear in the audit log, which holds no text that a device chose.

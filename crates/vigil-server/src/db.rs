@@ -284,6 +284,10 @@ pub struct DeviceRecord {
     pub enrolled_at: u64,
     /// Clean unenrollment Unix timestamp, if unenrolled.
     pub unenrolled_at: Option<u64>,
+    /// Whether the server has nothing from the device since it was enrolled: no heartbeat, no event and no MDM
+    /// check-in. It explains [`Self::deadman_state`] and changes nothing about it.
+    #[serde(default)]
+    pub setup_unfinished: bool,
 }
 
 /// Stored signed policy bundle record.
@@ -2259,6 +2263,20 @@ impl Database {
         })
     }
 
+    /// Read an enrollment token that could be used at `now_ts`, without using it up.
+    ///
+    /// # Errors
+    ///
+    /// Returns the same errors as [`Self::consume_enrollment_token`].
+    #[allow(clippy::missing_panics_doc)]
+    pub fn usable_enrollment_token(
+        &self,
+        raw_token: &str,
+        now_ts: u64,
+    ) -> Result<EnrollmentTokenRecord, DbError> {
+        read_usable_token(&self.conn.lock().expect("db lock"), raw_token, now_ts)
+    }
+
     /// Atomically validate and consume a single-use enrollment token at `now_ts`.
     ///
     /// # Errors
@@ -2272,51 +2290,14 @@ impl Database {
         raw_token: &str,
         now_ts: u64,
     ) -> Result<EnrollmentTokenRecord, DbError> {
-        let token_hash = sha256_hex(raw_token.as_bytes());
         let conn = self.conn.lock().expect("db lock");
-        let rec: Option<EnrollmentTokenRecord> = conn
-            .query_row(
-                "SELECT token_hash, user_id, moderator_id, expected_tier, expires_at, consumed_at
-                 FROM enrollment_tokens WHERE token_hash = ?1",
-                params![token_hash],
-                |r| {
-                    Ok(EnrollmentTokenRecord {
-                        token_hash: r.get(0)?,
-                        user_id: r.get(1)?,
-                        moderator_id: r.get(2)?,
-                        expected_tier: r.get(3)?,
-                        expires_at: from_i64(r.get(4)?),
-                        consumed_at: r.get::<_, Option<i64>>(5)?.map(from_i64),
-                    })
-                },
-            )
-            .optional()?;
-
-        let mut rec =
-            rec.ok_or_else(|| DbError::NotFound("invalid enrollment token".to_owned()))?;
-        if rec.consumed_at.is_some() {
-            return Err(DbError::Conflict(
-                "enrollment token already consumed".to_owned(),
-            ));
-        }
-        if now_ts > rec.expires_at {
-            return Err(DbError::Conflict("enrollment token expired".to_owned()));
-        }
-        if !holds_acting_role(&conn, &rec.moderator_id, &rec.user_id)? {
-            return Err(DbError::Conflict(
-                "the moderator who created this enrollment token may no longer act for the user"
-                    .to_owned(),
-            ));
-        }
-
+        let mut rec = read_usable_token(&conn, raw_token, now_ts)?;
         let updated = conn.execute(
             "UPDATE enrollment_tokens SET consumed_at = ?1 WHERE token_hash = ?2 AND consumed_at IS NULL",
             params![to_i64(now_ts), rec.token_hash],
         )?;
         if updated != 1 {
-            return Err(DbError::Conflict(
-                "enrollment token already consumed".to_owned(),
-            ));
+            return Err(DbError::Conflict(TOKEN_USED.to_owned()));
         }
         rec.consumed_at = Some(now_ts);
         Ok(rec)
@@ -2366,6 +2347,7 @@ impl Database {
             active_policy_version: 0,
             enrolled_at: dev.enrolled_at,
             unenrolled_at: None,
+            setup_unfinished: true,
         })
     }
 
@@ -2442,11 +2424,14 @@ impl Database {
     pub fn get_device(&self, device_id: &str) -> Result<Option<DeviceRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         conn.query_row(
-            "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
+            &format!(
+                "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
                     protection_tier, last_heartbeat_at, last_heartbeat_seq,
                     heartbeat_grace_sec, deadman_state, active_policy_version,
-                    enrolled_at, unenrolled_at
-             FROM devices WHERE id = ?1",
+                    enrolled_at, unenrolled_at,
+                    {SETUP_UNFINISHED}
+             FROM devices d WHERE id = ?1"
+            ),
             params![device_id],
             map_device,
         )
@@ -2463,27 +2448,29 @@ impl Database {
     pub fn list_devices(&self, moderator_id: Option<&str>) -> Result<Vec<DeviceRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         if let Some(mod_id) = moderator_id {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT d.id, d.user_id, d.name, d.platform, d.device_pk_b64, d.offline_secret_enc,
                         d.protection_tier, d.last_heartbeat_at, d.last_heartbeat_seq,
                         d.heartbeat_grace_sec, d.deadman_state, d.active_policy_version,
-                        d.enrolled_at, d.unenrolled_at
+                        d.enrolled_at, d.unenrolled_at,
+                        {SETUP_UNFINISHED}
                  FROM devices d
                  JOIN moderator_assignments ma ON ma.user_id = d.user_id
                  WHERE ma.moderator_id = ?1
-                 ORDER BY d.enrolled_at DESC",
-            )?;
+                 ORDER BY d.enrolled_at DESC"
+            ))?;
             let rows = stmt.query_map(params![mod_id], map_device)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
         } else {
-            let mut stmt = conn.prepare(
+            let mut stmt = conn.prepare(&format!(
                 "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
                         protection_tier, last_heartbeat_at, last_heartbeat_seq,
                         heartbeat_grace_sec, deadman_state, active_policy_version,
-                        enrolled_at, unenrolled_at
-                 FROM devices
-                 ORDER BY enrolled_at DESC",
-            )?;
+                        enrolled_at, unenrolled_at,
+                        {SETUP_UNFINISHED}
+                 FROM devices d
+                 ORDER BY enrolled_at DESC"
+            ))?;
             let rows = stmt.query_map([], map_device)?;
             rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
         }
@@ -2497,13 +2484,14 @@ impl Database {
     #[allow(clippy::missing_panics_doc)]
     pub fn list_devices_for_user(&self, user_id: &str) -> Result<Vec<DeviceRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
+        let mut stmt = conn.prepare(&format!(
             "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
                     protection_tier, last_heartbeat_at, last_heartbeat_seq,
                     heartbeat_grace_sec, deadman_state, active_policy_version,
-                    enrolled_at, unenrolled_at
-             FROM devices WHERE user_id = ?1 ORDER BY enrolled_at DESC",
-        )?;
+                    enrolled_at, unenrolled_at,
+                    {SETUP_UNFINISHED}
+             FROM devices d WHERE user_id = ?1 ORDER BY enrolled_at DESC"
+        ))?;
         let rows = stmt.query_map(params![user_id], map_device)?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)
     }
@@ -4306,6 +4294,17 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
             continue;
         }
         match dev.deadman_state.as_str() {
+            // As urgent as the state is without the explanation.
+            state @ ("missing" | "unknown") if dev.setup_unfinished => items.push(TriageItem {
+                device_id: dev.id.clone(),
+                device_name: dev.name.clone(),
+                platform: dev.platform.clone(),
+                category: "deadman".to_owned(),
+                severity: if state == "missing" { "critical" } else { "warn" }.to_owned(),
+                headline: format!("The setup of {} did not finish", dev.name),
+                next_step: "It never sent a report, so it is not protected. Read what Vigil says on the device, and start Vigil there again. If it has to be set up again, create a new enrollment token. This entry stays in the record."
+                    .to_owned(),
+            }),
             "missing" => items.push(TriageItem {
                 device_id: dev.id.clone(),
                 device_name: dev.name.clone(),
@@ -4531,7 +4530,65 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
         active_policy_version: from_i64(r.get(11)?),
         enrolled_at: from_i64(r.get(12)?),
         unenrolled_at: r.get::<_, Option<i64>>(13)?.map(from_i64),
+        setup_unfinished: r.get(14)?,
     })
+}
+
+/// Whether the server has nothing from the device `d`: the last column that [`map_device`] reads. An event of any
+/// kind but the server's own report of the silence came from the device.
+const SETUP_UNFINISHED: &str = "d.last_heartbeat_at IS NULL
+    AND NOT EXISTS (
+        SELECT 1 FROM tamper_events e WHERE e.device_id = d.id AND e.kind <> 'CRITICAL_DEADMAN'
+    )
+    AND NOT EXISTS (SELECT 1 FROM mdm_enrollments m WHERE m.device_id = d.id)";
+
+const TOKEN_USED: &str = "this enrollment token was already used; ask the moderator for a new one";
+
+fn read_usable_token(
+    conn: &Connection,
+    raw_token: &str,
+    now_ts: u64,
+) -> Result<EnrollmentTokenRecord, DbError> {
+    let rec = conn
+        .query_row(
+            "SELECT token_hash, user_id, moderator_id, expected_tier, expires_at, consumed_at
+             FROM enrollment_tokens WHERE token_hash = ?1",
+            params![sha256_hex(raw_token.as_bytes())],
+            |r| {
+                Ok(EnrollmentTokenRecord {
+                    token_hash: r.get(0)?,
+                    user_id: r.get(1)?,
+                    moderator_id: r.get(2)?,
+                    expected_tier: r.get(3)?,
+                    expires_at: from_i64(r.get(4)?),
+                    consumed_at: r.get::<_, Option<i64>>(5)?.map(from_i64),
+                })
+            },
+        )
+        .optional()?
+        .ok_or_else(|| {
+            DbError::NotFound(
+                "this server does not know the enrollment token; check that all of it was copied, \
+                 or ask the moderator for a new one"
+                    .to_owned(),
+            )
+        })?;
+    if rec.consumed_at.is_some() {
+        return Err(DbError::Conflict(TOKEN_USED.to_owned()));
+    }
+    if now_ts > rec.expires_at {
+        return Err(DbError::Conflict(
+            "this enrollment token has expired; ask the moderator for a new one".to_owned(),
+        ));
+    }
+    if !holds_acting_role(conn, &rec.moderator_id, &rec.user_id)? {
+        return Err(DbError::Conflict(
+            "the moderator who created this enrollment token may no longer act for the user; ask a \
+             moderator who may for a new one"
+                .to_owned(),
+        ));
+    }
+    Ok(rec)
 }
 
 /// Whether a policy for all devices of a user, signed with `moderator_key_id`, applies to any of them.

@@ -120,7 +120,8 @@ lost key does not make the device impossible to release. Without any, it cannot 
 [Who can release a device](./architecture/trust-and-keys.md#who-can-release-a-device).
 
 The enrollment token is read from the environment once, on the first start, without appearing on the daemon's
-command line. The daemon then continues from `/var/lib/vigil`, so remove that line afterwards.
+command line. The daemon then continues from `/var/lib/vigil`, so remove that line afterwards. If the setup does not
+finish, the log says why and what to do next: `sudo journalctl -u vigil-daemon.service -n 20`.
 
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 

@@ -112,6 +112,24 @@ pub enum DaemonError {
     #[error("control-plane HTTP error: {0}")]
     Http(String),
 
+    /// The server did not take the device. Holds what the server says has to be done.
+    #[error("the server refused to set up this device ({status}): {reason}")]
+    EnrollmentRefused {
+        /// HTTP status of the answer.
+        status: StatusCode,
+        /// The server's reason.
+        reason: String,
+    },
+
+    /// The server took the device and used up the token, and the device could not go on.
+    #[error("the setup of this device did not finish: {cause}. {next_step}")]
+    SetupUnfinished {
+        /// What went wrong on the device.
+        cause: Box<DaemonError>,
+        /// What to do about it.
+        next_step: &'static str,
+    },
+
     /// The state directory cannot be used.
     #[error("state error: {0}")]
     State(#[from] StateError),
@@ -132,6 +150,23 @@ impl From<EnrollmentError> for DaemonError {
             EnrollmentError::Offline(err) => Self::Offline(err),
             EnrollmentError::ModeratorNotAHolder => Self::InvalidState(error.to_string()),
         }
+    }
+}
+
+const NEEDS_NEW_TOKEN: &str = "The enrollment token is used up. Solve this, ask the moderator for a new token and set \
+     this device up again. The first attempt stays in the console";
+const COMPARE_KEY: &str = "The enrollment token is used up. Compare the moderator key in the settings of this device \
+     with the moderator's own copy, then ask for a new token and set this device up again. The first attempt stays in \
+     the console";
+const NEEDS_NEW_RULES: &str = "The moderator has to publish rules that this device can use now. This device is in the \
+     console already and needs no new token: start Vigil on it again";
+const START_AGAIN: &str = "Solve this, then start Vigil on this device again. It is in the console already and needs \
+     no new token";
+
+fn setup_unfinished(cause: DaemonError, next_step: &'static str) -> DaemonError {
+    DaemonError::SetupUnfinished {
+        cause: Box::new(cause),
+        next_step,
     }
 }
 
@@ -532,18 +567,23 @@ impl DaemonAgent {
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
-            return Err(DaemonError::Http(format!(
-                "enrollment failed ({status}): {text}"
-            )));
+            let reason = serde_json::from_str::<serde_json::Value>(&text)
+                .ok()
+                .and_then(|answer| answer["error"].as_str().map(str::to_owned))
+                .unwrap_or(text);
+            return Err(DaemonError::EnrollmentRefused { status, reason });
         }
 
+        // From here on the token is used up.
         let answer: EnrollmentAnswer = resp
             .json()
             .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+            .map_err(|e| setup_unfinished(DaemonError::Http(e.to_string()), NEEDS_NEW_TOKEN))?;
         let answered_after = asked.elapsed();
 
-        let enrolled = answer.verify(&opts.pinned_moderator_pk)?;
+        let enrolled = answer
+            .verify(&opts.pinned_moderator_pk)
+            .map_err(|e| setup_unfinished(e.into(), COMPARE_KEY))?;
         let clock = DeviceClock::at_enrollment(enrolled.server_unix_ts, monotonic_now_secs);
         let mut agent = Self::assemble(
             opts,
@@ -565,20 +605,27 @@ impl DaemonAgent {
             answered_after,
             wall_now_unix_ts,
         );
-        // The token is used up, so the device has to be saved before anything else can fail.
+        // The device has to be saved before anything else can fail.
         agent.use_store(store, GrantUses::default());
         if let Some(store) = &agent.store {
-            store.remove_release_proof()?;
+            store
+                .remove_release_proof()
+                .map_err(|e| setup_unfinished(e.into(), NEEDS_NEW_TOKEN))?;
         }
-        agent.try_save(false)?;
+        agent
+            .try_save(false)
+            .map_err(|e| setup_unfinished(e.into(), NEEDS_NEW_TOKEN))?;
 
         if let Some(env) = enrolled.initial_policy {
             let now = clock_health.trusted_now();
-            let verified = agent.check_policy(&env, Some(now)).inspect_err(|err| {
-                agent.report_refused_policy(&env, err, now);
+            let verified = agent.check_policy(&env, Some(now)).map_err(|err| {
+                agent.report_refused_policy(&env, &err, now);
+                setup_unfinished(err.into(), NEEDS_NEW_RULES)
             })?;
             agent.fetch_first_list(&verified.policy).await;
-            agent.adopt_policy(env, verified)?;
+            agent
+                .adopt_policy(env, verified)
+                .map_err(|e| setup_unfinished(e, START_AGAIN))?;
         }
         Ok(agent)
     }

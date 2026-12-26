@@ -302,10 +302,11 @@ others still have theirs.
    itself comes from the server, so a changed server could still write other keys. The moderator therefore compares every
    key in the file with a copy saved elsewhere, or fills in the file by hand.
 3. The device generates its key and posts the token and its public key to `/api/v1/enroll`.
-4. The server consumes the token, creates the device and returns the moderator's public key, its own
+4. The server checks the token, and [whether the setup can finish](./server.md#enrollments-that-cannot-finish). If so,
+   it consumes the token, creates the device and returns the moderator's public key, its own
    public key, the offline secret, the latest user-wide policy and a signed time.
 5. The device compares the returned moderator key with the one it was given in step 2. If they differ,
-   enrollment fails.
+   enrollment fails. The token is used up by then, so the daemon says to compare the keys and ask for a new token.
 
 After this the device has pinned **one** moderator key, the only one whose policies and grants it accepts, and
 the set of keys that can release it together. The server key is accepted as delivered in the response, not checked against a separate

@@ -20,6 +20,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     formatDuration,
     limitEnforcementHtml,
     deviceLabels,
+    deviceStateHtml,
     localDay,
     localTime,
     moodBadgeHtml,
@@ -223,6 +224,19 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       stateBadgeHtml("future_state"),
       '<span class="badge badge-bad">future_state</span>'
     );
+
+    const deviceState = (deadman_state, setup_unfinished) => deviceStateHtml({ deadman_state, setup_unfinished });
+    for (const state of ["unknown", "missing"]) {
+      assert.equal(
+        deviceState(state, true),
+        `<span class="badge badge-bad" title="${state}">Setup did not finish</span>`
+      );
+      assert.equal(deviceState(state, false), stateBadgeHtml(state));
+    }
+    // A state that says more is never replaced.
+    for (const state of ["tamper_suspected", "degraded", "unenrolled", "<b>"]) {
+      assert.equal(deviceState(state, true), stateBadgeHtml(state));
+    }
 
     assert.equal(
       severityBadgeHtml("WARN"),

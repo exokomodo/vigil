@@ -16,7 +16,7 @@ import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
-import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
@@ -478,7 +478,7 @@ function renderDevices(devices, releaseKeys, coverage, categories, limits) {
         <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
-        <td>${stateBadgeHtml(d.deadman_state)}</td>
+        <td>${deviceStateHtml(d)}</td>
         <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
@@ -805,7 +805,7 @@ function renderUserSummary(summary) {
           </div>
           <div class="actions">
             ${tierBadgeHtml(d.protection_tier)}
-            ${stateBadgeHtml(d.deadman_state)}
+            ${deviceStateHtml(d)}
             ${releaseBadge(d, summary.release_keys ?? [])}
           </div>
         </div>`)

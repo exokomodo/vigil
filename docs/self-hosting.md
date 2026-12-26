@@ -574,8 +574,8 @@ Now set up the first device. The console writes its settings under **Add a Perso
 ### Change or renew the rules
 
 **Rules end 90 days after they were made.** A device keeps the ones it has. A new device cannot join with rules that have
-ended: it stops with `policy is outside its validity window`, and leaves an entry in the console that is later reported
-as missing. The lists of sites also grow old. So the moderator publishes new rules at least every 90 days, better every
+ended: the server refuses it and says that the moderator has to publish new ones. The enrollment token is not used up, so
+the setup works with the same token once they are published, if the token has not expired by then. The lists of sites also grow old. So the moderator publishes new rules at least every 90 days, better every
 month:
 
 1. To change something, edit `rules-next.json` in a text editor. To only renew the rules, leave it as it is.
@@ -1059,8 +1059,11 @@ back, **Silent Periods** keeps the time for good, with the likely cause.
 
 The other states that need a look:
 
-- **Unknown:** the device never sent a report, or did not say whether it is protected. If it stays, the setup did not
-  finish.
+- **Setup did not finish:** the device was added and never sent a report, so it is not protected. A new device shows
+  this until its first report. If it stays, read what Vigil says on the device. On Linux, `sudo journalctl -u vigil-daemon -n 20`
+  shows it, with what to do next. It alerts like a missing device, and the entry stays in the record. A second setup with
+  a new token makes an entry of its own.
+- **Unknown:** the device did not say whether all of its protection works.
 - **Degraded:** it reports, but part of the protection does not work. The console says which part.
 - **Tamper suspected:** a report did not fit the ones before it. The moderator looks at the events in the console.
 - **Released:** this is final. To protect the device again, set it up again.

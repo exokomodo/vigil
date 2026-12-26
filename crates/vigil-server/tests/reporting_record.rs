@@ -709,7 +709,7 @@ async fn what_no_device_has_reported_is_unknown_in_the_digest() {
     for item in triage {
         let headline = item["headline"].as_str().expect("headline");
         assert!(
-            headline.ends_with("has not reported since it was enrolled"),
+            headline.starts_with("The setup of ") && headline.ends_with(" did not finish"),
             "{headline}"
         );
         assert_eq!(item["severity"], "warn");
