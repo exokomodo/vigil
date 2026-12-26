@@ -1,9 +1,12 @@
 //! End-to-end CLI integration tests for `vigilctl`.
 
 use std::fs;
+use std::io::{Read as _, Write as _};
+use std::net::TcpListener;
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::thread;
 
 use serde_json::Value;
 use vigil_core::{
@@ -1045,6 +1048,116 @@ apps = ["category:games"]
         );
     }
 
+    let _ = fs::remove_dir_all(&dir);
+}
+
+/// Answer every request on loopback with `body`, and return the address.
+fn serve_text(body: &'static str) -> String {
+    let listener = TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = listener.local_addr().expect("address");
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            let mut stream = stream.expect("connection");
+            let mut request = [0; 2048];
+            let _ = stream.read(&mut request);
+            let head = format!(
+                "HTTP/1.1 200 OK\r\nContent-Length: {}\r\nConnection: close",
+                body.len()
+            );
+            let _ = write!(stream, "{head}\r\n\r\n{body}");
+        }
+    });
+    format!("http://{address}/list")
+}
+
+#[test]
+fn cli_fetch_lists_compiles_a_checked_list_and_prepares_the_policy() {
+    let dir = unique_temp_dir("fetch-lists");
+    let path = |name: &str| dir.join(name).to_str().expect("path utf8").to_owned();
+    let vigilctl = |args: &[&str]| {
+        Command::new(vigilctl_bin())
+            .args(args)
+            .output()
+            .expect("run vigilctl")
+    };
+    let write_sources = |url: &str, must_have: &str| {
+        let text = format!(
+            "schema_version = 1\nlicense = \"CC0-1.0\"\nhelp_sites = [\"help.test\"]\n[[sources]]\n\
+             id = \"bets\"\ncategories = [\"gambling\"]\nurl = \"{url}\"\nhomepage = \"https://l.test\"\n\
+             licence = \"MIT\"\nmin_entries = 1\nmust_have = [\"{must_have}\"]\n"
+        );
+        fs::write(path("sources.toml"), text).expect("write");
+    };
+    let output = vigilctl(&["init-policy", "--user-id", "usr_01", "--format", "json"]);
+    let mut policy: Value = serde_json::from_slice(&output.stdout).expect("policy");
+    policy["categories"]["deny"] = serde_json::json!(["gambling", "adult"]);
+    fs::write(path("policy.json"), policy.to_string()).expect("write");
+
+    let (sources, list, next) = (path("sources.toml"), path("lists.blk"), path("next.json"));
+    let (policy_path, key) = (path("policy.json"), path("key.json"));
+    let fetch = ["fetch-lists", "--sources", &sources, "--out", &list];
+    let prepare = [
+        &fetch[..],
+        &["--policy", &policy_path, "--policy-out", &next],
+    ]
+    .concat();
+
+    write_sources(
+        &serve_text("# Last modified: today\nbets.test\nhelp.test\n"),
+        "bets.test",
+    );
+    let output = vigilctl(&prepare);
+    let warnings = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{warnings}");
+    assert!(
+        warnings.contains("nothing will block them: adult"),
+        "{warnings}"
+    );
+    let summary: Value = serde_json::from_slice(&output.stdout).expect("summary");
+    assert_eq!(summary["sources"][0]["last_modified"], "today");
+    assert_eq!(
+        summary["sources"][0]["help_sites_kept_open"][0],
+        "help.test"
+    );
+    let note = fs::read(path("lists.blk.sources.json")).expect("note");
+    assert_eq!(
+        serde_json::from_slice::<Value>(&note).expect("note"),
+        summary
+    );
+    let prepared: Value = serde_json::from_slice(&fs::read(&next).expect("next")).expect("json");
+    let version = policy["policy_version"].as_u64().expect("version");
+    assert_eq!(prepared["policy_version"], version + 1);
+    assert_eq!(
+        prepared["categories"]["list_bundle_sha256"],
+        summary["payload_sha256"]
+    );
+
+    // What it prepared can be signed as it is.
+    assert!(vigilctl(&["keygen", "--out", &key]).status.success());
+    let sign = [
+        "sign-policy",
+        "--policy",
+        &next,
+        "--key",
+        &key,
+        "--category-list",
+        &list,
+    ];
+    let output = vigilctl(&sign);
+    assert!(output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("no sites for them: adult"));
+
+    // A list that fails a check, or cannot be fetched safely, leaves the old one alone.
+    let before = fs::read(&list).expect("list");
+    write_sources(&serve_text("other.test\n"), "bets.test");
+    assert_refused(&fetch, "does not have bets.test");
+    write_sources("http://lists.example.test/list", "bets.test");
+    assert_refused(&fetch, "cannot download the list bets");
+    assert_refused(
+        &[&fetch[..], &["--category", "nothing"]].concat(),
+        "no source for nothing",
+    );
+    assert_eq!(fs::read(&list).expect("list"), before);
     let _ = fs::remove_dir_all(&dir);
 }
 

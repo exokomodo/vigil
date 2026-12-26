@@ -1,0 +1,409 @@
+//! Where lists of sites for categories come from, and the checks that a downloaded list has to pass.
+
+use std::collections::BTreeSet;
+
+use serde::{Deserialize, Serialize};
+
+use crate::blocklist::{BlocklistBuilder, BlocklistError, BlocklistRef};
+
+const BUNDLED_LIST_SOURCES_TOML: &str = include_str!("../../../data/list-sources.toml");
+
+/// Longest version text taken from a list.
+const MAX_VERSION_CHARS: usize = 64;
+
+/// Lines per thousand that may be unreadable before a list is refused.
+const MAX_UNREADABLE_PER_THOUSAND: usize = 10;
+
+/// A list that somebody maintains, and the categories that its sites belong to.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListSource {
+    /// Short name of the list.
+    pub id: String,
+    /// Every site of the list is in each of these categories.
+    pub categories: Vec<String>,
+    /// Where to download the list, as text with one site per line.
+    pub url: String,
+    /// Where its maintainers describe it.
+    pub homepage: String,
+    /// Licence of the list.
+    pub licence: String,
+    /// Whether an entry stands for everything under it too.
+    #[serde(default)]
+    pub covers_subdomains: bool,
+    /// Fewest entries of a complete list.
+    pub min_entries: usize,
+    /// Sites that a working list has.
+    pub must_have: Vec<String>,
+}
+
+/// The lists to choose from, and the sites that none of them may block.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ListSources {
+    /// Version of this file's layout.
+    pub schema_version: u32,
+    /// Licence of this file, and not of the lists.
+    pub license: String,
+    /// Places to get help, which are taken out of every list, `www.` included. Other names below them are
+    /// not: some are DNS servers, which would be a way around the filter.
+    #[serde(default)]
+    pub help_sites: Vec<String>,
+    /// A list that blocks one of these is refused.
+    #[serde(default)]
+    pub ordinary_sites: Vec<String>,
+    /// The lists.
+    pub sources: Vec<ListSource>,
+}
+
+/// What was taken from one list.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct ListSourceSummary {
+    /// [`ListSource::id`].
+    pub id: String,
+    /// [`ListSource::categories`].
+    pub categories: Vec<String>,
+    /// [`ListSource::homepage`].
+    pub homepage: String,
+    /// [`ListSource::licence`].
+    pub licence: String,
+    /// When the maintainers last changed the list, in their words, or `None` if it does not say.
+    pub last_modified: Option<String>,
+    /// Entries taken over.
+    pub entries: usize,
+    /// Lines that name no site and were left out.
+    pub unreadable_lines: usize,
+    /// Entries that were left out because they would block a place to get help.
+    pub help_sites_kept_open: Vec<String>,
+}
+
+/// Why lists cannot be compiled.
+#[derive(Debug, thiserror::Error)]
+pub enum ListSourceError {
+    /// The file with the sources cannot be read.
+    #[error("the file with the list sources is not valid: {0}")]
+    InvalidSources(#[from] toml::de::Error),
+    /// The list is much shorter than it should be.
+    #[error("the list {id} has {entries} entries and should have at least {min_entries}")]
+    TooShort {
+        /// Name of the list.
+        id: String,
+        /// Entries found.
+        entries: usize,
+        /// [`ListSource::min_entries`].
+        min_entries: usize,
+    },
+    /// Too many lines name no site, so it is not such a list.
+    #[error("{unreadable} lines of the list {id} name no site")]
+    Unreadable {
+        /// Name of the list.
+        id: String,
+        /// Number of such lines.
+        unreadable: usize,
+    },
+    /// The list does not block a site that it is meant to block.
+    #[error("the list {id} does not have {site}")]
+    SiteMissing {
+        /// Name of the list.
+        id: String,
+        /// The first such site.
+        site: String,
+    },
+    /// The list blocks a site that has to stay open.
+    #[error("the list {id} would block {site}")]
+    BlocksTooMuch {
+        /// Name of the list.
+        id: String,
+        /// The first such site.
+        site: String,
+    },
+    /// The compiled list cannot be built.
+    #[error(transparent)]
+    Blocklist(#[from] BlocklistError),
+}
+
+impl ListSources {
+    /// The sources that Vigil recommends.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ListSourceError::InvalidSources`] if the bundled file is invalid, which a test rules out.
+    pub fn bundled() -> Result<Self, ListSourceError> {
+        Self::from_toml(BUNDLED_LIST_SOURCES_TOML)
+    }
+
+    /// Read sources from a file with the layout of `data/list-sources.toml`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ListSourceError::InvalidSources`] if `text` has another layout.
+    pub fn from_toml(text: &str) -> Result<Self, ListSourceError> {
+        Ok(toml::from_str(text)?)
+    }
+
+    /// The lists with sites for any of `categories`.
+    #[must_use]
+    pub fn for_categories(&self, categories: &BTreeSet<String>) -> Vec<&ListSource> {
+        self.sources
+            .iter()
+            .filter(|source| source.categories.iter().any(|c| categories.contains(c)))
+            .collect()
+    }
+
+    /// Check each downloaded list and compile all of them into one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ListSourceError`] if a list fails a check. Nothing is compiled then.
+    pub fn compile(
+        &self,
+        downloads: &[(&ListSource, String)],
+    ) -> Result<(Vec<u8>, Vec<ListSourceSummary>), ListSourceError> {
+        let mut all = BlocklistBuilder::new();
+        let mut summaries = Vec::new();
+        for (source, text) in downloads {
+            let (rules, summary) = self.read(source, text)?;
+            for category in &source.categories {
+                for rule in &rules {
+                    all.add_rule(rule, category)?;
+                }
+            }
+            summaries.push(summary);
+        }
+        Ok((all.build()?, summaries))
+    }
+
+    fn read(
+        &self,
+        source: &ListSource,
+        text: &str,
+    ) -> Result<(Vec<String>, ListSourceSummary), ListSourceError> {
+        let id = || source.id.clone();
+        let mut alone = BlocklistBuilder::new();
+        let mut rules = Vec::new();
+        let mut unreadable = 0;
+        let mut help_sites_kept_open = Vec::new();
+        for line in text.lines() {
+            let line = line.split('#').next().unwrap_or_default().trim();
+            if line.is_empty() {
+                continue;
+            }
+            let Some(rule) = rule(line, source.covers_subdomains) else {
+                unreadable += 1;
+                continue;
+            };
+            let name = rule.strip_prefix("*.").unwrap_or(&rule);
+            let site = name.strip_prefix("www.").unwrap_or(name);
+            if self.help_sites.iter().any(|help| help == site) {
+                help_sites_kept_open.push(name.to_owned());
+            } else if alone.add_rule(&rule, "any").is_ok() {
+                rules.push(rule);
+            } else {
+                unreadable += 1;
+            }
+        }
+        if unreadable * 1000 > (rules.len() + unreadable) * MAX_UNREADABLE_PER_THOUSAND {
+            return Err(ListSourceError::Unreadable {
+                id: id(),
+                unreadable,
+            });
+        }
+        if rules.len() < source.min_entries {
+            return Err(ListSourceError::TooShort {
+                id: id(),
+                entries: rules.len(),
+                min_entries: source.min_entries,
+            });
+        }
+
+        let compiled = alone.build()?;
+        let list = BlocklistRef::parse(&compiled)?;
+        let blocks = |site: &&String| list.lookup_mask(site) != 0;
+        if let Some(site) = source.must_have.iter().find(|site| !blocks(site)) {
+            return Err(ListSourceError::SiteMissing {
+                id: id(),
+                site: site.clone(),
+            });
+        }
+        let mut stay_open = self.help_sites.iter().chain(&self.ordinary_sites);
+        if let Some(site) = stay_open.find(blocks) {
+            return Err(ListSourceError::BlocksTooMuch {
+                id: id(),
+                site: site.clone(),
+            });
+        }
+
+        let summary = ListSourceSummary {
+            id: id(),
+            categories: source.categories.clone(),
+            homepage: source.homepage.clone(),
+            licence: source.licence.clone(),
+            last_modified: last_modified(text),
+            entries: rules.len(),
+            unreadable_lines: unreadable,
+            help_sites_kept_open,
+        };
+        Ok((rules, summary))
+    }
+}
+
+/// The rule that a line of a list stands for: `example.com`, `*.example.com` or `0.0.0.0 example.com`.
+/// `None` if it names no site. A name without a dot would block a whole ending such as `.com`.
+fn rule(line: &str, covers_subdomains: bool) -> Option<String> {
+    let mut words = line.split_whitespace();
+    let mut name = words.next()?;
+    if matches!(name, "0.0.0.0" | "127.0.0.1") {
+        name = words.next()?;
+    }
+    if words.next().is_some() {
+        return None;
+    }
+    let name = name.to_ascii_lowercase();
+    let (is_wildcard, name) = name
+        .strip_prefix("*.")
+        .map_or((covers_subdomains, name.as_str()), |name| (true, name));
+    let is_address = name.parse::<std::net::IpAddr>().is_ok();
+    if is_address || !name.contains('.') {
+        return None;
+    }
+    Some(if is_wildcard {
+        format!("*.{name}")
+    } else {
+        name.to_owned()
+    })
+}
+
+/// The value of a `# Last modified:` comment. It is shown to people, so odd characters are left out.
+fn last_modified(text: &str) -> Option<String> {
+    let value = text
+        .lines()
+        .take_while(|line| line.starts_with('#') || line.trim().is_empty())
+        .find_map(|line| {
+            line.trim_start_matches('#')
+                .trim()
+                .strip_prefix("Last modified:")
+        })?;
+    let shown: String = value
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_graphic() || *c == ' ')
+        .take(MAX_VERSION_CHARS)
+        .collect();
+    (!shown.is_empty()).then_some(shown)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn sources(covers_subdomains: bool) -> ListSources {
+        ListSources {
+            schema_version: 1,
+            license: "CC0-1.0".to_owned(),
+            help_sites: vec!["help.test".to_owned()],
+            ordinary_sites: vec!["news.test".to_owned()],
+            sources: vec![ListSource {
+                id: "bets".to_owned(),
+                categories: vec!["gambling".to_owned(), "casino".to_owned()],
+                url: "https://lists.test/bets".to_owned(),
+                homepage: "https://lists.test".to_owned(),
+                licence: "MIT".to_owned(),
+                covers_subdomains,
+                min_entries: 2,
+                must_have: vec!["bet.test".to_owned()],
+            }],
+        }
+    }
+
+    fn compile(text: &str) -> Result<(Vec<u8>, Vec<ListSourceSummary>), ListSourceError> {
+        let sources = sources(true);
+        sources.compile(&[(&sources.sources[0], text.to_owned())])
+    }
+
+    #[test]
+    fn the_bundled_sources_are_valid_and_cover_the_standard_profile() {
+        let bundled = ListSources::bundled().expect("valid");
+        let ids: BTreeSet<_> = bundled.sources.iter().map(|s| &s.id).collect();
+        assert_eq!(ids.len(), bundled.sources.len());
+        for source in &bundled.sources {
+            crate::validate_https_url(&source.url).expect("https");
+            assert!(source.min_entries > 0 && !source.must_have.is_empty());
+            assert_ne!(source.licence, "");
+        }
+        for category in ["adult", "explicit-video", "proxy-bypass", "gambling"] {
+            let wanted = BTreeSet::from([category.to_owned()]);
+            assert_eq!(bundled.for_categories(&wanted).len(), 1, "{category}");
+        }
+        let unknown = BTreeSet::from(["dating-hookup".to_owned()]);
+        assert_eq!(bundled.for_categories(&unknown), Vec::<&ListSource>::new());
+    }
+
+    #[test]
+    fn a_good_list_is_compiled_for_each_of_its_categories() {
+        let text = "# Title: Bets\n# Last modified: 25 Dec 2026\u{1b}[31m\n\nbet.test\nCasino.test # x\n\
+                    0.0.0.0 poker.test\n*.slots.test\n";
+        let (bytes, summaries) = compile(text).expect("compile");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.categories(), ["casino", "gambling"]);
+        for site in [
+            "bet.test",
+            "www.bet.test",
+            "casino.test",
+            "poker.test",
+            "a.slots.test",
+        ] {
+            assert_eq!(
+                list.categories_for_mask(list.lookup_mask(site)).len(),
+                2,
+                "{site}"
+            );
+        }
+        assert_eq!(list.lookup_mask("news.test"), 0);
+        assert_eq!(summaries[0].entries, 4);
+        assert_eq!(
+            summaries[0].last_modified.as_deref(),
+            Some("25 Dec 2026[31m")
+        );
+    }
+
+    #[test]
+    fn entries_cover_one_name_unless_the_source_says_otherwise() {
+        let sources = sources(false);
+        let text = "bet.test\nother.test".to_owned();
+        let (bytes, _) = sources
+            .compile(&[(&sources.sources[0], text)])
+            .expect("compile");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_ne!(list.lookup_mask("bet.test"), 0);
+        assert_eq!(list.lookup_mask("www.bet.test"), 0);
+    }
+
+    #[test]
+    fn places_to_get_help_stay_open_and_are_named() {
+        let (bytes, summaries) =
+            compile("bet.test\nother.test\nhelp.test\nwww.help.test\ndns.help.test\nnothelp.test")
+                .expect("compile");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.lookup_mask("help.test"), 0);
+        assert_eq!(list.lookup_mask("www.help.test"), 0);
+        assert_ne!(list.lookup_mask("dns.help.test"), 0);
+        assert_ne!(list.lookup_mask("nothelp.test"), 0);
+        assert_eq!(
+            summaries[0].help_sites_kept_open,
+            ["help.test", "www.help.test"]
+        );
+    }
+
+    #[test]
+    fn a_broken_list_is_refused() {
+        let refusal = |text: &str| compile(text).expect_err("refuse").to_string();
+        assert!(refusal("bet.test").contains("at least 2"));
+        assert!(refusal("").contains("at least 2"));
+        assert!(refusal("a.test\nb.test").contains("does not have bet.test"));
+        assert!(refusal("bet.test\nb.test\nnews.test").contains("would block news.test"));
+        assert!(refusal("<html>\n<p>Not found\nbet.test\nb.test").contains("name no site"));
+        for whole_ending in ["test", "*.test"] {
+            assert!(refusal(&format!("bet.test\nb.test\n{whole_ending}")).contains("name no site"));
+        }
+    }
+}

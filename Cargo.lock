@@ -1930,11 +1930,13 @@ name = "vigil-cli"
 version = "0.2.0"
 dependencies = [
  "clap",
+ "reqwest",
  "rusqlite",
  "serde",
  "serde_json",
  "tempfile",
  "thiserror",
+ "tokio",
  "toml",
  "vigil-core",
  "vigil-server",
