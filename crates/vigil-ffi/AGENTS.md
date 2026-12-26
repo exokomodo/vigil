@@ -23,7 +23,8 @@ you are writing a rule here, it belongs in `vigil-core`.
 - **A missing blocklist is flagged, not ignored.** When a policy denies categories and names a list, the DNS, SNI and
   URL functions block every domain that no other rule decides if `lists_blk_b64` is absent. The reason is
   `blocklist_missing`, with a tamper kind. The rule is `evaluate_domain_requiring_blocklist` in `vigil-core`. A list
-  that is damaged or has another digest is an error.
+  that is damaged or has another digest is an error. A place to get help (`is_help_site`) is allowed in all these cases,
+  with the same reason and tamper kind, so a caller has to report the kind of an allowed answer too.
 - **QUIC without a readable server name follows `block_quic_for_monitored`.** With that setting on,
   `vigil_ffi_evaluate_sni` blocks it on every port and returns a tamper kind. The rule is `check_unnamed_quic` in
   `vigil-core`.

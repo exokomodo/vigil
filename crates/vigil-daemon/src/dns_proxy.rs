@@ -99,11 +99,12 @@ impl EnforcementRuntime {
         self.evaluator = PolicyEvaluator::new(policy).with_grants(others);
     }
 
-    /// Whether `name` is blocked. A single-use grant is used only when nothing else allows the name.
+    /// Whether `name` is blocked, which is what the lookup of `asked` leads to, or `asked` itself. A
+    /// single-use grant is used only when nothing else allows the name.
     ///
     /// `for_server` says that the lookup is for the Vigil server, which a missing category list does not
     /// block. Every other rule applies to it.
-    fn denies(&self, name: &str, for_server: bool, ledger: &GrantLedger) -> bool {
+    fn denies(&self, asked: &str, name: &str, for_server: bool, ledger: &GrantLedger) -> bool {
         let categories: Vec<&str> = self
             .domain_categories
             .get(name)
@@ -112,7 +113,8 @@ impl EnforcementRuntime {
             .map(String::as_str)
             .collect();
         let list = self.category_list.as_deref().map(Blocklist::view);
-        let decision = self.evaluator.evaluate_domain_requiring_blocklist(
+        let decision = self.evaluator.evaluate_alias_requiring_blocklist(
+            asked,
             name,
             &categories,
             list.as_ref(),
@@ -366,7 +368,7 @@ impl DnsProxy {
             let denied = bypass.is_none()
                 && targets
                     .iter()
-                    .any(|target| rt.denies(target, for_server, &self.grant_ledger));
+                    .any(|target| rt.denies(domain, target, for_server, &self.grant_ledger));
             (bypass, denied)
         };
         if let Some((target, finding)) = bypass {
@@ -404,7 +406,12 @@ impl DnsProxy {
             let for_server = self.is_server_host(&question.name);
             let denied = bypass.is_none()
                 && !is_probe
-                && rt.denies(&question.name, for_server, &self.grant_ledger);
+                && rt.denies(
+                    &question.name,
+                    &question.name,
+                    for_server,
+                    &self.grant_ledger,
+                );
             let ss = self
                 .safesearch_map
                 .lookup_rewrite(&question.name, &rt.evaluator.policy().safesearch)
@@ -968,6 +975,8 @@ mod tests {
         let aliases = [
             ("vigil.example.test", "edge.hosting.test"),
             ("docs.rs", "edge.hosting.test"),
+            ("www.988lifeline.org", "edge.hosting.test"),
+            ("lookalike.test", "988lifeline.org"),
         ];
         let proxy = proxy_with(policy.clone(), &aliases);
         assert_rcodes(
@@ -979,6 +988,13 @@ mod tests {
                 ("edge.hosting.test", RCODE_NXDOMAIN),
                 ("docs.rs", RCODE_NXDOMAIN),
                 ("other.docs.rs", RCODE_NXDOMAIN),
+                // Places to get help, and names that only look like one.
+                ("988lifeline.org", RCODE_NOERROR),
+                ("www.988lifeline.org", RCODE_NOERROR),
+                ("not988lifeline.org", RCODE_NXDOMAIN),
+                ("988lifeline.org.example.test", RCODE_NXDOMAIN),
+                ("lookalike.test", RCODE_NXDOMAIN),
+                ("dns.gamban.com", RCODE_NXDOMAIN),
             ],
         )
         .await;
@@ -986,6 +1002,10 @@ mod tests {
         policy.domains.deny = vec!["edge.hosting.test".to_owned()];
         proxy.update_policy(policy.clone(), Vec::new(), None);
         assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);
+        assert_eq!(rcode(&proxy, "www.988lifeline.org").await, RCODE_NXDOMAIN);
+        policy.domains.deny = vec!["988lifeline.org".to_owned()];
+        proxy.update_policy(policy.clone(), Vec::new(), None);
+        assert_eq!(rcode(&proxy, "988lifeline.org").await, RCODE_NXDOMAIN);
         policy.domains.deny = vec!["vigil.example.test".to_owned()];
         proxy.update_policy(policy.clone(), Vec::new(), None);
         assert_eq!(rcode(&proxy, "vigil.example.test").await, RCODE_NXDOMAIN);

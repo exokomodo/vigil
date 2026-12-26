@@ -44,7 +44,8 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * and HTTPS/SVCB ECH stripping.
  * Without lists_blk_b64, a policy that denies categories and names a list blocks every domain that no
  * other rule decides, with reason "blocklist_missing" and a tamper_kind. The same holds for
- * vigil_ffi_evaluate_sni and vigil_ffi_evaluate_url.
+ * vigil_ffi_evaluate_sni and vigil_ffi_evaluate_url. A place to get help is allowed without a usable list, with the
+ * same reason and tamper_kind.
  * Request JSON: { policy, grants?, packet_b64, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);

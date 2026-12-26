@@ -21,11 +21,11 @@ use vigil_core::{
     BlocklistBuilder, BlocklistRef, CategoryListState, CategoryReport, Challenge, GrantScope,
     KeyTextError, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
     OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
-    StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, build_starter_policy,
-    check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
-    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
-    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
-    validate_web_url, verify_policy,
+    StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, blocked_help_site,
+    build_starter_policy, check_grant_limits, check_policy_limits, compute_response_code,
+    denied_help_sites, keep_help_sites_open, moderator_key_json, moderator_key_text,
+    parse_moderator_key, render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum,
+    validate_device_id, validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -416,6 +416,8 @@ struct CompileListsSummary {
     categories: Vec<String>,
     size_bytes: usize,
     payload_sha256: String,
+    /// Names that were left out because they are places to get help.
+    help_sites_kept_open: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
@@ -832,7 +834,8 @@ fn category_warning(
     {
         return Ok(Some(format!(
             "the policy names another category list than the one given, whose payload_sha256 is {}. A \
-             device without the list that the policy names blocks every site that no other rule allows",
+             device without the list that the policy names blocks every site that no other rule allows, \
+             except places to get help",
             list.payload_sha256_hex()
         )));
     }
@@ -890,6 +893,13 @@ fn cmd_sign_policy(
             "warning: domains.allow opens search engines on which nothing turns SafeSearch on: {}. Google, \
              DuckDuckGo and www.bing.com are the ones for which the policy can",
             engines.join(", ")
+        );
+    }
+    let help_sites = denied_help_sites(policy);
+    if !help_sites.is_empty() {
+        eprintln!(
+            "warning: domains.deny blocks places to get help: {}",
+            help_sites.join(", ")
         );
     }
     if let Some(old) = replaces {
@@ -1036,11 +1046,18 @@ fn cmd_compile_lists(
             .map_err(|e| format!("failed to parse domain list {}: {e}", path.display()))?;
     }
 
+    let help_sites_kept_open = keep_help_sites_open(&mut builder);
     let bytes = builder
         .build()
         .map_err(|e| format!("failed to build lists.blk: {e}"))?;
     let parsed = BlocklistRef::parse(&bytes)
         .map_err(|e| format!("self-verification of compiled lists.blk failed: {e}"))?;
+    if let Some(site) = blocked_help_site(&parsed) {
+        return Err(format!(
+            "a rule for a whole ending would block {site}, a place to get help. Nothing was written. \
+             Take the rule out of the list"
+        ));
+    }
 
     fs::write(out_path, &bytes)
         .map_err(|e| format!("failed to write {}: {e}", out_path.display()))?;
@@ -1055,6 +1072,7 @@ fn cmd_compile_lists(
             .collect(),
         size_bytes: parsed.byte_len(),
         payload_sha256: parsed.payload_sha256_hex(),
+        help_sites_kept_open,
     };
     let rendered = serde_json::to_string_pretty(&summary)
         .map_err(|e| format!("failed to serialize compile summary: {e}"))?;

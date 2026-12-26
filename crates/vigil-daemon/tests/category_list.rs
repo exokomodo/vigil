@@ -346,6 +346,9 @@ async fn a_list_that_is_gone_or_damaged_after_a_restart_blocks_and_is_reported()
         let dns = listen(agent).await;
         assert!(blocked(dns, "undecided.test").await);
         assert!(!blocked(dns, "allowed.test").await);
+        // Places to get help stay open, and the problem is reported all the same.
+        assert!(!blocked(dns, "988lifeline.org").await);
+        assert!(blocked(dns, "not988lifeline.org").await);
         heartbeat(&world, agent, 0).await;
         assert_eq!(problems(&world).last().expect("report"), problem);
         agent.checkpoint();

@@ -281,7 +281,8 @@ impl DnsGateway {
     /// # Errors
     ///
     /// Returns [`DnsGatewayError`] if the query packet is malformed, the profile ID is unknown,
-    /// `lists.blk` fails checksum/digest validation, or upstream forwarding fails.
+    /// `lists.blk` fails checksum/digest validation, or upstream forwarding fails. Places to get help
+    /// still resolve without a valid `lists.blk`.
     #[allow(clippy::missing_panics_doc, clippy::too_many_lines)]
     pub async fn handle_query(
         &self,
@@ -319,6 +320,7 @@ impl DnsGateway {
             .unwrap_or_default();
         let cat_refs: Vec<&str> = cats_owned.iter().map(String::as_str).collect();
         let decision = evaluator.evaluate_domain_with_blocklist_bytes(
+            &question.name,
             &question.name,
             &cat_refs,
             profile.blocklist_bytes.as_deref(),
@@ -375,6 +377,7 @@ impl DnsGateway {
                 .unwrap_or_default();
             let target_cat_refs: Vec<&str> = target_cats.iter().map(String::as_str).collect();
             let cname_dec = evaluator.evaluate_domain_with_blocklist_bytes(
+                &question.name,
                 target,
                 &target_cat_refs,
                 profile.blocklist_bytes.as_deref(),

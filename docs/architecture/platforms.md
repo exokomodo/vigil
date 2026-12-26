@@ -234,6 +234,11 @@ If the policy in force denies categories and names a list, and neither copy of i
 
 - Every domain that no grant, explicit deny or explicit allow decides is blocked. That includes a CNAME target, so
   an allowed site whose name is an alias for an undecided one does not resolve either.
+- Places to get help still resolve: each of the `help_sites` in `data/list-sources.toml` and the names below it, and
+  what these are an alias for, unless the policy denies it by name. A name below one that looks like a DNS server
+  does not. The rule is `is_help_site` in `vigil-core`. Parts of such a page that come from an undecided site stay
+  blocked. The C ABI and the DNS gateway of the server apply the same rule when they cannot use the list that the
+  policy names. The gateway answers other names with an error if its list is damaged.
 - The host in `--server-url` still resolves, aliases included, unless the policy denies it by name. The daemon
   looks it up through its own proxy, and could otherwise neither report the problem nor get another policy.
 - A `FIREWALL_RULE_TAMPER` event with the reason `blocklist_missing` reports it. Its `problem` is `missing`,

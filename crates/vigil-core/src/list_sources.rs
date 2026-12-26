@@ -1,10 +1,14 @@
 //! Where lists of sites for categories come from, and the checks that a downloaded list has to pass.
 
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
 use serde::{Deserialize, Serialize};
 
 use crate::blocklist::{BlocklistBuilder, BlocklistError, BlocklistRef};
+use crate::policy::{
+    PolicyBundle, domain_matches_pattern, normalize_domain, normalize_rule_pattern,
+};
 
 const BUNDLED_LIST_SOURCES_TOML: &str = include_str!("../../../data/list-sources.toml");
 
@@ -13,6 +17,66 @@ const MAX_VERSION_CHARS: usize = 64;
 
 /// Lines per thousand that may be unreadable before a list is refused.
 const MAX_UNREADABLE_PER_THOUSAND: usize = 10;
+
+/// The places to get help that Vigil knows.
+static HELP_SITES: LazyLock<Vec<String>> = LazyLock::new(|| {
+    ListSources::bundled()
+        .expect("bundled data/list-sources.toml must be valid")
+        .help_sites
+});
+
+/// Whether `domain` is a place to get help that Vigil knows, or a name below one.
+///
+/// A name below one that looks like a DNS server does not count, because it could be a way around the
+/// filter.
+#[must_use]
+pub fn is_help_site(domain: &str) -> bool {
+    is_one_of(&normalize_domain(domain), &HELP_SITES)
+}
+
+fn is_one_of(name: &str, help_sites: &[String]) -> bool {
+    help_sites
+        .iter()
+        .filter_map(|site| name.strip_suffix(site.as_str()))
+        .any(|below| below.is_empty() || (below.ends_with('.') && !names_a_dns_server(below)))
+}
+
+fn names_a_dns_server(labels: &str) -> bool {
+    labels
+        .split('.')
+        .any(|label| label.contains("dns") || label.contains("doh") || label == "dot")
+}
+
+/// Take places to get help out of a list that is being built, and return the names that were in it.
+#[must_use]
+pub fn keep_help_sites_open(list: &mut BlocklistBuilder) -> Vec<String> {
+    list.remove_names(is_help_site)
+}
+
+/// The first place to get help that `list` blocks. After [`keep_help_sites_open`], only a rule for a
+/// whole ending such as `*.org` does that.
+#[must_use]
+pub fn blocked_help_site(list: &BlocklistRef<'_>) -> Option<&'static str> {
+    HELP_SITES
+        .iter()
+        .map(String::as_str)
+        .find(|site| list.lookup_mask(site) != 0)
+}
+
+/// The entries of `domains.deny` that block a place to get help. They apply, because a denial by name
+/// comes before everything but a grant.
+#[must_use]
+pub fn denied_help_sites(policy: &PolicyBundle) -> Vec<String> {
+    let blocks_one = |entry: &&String| {
+        let pattern = normalize_rule_pattern(entry);
+        is_help_site(pattern.strip_prefix("*.").unwrap_or(&pattern))
+            || HELP_SITES
+                .iter()
+                .any(|site| domain_matches_pattern(site, &pattern))
+    };
+    let denied = &policy.domains.deny;
+    denied.iter().filter(blocks_one).cloned().collect()
+}
 
 /// A list that somebody maintains, and the categories that its sites belong to.
 #[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
@@ -45,8 +109,8 @@ pub struct ListSources {
     pub schema_version: u32,
     /// Licence of this file, and not of the lists.
     pub license: String,
-    /// Places to get help, which are taken out of every list, `www.` included. Other names below them are
-    /// not: some are DNS servers, which would be a way around the filter.
+    /// Places to get help, which are taken out of every list with the names below them. Those that Vigil
+    /// knows are taken out too. See [`is_help_site`] for the exception.
     #[serde(default)]
     pub help_sites: Vec<String>,
     /// A list that blocks one of these is refused.
@@ -193,8 +257,7 @@ impl ListSources {
                 continue;
             };
             let name = rule.strip_prefix("*.").unwrap_or(&rule);
-            let site = name.strip_prefix("www.").unwrap_or(name);
-            if self.help_sites.iter().any(|help| help == site) {
+            if is_help_site(name) || is_one_of(name, &self.help_sites) {
                 help_sites_kept_open.push(name.to_owned());
             } else if alone.add_rule(&rule, "any").is_ok() {
                 rules.push(rule);
@@ -225,7 +288,10 @@ impl ListSources {
                 site: site.clone(),
             });
         }
-        let mut stay_open = self.help_sites.iter().chain(&self.ordinary_sites);
+        let mut stay_open = HELP_SITES
+            .iter()
+            .chain(&self.help_sites)
+            .chain(&self.ordinary_sites);
         if let Some(site) = stay_open.find(blocks) {
             return Err(ListSourceError::BlocksTooMuch {
                 id: id(),
@@ -474,7 +540,7 @@ mod tests {
     #[test]
     fn places_to_get_help_stay_open_and_are_named() {
         let (bytes, summaries) =
-            compile("bet.test\nother.test\nhelp.test\nwww.help.test\ndns.help.test\nnothelp.test")
+            compile("bet.test\nother.test\nhelp.test\nwww.help.test\ndns.help.test\nnothelp.test\nclinic.nhs.uk")
                 .expect("compile");
         let list = BlocklistRef::parse(&bytes).expect("parse");
         assert_eq!(list.lookup_mask("help.test"), 0);
@@ -483,8 +549,76 @@ mod tests {
         assert_ne!(list.lookup_mask("nothelp.test"), 0);
         assert_eq!(
             summaries[0].help_sites_kept_open,
-            ["help.test", "www.help.test"]
+            ["help.test", "www.help.test", "clinic.nhs.uk"]
         );
+        assert_eq!(list.lookup_mask("clinic.nhs.uk"), 0);
+        assert!(
+            compile("bet.test\nb.test\norg.uk")
+                .expect_err("refuse")
+                .to_string()
+                .contains("would block childline.org.uk")
+        );
+    }
+
+    #[test]
+    fn only_a_help_site_and_the_names_below_it_count_as_one() {
+        for help in [
+            "988lifeline.org",
+            "WWW.988Lifeline.org.",
+            "a.b.nhs.uk",
+            "harmreduction.org",
+            "nationaleatingdisorders.org",
+        ] {
+            assert!(is_help_site(help), "{help}");
+        }
+        for other in [
+            "",
+            "org",
+            "not988lifeline.org",
+            "my-988lifeline.org",
+            "988lifeline.org.example.test",
+            "988lifeline.com",
+            "988lifeline-org.test",
+            "dns.gamban.com",
+            "a.doh1.gamban.com",
+            "dot.gamban.com",
+        ] {
+            assert!(!is_help_site(other), "{other}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_ones_own_leaves_places_to_get_help_open() {
+        let mut builder = BlocklistBuilder::new();
+        for (rule, category) in [
+            ("drugs.test", "drugs"),
+            ("harmreduction.org", "drugs"),
+            ("*.TalkToFrank.com", "drugs"),
+            ("notharmreduction.org", "drugs"),
+            ("dns.gamban.com", "drugs"),
+            ("nami.org", "health"),
+        ] {
+            builder.add_rule(rule, category).expect("rule");
+        }
+        assert_eq!(
+            keep_help_sites_open(&mut builder),
+            ["harmreduction.org", "nami.org", "talktofrank.com"]
+        );
+        let bytes = builder.build().expect("build");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        // Nothing is left of `health`, so the list must not claim to have sites for it.
+        assert_eq!(list.categories(), ["drugs"]);
+        assert_eq!(list.lookup_mask("www.talktofrank.com"), 0);
+        for blocked in ["drugs.test", "notharmreduction.org", "dns.gamban.com"] {
+            assert_ne!(list.lookup_mask(blocked), 0, "{blocked}");
+        }
+        assert_eq!(blocked_help_site(&list), None);
+
+        builder.add_rule("*.org.uk", "drugs").expect("rule");
+        assert_eq!(keep_help_sites_open(&mut builder), Vec::<String>::new());
+        let bytes = builder.build().expect("build");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert!(blocked_help_site(&list).is_some_and(|site| site.ends_with(".org.uk")));
     }
 
     #[test]
