@@ -1221,6 +1221,34 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
 }
 
 #[test]
+fn signing_warns_about_an_allowed_search_engine_without_safesearch() {
+    let dir = unique_temp_dir("search-engines");
+    let path = |name: &str| dir.join(name).display().to_string();
+    let run = |args: &[&str]| {
+        let command = Command::new(vigilctl_bin()).args(args).output();
+        let output = command.expect("run vigilctl");
+        assert!(output.status.success(), "{args:?}");
+        output
+    };
+    let (key, policy_path) = (path("key.json"), path("policy.json"));
+    run(&["keygen", "--out", &key]);
+    let block = ["--block", "search-engines", "--format", "json"];
+    let policy = run(&[&["init-policy", "--user-id", "usr_01"], &block[..]].concat()).stdout;
+    let mut policy: Value = serde_json::from_slice(&policy).expect("json");
+    let mut warnings = |allow: &[&str]| {
+        policy["domains"]["allow"] = serde_json::json!(allow);
+        fs::write(&policy_path, policy.to_string()).expect("write");
+        let output = run(&["sign-policy", "--policy", &policy_path, "--key", &key]);
+        String::from_utf8(output.stderr).expect("utf8")
+    };
+
+    let text = warnings(&["www.bing.com", "search.brave.com"]);
+    assert!(text.contains("SafeSearch on: search.brave.com. "), "{text}");
+    assert!(!warnings(&["www.bing.com"]).contains("SafeSearch"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     let vigilctl = |args: &[&str]| {
         let command = Command::new(vigilctl_bin()).args(args).output();

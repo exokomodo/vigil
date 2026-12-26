@@ -29,6 +29,7 @@ pub mod profiles;
 pub mod protocol;
 pub mod quic;
 pub mod release;
+pub mod search_engines;
 pub mod sensitive_apps;
 pub mod silence_limits;
 pub mod site_request;
@@ -146,6 +147,7 @@ pub use release::{
     ReleaseGrant, ReleaseKeyHolders, SOLE_HOLDER_DELAY_SECS, verify_key_holder_change,
     verify_release,
 };
+pub use search_engines::allowed_engines_without_safesearch;
 pub use silence_limits::{
     MAX_HEARTBEAT_GRACE_SECS, MAX_HEARTBEAT_INTERVAL_SECS, SilenceLimitError, check_silence_limits,
 };
