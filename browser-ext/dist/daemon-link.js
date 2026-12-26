@@ -41,8 +41,8 @@ export class DaemonLink {
     #grants = [];
     /** Settles when the daemon has answered, or will not. */
     #answered = Promise.resolve();
-    /** Whether the user looks at this browser. */
-    #front = false;
+    /** What the page that the user looks at is for, or null if they do not look at this browser. */
+    #front = null;
     /** An older daemon ends the connection over a message that it does not know. */
     #readsFront = false;
     /** `null` unless an administrator set the keys that grants are checked with. */
@@ -99,7 +99,10 @@ export class DaemonLink {
         this.#port?.disconnect();
         this.#forget();
     }
-    /** Tells the daemon whether the user looks at this browser, for the screen time of today. It learns no website. */
+    /**
+     * Tells the daemon what the page that the user looks at is for, or null if they do not look at this browser. It
+     * learns no website.
+     */
     tellFront(front) {
         this.#front = front;
         if (!this.#readsFront)

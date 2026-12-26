@@ -7,10 +7,36 @@ import fs from "node:fs";
 
 import * as distUsage from "../dist/usage.js";
 import * as tsUsage from "../src/usage.ts";
+import * as distCategories from "../dist/site-categories.js";
+import * as tsCategories from "../src/site-categories.ts";
 
 /** `help_sites` in data/list-sources.toml. */
 const listSources = fs.readFileSync(new URL("../../data/list-sources.toml", import.meta.url), "utf8");
 const helpSites = [.../^help_sites = \[\n([^\]]*)^\]/m.exec(listSources)[1].matchAll(/^ +"([^"]+)"/gm)].map(([, site]) => site);
+
+/** The website and the category of every entry in data/site-categories.toml. */
+const siteCategories = fs.readFileSync(new URL("../../data/site-categories.toml", import.meta.url), "utf8");
+const categorized = [...siteCategories.matchAll(/^([a-z]+) = \[\n([^\]]*)^\]/gm)].flatMap(([, category, sites]) =>
+  [...sites.matchAll(/^ +"([^"]+)"/gm)].map(([, site]) => [site, category]),
+);
+
+for (const [label, { SITES, categoryOfSite }] of [
+  ["dist/site-categories.js", distCategories],
+  ["src/site-categories.ts", tsCategories],
+]) {
+  test(`[${label}] has the websites of data/site-categories.toml`, () => {
+    assert.ok(categorized.length > 50);
+    const copied = Object.entries(SITES).flatMap(([category, sites]) => sites.map((site) => [site, category]));
+    assert.deepEqual(copied, categorized);
+    for (const [site, category] of categorized) {
+      assert.equal(categoryOfSite(site), category);
+      // The category of a website that is kept without its name would say something about it.
+      assert.equal(tsUsage.subjectOf(`https://www.${site}/`)["url.registered_domain"], site);
+    }
+    assert.equal(categoryOfSite("example.com"), "browsers");
+    assert.equal(categoryOfSite(undefined), "browsers");
+  });
+}
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;

@@ -113,6 +113,7 @@ impl Tally {
         self.start_unix_ts == other.start_unix_ts
             && self.utc_offset_min == other.utc_offset_min
             && self.attributes.app_id == other.attributes.app_id
+            && self.attributes.app_category == other.attributes.app_category
     }
 
     fn end(&self) -> u64 {
@@ -151,6 +152,25 @@ impl UsageAggregator {
         if let (Some(app), false) = (app, idle) {
             self.add(now, utc_offset_min, elapsed_secs, &reported_attributes(app));
         }
+        self.forget_old(now);
+    }
+
+    /// Count the `elapsed_secs` before `now` for `browser`, which showed a website that is for `category`. An app
+    /// that is not a browser keeps its own category.
+    pub fn record_browsing(
+        &mut self,
+        now: u64,
+        utc_offset_min: i32,
+        elapsed_secs: u32,
+        browser: &AppId,
+        category: AppCategory,
+    ) {
+        self.note_hours(now, utc_offset_min, elapsed_secs, false);
+        let mut attributes = reported_attributes(browser);
+        if attributes.app_category == Some(AppCategory::Browsers) {
+            attributes.app_category = Some(category);
+        }
+        self.add(now, utc_offset_min, elapsed_secs, &attributes);
         self.forget_old(now);
     }
 
@@ -278,8 +298,8 @@ impl UsageAggregator {
     /// [`MAX_USAGE_HOURS`] hours.
     ///
     /// Time in a browser that is known to belong to a website is reported for the website and taken off
-    /// the browser's own record, so it is never counted twice. A website never gets more time than its
-    /// browser had.
+    /// the browser's own record of that category, so it is never counted twice. A website never gets more time
+    /// than that record had.
     #[must_use]
     pub fn report(&self, now: u64) -> UsageReport {
         let period = UsagePeriod::until(now, MAX_USAGE_AGE_DAYS);
@@ -633,6 +653,38 @@ mod tests {
         assert_eq!(seconds_of(&report, "firefox", None), []);
         assert_eq!(seconds_of(&report, "chromium", Some("example.net")), []);
         assert_valid(&report, T0 + 300);
+    }
+
+    #[test]
+    fn time_in_a_browser_can_count_for_what_the_website_is_for() {
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        usage.record_browsing(T0 + 100, 0, 100, &firefox, AppCategory::Video);
+        usage.record(T0 + 160, 0, 60, Some(&firefox), false);
+        usage.record_site(T0 + 160, 0, 80, &firefox, domain("example.com"));
+        usage.record_browsing(T0 + 170, 0, 10, &app("code"), AppCategory::Video);
+        let report = usage.report(T0 + 170);
+        let mut times: Vec<_> = report
+            .records
+            .iter()
+            .map(|r| {
+                let app = r.attributes.app_id.as_ref().expect("app").as_str();
+                let has_site = r.attributes.domain.is_some();
+                let category = r.attributes.app_category.expect("category");
+                (app, category, has_site, r.foreground_seconds)
+            })
+            .collect();
+        times.sort_unstable();
+        // The website has no more time than the browser had under the same category.
+        assert_eq!(
+            times,
+            [
+                ("code", AppCategory::Uncategorized, false, 10),
+                ("firefox", AppCategory::Browsers, true, 60),
+                ("firefox", AppCategory::Video, false, 100),
+            ]
+        );
+        assert_valid(&report, T0 + 170);
     }
 
     #[test]

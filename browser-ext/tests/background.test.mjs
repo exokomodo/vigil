@@ -599,7 +599,7 @@ test("active-tab time is kept per domain, and stops while idle or unfocused", as
   }
 });
 
-test("the daemon hears whether the user looks at the browser, and no website", async () => {
+test("the daemon hears what the page that the user looks at is for, and no website", async () => {
   const browser = await startBackground();
   const { chrome, browserState } = browser;
   const wait = async () => {
@@ -622,9 +622,10 @@ test("the daemon hears whether the user looks at the browser, and no website", a
 
   port.onMessage.fire({ time: null, grants: [], uses: {}, reads_front: true });
   await wait();
-  assert.deepEqual(port.sent, [front(true)]);
+  assert.deepEqual(port.sent, [front("browsers")]);
   await visit("https://www.chase.com/accounts");
   await visit("https://samaritans.org/");
+  await visit("https://www.youtube.com/watch?v=abc");
   browserState.idle = "idle";
   chrome.idle.onStateChanged.fire("idle");
   await wait();
@@ -640,7 +641,7 @@ test("the daemon hears whether the user looks at the browser, and no website", a
   };
   chrome.tabs.onActivated.fire({ tabId: 1 });
   await wait();
-  const expected = [true, true, true, false, false, true, false].map(front);
+  const expected = ["browsers", "browsers", "browsers", "video", null, null, "video", null].map(front);
   assert.deepEqual(port.sent, expected);
 
   // Another connection may be to an older daemon.

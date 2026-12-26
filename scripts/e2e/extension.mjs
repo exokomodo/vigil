@@ -101,15 +101,15 @@ const CHECKS = {
     await (await browser.open(site)).assertShown(site);
   },
 
-  async "the daemon hears that somebody looks at the browser, and not at what"(browser) {
+  async "the daemon hears that somebody looks at the browser, and not at which website"(browser) {
     await (await browser.open("http://fine.test/")).assertShown("http://fine.test/");
     const said = await until("the extension says so", async () => {
       const fronts = (await requests()).filter((message) => "front" in message);
-      return fronts.some(({ front }) => front === true) && fronts;
+      return fronts.some(({ front }) => front !== null) && fronts;
     });
     for (const message of said) {
       assert.deepEqual(Object.keys(message), ["front"]);
-      assert.equal(typeof message.front, "boolean");
+      assert.ok(message.front === null || message.front === "browsers", message.front);
     }
   },
 

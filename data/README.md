@@ -6,6 +6,7 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 - `explicit-terms.toml` — Baseline `CC0-1.0` search-query keyword deny lists (`cc0-explicit-terms-v1`, `cc0-bypass-terms-v1`, `cc0-gambling-terms-v1`).
 - `content-categories.toml` — What a finding of on-device content analysis can be about. A keyword list names one of these categories, unless none fits. They are not categories of apps.
 - `app-categories.toml` — Categories of foreground apps for usage reports. No client reports usage yet.
+- `site-categories.toml` — Well-known websites and the app category that each is mainly for. The browser extension has a copy.
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.
 - `shared-domains.toml` — Hosting domains under which anybody can have a site. A request for everything under one is refused.
 - `list-sources.toml` — Where `vigilctl fetch-lists` downloads lists of sites, how it checks them, and places to get help that no list may block. The lists themselves are not here, except the next one.

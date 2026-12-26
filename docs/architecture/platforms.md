@@ -526,7 +526,9 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
 
 - Settings come from managed browser storage (`managed_schema.json`). Their signature is not
   checked. The extension does not contact the server or report events. The usage it keeps per website is therefore never sent (#32). The Linux daemon
-  learns only whether the user looks at the browser.
+  learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
+  video. It counts time in the browser for that category, `browsers` if the website is not in the list. Limits on apps
+  still go by the app.
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of

@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use crate::content::ContentAnalysisState;
-use crate::usage::{AppCategory, MAX_USAGE_AGE_DAYS, USAGE_BUCKET_SECS, format_duration};
+use crate::usage::{MAX_USAGE_AGE_DAYS, USAGE_BUCKET_SECS, format_duration};
 
 const BUNDLED_RULES_TOML: &str = include_str!("../../../data/cross-check-rules.toml");
 
@@ -417,13 +417,13 @@ pub struct HeartbeatSignal {
     pub analysis_state: Option<ContentAnalysisState>,
 }
 
-/// Foreground time in one category in one usage bucket.
+/// Foreground time in one usage bucket.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct UsageSignal {
     /// Start of the bucket, Unix seconds.
     pub bucket_start: u64,
-    /// The category of the app.
-    pub category: AppCategory,
+    /// Whether it was in a browser. Its category may be that of the website.
+    pub in_browser: bool,
     /// Seconds with the input focus.
     pub foreground_seconds: u32,
 }
@@ -521,7 +521,7 @@ pub fn evaluate(timeline: &Timeline, rules: &CrossCheckRules) -> Vec<Finding> {
         let hour = hours.entry(usage.bucket_start).or_default();
         let secs = u64::from(usage.foreground_seconds);
         hour.total += secs;
-        if usage.category == AppCategory::Browsers {
+        if usage.in_browser {
             hour.browsing += secs;
         }
     }
@@ -686,6 +686,7 @@ fn silence_findings(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::usage::AppCategory;
 
     const T0: u64 = 1_797_753_600;
     const HOUR: u64 = 3_600;
@@ -705,7 +706,7 @@ mod tests {
     fn usage(bucket_start: u64, category: AppCategory, secs: u32) -> UsageSignal {
         UsageSignal {
             bucket_start,
-            category,
+            in_browser: category == AppCategory::Browsers,
             foreground_seconds: secs,
         }
     }

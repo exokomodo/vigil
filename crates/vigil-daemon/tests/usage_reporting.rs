@@ -130,13 +130,20 @@ async fn what_a_browser_says_fills_in_the_day_of_the_user_and_nothing_else() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;
     beat(&world, &mut agent, 10).await;
-    agent.record_usage_beside(None, true, Some(0), UPTIME + 20, T0 + 20);
-    agent.record_usage_beside(None, false, Some(0), UPTIME + 25, T0 + 25);
+    agent.record_usage_beside(
+        None,
+        Some(AppCategory::Video),
+        Some(0),
+        UPTIME + 20,
+        T0 + 20,
+    );
+    agent.record_usage_beside(None, None, Some(0), UPTIME + 25, T0 + 25);
     beat(&world, &mut agent, 30).await;
     assert_eq!(apps(&usage(&world, T0 + 30)), []);
     // Where the foreground can be read, that decides.
     let editor = sample("editor");
-    agent.record_usage_beside(Some(&editor), true, Some(0), UPTIME + 32, T0 + 32);
+    let games = Some(AppCategory::Games);
+    agent.record_usage_beside(Some(&editor), games, Some(0), UPTIME + 32, T0 + 32);
     beat(&world, &mut agent, 40).await;
     let reported = apps(&usage(&world, T0 + 40));
     let expected = ("editor".to_owned(), "uncategorized".to_owned(), 7);
@@ -150,9 +157,43 @@ async fn what_a_browser_says_fills_in_the_day_of_the_user_and_nothing_else() {
     let times: Vec<_> = times.map(|time| (time.category, time.seconds)).collect();
     assert_eq!(
         times,
-        [(AppCategory::Browsers, 20), (AppCategory::Uncategorized, 7)]
+        [(AppCategory::Video, 20), (AppCategory::Uncategorized, 7)]
     );
     assert_eq!(shown.unknown_secs, 5);
+}
+
+#[tokio::test]
+async fn time_in_a_browser_is_reported_for_what_the_website_is_for() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    beat(&world, &mut agent, 10).await;
+    let firefox = sample("firefox");
+    let away = ForegroundSample {
+        idle: true,
+        ..firefox.clone()
+    };
+    let video = Some(AppCategory::Video);
+    for (sample, browsing, at) in [
+        (&firefox, video, 20),
+        (&firefox, None, 25),
+        (&away, video, 40),
+    ] {
+        agent.record_usage_beside(Some(sample), browsing, Some(0), UPTIME + at, T0 + at);
+    }
+    beat(&world, &mut agent, 50).await;
+    let mut reported = apps(&usage(&world, T0 + 50));
+    reported.sort();
+    let firefox = |category: &str, seconds| ("firefox".to_owned(), category.to_owned(), seconds);
+    assert_eq!(reported, [firefox("browsers", 5), firefox("video", 20)]);
+    let shown = agent.usage_today(Some(0), UPTIME + 50, T0 + 50);
+    let shown = shown.expect("the day is known").categories;
+    let mut times: Vec<_> = shown.iter().map(|t| (t.category, t.seconds)).collect();
+    times.sort_unstable();
+    assert_eq!(
+        times,
+        [(AppCategory::Browsers, 5), (AppCategory::Video, 20)]
+    );
 }
 
 #[tokio::test]

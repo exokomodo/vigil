@@ -781,7 +781,7 @@ async fn checkpoint(
     links: Option<&BrowserLinks>,
     sessions: &SessionReports,
 ) -> Option<i32> {
-    let front = links.is_some_and(|links| links.in_front(Instant::now()));
+    let front = links.and_then(|links| links.front(Instant::now()));
     let sessions = sessions.clone();
     let look = move || {
         let sample = sample_foreground(&sessions);

@@ -11,7 +11,7 @@ use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use vigil_core::ExtensionState;
+use vigil_core::{AppCategory, ExtensionState};
 
 /// The browsers that the extension can be set up in, and the names of their processes. The names of the browsers
 /// are those that `survey_browsers` uses.
@@ -41,8 +41,9 @@ struct Connection {
     above: Vec<u32>,
     /// Whether one of them is a browser.
     is_browser: bool,
-    /// When the extension said that the user looks at this browser, until it says otherwise.
-    front: Mutex<Option<Instant>>,
+    /// When the extension said that the user looks at this browser, and what the page is for, until it says
+    /// otherwise.
+    front: Mutex<Option<(Instant, AppCategory)>>,
 }
 
 /// The connections of `vigil-browser-helper` that are open.
@@ -78,15 +79,18 @@ impl BrowserLinks {
         }
     }
 
-    /// Whether a browser says at `now` that the user looks at it.
+    /// What the page is for that the user looks at, if a browser says at `now` that they look at it. If several do,
+    /// the one that said so last counts.
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
-    pub fn in_front(&self, now: Instant) -> bool {
+    pub fn front(&self, now: Instant) -> Option<AppCategory> {
         let links = self.0.lock().expect("browser links lock");
-        links.iter().filter(|link| link.is_browser).any(|link| {
-            let said = *link.front.lock().expect("browser front lock");
-            said.is_some_and(|at| now.saturating_duration_since(at) <= FRONT_MAX_AGE)
-        })
+        let browsers = links.iter().filter(|link| link.is_browser);
+        browsers
+            .filter_map(|link| *link.front.lock().expect("browser front lock"))
+            .filter(|&(at, _)| now.saturating_duration_since(at) <= FRONT_MAX_AGE)
+            .max_by_key(|&(at, _)| at)
+            .map(|(_, category)| category)
     }
 
     /// The nearest of `browsers` above each connection. One browser can have started another.
@@ -101,10 +105,12 @@ impl BrowserLinks {
 }
 
 impl BrowserLink {
-    /// Note whether the user looks at this browser, as the extension said at `now`.
+    /// Note what the page is for that the user looks at in this browser, as the extension said at `now`, or that they
+    /// do not look at it.
     #[allow(clippy::missing_panics_doc)]
-    pub fn set_front(&self, front: bool, now: Instant) {
-        *self.connection.front.lock().expect("browser front lock") = front.then_some(now);
+    pub fn set_front(&self, front: Option<AppCategory>, now: Instant) {
+        *self.connection.front.lock().expect("browser front lock") =
+            front.map(|category| (now, category));
     }
 }
 
@@ -400,19 +406,23 @@ mod tests {
         let [chromium, firefox, shell] = [12, 22, 32].map(|helper| device.connect(helper));
         let start = Instant::now();
         let at = |secs| start + Duration::from_secs(secs);
-        let front = |secs| device.links.in_front(at(secs));
-        assert!(!front(0));
-        shell.set_front(true, at(0));
-        assert!(!front(0), "no browser made this connection");
-        chromium.set_front(true, at(0));
-        firefox.set_front(true, at(10));
-        chromium.set_front(false, at(20));
-        assert!(front(190));
-        assert!(!front(191), "it has not said so for too long");
-        firefox.set_front(true, at(200));
-        assert!(front(200));
+        let front = |secs| device.links.front(at(secs));
+        let [video, games] = [AppCategory::Video, AppCategory::Games].map(Some);
+        assert_eq!(front(0), None);
+        shell.set_front(video, at(0));
+        assert_eq!(front(0), None, "no browser made this connection");
+        chromium.set_front(video, at(10));
+        firefox.set_front(games, at(0));
+        assert_eq!(front(10), video, "the last word counts");
+        firefox.set_front(games, at(11));
+        assert_eq!(front(11), games);
+        chromium.set_front(None, at(20));
+        assert_eq!(front(191), games);
+        assert_eq!(front(192), None, "it has not said so for too long");
+        firefox.set_front(games, at(200));
+        assert_eq!(front(200), games);
         drop(firefox);
-        assert!(!front(200));
+        assert_eq!(front(200), None);
     }
 
     #[test]

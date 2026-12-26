@@ -200,7 +200,7 @@ async fn a_use_that_the_extension_begins_is_recorded_once_and_reaches_every_brow
     // Only the last one is a grant for a site that has begun.
     let uses = ["grt_unknown", "grt_app", "grt_later", "grt_once"]
         .map(|id| json!({ "use": id, "until": end }));
-    let fronts = [true, false].map(|front| json!({ "front": front }));
+    let fronts = [json!("video"), Value::Null].map(|front| json!({ "front": front }));
     for request in fronts.iter().chain(&uses) {
         let request = request.to_string();
         let length = u32::try_from(request.len()).expect("short");

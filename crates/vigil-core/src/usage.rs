@@ -864,6 +864,36 @@ mod tests {
     }
 
     #[test]
+    fn every_website_with_a_category_is_named_once_and_says_nothing_private() {
+        #[derive(Deserialize)]
+        struct Sites {
+            license: String,
+            categories: BTreeMap<AppCategory, Vec<String>>,
+        }
+        let sites: Sites =
+            toml::from_str(include_str!("../../../data/site-categories.toml")).expect("sites");
+        assert_eq!(sites.license, "CC0-1.0");
+        let mut seen = std::collections::BTreeSet::new();
+        for (category, names) in sites.categories {
+            assert!(
+                !matches!(
+                    category,
+                    AppCategory::Finance
+                        | AppCategory::Health
+                        | AppCategory::Dating
+                        | AppCategory::Gambling
+                ),
+                "{category:?}"
+            );
+            for name in names {
+                let domain = RegistrableDomain::from_host(&name).expect("a website");
+                assert_eq!(domain.as_str(), name);
+                assert!(seen.insert(name.clone()), "{name} is there twice");
+            }
+        }
+    }
+
+    #[test]
     fn the_names_of_events_match_what_is_sent() {
         for name in [
             UsageEventName::LimitReached,
