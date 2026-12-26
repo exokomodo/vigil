@@ -8,8 +8,9 @@ use std::path::{Path, PathBuf};
 use crate::extension_watch::ExtensionStates;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    BrowserProblem, CategoryReport, CosignedEnvelope, DevicePublicKey, GrantUses, JournalError,
-    ReleaseError, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, UsageAggregator, verify_release,
+    BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey, GrantUses,
+    JournalError, ReleaseError, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, UsageAggregator,
+    verify_release,
 };
 
 use crate::app_limits::AppLimitTracker;
@@ -126,8 +127,12 @@ pub struct DaemonState {
     pub last_seq: u64,
     /// Highest offline challenge counter issued.
     pub offline_counter: u32,
-    /// Latest trusted time.
+    /// Latest trusted time. After a restart without the server, it can come from the wall clock alone.
     pub clock_high_water: u64,
+    /// Latest trusted time that goes back to an answer of the server. Files from before it was kept apart do not have
+    /// it.
+    #[serde(default)]
+    pub clock_confirmed: Option<u64>,
     /// The policy in force, still signed. Its version is the floor for the next one.
     pub policy: Option<SignedEnvelope>,
     /// Events and counters the server has not acknowledged.
@@ -197,6 +202,7 @@ impl DaemonState {
             last_seq: 0,
             offline_counter: 0,
             clock_high_water: 0,
+            clock_confirmed: None,
             policy: None,
             outbox: Outbox::default(),
             unreadable_grants: BTreeSet::new(),
@@ -214,6 +220,17 @@ impl DaemonState {
             stopped_cleanly: false,
             saved_at: 0,
         }
+    }
+
+    /// The clock of a device that starts again with this state.
+    #[must_use]
+    pub fn resume_clock(&self, wall_unix_ts: u64, monotonic_secs: u64) -> DeviceClock {
+        DeviceClock::resume(
+            wall_unix_ts,
+            monotonic_secs,
+            self.clock_high_water,
+            self.clock_confirmed.unwrap_or(self.clock_high_water),
+        )
     }
 }
 
@@ -684,6 +701,7 @@ mod tests {
         let outbox: Outbox = serde_json::from_value(raw["outbox"].clone()).expect("outbox");
         assert_eq!(loaded.outbox, outbox);
         assert_eq!(loaded.outbox.next_batch().events.len(), 1);
+        assert_eq!(loaded.clock_confirmed, None);
         assert_eq!(loaded.grant_uses, GrantUses::default());
         assert_eq!(loaded.app_limits, AppLimitTracker::default());
 

@@ -248,6 +248,7 @@ allows does not begin a use.
 The Linux daemon enforces this without the server. It saves the end of a use, by grant ID, in its state file
 before it answers the lookup. If it cannot save, the domain stays blocked. The end is fixed: neither a grant that
 the server relays again nor a restart moves it, and a grant ID whose use is over never works again on that device.
+Only a [clock that was ahead](#server-time-anchor) can bring it forward.
 The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
 same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
 
@@ -256,7 +257,8 @@ tells the daemon the end, which then holds for the whole device, also if the dae
 search results whose pictures are hidden is not blocked, so it begins no use. The daemon tells the extension the ends that it has
 saved, and the extension takes the earlier one. Neither can make the other's hour longer.
 
-The C ABI does not look at `single_use`, and no shim passes it a grant today.
+In the C ABI, `vigil_ffi_begin_grant_use` begins a use and returns the record to save. The functions that decide on
+traffic do not look at `single_use`, and no shim passes them a grant today.
 
 ## Key check-up
 
@@ -688,8 +690,8 @@ The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_
 response carries the same kind of signature.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its
-`ClockGuard` (`crates/vigil-core/src/clock.rs`). The guard works out trusted time from the last
-anchor plus the monotonic clock. It reports tampering when:
+`ClockGuard` (`crates/vigil-core/src/clock.rs`), through `DeviceClock` in `device_clock.rs`. The guard works out
+trusted time from the last anchor plus the monotonic clock. It reports tampering when:
 
 - the wall clock moves backwards,
 - the wall clock drifts more than 300 seconds from trusted time,
@@ -699,6 +701,12 @@ anchor plus the monotonic clock. It reports tampering when:
 Once tampered, the guard stays that way until a valid server anchor arrives. The daemon saves
 the highest value seen. After a restart it takes the wall clock as its anchor until the first answer from the
 server, and reports tampering if that clock is behind the saved value.
+
+A wall clock that is ahead after a restart must not make the server's time look old. The device therefore also saves
+the highest trusted time that goes back to an answer of the server, and compares the first answer with only that. An
+older time is still refused. If the first answer sets trusted time back, running single-use grants, pauses from
+offline codes and app sessions move back by as much, so that none of them lasts longer. The day that the app limits
+count for follows the corrected clock, and keeps what was counted.
 
 Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding and the
 time the request took never put trusted time ahead of the server's.

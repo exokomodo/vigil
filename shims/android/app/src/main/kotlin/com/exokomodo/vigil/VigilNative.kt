@@ -27,6 +27,19 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_verify_offline_response(requestJson: String): Pointer?
     fun vigil_ffi_verify_release(requestJson: String): Pointer?
     fun vigil_ffi_verify_key_holder_change(requestJson: String): Pointer?
+    fun vigil_ffi_resume_clock(requestJson: String): Pointer?
+    fun vigil_ffi_check_clock(requestJson: String): Pointer?
+    fun vigil_ffi_peek_clock(requestJson: String): Pointer?
+    fun vigil_ffi_prepare_enrollment(requestJson: String): Pointer?
+    fun vigil_ffi_verify_enrollment(requestJson: String): Pointer?
+    fun vigil_ffi_prepare_device_request(requestJson: String): Pointer?
+    fun vigil_ffi_finish_device_request(requestJson: String): Pointer?
+    fun vigil_ffi_prepare_heartbeat(requestJson: String): Pointer?
+    fun vigil_ffi_finish_heartbeat(requestJson: String): Pointer?
+    fun vigil_ffi_settle_failed_heartbeat(requestJson: String): Pointer?
+    fun vigil_ffi_verify_heartbeat_answer(requestJson: String): Pointer?
+    fun vigil_ffi_verify_grant(requestJson: String): Pointer?
+    fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
     fun vigil_ffi_string_free(ptr: Pointer?)
 }
 
@@ -160,6 +173,60 @@ object VigilNative {
     /** Check that enough of the pinned key holders signed a new set, and return the set to pin. */
     fun verifyKeyHolderChange(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_verify_key_holder_change(it) }
+
+    // Device client. `vigil_ffi.h` lists the fields of each request and answer.
+
+    /** Start trusted time again when the app or the device starts, before anything else about time. */
+    fun resumeClock(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_resume_clock(it) }
+
+    /** Look at both clocks just before a heartbeat, and only then. */
+    fun checkClock(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_check_clock(it) }
+
+    /** Look at both clocks for a decision that depends on time. */
+    fun peekClock(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_peek_clock(it) }
+
+    /** Check the keys to pin and build the enrollment request. Nothing is sent, so the token is not used up. */
+    fun prepareEnrollment(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_prepare_enrollment(it) }
+
+    /** Check the server's answer against the pinned moderator key. On an error, pin and save nothing. */
+    fun verifyEnrollment(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_verify_enrollment(it) }
+
+    /** Get the bytes that the device key has to sign for a request. Every request after enrollment needs it. */
+    fun prepareDeviceRequest(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_prepare_device_request(it) }
+
+    /** Check the signature and get the headers to send. */
+    fun finishDeviceRequest(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_finish_device_request(it) }
+
+    /** Number a heartbeat and get the bytes that the device key has to sign for it. */
+    fun prepareHeartbeat(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_prepare_heartbeat(it) }
+
+    /** Check the signature and get the body, which then goes out as a signed device request. */
+    fun finishHeartbeat(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_finish_heartbeat(it) }
+
+    /** Get the last_seq to save after a heartbeat without a verified answer. */
+    fun settleFailedHeartbeat(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_settle_failed_heartbeat(it) }
+
+    /** Check that the pinned server signed the answer for this device, and take over its time. */
+    fun verifyHeartbeatAnswer(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_verify_heartbeat_answer(it) }
+
+    /** Check that the pinned moderator signed a grant for this device, and that it is not over or used up. */
+    fun verifyGrant(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_verify_grant(it) }
+
+    /** Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now. */
+    fun beginGrantUse(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_begin_grant_use(it) }
 
     private inline fun invokeJson(requestJson: String, call: (String) -> Pointer?): JSONObject {
         val ptr = call(requestJson)

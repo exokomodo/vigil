@@ -11,14 +11,15 @@
 //! - Success: `{"ok":true,"data":{...}}`
 //! - Failure: `{"ok":false,"error":"<message>"}`
 
+mod device;
+
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use vigil_core::{
     AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, CosignedEnvelope,
     Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
@@ -39,7 +40,44 @@ struct FfiOkEnvelope<T: Serialize> {
 #[derive(Debug, Serialize)]
 struct FfiErrEnvelope {
     ok: bool,
-    error: String,
+    #[serde(flatten)]
+    error: FfiError,
+}
+
+/// Why a call was refused. Only the text is there for every function.
+#[derive(Debug, Default, Serialize)]
+struct FfiError {
+    #[serde(rename = "error")]
+    message: String,
+    /// The kind of refusal, for a caller that has to tell them apart.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    code: Option<&'static str>,
+    /// Kind of the tamper event to report for the refusal, with its severity and metadata.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tamper_kind: Option<TamperEventKind>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tamper_severity: Option<TelemetrySeverity>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    tamper_metadata: Option<serde_json::Value>,
+}
+
+impl FfiError {
+    fn new(code: &'static str, reason: &impl ToString) -> Self {
+        Self {
+            message: reason.to_string(),
+            code: Some(code),
+            ..Self::default()
+        }
+    }
+}
+
+impl From<String> for FfiError {
+    fn from(message: String) -> Self {
+        Self {
+            message,
+            ..Self::default()
+        }
+    }
 }
 
 /// JSON request payload for `vigil_ffi_verify_policy`.
@@ -83,19 +121,41 @@ struct ValidateModeratorKeyResponse {
     moderator_key_id: String,
 }
 
-/// Reads a policy that the evaluation functions can enforce. An error is a refusal to the caller.
-fn enforceable_policy<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<PolicyBundle, D::Error> {
-    let policy = PolicyBundle::deserialize(deserializer)?;
-    refuse_unlisted_sites(&policy).map_err(D::Error::custom)?;
-    Ok(policy)
+/// A request to one of the functions. [`run_ffi_json`] takes nothing else, so every request says whether it has a policy.
+trait Request: for<'de> Deserialize<'de> {
+    /// The policy that the caller wants to be enforced.
+    fn policy(&self) -> Option<&PolicyBundle>;
 }
+
+macro_rules! requests {
+    (with_policy: $($with:ty),+; without_policy: $($without:ty),+ $(,)?) => {
+        $(impl $crate::Request for $with {
+            fn policy(&self) -> Option<&vigil_core::PolicyBundle> {
+                Some(&self.policy)
+            }
+        })+
+        $crate::requests!(without_policy: $($without),+);
+    };
+    (without_policy: $($without:ty),+ $(,)?) => {
+        $(impl $crate::Request for $without {
+            fn policy(&self) -> Option<&vigil_core::PolicyBundle> {
+                None
+            }
+        })+
+    };
+}
+use requests;
+
+requests!(
+    with_policy: EvaluateDnsRequest, EvaluateSniRequest, EvaluateUrlRequest, CheckAntiBypassRequest;
+    // `vigil_core` refuses the policy in a `VerifyPolicyRequest` once it has checked the signature.
+    without_policy: VerifyPolicyRequest, ValidateModeratorKeyRequest, VerifyOfflineRequest, VerifyCosignedRequest,
+        EvaluateBlocklistRequest,
+);
 
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
 #[derive(Debug, Deserialize)]
 struct EvaluateDnsRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -133,7 +193,6 @@ struct EvaluateDnsResponse {
 /// JSON request payload for `vigil_ffi_evaluate_sni`.
 #[derive(Debug, Deserialize)]
 struct EvaluateSniRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -183,7 +242,6 @@ struct EvaluateSniResponse {
 /// JSON request payload for `vigil_ffi_evaluate_url`.
 #[derive(Debug, Deserialize)]
 struct EvaluateUrlRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -214,7 +272,6 @@ struct EvaluateUrlResponse {
 /// JSON request payload for `vigil_ffi_check_antibypass`.
 #[derive(Debug, Deserialize)]
 struct CheckAntiBypassRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     dst_ip: Option<String>,
@@ -330,11 +387,8 @@ fn serialize_ok<T: Serialize>(data: T) -> *mut c_char {
     string_into_raw(&json)
 }
 
-fn serialize_err(msg: impl Into<String>) -> *mut c_char {
-    let envelope = FfiErrEnvelope {
-        ok: false,
-        error: msg.into(),
-    };
+fn serialize_err(error: FfiError) -> *mut c_char {
+    let envelope = FfiErrEnvelope { ok: false, error };
     let json = serde_json::to_string(&envelope)
         .unwrap_or_else(|_| "{\"ok\":false,\"error\":\"internal serialization error\"}".to_owned());
     string_into_raw(&json)
@@ -365,27 +419,40 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
         .map_err(|e| format!("invalid UTF-8 input: {e}"))
 }
 
-fn run_ffi_json<Req, Resp, F>(request_json: *const c_char, handler: F) -> *mut c_char
+fn run_ffi_json<Req, Resp, E, F>(request_json: *const c_char, handler: F) -> *mut c_char
 where
-    Req: for<'de> Deserialize<'de>,
+    Req: Request,
     Resp: Serialize,
-    F: FnOnce(Req) -> Result<Resp, String>,
+    E: Into<FfiError>,
+    F: FnOnce(Req) -> Result<Resp, E>,
 {
-    let result = catch_unwind(AssertUnwindSafe(|| {
+    let result = catch_unwind(AssertUnwindSafe(|| -> Result<Resp, FfiError> {
         // SAFETY: `request_json` is checked for null inside `read_c_str` and must be a valid
         // NUL-terminated UTF-8 string supplied by the FFI caller.
         #[allow(unsafe_code)]
         let raw = unsafe { read_c_str(request_json)? };
-        let req: Req =
-            serde_json::from_str(&raw).map_err(|e| format!("invalid JSON request: {e}"))?;
-        handler(req)
+        let req: Req = serde_json::from_str(&raw).map_err(|e| unreadable_json(&e))?;
+        if let Some(policy) = req.policy() {
+            refuse_unlisted_sites(policy).map_err(|e| e.to_string())?;
+        }
+        handler(req).map_err(Into::into)
     }));
 
     match result {
         Ok(Ok(resp)) => serialize_ok(resp),
         Ok(Err(err)) => serialize_err(err),
-        Err(_) => serialize_err("internal panic across FFI boundary"),
+        Err(_) => serialize_err("internal panic across FFI boundary".to_owned().into()),
     }
+}
+
+/// Says where a request cannot be read, and not what is there: `serde_json` can quote the value, and that may be a
+/// secret, a token or a whole answer of the server.
+fn unreadable_json(err: &serde_json::Error) -> String {
+    format!(
+        "invalid JSON request at line {}, column {}",
+        err.line(),
+        err.column()
+    )
 }
 
 fn decision_reason_label(reason: &DecisionReason) -> String {
@@ -903,8 +970,8 @@ fn handle_evaluate_blocklist(
 
 fn handle_verify_offline(req: VerifyOfflineRequest) -> Result<VerifyOfflineResponse, String> {
     let short_id = parse_hex_4(&req.device_short_id_hex)?;
-    let secret = OfflineSecret::parse_encoded(&req.offline_secret_encoded)
-        .map_err(|e| format!("invalid offline secret: {e}"))?;
+    let secret =
+        OfflineSecret::parse_encoded(&req.offline_secret_encoded).map_err(|e| e.to_string())?;
     let challenge =
         Challenge::parse(&req.challenge).map_err(|e| format!("invalid offline challenge: {e}"))?;
 
@@ -1206,7 +1273,7 @@ mod tests {
     };
 
     #[allow(unsafe_code)]
-    fn call_ffi(
+    pub(crate) fn call_ffi(
         func: unsafe extern "C" fn(*const c_char) -> *mut c_char,
         payload: &serde_json::Value,
     ) -> serde_json::Value {

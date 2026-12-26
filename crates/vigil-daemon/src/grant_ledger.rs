@@ -49,6 +49,14 @@ impl GrantLedger {
         self.record(store.as_ref(), uses)
     }
 
+    /// End every use `secs` sooner, because trusted time was set back by as much. The caller saves the state next, with
+    /// the time itself.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn set_back(&self, secs: u64) {
+        let _writing = self.store.lock().expect("grant ledger lock");
+        self.uses.send_modify(|uses| uses.set_back(secs));
+    }
+
     /// Record that the use of `grant` has begun elsewhere on the device and ends at `ends_at`, or sooner. Returns
     /// whether that is saved.
     #[must_use]

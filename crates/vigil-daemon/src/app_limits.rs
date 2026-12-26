@@ -21,6 +21,9 @@ pub const MAX_PENDING_USAGE_EVENTS: usize = 2_000;
 
 const SECS_PER_DAY: i64 = 86_400;
 
+/// The time zone that is furthest ahead of UTC.
+const LATEST_OFFSET_MIN: i32 = 840;
+
 /// What happened today to one app.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 struct AppDay {
@@ -69,6 +72,10 @@ struct WebsiteSession {
 pub struct AppLimitTracker {
     /// The local day the counters are for, in days since 1970-01-01.
     day: Option<i64>,
+    /// How many minutes local time was ahead of UTC when that day began here. Files from before it was kept do not have
+    /// it.
+    #[serde(default)]
+    day_offset_min: Option<i32>,
     apps: BTreeMap<String, AppDay>,
     /// Seconds today on websites, by the ID of the browser, empty if it is unknown, and by what they are for.
     #[serde(default)]
@@ -99,7 +106,7 @@ impl Moment {
     /// The offset, if it is one that exists.
     fn offset(self) -> Option<i32> {
         self.utc_offset_min
-            .filter(|min| (-720..=840).contains(min) && min % 15 == 0)
+            .filter(|min| (-720..=LATEST_OFFSET_MIN).contains(min) && min % 15 == 0)
     }
 
     fn local_time(self) -> Option<LocalTimeContext> {
@@ -250,6 +257,31 @@ impl AppLimitTracker {
             }
         }
         self.website_session = Some(session);
+    }
+
+    /// Follow trusted time, which was set back by `secs` to `now`. An open session goes on counting, a session that ended
+    /// by the old time ended that much sooner, as did its events, and the counters are for the day that it is now. What they count stays.
+    pub fn set_back(&mut self, secs: u64, now: u64) {
+        for day in self.apps.values_mut() {
+            day.open_since = day.open_since.map(|at| at.saturating_sub(secs));
+            day.last_ended_at = day.last_ended_at.map(|at| {
+                if at > now {
+                    at.saturating_sub(secs)
+                } else {
+                    at
+                }
+            });
+        }
+        // The server does not store an event from the future.
+        for event in &mut self.pending {
+            if event.ts > now {
+                event.ts = event.ts.saturating_sub(secs);
+            }
+        }
+        // The offset at which the day began, so that a change of the time zone moves nothing here. Without one, the
+        // latest day that it can be anywhere.
+        let today = local_day(now, self.day_offset_min.unwrap_or(LATEST_OFFSET_MIN));
+        self.day = self.day.map(|day| day.min(today));
     }
 
     /// End the session of `app` at the time that [`Self::add_time`] last counted, or when it began.
@@ -486,6 +518,7 @@ impl AppLimitTracker {
         }
         let midnight = now.saturating_sub(since_midnight(now, offset));
         self.day = Some(today);
+        self.day_offset_min = Some(offset);
         self.reported.clear();
         self.websites.clear();
         if let Some(session) = &mut self.website_session {
@@ -572,6 +605,77 @@ mod tests {
         Moment {
             clock: ClockHealth::Verified { trusted_now: ts },
             utc_offset_min: Some(0),
+        }
+    }
+
+    #[test]
+    fn a_session_goes_on_counting_when_time_is_set_back() {
+        let rules = evaluator(vec![limit(LimitMode::Strict)], Vec::new());
+        let games = limit(LimitMode::Strict);
+        let mut tracker = AppLimitTracker::default();
+        let noon = MIDNIGHT + 720 * MIN;
+        tracker.launch(&rules, || None, &app(GAME), &["games"], at(noon));
+        tracker.set_back(60 * MIN, noon - 60 * MIN);
+        tracker.close(&app(GAME), at(noon - 50 * MIN));
+        assert_eq!(
+            tracker.used_on_day(&games, at(noon - 50 * MIN)),
+            Some(10 * MIN)
+        );
+    }
+
+    #[test]
+    fn a_cool_down_follows_a_clock_that_is_set_back() {
+        let cool_down = AppLimit {
+            cool_down_minutes: Some(30),
+            ..limit(LimitMode::Strict)
+        };
+        let rules = evaluator(vec![cool_down], Vec::new());
+        let noon = MIDNIGHT + 720 * MIN;
+        // The session ended before the restart with a fast clock, or after it.
+        for ended in [noon, noon + 65 * MIN] {
+            let mut tracker = AppLimitTracker::default();
+            tracker.launch(&rules, || None, &app(GAME), &["games"], at(ended - MIN));
+            tracker.close(&app(GAME), at(ended));
+            tracker.set_back(60 * MIN, noon + 10 * MIN);
+            for (minutes, allowed) in [(10, false), (29, false), (36, true)] {
+                let now = at(noon + minutes * MIN);
+                let mut tracker = tracker.clone();
+                let decision = tracker.launch(&rules, || None, &app(GAME), &["games"], now);
+                assert_eq!(decision.is_allowed(), allowed, "{ended} {minutes}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_day_follows_a_clock_that_is_set_back_and_not_the_time_zone() {
+        let games = limit(LimitMode::Soft);
+        let rules = evaluator(vec![limit(LimitMode::Soft)], Vec::new());
+        let noon = MIDNIGHT + 720 * MIN;
+        let day = 1_440 * MIN;
+        for days in [1, 40] {
+            let mut tracker = AppLimitTracker::default();
+            let ahead = at(noon + days * day);
+            tracker.launch(&rules, || None, &app(GAME), &["games"], ahead);
+            tracker.add_time(&app(GAME), 90, ahead);
+            tracker.close(&app(GAME), ahead);
+            tracker.set_back(days * day, noon);
+            assert_eq!(tracker.used_on_day(&games, at(noon)), Some(90));
+            // Another zone gives no new budget on the way.
+            let west = Moment {
+                utc_offset_min: Some(-720),
+                ..at(noon)
+            };
+            tracker.launch(&rules, || None, &app(CHAT), &["messaging"], west);
+            tracker.launch(&rules, || None, &app(CHAT), &["messaging"], at(noon));
+            assert_eq!(tracker.used_on_day(&games, at(noon)), Some(90));
+            assert_eq!(tracker.used_on_day(&games, at(noon + day)), Some(0));
+
+            // A file from before the offset was kept.
+            let mut old = tracker.clone();
+            old.day = Some(local_day(noon + days * day, 0));
+            old.day_offset_min = None;
+            old.set_back(days * day, noon);
+            assert!(old.day <= Some(local_day(noon + day, 0)));
         }
     }
 

@@ -64,6 +64,14 @@ impl GrantUses {
         self.0.entry(grant.grant_id.clone()).or_insert(ends_at);
     }
 
+    /// End every use `secs` sooner, because the server's time set trusted time back by as much. Otherwise a use that
+    /// began while the clock was ahead would last longer.
+    pub fn set_back(&mut self, secs: u64) {
+        for ends_at in self.0.values_mut() {
+            *ends_at = ends_at.saturating_sub(secs);
+        }
+    }
+
     /// Take over that the use of `grant` has begun elsewhere on the device and ends at `ends_at`. That can make
     /// it shorter than `begin` at `now` would, and never longer.
     pub fn begun_elsewhere(&mut self, grant: &UnlockGrant, ends_at: u64, now: u64) {
@@ -136,6 +144,20 @@ mod tests {
         let mut uses = GrantUses::default();
         uses.begun_elsewhere(&grant, NOW - 1, NOW);
         assert_eq!(uses.of(&grant, NOW), GrantUse::Spent, "told too late");
+    }
+
+    #[test]
+    fn a_use_does_not_get_longer_when_time_is_set_back() {
+        let grant = grant(site(), 100 * SINGLE_USE_SECS);
+        let ahead = 20 * SINGLE_USE_SECS;
+        let mut uses = GrantUses::default();
+        uses.begin(&grant, NOW + ahead);
+        // Ten minutes later, the server says what time it is.
+        let now = NOW + 600;
+        uses.set_back(ahead);
+        assert_eq!(uses.ends_at("grt_use"), Some(NOW + SINGLE_USE_SECS));
+        assert_eq!(uses.of(&grant, now), GrantUse::Running);
+        assert_eq!(uses.of(&grant, NOW + SINGLE_USE_SECS + 1), GrantUse::Spent);
     }
 
     #[test]

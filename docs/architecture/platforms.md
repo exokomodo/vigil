@@ -86,6 +86,19 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_verify_offline_response` | Check an offline code |
 | `vigil_ffi_verify_release` | Check a release that several key holders signed |
 | `vigil_ffi_verify_key_holder_change` | Check a change of the key holders and return the new set |
+| `vigil_ffi_resume_clock` | Start trusted time again after a restart |
+| `vigil_ffi_check_clock` | Compare the wall clock with trusted time, just before a heartbeat |
+| `vigil_ffi_peek_clock` | The same for a decision, also while a heartbeat is under way |
+| `vigil_ffi_prepare_enrollment` | Check the keys to pin and build the enrollment request |
+| `vigil_ffi_verify_enrollment` | Check the server's answer to an enrollment and return what to save |
+| `vigil_ffi_prepare_device_request` | Return the bytes to sign for a request |
+| `vigil_ffi_finish_device_request` | Check the signature and return the headers |
+| `vigil_ffi_prepare_heartbeat` | Number a heartbeat and return the bytes to sign |
+| `vigil_ffi_finish_heartbeat` | Check the signature and return the body |
+| `vigil_ffi_settle_failed_heartbeat` | Say which sequence number counts as used after a failure |
+| `vigil_ffi_verify_heartbeat_answer` | Check the server's signature in the answer and take over its time |
+| `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
+| `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 
 When a policy denies categories and names a compiled blocklist, the DNS, SNI and URL functions need that list. If
 the caller passes none, they block every domain that no other rule decides and return a tamper kind to report.
@@ -100,9 +113,32 @@ those that follow as one report a minute with their number. The packet tunnel an
 the packets that they drop because they cannot parse them, those of protocols other than TCP and UDP included, in
 the same way. The Apple shims bound what Rust flags along with a decision like this too, for each kind.
 
-There is no C function for enrollment, heartbeat signing, grant verification or clock checks, so the shims cannot
-do those yet. They count trusted time forward from the time that came with the policy, on a monotonic clock, and
-do not notice that the wall clock was changed.
+### Enrollment, heartbeats and grants through the C ABI
+
+The C ABI has what a device client needs to enroll, sign requests and heartbeats, keep trusted time and check
+grants. The Linux daemon uses the same code in `vigil-core` for the enrollment answer, trusted time, the check of a
+grant and the choice of the next sequence number. **No shim calls these functions yet.** The shims count trusted time
+forward from the time that came with the policy, on a monotonic clock, and do not notice that the wall clock was
+changed.
+
+- **The device's private key does not cross the boundary.** A `prepare` function returns the bytes to sign. The
+  platform signs them, and the `finish` function checks the signature against the public key before anything is sent.
+  The key has to be Ed25519. The Android Keystore offers that from Android 13 on. The Secure Enclave does not, so
+  on Apple devices the key would be one that CryptoKit makes and the Keychain keeps.
+- **The caller stores the state**: the clock, the last sequence number, the latest trusted time, the uses of
+  single-use grants and the pinned keys. Each function takes what it needs and returns what to store.
+- **A refusal has a code**, such as `expired` or `another_device`. If it has to be reported, the answer also has the
+  kind, severity and metadata of the event.
+- **An answer to a heartbeat with a time from before the request is not taken as an answer.** The clock then counts as
+  tampered with, and `acknowledged` is false, so the caller keeps its events and sends them again.
+- **The calls that change the clock or the grant uses run one after the other.** A result that is stored late would
+  overwrite a newer one. State that cannot be read blocks, and is not replaced by an empty one.
+- **A heartbeat with a missing counter or an unknown field is refused** before it is signed.
+- **`clock_verified` in a heartbeat comes from the clock state**, whatever the caller writes there.
+- **A single-use grant is not limited by the evaluation functions.** The caller begins its use with
+  `vigil_ffi_begin_grant_use` and saves that first. No use begins while the clock counts as tampered with.
+
+Fetching over the network, storing, and the time between two heartbeats are left to the client.
 
 ## Policy sections by client
 
@@ -535,7 +571,7 @@ cargo build --release -p vigil-daemon
 - Nothing reads the saved provisioning settings, so the app does not enroll.
 - Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops all packets and
   reports it. The way in, `applySignedPolicy`, has Rust verify the signature against the moderator key pinned at
-  provisioning. It takes no grants, because the C ABI cannot verify one.
+  provisioning. It takes no grants. The C ABI can verify one, but the app does not call it.
 - Rust checks the moderator key before it is pinned. A key that it refuses is not stored, no locks are applied, and
   that is reported.
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.

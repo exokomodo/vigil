@@ -296,6 +296,7 @@ field CheckInRecord.id: String
 field CheckInRecord.mood: String
 field CheckInRecord.note: String
 field CheckInRecord.user_id: String
+field ClockReading.tamper_metadata: Option<serde_json::Value>
 field ComparePolicyReq.policy: Value
 field ComparePolicyResp.other_key_device_ids: Vec<String>
 field CompileListsSummary.categories: Vec<String>
@@ -337,6 +338,9 @@ field DaemonState.server_pk_b64: String
 field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
+field DeviceHeaders.device_id: String
+field DeviceHeaders.signature: String
+field DeviceHeaders.timestamp: String
 field DeviceLimits.device_id: String
 field DeviceLimits.device_name: String
 field DeviceRecord.deadman_state: String
@@ -346,18 +350,15 @@ field DeviceRecord.name: String
 field DeviceRecord.platform: String
 field DeviceRecord.protection_tier: String
 field DeviceRecord.user_id: String
+field DeviceRequest.body_b64: String
+field DeviceRequest.method: String
+field DeviceRequest.path: String
 field DeviceResourceState.foreground_app_category: Option<String>
 field DohGetQuery.dns: String
 field DomainsConfig.allow: Vec<String>
 field DomainsConfig.deny: Vec<String>
 field DroppedEvents.event_id: String
 field EnqueueMdmCommandReq.command_uuid: Option<String>
-field EnrollApiResponse.device_id: String
-field EnrollApiResponse.moderator_pk_b64: String
-field EnrollApiResponse.offline_secret_b64: String
-field EnrollApiResponse.server_pk_b64: String
-field EnrollApiResponse.server_time_sig_ed25519: String
-field EnrollApiResponse.user_id: String
 field EnrollReq.device_name: String
 field EnrollReq.device_pk_b64: String
 field EnrollReq.enrollment_token: String
@@ -370,6 +371,16 @@ field EnrollResp.offline_secret_b64: String
 field EnrollResp.server_pk_b64: String
 field EnrollResp.server_time_sig_ed25519: String
 field EnrollResp.user_id: String
+field EnrollmentAnswer.device_id: String
+field EnrollmentAnswer.moderator_pk_b64: String
+field EnrollmentAnswer.offline_secret_b64: String
+field EnrollmentAnswer.server_pk_b64: String
+field EnrollmentAnswer.server_time_sig_ed25519: String
+field EnrollmentAnswer.user_id: String
+field EnrollmentRequest.device_name: String
+field EnrollmentRequest.device_pk_b64: String
+field EnrollmentRequest.enrollment_token: String
+field EnrollmentRequest.platform: String
 field EnrollmentTokenRecord.expected_tier: String
 field EnrollmentTokenRecord.moderator_id: String
 field EnrollmentTokenRecord.token_hash: String
@@ -407,13 +418,26 @@ field EvidenceLine.signal: String
 field FetchSummary.categories_without_sites: Vec<String>
 field FetchSummary.out: String
 field FetchSummary.payload_sha256: String
-field FfiErrEnvelope.error: String
+field FfiError.code: Option<&'static str>
+field FfiError.message: String
+field FfiError.tamper_metadata: Option<serde_json::Value>
 field FfiOkEnvelope.data: T
+field FinishDeviceRequest.device_id: String
+field FinishDeviceRequest.device_pk_b64: String
+field FinishDeviceRequest.signature_b64: String
+field FinishHeartbeatRequest.device_pk_b64: String
+field FinishHeartbeatRequest.payload_json: String
+field FinishHeartbeatRequest.signature_b64: String
+field FinishHeartbeatResponse.body_b64: String
+field FinishHeartbeatResponse.path: &'static str
 field Gap.device_id: String
 field GapGrant.grant_id: Option<String>
 field GatewayWitnessFinding.device_id: String
 field GatewayWitnessFinding.user_id: String
 field GatewayWitnessRecord.device_id: String
+field GrantRequest.device_id: String
+field GrantRequest.envelope: serde_json::Value
+field GrantRequest.moderator_pk_b64: String
 field GrantScope::AllowApp.0: String
 field GrantScope::AllowDomain.0: String
 field GrantUses.0: BTreeMap<String, u64>
@@ -551,6 +575,7 @@ field MdmEnrollmentSummary.udid: String
 field MdmProfileQuery.organization: Option<String>
 field MdmProfileQuery.server_url: Option<String>
 field MdmProfileQuery.team_id: Option<String>
+field MessageToSign.message_b64: String
 field MobileConfigOptions.app_bundle_id: String
 field MobileConfigOptions.device_id: String
 field MobileConfigOptions.device_name: String
@@ -612,6 +637,17 @@ field PolicyRecord.payload_sha256: String
 field PolicyRecord.signature_b64: String
 field PolicyRecord.user_id: String
 field PolicyVersionGuard.last_applied_sha256: Option<String>
+field PrepareEnrollmentRequest.device_name: String
+field PrepareEnrollmentRequest.device_pk_b64: String
+field PrepareEnrollmentRequest.enrollment_token: String
+field PrepareEnrollmentRequest.moderator_pk_b64: String
+field PrepareEnrollmentRequest.platform: String
+field PrepareEnrollmentRequest.release_holder_pks_b64: Vec<String>
+field PrepareEnrollmentResponse.body_b64: String
+field PrepareEnrollmentResponse.path: &'static str
+field PrepareHeartbeatRequest.heartbeat: serde_json::Map<String, serde_json::Value>
+field PrepareHeartbeatResponse.message_b64: String
+field PrepareHeartbeatResponse.payload_json: String
 field PublicHalf.public_key_b64: String
 field QuicInspectResult::InitialWithSni.sni: String
 field QuicInspectResult::InitialWithoutSni.reason: String
@@ -786,6 +822,16 @@ field UserSummaryResp.user_id: String
 field ValidateModeratorKeyRequest.moderator_pk_b64: String
 field ValidateModeratorKeyResponse.moderator_key_id: String
 field VerifyCosignedRequest.device_id: String
+field VerifyEnrollmentRequest.moderator_pk_b64: String
+field VerifyEnrollmentResponse.device_id: String
+field VerifyEnrollmentResponse.device_short_id_hex: String
+field VerifyEnrollmentResponse.offline_secret_b64: String
+field VerifyEnrollmentResponse.server_pk_b64: String
+field VerifyEnrollmentResponse.user_id: String
+field VerifyGrantResponse.moderator_key_id: String
+field VerifyGrantResponse.payload_sha256_hex: String
+field VerifyHeartbeatAnswerRequest.device_id: String
+field VerifyHeartbeatAnswerRequest.server_pk_b64: String
 field VerifyListsSummary.categories: Vec<String>
 field VerifyListsSummary.lookup_categories: Option<Vec<String>>
 field VerifyListsSummary.lookup_domain: Option<String>

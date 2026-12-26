@@ -169,7 +169,7 @@ impl DaemonAgent {
         };
         let envelope = waiting.envelope;
         // Checked again, because time has passed and the guard counts it only now.
-        let now = self.clock_guard.high_water_unix_ts();
+        let now = self.clock.high_water_unix_ts();
         match self.check_policy(&envelope, Some(now)) {
             Ok(verified) => self.adopt_policy(envelope, verified),
             Err(err) => {
@@ -261,7 +261,7 @@ impl DaemonAgent {
                 .is_none_or(|at| at.elapsed() >= REPORT_AGAIN_AFTER)
         {
             waiting.reported_at = Some(Instant::now());
-            let now = self.clock_guard.high_water_unix_ts();
+            let now = self.clock.high_water_unix_ts();
             let event = missing_list_event(&waiting.policy, problem, now);
             self.pending_events.extend(event);
             self.save(false);

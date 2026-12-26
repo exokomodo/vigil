@@ -121,9 +121,10 @@ pub enum OfflineError {
     #[error("HKDF expansion failed")]
     HkdfExpandFailed,
 
-    /// Encoded secret could not be parsed as 32-byte hex or base64.
+    /// Encoded secret could not be parsed as 32-byte hex or base64. The text is fixed, because the cause can quote a part
+    /// of the secret.
     #[error("invalid offline secret encoding: {0}")]
-    InvalidSecret(String),
+    InvalidSecret(&'static str),
 
     /// Challenge string could not be parsed as 12 bytes of Crockford Base32.
     #[error("invalid challenge format: {0}")]
@@ -206,11 +207,11 @@ impl OfflineSecret {
         let decoded = URL_SAFE_NO_PAD
             .decode(trimmed)
             .or_else(|_| STANDARD.decode(trimmed))
-            .map_err(|e| OfflineError::InvalidSecret(e.to_string()))?;
+            .map_err(|_| OfflineError::InvalidSecret("neither hex nor base64"))?;
 
-        let arr: [u8; 32] = decoded.try_into().map_err(|v: Vec<u8>| {
-            OfflineError::InvalidSecret(format!("expected 32 secret bytes, got {}", v.len()))
-        })?;
+        let arr: [u8; 32] = decoded
+            .try_into()
+            .map_err(|_| OfflineError::InvalidSecret("not 32 bytes"))?;
         Ok(Self(arr))
     }
 
@@ -651,10 +652,8 @@ fn decode_hex_32(hex: &str) -> Result<[u8; 32], OfflineError> {
     let mut out = [0u8; 32];
     let (pairs, _) = hex.as_bytes().as_chunks::<2>();
     for (slot, pair) in out.iter_mut().zip(pairs) {
-        let hi = hex_nibble(pair[0])
-            .ok_or_else(|| OfflineError::InvalidSecret("invalid hex digit".to_owned()))?;
-        let lo = hex_nibble(pair[1])
-            .ok_or_else(|| OfflineError::InvalidSecret("invalid hex digit".to_owned()))?;
+        let hi = hex_nibble(pair[0]).ok_or(OfflineError::InvalidSecret("invalid hex digit"))?;
+        let lo = hex_nibble(pair[1]).ok_or(OfflineError::InvalidSecret("invalid hex digit"))?;
         *slot = (hi << 4) | lo;
     }
     Ok(out)
@@ -672,6 +671,22 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_secret_that_cannot_be_read_is_not_quoted() {
+        let secret = OfflineSecret::from_bytes([7; 32]).to_base64url();
+        for (damaged, text) in [
+            (format!("{secret}~"), "neither hex nor base64"),
+            (format!("~{secret}"), "neither hex nor base64"),
+            (secret[..8].to_owned(), "not 32 bytes"),
+            (String::new(), "not 32 bytes"),
+        ] {
+            assert_eq!(
+                OfflineSecret::parse_encoded(&damaged),
+                Err(OfflineError::InvalidSecret(text))
+            );
+        }
+    }
 
     // Devices put this ID in their challenges, and the server checks it.
     #[test]

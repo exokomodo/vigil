@@ -57,6 +57,23 @@ impl ClockHealth {
         }
     }
 
+    /// The metadata of the `CLOCK_TAMPER` event that reports this reading, or `None` if it is verified.
+    #[must_use]
+    pub fn tamper_metadata(&self) -> Option<serde_json::Value> {
+        match self {
+            Self::Verified { .. } => None,
+            Self::Tampered {
+                reason,
+                trusted_now,
+                detected_wall_ts,
+            } => Some(serde_json::json!({
+                "reason": reason,
+                "trusted_now": trusted_now,
+                "detected_wall_ts": detected_wall_ts,
+            })),
+        }
+    }
+
     /// Returns `true` if the clock is currently in a tampered / fail-closed state.
     #[must_use]
     pub const fn is_tampered(&self) -> bool {

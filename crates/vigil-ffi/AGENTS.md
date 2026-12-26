@@ -12,7 +12,7 @@ you are writing a rule here, it belongs in `vigil-core`.
 
 - **One shape.** Every function except `vigil_ffi_string_free` takes one NUL-terminated UTF-8 JSON string and
   returns another: `{"ok":true,"data":{...}}` or `{"ok":false,"error":"..."}`. Binary values travel as standard
-  base64 inside the JSON.
+  base64 inside the JSON. An error may also have a `code`, and the `tamper_kind`, severity and metadata to report.
 - **The caller frees every returned string**, once, with `vigil_ffi_string_free`. The input is borrowed for the
   length of the call and never kept.
 - **Never return null and never unwind.** `run_ffi_json` turns a null pointer, invalid UTF-8, invalid JSON, a
@@ -20,6 +20,9 @@ you are writing a rule here, it belongs in `vigil-core`.
   not set `panic = "abort"` in a Cargo profile.
 - **An error is not an "allow".** Callers treat `ok: false` as a refusal, so return an error when a decision could
   not be made.
+- **Every request type says whether it has a policy**, in `requests!`. `run_ffi_json` refuses a policy that this version
+  cannot enforce, before any handler sees it.
+- **An error text quotes nothing from the request**, which may hold a secret or a token.
 - **A missing blocklist is flagged, not ignored.** When a policy denies categories and names a list, the DNS, SNI and
   URL functions block every domain that no other rule decides if `lists_blk_b64` is absent. The reason is
   `blocklist_missing`, with a tamper kind. The rule is `evaluate_domain_requiring_blocklist` in `vigil-core`. A list
@@ -33,8 +36,10 @@ you are writing a rule here, it belongs in `vigil-core`.
 - **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,
   and have to store the values that come back.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
-  got the policy from `vigil_ffi_verify_policy`. No function verifies a grant yet. Add one before a shim starts
-  using grants.
+  got the policy from `vigil_ffi_verify_policy`, and each grant from `vigil_ffi_verify_grant`. They do not look at
+  `single_use` either, which is what `vigil_ffi_begin_grant_use` is for.
+- **The device's private key never crosses the boundary.** Never add a function that takes or returns it. Where
+  something has to be signed, a `prepare` function returns the bytes and a `finish` function checks the signature.
 - **A release is verified against the caller's own key holders.** `vigil_ffi_verify_release` and
   `vigil_ffi_verify_key_holder_change` take the pinned set as `holders`. A shim has to store the set that the second
   one returns.
@@ -63,7 +68,8 @@ A shipped app may contain an older shim than the library, or the reverse.
 
 Every one of these changes together:
 
-1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`.
+1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, or in
+   `src/device.rs` for what a device client needs besides decisions on traffic.
 2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing
    checks that it matches the Rust.
 3. The Swift wrapper, `shims/apple/Sources/VigilAppleShims/VigilFFI.swift`.
@@ -72,7 +78,7 @@ Every one of these changes together:
 
 ## Testing
 
-Unit tests in `src/lib.rs` call the exported functions through real C strings and free the results. Cover the
-success case, a refusal, and invalid input for each function. `cargo test -p vigil-ffi` runs them. `make check`
-compiles the Swift callers only on macOS and never the Kotlin ones. CI compiles both, but neither build checks the
-names and types against this crate.
+Unit tests in `src/lib.rs` and `src/device/tests.rs` call the exported functions through real C
+strings and free the results. Cover the success case, a refusal, and invalid input for each function.
+`cargo test -p vigil-ffi` runs them. `make check` compiles the Swift callers only on macOS and never the Kotlin ones.
+CI compiles both, but neither build checks the names and types against this crate.

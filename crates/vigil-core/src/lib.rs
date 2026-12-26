@@ -13,7 +13,10 @@ pub mod clock;
 pub mod content;
 pub mod cross_check;
 pub mod crypto;
+pub mod device_clock;
 pub mod dns;
+pub mod enrollment;
+pub mod grant_check;
 pub mod grant_limits;
 pub mod grant_use;
 pub mod input_check;
@@ -81,6 +84,7 @@ pub use crypto::{
     VerifiedGrant, VerifiedPolicy, refuse_unlisted_sites, sign_grant, sign_policy, verify_grant,
     verify_policy, verify_policy_with_unlisted_sites,
 };
+pub use device_clock::{Anchored, DeviceClock};
 pub use dns::{
     CLASS_IN, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
     MAX_DNS_MESSAGE_LEN, MAX_DNS_QUESTIONS, MAX_DNS_RECORDS_PER_SECTION, RCODE_NOERROR,
@@ -89,6 +93,10 @@ pub use dns::{
     build_safesearch_cname_response, build_zero_ip_response, extract_cname_targets, parse_query,
     strip_ech_from_response,
 };
+pub use enrollment::{
+    Enrollment, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, check_release_holders,
+};
+pub use grant_check::{GrantNotUsable, GrantRefusal, check_device_grant, check_grant_usable};
 pub use grant_limits::{
     GrantLimitError, MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS, check_grant_limits,
     max_grant_lifetime_secs,
@@ -151,8 +159,9 @@ pub use protocol::{
     DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey, HEARTBEAT_DOMAIN_PREFIX,
     HealthFlags, HealthState, HeartbeatPayload, HeartbeatResponse, SERVER_TIME_DOMAIN_PREFIX,
     ServerKeypair, ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent,
-    sign_device_request, sign_heartbeat, sign_server_time, verify_device_request, verify_heartbeat,
-    verify_heartbeat_json, verify_server_time,
+    attach_heartbeat_signature, device_request_signing_message, heartbeat_may_be_recorded,
+    heartbeat_signing_message, sign_device_request, sign_heartbeat, sign_server_time,
+    verify_device_request, verify_heartbeat, verify_heartbeat_json, verify_server_time,
 };
 pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,
