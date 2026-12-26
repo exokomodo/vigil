@@ -58,6 +58,7 @@ impl GatewayUpstreamResolver for MockGatewayUpstream {
         if let Some(template) = self.responses.get(&q.name) {
             let mut msg = DnsMessage::parse(template)?;
             msg.header.id = parsed.header.id;
+            msg.questions = parsed.questions;
             return Ok(msg.to_bytes()?);
         }
         let resp = DnsMessage {
@@ -221,8 +222,14 @@ struct FixedUpstream(Vec<u8>);
 
 #[async_trait]
 impl GatewayUpstreamResolver for FixedUpstream {
-    async fn forward(&self, _query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
-        Ok(self.0.clone())
+    async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
+        let Ok(mut answer) = DnsMessage::parse(&self.0) else {
+            return Ok(self.0.clone());
+        };
+        let query = DnsMessage::parse(query)?;
+        answer.header.id = query.header.id;
+        answer.questions = query.questions;
+        Ok(answer.to_bytes()?)
     }
 }
 
