@@ -31,7 +31,7 @@ Decide who runs it:
   ([Accounts and keys](#accounts-and-keys)).
 
 These things are manual today: there is no installer, no automatic backup, no page in the console to create
-accounts or users, and no way to change a password. The steps below use the command line for them.
+another moderator's account, and no way to change a password. The steps below use the command line for them.
 
 ## 1. Install the server
 
@@ -378,7 +378,8 @@ api() {
 
 ### Add the protected person and an alert channel
 
-Create the person being protected, called a *user*. The moderator who does this becomes responsible for them:
+Create the person being protected, called a *user*. The moderator who does this becomes responsible for them. In the
+console this is **Add a Person or a Device**, which also writes the settings for a Linux computer. On the command line:
 
 ```bash
 read -r -p 'Name of the protected person: ' NAME

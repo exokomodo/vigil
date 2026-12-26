@@ -1,6 +1,7 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
+import { setupAddDevice } from "./add-device.js";
 import { setupAlertChannels } from "./alert-channels.js";
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
@@ -375,6 +376,7 @@ const answerConsole = {
   setStatus,
   reload: loadDashboard,
 };
+const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDashboard });
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
@@ -444,6 +446,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     publishRules.show(data.moderator_id, users, data.devices);
+    addDevice.show(data.moderator_id, users);
     void alertChannels.show(data.moderator_id);
     void heldPasscodes.load(data.moderator_id, users, data.devices);
     renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
@@ -454,11 +457,13 @@ async function loadDashboard(notice?: string): Promise<void> {
     syncOfflineRoleControls([]);
     syncSelectedUserRole(undefined);
     publishRules.showUnavailable();
+    addDevice.showUnavailable();
     alertChannels.showUnavailable();
     heldPasscodes.showUnavailable();
     if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
       sessionToken = null;
       publishRules.clear();
+      addDevice.clear();
       alertChannels.clear();
       showSessionControls();
     }
@@ -1461,6 +1466,8 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(byId<HTMLFormElement>("user-login-form"), handleUserLogin);
   onSubmit(askAccess.form, askAccess.submit);
   onSubmit(publishRules.form, publishRules.submit);
+  onSubmit(addDevice.personForm, addDevice.submitPerson);
+  onSubmit(addDevice.deviceForm, addDevice.submitDevice);
   onSubmit(alertChannels.form, alertChannels.submit);
   byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
     "click",

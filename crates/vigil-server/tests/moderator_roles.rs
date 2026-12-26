@@ -518,6 +518,21 @@ async fn changing_a_role_takes_effect_on_the_next_request() {
 }
 
 #[tokio::test]
+async fn a_user_needs_a_name_of_reasonable_length() {
+    let h = harness().await;
+    for (name, expected) in [
+        (String::new(), StatusCode::BAD_REQUEST),
+        (" \n".to_owned(), StatusCode::BAD_REQUEST),
+        ("é".repeat(101), StatusCode::BAD_REQUEST),
+        ("é".repeat(100), StatusCode::CREATED),
+    ] {
+        let body = json!({ "display_name": name });
+        let call = call(Method::POST, "mod/users", body);
+        assert_eq!(send(&h, Some(NEWCOMER), &call).await, expected, "{name:?}");
+    }
+}
+
+#[tokio::test]
 async fn creating_a_user_always_makes_the_creator_primary() {
     let h = harness().await;
     // `auto_assign_primary` used to be an option. A client that still sends it gets a primary.

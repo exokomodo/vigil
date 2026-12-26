@@ -6,7 +6,7 @@ import * as compiled from "../dist/failure-messages.js";
 import * as source from "../src/failure-messages.ts";
 
 const STATUSES = [400, 401, 403, 404, 405, 409, 413, 422, 429, 500, 502, 503];
-const SECRET_ACTIONS = ["sign_in", "user_sign_in", "create_sign_in_code", "offline_code", "add_alerts"];
+const SECRET_ACTIONS = ["sign_in", "user_sign_in", "create_sign_in_code", "offline_code", "add_alerts", "add_device"];
 
 for (const [label, failures] of [
   ["dist/failure-messages.js", compiled],

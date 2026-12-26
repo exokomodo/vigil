@@ -97,6 +97,9 @@ vigil-daemon print-templates --kind systemd | sudo tee /etc/systemd/system/vigil
 vigil-daemon print-templates --kind polkit  | sudo tee /etc/polkit-1/rules.d/50-vigil-lockdown.rules
 ```
 
+The Moderator gets these settings from the console, under **Add a Person or a Device**, with the token filled in. It is
+valid for 30 minutes and for one device.
+
 Create `/etc/vigil/daemon.env`, which the unit reads. systemd reads it as `root`, so nobody else needs access:
 
 ```sh
