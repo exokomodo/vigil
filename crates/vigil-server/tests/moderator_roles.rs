@@ -612,6 +612,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/held-passcodes"),
         format!("mod/users/{SAM}/key-checks"),
         format!("mod/users/{SAM}/block-suggestions"),
+        format!("mod/users/{SAM}/policy-changes"),
         format!("mod/devices/{DEVICE}"),
         format!("mod/devices/{DEVICE}/key-holders"),
         format!("mod/mdm/devices/{UDID}"),

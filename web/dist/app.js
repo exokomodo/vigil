@@ -130,7 +130,8 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
     void loadModeratorKeyHolders(byId("mod-checkin-user").value);
 });
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
-const ruleChanges = setupRuleChanges({ request: userFetch, setStatus: setUserStatus });
+const ruleChanges = setupRuleChanges("user", { request: userFetch, setStatus: setUserStatus });
+const modRuleChanges = setupRuleChanges("mod", { request: apiFetch, setStatus });
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
 const askAccess = setupAskAccess({
@@ -249,6 +250,7 @@ function renderModeratorUnavailable() {
     renderCheckIns(byId("mod-checkins-list"), undefined);
     latestModTimeUse++;
     latestModKeyHolders++;
+    modRuleChanges.showUnavailable();
     renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
     renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices.");
@@ -286,6 +288,7 @@ function syncSelectedUserRole(role) {
     byId("mod-checkin-submit-btn").disabled = readOnly;
     byId("mod-login-code-btn").disabled = readOnly;
 }
+const SELECT_FOR_RULES = "Select a protected user to see what changed in their rules.";
 function populateModeratorUsers(users, digests) {
     const select = byId("mod-checkin-user");
     const previous = select.value;
@@ -295,6 +298,7 @@ function populateModeratorUsers(users, digests) {
         renderCheckIns(byId("mod-checkins-list"), undefined);
         void loadModeratorTimeUse("");
         void loadModeratorKeyHolders("");
+        modRuleChanges.showUnavailable();
         return;
     }
     if (users.length === 0) {
@@ -303,6 +307,7 @@ function populateModeratorUsers(users, digests) {
         renderCheckIns(byId("mod-checkins-list"), []);
         void loadModeratorTimeUse("");
         void loadModeratorKeyHolders("");
+        modRuleChanges.showUnavailable(SELECT_FOR_RULES);
         return;
     }
     select.innerHTML = users
@@ -318,6 +323,7 @@ function populateModeratorUsers(users, digests) {
     renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins);
     void loadModeratorTimeUse(selectedId);
     void loadModeratorKeyHolders(selectedId);
+    void modRuleChanges.show(selectedId, deviceLabels(moderatorDevices));
 }
 const KEY_HOLDERS_UNKNOWN = "It is not known who still has their key, because it could not be loaded.";
 // The holders of the keys that a user depends on, or `undefined` when they are unknown, with the reason.
@@ -1167,6 +1173,7 @@ window.addEventListener("DOMContentLoaded", () => {
         void loadModeratorCheckIns(target.value);
         void loadModeratorTimeUse(target.value);
         void loadModeratorKeyHolders(target.value);
+        void modRuleChanges.show(target.value, deviceLabels(moderatorDevices));
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
     byId("user-refresh-btn").addEventListener("click", () => void restoreUserView(null));

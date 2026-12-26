@@ -1,4 +1,4 @@
-// Shows a user what each published version of their rules changed. The server compares the versions. What it could not
+// Shows a user and their allies what each published version of the user's rules changed. The server compares the versions. What it could not
 // compare is shown as unknown, never as a version that changed nothing.
 
 import { button, textEl } from "./elements.js";
@@ -101,7 +101,7 @@ export function comparisonSections(comparison: VersionComparison, label: Label):
 export function versionNotes(version: PublishedVersion, label: Label): string[] {
   const { device_id, not_before, expires_at, other_key_device_ids: others } = version;
   const notes = [
-    device_id === null ? "For all your devices." : `Only for ${label(device_id)}.`,
+    device_id === null ? "For all devices." : `Only for ${label(device_id)}.`,
     not_before === null || expires_at === null
       ? "When it begins and ends is unknown."
       : `It begins ${localTime(not_before)} and ends ${localTime(expires_at)}.`,
@@ -137,10 +137,12 @@ function versionElement(version: PublishedVersion, label: Label): HTMLDetailsEle
   return box;
 }
 
-export function setupRuleChanges(page: RuleHistoryConsole) {
-  const found = document.getElementById("user-rule-changes");
-  if (!found) throw new Error("Missing required element #user-rule-changes");
+/** The list in the element `${view}-rule-changes`, for the user or for a moderator. */
+export function setupRuleChanges(view: "user" | "mod", page: RuleHistoryConsole) {
+  const found = document.getElementById(`${view}-rule-changes`);
+  if (!found) throw new Error(`Missing required element #${view}-rule-changes`);
   const box = found;
+  const users = view === "user" ? "/api/v1/user" : "/api/v1/mod/users";
   let latestLoad = 0;
 
   function say(text: string): void {
@@ -149,18 +151,18 @@ export function setupRuleChanges(page: RuleHistoryConsole) {
 
   async function show(userId: string, label: Label): Promise<void> {
     const thisLoad = ++latestLoad;
-    const path = `/api/v1/user/${encodeURIComponent(userId)}/policy-changes`;
-    say("Loading what changed in your rules…");
+    const path = `${users}/${encodeURIComponent(userId)}/policy-changes`;
+    say("Loading what changed in the rules…");
     let first: RuleHistoryPage;
     try {
       first = await page.request<RuleHistoryPage>(path);
     } catch (err) {
-      if (thisLoad === latestLoad) say(reportFailure("load_rule_changes", err));
+      if (thisLoad === latestLoad) say(reportFailure(`${view}_rule_changes`, err));
       return;
     }
     if (thisLoad !== latestLoad) return;
     if (first.versions.length === 0) {
-      say("No rules have been published for you yet.");
+      say("No rules have been published yet.");
       return;
     }
     box.replaceChildren();
@@ -179,18 +181,18 @@ export function setupRuleChanges(page: RuleHistoryConsole) {
           more.remove();
           append(next)?.querySelector("summary")?.focus();
         } catch (err) {
-          if (thisLoad === latestLoad) page.setStatus(reportFailure("older_rule_changes", err), true);
+          if (thisLoad === latestLoad) page.setStatus(reportFailure(`${view}_older_rule_changes`, err), true);
         }
       });
-      more.setAttribute("aria-label", `Show older versions of your rules (${older})`);
+      more.setAttribute("aria-label", `Show older versions of the rules (${older})`);
       box.append(more);
       return added[0];
     }
   }
 
-  function showUnavailable(): void {
+  function showUnavailable(why = "Not loaded, so what changed in the rules is unknown."): void {
     latestLoad++;
-    say("Not loaded, so what changed in your rules is unknown.");
+    say(why);
   }
 
   return { show, showUnavailable };

@@ -514,7 +514,8 @@ policies from another moderator's key. It shows what a stored policy says, so it
 #### What each version changed
 
 `GET /api/v1/user/{user_id}/policy-changes` shows a user what every published version of their policy loosened and
-tightened, with the comparison that `vigil-core` also makes before publishing. `src/policy_history.rs` has the rules:
+tightened. `GET /api/v1/mod/users/{user_id}/policy-changes` gives every assigned moderator the same list, as a view of the
+record. Both use the comparison that `vigil-core` also makes before publishing. `src/policy_history.rs` has the rules:
 
 - **Each version is compared with the one that the same devices had from the same key** when it was published. A policy for
   all devices also replaces one for a single device, so the devices can have different ones to compare with.
@@ -525,9 +526,21 @@ tightened, with the comparison that `vigil-core` also makes before publishing. `
   are listed apart.
 - The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It has
   10 versions, newest first. `?before=` lists older ones, so that later versions cannot hide an earlier change.
-- There are 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`. No moderator can use the route.
+- A user has 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`.
 
 The server makes the comparison and does not check the signatures again, so the page is only as honest as the server.
+
+**The moderators get an alert at `WARN`** when a new version loosens something for at least one enrolled device
+(`RULES_LOOSENED`), or when the server cannot tell (`RULES_MAY_BE_LOOSENED`). `src/policy_alert.rs` reads the version back
+after it was stored and compares it with the same code as the list:
+
+- "Cannot tell" includes a change whose effect is unclear, such as another category list. So a renewal that also brings a
+  new list sends an alert, and one that changes only the dates does not.
+- Rules that only tighten, the first ones of a key, and a version that no device uses send none.
+- The alert has who published the version, how many settings it loosens and for which devices, as IDs. It does not say which
+  settings.
+- Publishing neither waits for the comparison nor fails with it. If the server stops before it is done, no alert is sent, and the list
+  still shows the change.
 
 #### Key check-up routes
 
@@ -1083,7 +1096,7 @@ Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMA
 to `WARN`.
 
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
-reported events at `WARN` or above, releases, changed release key holders,
+reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
 `tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level.
@@ -1141,17 +1154,18 @@ STARTTLS or TLS, and `smtp` for email without encryption. No route can change th
 ### What an alert says
 
 Channels are third-party services, so an alert only says that something happened. It carries the kind,
-the severity, the time, the device ID (`portal` for a check-in), the user ID and a line telling the
+the severity, the time, the device ID (`portal` for a check-in, `several-devices` for new rules that concern more than one), the user ID and a line telling the
 moderator to sign in to the console. For an access request, the link to
 [its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
 gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
-findings with their evidence. A moderator asks for it by setting a channel to `INFO`.
+findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules also
+has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console.
 
@@ -1165,6 +1179,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
+| New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
 | Reported events, releases, changed release key holders, MDM removal and channel tests | None |
 

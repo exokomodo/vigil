@@ -80,6 +80,10 @@ pub enum NoticeKind {
     ReleaseKeysChanged,
     /// A moderator closed the entry of a device whose setup never finished.
     UnfinishedSetupClosed,
+    /// A new version of the rules loosens something for at least one device.
+    RulesLoosened,
+    /// The server cannot tell whether a new version of the rules loosens something.
+    RulesMayBeLoosened,
     /// The weekly summary of a user's time use, gaps and pauses.
     WeeklyTimeUseDigest,
     /// A moderator tests one of their own channels.
@@ -101,6 +105,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::KeyHolderChangeRequested) => "KEY_HOLDER_CHANGE_REQUESTED",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => "UNFINISHED_SETUP_CLOSED",
+            Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
+            Self::Notice(NoticeKind::RulesMayBeLoosened) => "RULES_MAY_BE_LOOSENED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
         }
@@ -146,6 +152,10 @@ impl AlertKind {
             }
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => {
                 "An ally closed a setup that never finished"
+            }
+            Self::Notice(NoticeKind::RulesLoosened) => "New rules loosen something",
+            Self::Notice(NoticeKind::RulesMayBeLoosened) => {
+                "New rules, and it is unknown whether they loosen something"
             }
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
             Self::Notice(NoticeKind::ChannelTest) => "Test: Vigil alerts reach you here",
@@ -227,6 +237,19 @@ pub enum AlertDetails {
         /// When they last confirmed it.
         confirmed_at: u64,
     },
+    /// New rules were published. This never says which settings changed.
+    NewRules {
+        /// The moderator who published them.
+        moderator_id: String,
+        /// Version of the rules.
+        version: u64,
+        /// How many changes loosen something.
+        loosened: usize,
+        /// Devices for which something was loosened.
+        loosened_device_ids: Vec<String>,
+        /// Devices for which the server cannot tell everything. If both lists are empty, it could not compare at all.
+        unknown_device_ids: Vec<String>,
+    },
     /// A test of a channel. There is nothing to read in the console.
     Test,
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
@@ -282,6 +305,19 @@ impl AlertDetails {
                 holder_id,
                 confirmed_at,
             } => serde_json::json!({ "holder_id": holder_id, "confirmed_at": confirmed_at }),
+            Self::NewRules {
+                moderator_id,
+                version,
+                loosened,
+                loosened_device_ids,
+                unknown_device_ids,
+            } => serde_json::json!({
+                "moderator_id": moderator_id,
+                "version": version,
+                "loosened": loosened,
+                "loosened_device_ids": loosened_device_ids,
+                "unknown_device_ids": unknown_device_ids,
+            }),
             Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
         }
     }
@@ -293,6 +329,39 @@ impl AlertDetails {
             Self::AccessRequest {
                 link: Some(link), ..
             } => format!("{SIGN_IN}\n{link}"),
+            Self::NewRules {
+                moderator_id,
+                version,
+                loosened,
+                loosened_device_ids,
+                unknown_device_ids,
+            } => {
+                let mut text = format!("{moderator_id} published version {version} of the rules.");
+                if !loosened_device_ids.is_empty() {
+                    let settings = if *loosened == 1 {
+                        "setting"
+                    } else {
+                        "settings"
+                    };
+                    let devices = short_list(loosened_device_ids);
+                    let _ = write!(text, " It loosens {loosened} {settings} on {devices}.");
+                }
+                if !unknown_device_ids.is_empty() {
+                    let devices = short_list(unknown_device_ids);
+                    let more = if loosened_device_ids.is_empty() {
+                        "something"
+                    } else {
+                        "more"
+                    };
+                    let _ = write!(
+                        text,
+                        " It is unknown whether it loosens {more} on {devices}."
+                    );
+                } else if loosened_device_ids.is_empty() {
+                    text.push_str(" The server could not compare it with the rules before.");
+                }
+                format!("{text}\n{SIGN_IN}")
+            }
             Self::Test => {
                 "Someone pressed the test button. Nothing happened on a device.".to_owned()
             }
@@ -305,6 +374,16 @@ impl AlertDetails {
             Self::AccessRequest { link, .. } => link.clone(),
             _ => None,
         }
+    }
+}
+
+/// The first few of `ids`, and how many more there are.
+fn short_list(ids: &[String]) -> String {
+    const SHOWN: usize = 5;
+    let shown = ids[..ids.len().min(SHOWN)].join(", ");
+    match ids.len().saturating_sub(SHOWN) {
+        0 => shown,
+        more => format!("{shown} and {more} more"),
     }
 }
 

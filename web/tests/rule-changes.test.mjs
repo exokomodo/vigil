@@ -70,7 +70,7 @@ test("a version without differences and one that is not used say so", () => {
 test("the title and the notes name the ally, the devices and what is unknown", () => {
   assert.match(versionTitle(version()), /^Version 2, published .+, signed by Pat$/);
   assert.match(versionTitle({ ...version(), published_by: null }), /a key that this server does not know$/);
-  assert.match(versionNotes(version(), label).join(" "), /^For all your devices\. It begins .+ and ends /);
+  assert.match(versionNotes(version(), label).join(" "), /^For all devices\. It begins .+ and ends /);
   const partly = { ...version(), device_id: "dev_phone", expires_at: null, other_key_device_ids: ["dev_laptop"] };
   assert.equal(
     versionNotes(partly, label).join(" "),

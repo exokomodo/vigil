@@ -1,4 +1,5 @@
-//! What each published version of the rules loosened and tightened, for the user whom the rules are for.
+//! What each published version of the rules loosened and tightened, for the user whom the rules are for, and for their
+//! moderators.
 //!
 //! A version is compared with the one that the same devices had from the same key when it was published. What cannot be
 //! compared is reported as such, and never as a version without changes. The answer has no value of a setting that this
@@ -14,19 +15,27 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{PolicyBundle, PolicyChange, policy_changes};
 
 use crate::AppState;
-use crate::api::{ApiError, USER_SUMMARY_LIMIT, authenticate_this_user, enforce_user_rate_limit};
+use crate::api::{
+    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_this_user,
+    enforce_user_rate_limit, ensure_moderator_assigned, record_view,
+};
 use crate::db::policy_history::PublishedPolicy;
-use crate::db::{DeviceRecord, PolicyRecord};
+use crate::db::{DeviceRecord, PolicyRecord, RecordKind};
 use crate::policy_compare::{is_too_long, read};
 
 /// Versions on one page.
 const PAGE_SIZE: usize = 10;
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
-    Router::new().route(
-        "/api/v1/user/{user_id}/policy-changes",
-        get(user_policy_changes),
-    )
+    Router::new()
+        .route(
+            "/api/v1/user/{user_id}/policy-changes",
+            get(user_policy_changes),
+        )
+        .route(
+            "/api/v1/mod/users/{user_id}/policy-changes",
+            get(mod_policy_changes),
+        )
 }
 
 #[derive(Debug, Deserialize)]
@@ -45,7 +54,7 @@ struct PolicyHistoryPage {
 }
 
 #[derive(Debug, Serialize)]
-struct PublishedVersion {
+pub(crate) struct PublishedVersion {
     version: u64,
     /// The only device that it is for. `None` for all devices.
     device_id: Option<String>,
@@ -55,25 +64,25 @@ struct PublishedVersion {
     /// When it begins and ends. `None` if it cannot be read.
     not_before: Option<u64>,
     expires_at: Option<u64>,
-    comparisons: Vec<VersionComparison>,
+    pub(crate) comparisons: Vec<VersionComparison>,
     /// Devices that take policies from another moderator's key only, so that this version does not reach them.
     other_key_device_ids: Vec<String>,
 }
 
 /// What a version changed for devices that had the same one before.
 #[derive(Debug, Serialize)]
-struct VersionComparison {
+pub(crate) struct VersionComparison {
     /// The devices that were enrolled when it was published. Empty if there were none.
-    device_ids: Vec<String>,
+    pub(crate) device_ids: Vec<String>,
     /// Version that they had from the same key.
     previous_version: Option<u64>,
     #[serde(flatten)]
-    outcome: Outcome,
+    pub(crate) outcome: Outcome,
 }
 
 #[derive(Debug, Serialize)]
 #[serde(tag = "outcome", rename_all = "snake_case")]
-enum Outcome {
+pub(crate) enum Outcome {
     /// The changes that this server can tell.
     Compared {
         /// What was loosened first.
@@ -112,24 +121,7 @@ async fn user_policy_changes(
 ) -> Result<Json<PolicyHistoryPage>, ApiError> {
     authenticate_this_user(&state, &headers, &user_id)?;
     enforce_user_rate_limit(&state, "policy_changes", &user_id, USER_SUMMARY_LIMIT)?;
-    let (published, older) = state
-        .db
-        .list_published_policies(&user_id, query.before, PAGE_SIZE)?;
-    let next_before = published
-        .last()
-        .map(|last| last.place)
-        .filter(|_| older > 0);
-    let devices = devices_with_pins(&state, &user_id)?;
-    let to_compare = published
-        .into_iter()
-        .map(|published| find_before(&state, &devices, published))
-        .collect::<Result<Vec<_>, _>>()?;
-    let versions = tokio::task::spawn_blocking(move || {
-        let versions = to_compare.into_iter();
-        versions.map(ToCompare::compare).collect::<Vec<_>>()
-    })
-    .await
-    .map_err(|_| ApiError::Internal("comparing policies did not finish".to_owned()))?;
+    let page = history_page(&state, &user_id, query.before).await?;
     state.db.append_audit_log(
         "user",
         &user_id,
@@ -138,11 +130,63 @@ async fn user_policy_changes(
         &serde_json::json!({}),
         state.clock.now_unix_ts(),
     )?;
-    Ok(Json(PolicyHistoryPage {
+    Ok(Json(page))
+}
+
+async fn mod_policy_changes(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(user_id): Path<String>,
+    Query(query): Query<HistoryQuery>,
+) -> Result<Json<PolicyHistoryPage>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    ensure_moderator_assigned(&state, &moderator.id, &user_id)?;
+    let page = history_page(&state, &user_id, query.before).await?;
+    record_view(&state, &moderator.id, Some(&user_id), RecordKind::Policy)?;
+    Ok(Json(page))
+}
+
+async fn history_page(
+    state: &AppState,
+    user_id: &str,
+    before: Option<u64>,
+) -> Result<PolicyHistoryPage, ApiError> {
+    let (published, older) = state
+        .db
+        .list_published_policies(user_id, before, PAGE_SIZE)?;
+    let next_before = published
+        .last()
+        .map(|last| last.place)
+        .filter(|_| older > 0);
+    let devices = devices_with_pins(state, user_id)?;
+    let to_compare = published
+        .into_iter()
+        .map(|published| find_before(state, &devices, published))
+        .collect::<Result<Vec<_>, _>>()?;
+    let versions = tokio::task::spawn_blocking(move || {
+        let versions = to_compare.into_iter();
+        versions.map(ToCompare::compare).collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| ApiError::Internal("comparing policies did not finish".to_owned()))?;
+    Ok(PolicyHistoryPage {
         versions,
         older,
         next_before,
-    }))
+    })
+}
+
+/// The stored policy `policy_id` as the pages show it. This compares policies, so it can take a moment.
+pub(crate) fn published_version(
+    state: &AppState,
+    policy_id: &str,
+) -> Result<PublishedVersion, ApiError> {
+    let published = state
+        .db
+        .published_policy(policy_id)?
+        .ok_or_else(|| ApiError::NotFound(format!("policy {policy_id} not found")))?;
+    let devices = devices_with_pins(state, &published.record.user_id)?;
+    Ok(find_before(state, &devices, published)?.compare())
 }
 
 /// The user's devices, each with the ID of the key that it pinned, if the server knows it.
