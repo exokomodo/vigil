@@ -140,11 +140,11 @@ do not notice that the wall clock was changed.
   neither sent nor routed by the host, so the table does not filter them. The
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
-- With `--browser-socket`, a local socket for the browser extension (`browser_link.rs`). It sends the last time that
-  the server signed, and the signed `allow_domain` and `pause_filtering` grants, whenever they change. Single-use
-  grants and offline codes are not sent. A browser would start `vigil-browser-helper` as the user, and that only
-  copies between the browser and the socket. Any local account can connect and read the grants, with their reasons.
-  The extension does not use it yet, so neither the unit file nor the package turns it on (#260).
+- With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`). It
+  sends the last time that the server signed, and the signed `allow_domain` and `pause_filtering` grants, whenever they change. Single-use
+  grants and offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  copies between the browser and the socket. Any local account can connect and read the grants, with their reasons,
+  so it is off until an administrator [turns it on](../linux-hardening.md#exceptions-in-the-browser-extension).
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
   `seat0`, and for an X11 session asks `xprop` for the process and the class of the focused window and reads the
   name of the process from `/proc`. It never reads a window title. `identify_app` in `vigil-core` goes by the class
@@ -503,9 +503,11 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
 - Settings come from managed browser storage (`managed_schema.json`). Their signature is not
   checked. The extension does not contact the server or report events. The usage it keeps is therefore never sent (#32).
 - Without managed settings it falls back to a few built-in path rules and search terms.
-- No package installs `vigil-browser-helper` for a browser, or writes the keys that the extension needs, so an
-  exception that a moderator approves reaches it only after a setup by hand (#260). It takes no single-use grant. A
-  page that is open when a grant ends stays until it is loaded again or changes its address.
+- An exception that a moderator approves reaches it only after a
+  [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of
+  `print-extension-setup` were tried with Chromium 159, Brave 1.101 and Firefox 162, not with Chrome or Edge. Brave
+  reads the one for the helper from the directory of Chrome. The extension takes no single-use grant (#260). A page
+  that is open when a grant ends stays until it is loaded again or changes its address.
 - The image and video switches know only the engines above, and an engine may change its addresses. They are managed
   settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
   then only the pictures are hidden. Pictures that a style sheet draws, or that are in a
