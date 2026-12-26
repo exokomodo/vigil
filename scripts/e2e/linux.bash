@@ -140,13 +140,15 @@ ok "the server stored policy version 1"
 # --- Daemon ---
 
 install -d -m 700 -o _vigil -g _vigil "${work}/state"
+install -d -m 755 -o _vigil -g _vigil "${work}/run"
 # The account and the capabilities of the bundled systemd unit.
 start_daemon() {
   setpriv --reuid _vigil --regid _vigil --clear-groups --no-new-privs \
     --inh-caps -all,+net_admin,+net_bind_service --ambient-caps -all,+net_admin,+net_bind_service \
     --bounding-set -all,+net_admin,+net_bind_service \
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
-    --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" >>daemon.log 2>&1 &
+    --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
+    --usage-account nobody --usage-socket "${work}/run/usage.sock" >>daemon.log 2>&1 &
   daemon=$!
 }
 device() { api mod/devices | jq -r ".[0].$1"; }
@@ -213,6 +215,15 @@ vigilctl sign-grant --device-id "${device_id}" --scope domain:denied.test --ttl-
   --key moderator.key --out grant.json >/dev/null
 api "mod/devices/${device_id}/grants" -d @grant.json >/dev/null
 wait_for "the granted name resolves" 15 resolves "${proxy}" denied.test
+
+step "Show the screen time of today to one account"
+usage_today() { setpriv --reuid "$1" --regid 65534 --clear-groups vigil-daemon usage-today --json --socket "${work}/run/usage.sock"; }
+# Nobody is signed in here, or their desktop cannot be read. Either way no app was in use.
+no_use_yet() { usage_today nobody | jq -e '.total_secs == 0 and .firewall_enforced and .last_heartbeat_ack_at > 0'; }
+wait_for "the account that was named gets the numbers and the state of the protection" 30 no_use_yet
+refusal=$(usage_today 65533 2>&1) && fail "another account got them too"
+[[ ${refusal} == *"another account"* ]] || fail "it was not refused: ${refusal}"
+ok "another account is refused"
 
 step "Survive a killed daemon"
 kill -KILL "${daemon}"

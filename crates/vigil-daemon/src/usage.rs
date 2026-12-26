@@ -33,7 +33,7 @@ pub struct ForegroundSample {
 /// Sample the foreground now. Returns `None` when it cannot be known. This runs commands and blocks.
 #[must_use]
 pub fn sample_foreground() -> Option<ForegroundSample> {
-    let utc_offset_min = parse_utc_offset(&run("date", &["+%z"])?)?;
+    let utc_offset_min = local_utc_offset()?;
     let nobody = |idle| ForegroundSample {
         app: None,
         window_class: None,
@@ -95,6 +95,12 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
         idle: false,
         utc_offset_min,
     })
+}
+
+/// Minutes that local time is ahead of UTC, or `None` if that cannot be known. This runs a command and blocks.
+#[must_use]
+pub fn local_utc_offset() -> Option<i32> {
+    parse_utc_offset(&run("date", &["+%z"])?)
 }
 
 #[cfg(target_os = "linux")]
