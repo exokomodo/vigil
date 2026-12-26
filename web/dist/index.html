@@ -284,6 +284,32 @@
       </div>
 
       <div class="card">
+        <h2>Release a Device</h2>
+        <p><strong>A release is final.</strong> At its next contact, usually within 15 minutes, the device checks the signatures itself. Then it stops filtering and reporting, and forgets its key. A Linux computer gets its old settings back. Nobody can take this back. To be protected again, the device has to be set up as a new one. Its record stays.</p>
+        <p class="muted">Talk with the person first. Nobody should be pressed into this, neither them nor an ally: a release is not a reward, and keeping it back is not a punishment. Vigil cannot see pressure. If you are not sure, do not sign.</p>
+        <h3>Releases</h3>
+        <div id="release-list"><p class="muted">Sign in to see whether a release waits for signatures.</p></div>
+        <h3>Ask for a Release</h3>
+        <form id="release-form" method="post" class="form-stack">
+          <label>Device
+            <select id="release-device" required><option value="">Sign in to load devices…</option></select>
+          </label>
+          <p id="release-problem" class="field-note" hidden></p>
+          <div id="release-steps" class="form-stack" hidden>
+            <label>Reason
+              <input id="release-reason" name="release_reason" type="text" autocomplete="off" maxlength="200" required />
+            </label>
+            <p class="muted field-note">The person's other allies read it before they sign. The person sees that you asked and when, but not this reason, so tell them yourself. Write nothing private.</p>
+            <div id="release-command"></div>
+            <label>Signed release
+              <textarea id="release-signed" rows="6" autocomplete="off" spellcheck="false" required></textarea>
+            </label>
+            <div class="actions"><button type="submit" class="btn btn-primary">Ask for This Release</button></div>
+          </div>
+        </form>
+      </div>
+
+      <div class="card">
         <h2>What Changed in the Rules</h2>
         <p class="muted">Every version of the rules that an ally published for the user selected under Daily Ally Check-In, newest first, with what it loosened and tightened. The user sees the same list. Alerts tell you when new rules loosen something, or when that is unknown. The server made this comparison. Not every device enforces every setting.</p>
         <div id="mod-rule-changes"><p class="muted">Select a protected user to see what changed in their rules.</p></div>

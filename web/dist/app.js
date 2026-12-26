@@ -20,6 +20,7 @@ import { recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
 import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
@@ -130,6 +131,7 @@ const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
     void loadModeratorKeyHolders(byId("mod-checkin-user").value);
 });
+const releaseDevice = setupReleaseDevice(answerConsole);
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const ruleChanges = setupRuleChanges("user", { request: userFetch, setStatus: setUserStatus });
 const modRuleChanges = setupRuleChanges("mod", { request: apiFetch, setStatus });
@@ -203,6 +205,7 @@ async function loadDashboard(notice) {
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         publishRules.show(data.moderator_id, users, distinct);
+        void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
         addDevice.show(data.moderator_id, users, data.devices);
         void alertChannels.show(data.moderator_id);
         void keyChecks.show();
@@ -218,6 +221,7 @@ async function loadDashboard(notice) {
         syncOfflineRoleControls([]);
         syncSelectedUserRole(undefined);
         publishRules.showUnavailable();
+        releaseDevice.showUnavailable();
         addDevice.showUnavailable();
         alertChannels.showUnavailable();
         keyChecks.showUnavailable();
@@ -226,6 +230,7 @@ async function loadDashboard(notice) {
         if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
             sessionToken = null;
             publishRules.clear();
+            releaseDevice.clear();
             addDevice.clear();
             alertChannels.clear();
             keyChecks.clear();
@@ -1172,6 +1177,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(askAccess.form, askAccess.submit);
     onSubmit(ownSuggestions.form, ownSuggestions.submit);
     onSubmit(publishRules.form, publishRules.submit);
+    onSubmit(releaseDevice.form, releaseDevice.submit);
     onSubmit(addDevice.personForm, addDevice.submitPerson);
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
     onSubmit(alertChannels.form, alertChannels.submit);

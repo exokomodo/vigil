@@ -453,7 +453,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 
 ## 7. After a Release
 
-[Release a device](./self-hosting.md#release-a-device) has the commands for the two people who sign. When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
+[Release a device](./self-hosting.md#release-a-device) has the steps for the two people who sign. When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
 
 | Setting | After a release |
 | --- | --- |

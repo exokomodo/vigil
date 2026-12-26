@@ -3,8 +3,8 @@ import { approveRequest } from "./answer-request.js";
 import { button, textEl } from "./elements.js";
 import { readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
 const CANNOT_GRANT = "This request asks for something that Vigil does not know how to grant, so it cannot be approved here.";
-const ENDS_PROTECTION = "Approving this would remove Vigil from the device, so it cannot be done here.";
-function commandBox(command, page) {
+const ENDS_PROTECTION = "Approving this would remove Vigil from the device, so it cannot be done here. It takes two key holders, under Release a Device in the console. Talk with the person first.";
+export function commandBox(command, page) {
     const box = textEl("div", "", "held-secret");
     box.append(textEl("code", command), button("Copy Command", async () => {
         try {

@@ -330,7 +330,7 @@ td > .actions { margin-top: 0.5rem; }
 .approve-panel ol { margin: 0; padding-inline-start: 1.5rem; }
 .held-start { margin-block-start: 1rem; }
 .held-start[hidden] { display: none; }
-#alerts-list { margin-block-end: 1.25rem; }
+:is(#alerts-list, #release-list) { margin-block-end: 1.25rem; }
 :is(.form-stack, .held-flow) + :is(h3, .form-stack) { margin-block-start: 1.75rem; }
 .held-flow { margin-block-start: 1.25rem; max-width: 44rem; }
 .held-flow h4 { margin: 0; font-size: 1rem; }
