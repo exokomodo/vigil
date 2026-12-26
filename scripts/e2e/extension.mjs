@@ -15,6 +15,8 @@ import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 
 const { CHROMIUM, EXTENSION, NATIVE_HOSTS, POLICIES, WORK } = process.env;
 const TIMEOUT_MS = 20_000;
+// The first start on a fresh CI machine reads the whole browser from a slow disk, which took up to 19 seconds.
+const START_TIMEOUT_MS = 60_000;
 
 // Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
 const extensionId = createHash("sha256")
@@ -25,8 +27,8 @@ const extensionId = createHash("sha256")
 const BLOCK_PAGE = `chrome-extension://${extensionId}/blocked.html`;
 
 /** Calls `probe` until it returns something, and fails with `what` when it never does. */
-async function until(what, probe) {
-  const deadline = Date.now() + TIMEOUT_MS;
+async function until(what, probe, timeout = TIMEOUT_MS) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const found = await probe();
     if (found) return found;
@@ -66,9 +68,15 @@ class Browser {
     );
     browser.exited = new Promise((resolve) => browser.process.once("close", resolve));
     browser.process.stderr.on("data", (chunk) => (browser.log += chunk));
-    const [debugPort, path] = await until("the browser starts", async () => {
+    const devTools = async () => {
+      if (browser.process.exitCode) throw new Error("it has ended");
       const file = await readFile(join(browser.profile, "DevToolsActivePort"), "utf8").catch(() => "");
       return file.includes("\n") && file.split("\n");
+    };
+    const [debugPort, path] = await until("the browser starts", devTools, START_TIMEOUT_MS).catch((error) => {
+      const exit = browser.process.exitCode ?? browser.process.signalCode ?? "still running";
+      browser.process.kill("SIGKILL");
+      throw new Error(`the browser did not start (${exit})\n${browser.log}`, { cause: error });
     });
     browser.socket = new WebSocket(`ws://127.0.0.1:${debugPort}${path}`);
     browser.calls = new Map();
@@ -310,9 +318,13 @@ const CHECKS = {
       async () => (await browser.open("http://denied.test/")).assertBlocked("domain_deny"),
       async () => (await browser.open("http://fine.test/")).assertShown("http://fine.test/"),
     ]) {
-      const { targetId } = await until("the service worker runs", () => browser.worker());
-      await browser.send("Target.closeTarget", { targetId });
-      await until("the service worker has stopped", async () => !(await browser.worker()));
+      await until("the service worker runs", () => browser.worker());
+      // A late event of the page before starts it again, so it may have to be stopped more than once.
+      await until("the service worker has stopped", async () => {
+        const worker = await browser.worker();
+        if (worker) await browser.send("Target.closeTarget", { targetId: worker.targetId });
+        return !worker;
+      });
       await check();
       assert.ok(await browser.worker(), "the page started the service worker again");
     }
