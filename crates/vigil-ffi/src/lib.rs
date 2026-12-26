@@ -625,7 +625,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     let question = parse_query(&raw_packet).map_err(|e| format!("invalid DNS query: {e}"))?;
     let domain = question.name;
 
-    // 1. Anti-bypass check (public DoH domains, iCloud Private Relay canaries)
+    // 1. Anti-bypass check (public DoH domains, iCloud Private Relay canaries, VPN domains of browsers)
     if let Some(finding) = antibypass.check_domain(&domain) {
         let nx = build_nxdomain_response(&raw_packet)
             .map_err(|e| format!("failed to build NXDOMAIN: {e}"))?;

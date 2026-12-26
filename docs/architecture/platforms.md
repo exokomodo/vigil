@@ -168,6 +168,7 @@ Fetching over the network, storing, and the time between two heartbeats are left
 **Enforcement.** `vigil-daemon run` enrolls, then runs three things in one process:
 
 - A UDP DNS proxy (`crates/vigil-daemon/src/dns_proxy.rs`). It answers blocked names with `NXDOMAIN`,
+  among them those in `BROWSER_VPN_DOMAINS` (`antibypass.rs`) if the policy blocks VPNs,
   rewrites SafeSearch names, checks CNAME targets and strips ECH parameters. It handles up to 256 queries at
   once and drops more than that, along with upstream answers it cannot parse. A socket error does not end it.
   A dropped query is only logged. `dns_proxy_active` turns false when the proxy itself stops answering.
