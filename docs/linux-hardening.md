@@ -296,7 +296,19 @@ The [browser extension](./architecture/platforms.md#browser-extension) blocks pa
    sudo vigil-daemon print-extension-setup --browser firefox --file helper | sudo tee /usr/lib/mozilla/native-messaging-hosts/org.exokomodo.vigil.json
    ```
 
-   For `chromium`, `chrome`, `brave` and `edge`, add `--extension-id` with the ID that `chrome://extensions` shows. Without `--file`, the command prints both files with the paths to write them to.
+   The same two files serve LibreWolf, Zen, Waterfox and Floorp. For the browsers built on Chromium, add `--extension-id` with the ID that `chrome://extensions` shows. Without `--file`, the command prints both files with the paths to write them to:
+
+   | `--browser` | Settings, in `policies/managed` | Helper, in `native-messaging-hosts` |
+   | --- | --- | --- |
+   | `chromium`, `helium`, `ungoogled-chromium` | `/etc/chromium` | `/etc/chromium` |
+   | `thorium` | `/etc/chromium` | `/etc/thorium` |
+   | `chrome` | `/etc/opt/chrome` | `/etc/opt/chrome` |
+   | `brave` | `/etc/brave` | `/etc/opt/chrome` |
+   | `vivaldi` | `/etc/vivaldi` | `/etc/opt/chrome` |
+   | `opera` | `/etc/opt/opera` | `/etc/opt/chrome` |
+   | `edge` | `/etc/opt/edge` | `/etc/opt/edge` |
+   | `whale` | `/etc/opt/whale` | `/etc/opt/whale` |
+
 3. Restart the browser.
 
 From then on the Moderator is told when one of these browsers [runs without the extension](./architecture/platforms.md#browsers-without-the-extension), so set up every one that is installed, or remove it.
@@ -306,7 +318,9 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
 - **Snap and Flatpak browsers** may not start the helper. Nobody has tried that.
-- **Other browsers** can run the extension, but `print-extension-setup` does not know them yet (#427).
+- **Browsers that share a file** need the same extension ID, because the file holds one. An extension that is loaded from the same directory has the same ID in each of them. If the IDs differ, writing the file for one browser disconnects the others.
+- **To take one browser out,** remove the browser and leave a file that another installed browser shares. For the Firefox browsers that is both files. Whale also uses the helper file in `/etc/opt/chrome` when its own is gone. Nothing removes a file for one browser only: [a release](#7-after-a-release) removes all of them.
+- **The Debian package** neither writes nor removes these files, because they need the enrolled device and the ID.
 
 ### Today's Screen Time
 
@@ -438,7 +452,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Firewall table `inet vigil` | Removed |
 | `/etc/resolv.conf` | The file kept in `/etc/vigil/resolv.conf.before` is back, if the settings are still those of [section 4](#system-resolver) |
 | Browser policies | Removed if they are what this version installs, with or without a search engine. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
-| Files of the browser extension | Removed. The extension itself stays, so remove it in the browser |
+| Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed |
 | The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |

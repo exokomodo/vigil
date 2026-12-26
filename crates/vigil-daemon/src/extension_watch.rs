@@ -14,13 +14,24 @@ use std::time::{Duration, Instant};
 use vigil_core::{AppCategory, ExtensionState};
 
 /// The browsers that the extension can be set up in, and the names of their processes. The names of the browsers
-/// are those that `survey_browsers` uses.
-const BROWSERS: [(&str, &[&str]); 5] = [
+/// are those that `survey_browsers` uses. Two browsers can share a name. Such a process counts for both.
+const BROWSERS: [(&str, &[&str]); 15] = [
     ("Brave", &["brave"]),
     ("Chrome", &["chrome"]),
     ("Chromium", &["chromium", "chromium-browse"]),
     ("Edge", &["msedge"]),
     ("Firefox", &["firefox", "firefox-bin", "firefox-esr"]),
+    ("Floorp", &["floorp", "floorp-bin"]),
+    ("Helium", &["helium"]),
+    ("LibreWolf", &["librewolf", "librewolf-bin"]),
+    ("Opera", &["opera"]),
+    ("Thorium", &["thorium"]),
+    // Its own archive has it as `chrome`. Packages can name it like Chromium.
+    ("Ungoogled Chromium", &["chrome", "chromium"]),
+    ("Vivaldi", &["vivaldi-bin"]),
+    ("Waterfox", &["waterfox", "waterfox-bin"]),
+    ("Whale", &["whale"]),
+    ("Zen", &["zen", "zen-bin"]),
 ];
 
 /// How many looks in a row a browser may run without the extension, which connects again once a minute. Looks are
@@ -65,7 +76,7 @@ impl BrowserLinks {
         let above = pid.map_or_else(Vec::new, |pid| processes_above(proc, pid));
         let is_browser = above
             .iter()
-            .any(|pid| process(proc, *pid).is_ok_and(|(name, _)| browser_of(&name).is_some()));
+            .any(|pid| process(proc, *pid).is_ok_and(|(name, _)| is_browser(&name)));
         let connection = Arc::new(Connection {
             above,
             is_browser,
@@ -226,11 +237,9 @@ fn process(proc: &Path, pid: u32) -> io::Result<(String, u32)> {
     parsed.ok_or_else(|| io::Error::other("the state of a process has another form"))
 }
 
-/// The browser whose processes have this `name`.
-fn browser_of(name: &str) -> Option<&'static str> {
-    let mut browsers = BROWSERS.iter();
-    let (browser, _) = browsers.find(|(_, names)| names.contains(&name))?;
-    Some(browser)
+/// Whether the processes of a browser have this `name`.
+fn is_browser(name: &str) -> bool {
+    BROWSERS.iter().any(|(_, names)| names.contains(&name))
 }
 
 /// The processes above `pid`, nearest first.
@@ -246,7 +255,7 @@ fn processes_above(proc: &Path, pid: u32) -> Vec<u32> {
 fn running_browsers(proc: &Path) -> io::Result<BTreeMap<&'static str, BTreeSet<u32>>> {
     // Some systems show each account only its own processes. The first one is then missing.
     process(proc, 1)?;
-    let mut found: BTreeMap<u32, &'static str> = BTreeMap::new();
+    let mut found: BTreeMap<u32, String> = BTreeMap::new();
     for entry in fs::read_dir(proc)? {
         let Some(pid) = entry?
             .file_name()
@@ -259,17 +268,22 @@ fn running_browsers(proc: &Path) -> io::Result<BTreeMap<&'static str, BTreeSet<u
         let Ok((name, _)) = process(proc, pid) else {
             continue;
         };
-        if let Some(browser) = browser_of(&name) {
-            found.insert(pid, browser);
+        if is_browser(&name) {
+            found.insert(pid, name);
         }
     }
     let mut first: BTreeMap<&'static str, BTreeSet<u32>> = BTreeMap::new();
-    for (pid, browser) in &found {
-        let is_below_its_own = processes_above(proc, *pid)
+    for (pid, name) in &found {
+        let above = processes_above(proc, *pid);
+        let names_above: Vec<&str> = above
             .iter()
-            .any(|above| found.get(above).is_some_and(|other| other == browser));
-        if !is_below_its_own {
-            first.entry(browser).or_default().insert(*pid);
+            .filter_map(|above| found.get(above).map(String::as_str))
+            .collect();
+        for (browser, names) in &BROWSERS {
+            let is_its_own = |name: &&str| names.contains(name);
+            if is_its_own(&name.as_str()) && !names_above.iter().any(is_its_own) {
+                first.entry(browser).or_default().insert(*pid);
+            }
         }
     }
     Ok(first)
@@ -354,8 +368,38 @@ mod tests {
         let expected = BTreeMap::from([
             ("Chromium", BTreeSet::from([11, 20])),
             ("Firefox", BTreeSet::from([31])),
+            ("Ungoogled Chromium", BTreeSet::from([11, 20])),
         ]);
         assert_eq!(proc.running(), expected);
+    }
+
+    #[test]
+    fn a_process_that_can_be_two_browsers_counts_for_both() {
+        let proc = Proc::new();
+        proc.start(11, "chrome", 1);
+        proc.start(12, "chrome", 11);
+        let links = BrowserLinks::default();
+        let mut watch = ExtensionWatch::default();
+        let mut look = |links: &BrowserLinks| {
+            let look = ExtensionLook::take(proc.0.path(), links);
+            let mut states = ExtensionStates::new();
+            for _ in 0..=PATIENCE {
+                states = watch.update(&look, ["Chrome", "Ungoogled Chromium"], &states);
+            }
+            states.into_values().collect::<Vec<_>>()
+        };
+        assert_eq!(look(&links), [Missing, Missing]);
+        proc.start(13, "vigil-browser-h", 11);
+        let _link = links.open(proc.0.path(), Some(13));
+        assert_eq!(look(&links), [Connected, Connected]);
+    }
+
+    #[test]
+    fn every_name_is_one_that_the_system_can_show() {
+        for (browser, names) in &BROWSERS {
+            // Linux keeps 15 characters of the name of a process.
+            assert!(names.iter().all(|name| name.len() <= 15), "{browser}");
+        }
     }
 
     #[test]

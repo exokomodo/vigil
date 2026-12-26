@@ -461,6 +461,22 @@ mod tests {
     }
 
     #[test]
+    fn the_extension_is_looked_for_in_every_browser_that_has_settings() {
+        use crate::extension_watch::{ExtensionLook, ExtensionWatch};
+        let mut watch = ExtensionWatch::default();
+        let mut look = || {
+            let known = KNOWN_BROWSERS.iter().map(|browser| browser.name);
+            watch.update(&ExtensionLook::default(), known, &ExtensionStates::new())
+        };
+        look();
+        let looked_for: Vec<String> = look().into_keys().collect();
+        // Opera has settings that help, but do not cover it.
+        let has_settings = |b: &&KnownBrowser| b.settings.is_some() || b.name == "Opera";
+        let expected = KNOWN_BROWSERS.iter().filter(has_settings).map(|b| b.name);
+        assert_eq!(looked_for, expected.collect::<Vec<_>>());
+    }
+
+    #[test]
     fn every_template_covers_the_browsers_that_read_it() {
         let device = Device::new();
         for browser in KNOWN_BROWSERS {

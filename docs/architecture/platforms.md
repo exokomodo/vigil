@@ -788,8 +788,9 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of
-  `print-extension-setup` were tried with Chromium 159, Brave 1.101 and Firefox 162, not with Chrome or Edge. Brave
-  reads the one for the helper from the directory of Chrome. A page
+  `print-extension-setup` were tried with Chromium 159, Brave 1.101, Firefox 162 and the
+  [ten browsers below](#browsers-without-the-extension), not with Chrome or Edge. Some browsers
+  [share a file](../linux-hardening.md#exceptions-in-the-browser-extension). A page
   that is open when a grant ends stays until it is loaded again or changes its address.
 - When it blocks one of the search engines above, the block page names those of DuckDuckGo, Google and Bing that its
   own settings leave open. It does not know what the policy blocks on the network.
@@ -869,7 +870,7 @@ set. Without the file, the page came through the proxy. With it, the page came d
 **Time per website.** With the extension, every browser named above kept the time of two test websites, headless. One
 that was open for 12 seconds got 7 to 12, and one that was open for 6 seconds got 6. In the first of two runs, Helium
 counted most of that as browser time without a website. Why was not looked into. The extension also told a stand-in
-for `vigil-browser-helper` that the user looks at the browser. For browsers that `print-extension-setup` does not know, the test wrote the files itself (#427).
+for `vigil-browser-helper` that the user looks at the browser. The test wrote the files for the extension itself.
 
 What the vendors' own documentation says about Linux, as of 2026-12-26:
 
@@ -936,8 +937,8 @@ ally's list of events has the earlier reports too.
 
 ### Browsers without the extension
 
-Once `VIGIL_BROWSER_SOCKET` is set, `crates/vigil-daemon/src/extension_watch.rs` also looks at whether Brave, Chrome,
-Chromium, Edge and Firefox run with the extension. Every 15 seconds it reads the names and parents of the running
+Once `VIGIL_BROWSER_SOCKET` is set, `crates/vigil-daemon/src/extension_watch.rs` also looks at whether the browsers
+that `print-extension-setup` knows run with the extension. Every 15 seconds it reads the names and parents of the running
 processes, and nothing else about them. A connection of `vigil-browser-helper` belongs to the browser process that
 started it.
 
@@ -950,8 +951,18 @@ started it.
   unknown.
 - **What "missing" does not say:** why. The extension can be off or not set up, and the daemon can have failed to open
   its socket.
-- **Not looked at:** other browsers than the five, and which profile of a browser has the extension.
+- **Not looked at:** other browsers, and which profile of a browser has the extension.
+- **Names that two browsers share:** the archive of Ungoogled Chromium runs as `chrome`, like Chrome, and packages of it can
+  run as `chromium`. Such a process counts for both browsers if both are installed, so one can be reported for the other.
 - A browser that a program starts for its own tests counts too.
+
+On 2026-12-26 these ten were tried headless with the real daemon, the real helper and the files of
+`print-extension-setup`, all at the same time. The daemon counted each as connected: Vivaldi 8.3.4191.64,
+Opera 142.0.6098.63, Whale 5.41.429.7, Helium 0.23.4.1, Ungoogled Chromium 159.0.8154.112, Thorium 138.0.7204.303,
+LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6. Another run
+left out the file that names the helper for Thorium and the one for Whale. After five minutes Thorium was missing the
+extension, and the others still had it. Whale did too, because without a file of its own it reads the one in
+`/etc/opt/chrome`.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:
