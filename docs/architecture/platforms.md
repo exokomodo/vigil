@@ -484,16 +484,17 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   time without a site, like every site with one. The records stay in local storage.
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
-`crates/vigil-core/src/url_filter.rs`, and `usage.ts` reimplements `RegistrableDomain::from_host`, so a change to
-one needs the same change in the other.
+`crates/vigil-core/src/url_filter.rs`, `usage.ts` reimplements `RegistrableDomain::from_host`, and `grants.ts`
+reimplements `verify_grant` and `verify_server_time`, so a change to one needs the same change in the other.
 
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
   signature, contact the server or report events. The usage it keeps is therefore never sent (#32).
 - Without managed settings it falls back to a few built-in path rules and search terms.
-- It accepts no unlock grants, because it cannot verify one. An exception that a moderator approves therefore
-  does not reach it.
+- It accepts no unlock grants, so an exception that a moderator approves does not reach it. `grants.ts` can check the
+  signature of a grant and the time that the server signed, but nothing hands the extension either of them yet
+  (#260).
 - The image and video switches know only the engines above, and an engine may change its addresses. They are managed
   settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
   then only the pictures are hidden. Pictures that a style sheet draws, or that are in a

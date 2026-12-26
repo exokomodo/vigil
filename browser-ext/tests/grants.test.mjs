@@ -1,0 +1,181 @@
+// Zero-dependency Node.js unit tests for checking an ally's grants (`node --test`).
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+
+import test from "node:test";
+import assert from "node:assert/strict";
+import fs from "node:fs";
+
+import * as distGrants from "../dist/grants.js";
+import { evaluateUrl } from "../src/filter.ts";
+import * as tsGrants from "../src/grants.ts";
+
+// vigil-core judges the same examples in `crypto.rs`.
+const { examples, weak_keys: weakKeys } = JSON.parse(
+  fs.readFileSync(new URL("../../crates/vigil-core/testdata/browser_grants_kat.json", import.meta.url), "utf8"),
+);
+const { ally_public_key: ally, server_public_key: server, device_id: device, now } = examples;
+
+for (const [label, mod] of [
+  ["dist/grants.js", distGrants],
+  ["src/grants.ts", tsGrants],
+]) {
+  const isAllowed = (grant) => {
+    const policy = { device_id: device, domains_deny: ["*.example.com"] };
+    return evaluateUrl("https://docs.example.com/", policy, grant ? [grant] : [], { trustedNow: now }).allowed;
+  };
+
+  test(`[${label}] a grant that the ally signed for this device counts`, async () => {
+    assert.ok(!isAllowed(null), "blocked without a grant");
+    for (const [name, envelope] of Object.entries(examples.accepted)) {
+      const grant = await mod.verifyGrant(envelope, ally, device);
+      assert.equal(grant?.grant_id, "grt_01TEST", name);
+      assert.equal(grant.single_use, false, name);
+      assert.ok(isAllowed(grant), name);
+    }
+  });
+
+  test(`[${label}] a grant that anything is wrong with is refused`, async () => {
+    for (const [name, envelope] of Object.entries(examples.refused)) {
+      assert.equal(await mod.verifyGrant(envelope, ally, device), null, name);
+    }
+    const good = examples.accepted["a site"];
+    for (const envelope of [null, "text", [], {}, { ...good, payload_jcs: 1 }, { ...good, signature_ed25519: null }]) {
+      assert.equal(await mod.verifyGrant(envelope, ally, device), null, JSON.stringify(envelope));
+    }
+    const padded = { ...good, signature_ed25519: `${good.signature_ed25519}==` };
+    assert.equal(await mod.verifyGrant(padded, ally, device), null);
+    for (const key of ["", server, `${ally}=`, ally.slice(1)]) {
+      assert.equal(await mod.verifyGrant(good, key, device), null, key);
+    }
+  });
+
+  test(`[${label}] a grant for another device or another time opens nothing`, async () => {
+    for (const [name, envelope] of Object.entries(examples.not_now)) {
+      const grant = await mod.verifyGrant(envelope, ally, device);
+      assert.equal(grant === null, name === "for another device", name);
+      assert.ok(!isAllowed(grant), name);
+    }
+  });
+
+  test(`[${label}] only a time that the server signed for this device counts`, async () => {
+    assert.equal(await mod.verifyServerTime(examples.time_accepted, server, device), now);
+    for (const [name, time] of Object.entries(examples.time_refused)) {
+      assert.equal(await mod.verifyServerTime(time, server, device), null, name);
+    }
+    const good = examples.time_accepted;
+    const changed = [{ server_unix_ts: String(now) }, { latest_policy_version: 43 }, { latest_policy_version: undefined }];
+    for (const time of [null, {}, ...changed.map((change) => ({ ...good, ...change }))]) {
+      assert.equal(await mod.verifyServerTime(time, server, device), null, JSON.stringify(time));
+    }
+  });
+
+  test(`[${label}] a key that everybody can sign for is refused before the browser sees it`, async (t) => {
+    // Stands in for a browser that accepts every signature.
+    t.mock.method(crypto.subtle, "importKey", async () => ({}));
+    t.mock.method(crypto.subtle, "verify", async () => true);
+    assert.equal(await mod.verifyServerTime(examples.time_accepted, server, device), now);
+    assert.equal(weakKeys.length, 14);
+    for (const key of weakKeys) {
+      const keyBytes = Buffer.from(key, "base64url");
+      const signature = Buffer.concat([keyBytes, Buffer.alloc(32)]).toString("base64url");
+      const signed = { ...examples.time_accepted, server_time_sig_ed25519: signature };
+      assert.equal(await mod.verifyServerTime(signed, server, device), null, `${key} in a signature`);
+      assert.equal(await mod.verifyServerTime(examples.time_accepted, key, device), null, key);
+    }
+  });
+
+  test(`[${label}] a text that Rust would write or read in another way is refused, whoever signed it`, async () => {
+    const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
+    const base64Url = (bytes) => Buffer.from(bytes).toString("base64url");
+    const sha256 = (bytes) => crypto.subtle.digest("SHA-256", bytes);
+    const rawKey = await crypto.subtle.exportKey("raw", pair.publicKey);
+    const keyId = `modkey_${base64Url((await sha256(rawKey)).slice(0, 12))}`;
+    const verify = async (payload_jcs) => {
+      const hash = Buffer.from(await sha256(Buffer.from(payload_jcs)));
+      const message = Buffer.concat([Buffer.from("exokomodo-vigil:grant:v1\n"), hash]);
+      const signature_ed25519 = base64Url(await crypto.subtle.sign("Ed25519", pair.privateKey, message));
+      const envelope = { payload_jcs, moderator_key_id: keyId, signature_ed25519 };
+      return mod.verifyGrant(envelope, base64Url(rawKey), device);
+    };
+    const good = examples.accepted["a site"].payload_jcs;
+    const pause = examples.accepted["a pause"].payload_jcs;
+    assert.ok(await verify(good));
+    // The order is that of UTF-16 and not of the code points.
+    assert.ok(await verify(good.replace(/}$/, ',"\u{1F600}":0,"\uFB33":0}')));
+    assert.equal(await verify(good.replace(/}$/, ',"\uFB33":0,"\u{1F600}":0}')), null);
+    for (const [text, from, to] of [
+      [good, "1797537300", "1797537300.0"],
+      [good, "1797537300", "1.7975373e9"],
+      [good, "1797537300", "18446744073709551615"],
+      [good, "1797533640", "-0"],
+      [good, "1797533640", "0.5"],
+      [good, '"Work"', '"W\\/k"'],
+      [good, '"Work"', '"\\ud800"'],
+      [good, '"reason":"Work",', ""],
+      [good, '"issued_by_moderator_id":"mod_01TEST",', ""],
+      [good, '"single_use":false', '"single_use":null'],
+      [good, '"docs.example.com"', "1"],
+      [pause, '"pause_filtering"', '"pause_filtering","value":"docs.example.com"'],
+      [good, "{", " {"],
+    ]) {
+      assert.ok(text.includes(from), from);
+      assert.equal(await verify(text.replace(from, to)), null, to);
+    }
+  });
+
+  test(`[${label}] a browser that cannot check signatures accepts nothing`, async (t) => {
+    t.mock.method(crypto.subtle, "importKey", async () => {
+      throw new DOMException("Unrecognized name.", "NotSupportedError");
+    });
+    assert.equal(await mod.verifyGrant(examples.accepted["a site"], ally, device), null);
+    assert.equal(await mod.verifyServerTime(examples.time_accepted, server, device), null);
+  });
+
+  test(`[${label}] the time runs on from what the server signed, and is unknown otherwise`, () => {
+    let steady = 50;
+    let wall = now;
+    const pass = (secs) => {
+      steady += secs;
+      wall += secs;
+    };
+    const newClock = (reached) => new mod.SignedClock(reached, () => steady, () => wall);
+    const clock = newClock();
+    assert.equal(clock.now(), null, "no signed time yet");
+    assert.ok(clock.accept(now));
+    pass(3600);
+    assert.equal(clock.now(), now + 3600);
+    pass(1);
+    assert.equal(clock.now(), null, "more than an hour old");
+    assert.ok(clock.accept(now + 3601));
+    assert.equal(clock.now(), now + 3601);
+
+    for (const drift of [301, -301]) {
+      wall += drift;
+      assert.equal(clock.now(), null, "the clock of the computer was set");
+      wall -= drift;
+    }
+    wall += 200;
+    assert.equal(clock.now(), now + 3601, "the clock of the computer does not count");
+  });
+
+  test(`[${label}] an old signed time does not turn the time back, also after a restart`, () => {
+    let steady = 0;
+    let wall = now;
+    const newClock = (reached) => new mod.SignedClock(reached, () => steady, () => wall);
+    const clock = newClock();
+    assert.ok(clock.accept(now));
+    steady += 1000;
+    wall += 1000;
+    const restarted = newClock(clock.reached());
+    for (const each of [clock, restarted]) {
+      assert.ok(!each.accept(now + 699), "well behind");
+      assert.ok(each.accept(now + 995), "a slow answer");
+      assert.equal(each.now(), now + 1000);
+    }
+    steady = 0;
+    assert.equal(clock.now(), now + 1000, "a steady clock that starts again does not turn it back either");
+    for (const reached of [NaN, -1, "1", null]) {
+      assert.throws(() => newClock(reached), RangeError);
+    }
+  });
+}

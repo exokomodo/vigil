@@ -31,10 +31,11 @@ browser_ext: &browser_ext
   - .nvmrc
   - browser-ext/**
   - scripts/e2e/extension.*
-  # The tests compare the search terms and the places to get help with these.
+  # The tests compare the search terms, the places to get help and the checks of grants with these.
   - data/explicit-terms.toml
   - data/list-sources.toml
   - crates/vigil-core/testdata/gambling_searches.json
+  - crates/vigil-core/testdata/browser_grants_kat.json
 web:
   - *browser_ext
   - web/**
