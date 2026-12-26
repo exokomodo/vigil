@@ -6,7 +6,7 @@
 // Zero page content or screenshots are ever captured.
 import { DaemonLink } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
-import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents } from "./filter.js";
+import { collectSafeModeSelectors, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { categoryOfSite } from "./site-categories.js";
@@ -128,6 +128,22 @@ async function blockedUrlFor(url, wait) {
     }
     return page.toString();
 }
+/**
+ * The page to show in place of the one at `url`, in which somebody searches for `searches`, or null when that is
+ * allowed. The searches are judged here and then forgotten.
+ */
+async function blockedUrlForSearch(url, searches) {
+    const { host } = parseUrlComponents(url);
+    const current = await policy;
+    if (!current) {
+        return blockPage(host, "policy_unreadable", "managed settings");
+    }
+    const denied = findDeniedTerm(searches, current);
+    if (!denied || (await isExcepted(url, current, true))) {
+        return null;
+    }
+    return blockPage(host, "search_query_keyword_deny", `${denied.list}:form:${denied.term}`);
+}
 async function mustHidePictures(url, wait) {
     const current = await policy;
     if (!current || !hidesPictures(parseUrlComponents(url), await mediaSearchRules(url, current, wait))) {
@@ -200,10 +216,17 @@ chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
     void blockRouteChange(details);
     void updatePictures(details);
 });
+// Some pages keep a search after the `#` of their address.
+chrome.webNavigation.onReferenceFragmentUpdated.addListener((details) => void blockRouteChange(details));
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     switch (message?.type) {
         case "vigil:check_document":
             void checkDocument(sender.url ?? "").then(sendResponse);
+            return true;
+        case "vigil:check_search":
+            void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
+                sendResponse({ blockedUrl });
+            });
             return true;
         case "vigil:get_safe_mode_selectors":
             void Promise.all([policy, exceptions(false)]).then(([current, allowed]) => {

@@ -2,7 +2,7 @@
 //!
 //! Evaluates URLs against `PolicyBundle.keywords` (`url_path_deny`, `search_query_deny_lists`),
 //! normalizing percent-encoding (including repeated encoding), ASCII case, path slashes, and
-//! common search query parameters (`q`, `query`, `search_query`, `p`, `text`), while honoring
+//! searches in the parameters, the path and the fragment of any site's address, while honoring
 //! active Moderator-signed [`UnlockGrant`]s (`allow_domain`, `pause_filtering`,
 //! `captive_portal_bypass`) and fail-closed clock-tamper rules.
 
@@ -17,8 +17,50 @@ use crate::policy::{GrantScope, PolicyBundle, UnlockGrant, normalize_domain};
 /// Bundled `CC0-1.0` search-query keyword deny lists from `data/explicit-terms.toml`.
 const BUNDLED_EXPLICIT_TERMS_TOML: &str = include_str!("../../../data/explicit-terms.toml");
 
-/// Standard query-parameter names inspected for search-query keyword filtering.
-pub const SEARCH_QUERY_PARAMS: &[&str] = &["q", "query", "search_query", "p", "text"];
+/// Query-parameter names inspected for search-query keyword filtering, on every site.
+pub const SEARCH_QUERY_PARAMS: &[&str] = &[
+    "q",
+    "query",
+    "search_query",
+    "p",
+    "text",
+    "s",
+    "k",
+    "wd",
+    "kw",
+    "term",
+    "terms",
+    "word",
+    "words",
+    "phrase",
+    "gsc.q",
+    "buscar",
+    "busca",
+    "busqueda",
+    "suche",
+    "suchbegriff",
+    "recherche",
+    "ricerca",
+    "cerca",
+    "zoek",
+    "szukaj",
+];
+
+/// A query parameter whose name contains one of these holds a search too, such as `site_search` or `filter[query]`.
+const SEARCH_NAME_PARTS: &[&str] = &["search", "query", "keyword"];
+
+/// After a path segment with one of these names, the rest of the path is a search, as in `/search/some+words`.
+const SEARCH_PATH_SEGMENTS: &[&str] = &[
+    "search",
+    "buscar",
+    "busca",
+    "suche",
+    "recherche",
+    "ricerca",
+    "cerca",
+    "zoeken",
+    "szukaj",
+];
 
 /// Maximum iterative percent-decoding passes to neutralize multi-encoding bypasses (`%252F`).
 const MAX_PERCENT_DECODE_PASSES: usize = 3;
@@ -180,7 +222,7 @@ pub enum UrlDecisionReason {
     },
     /// Blocked because a search query parameter matched a denied keyword list term.
     SearchQueryKeywordDeny {
-        /// Query parameter key (e.g., `q`, `search_query`).
+        /// Query parameter key (e.g., `q`, `search_query`), or `path` for a search in the path.
         param: String,
         /// Denied keyword or phrase that matched.
         matched_term: String,
@@ -324,13 +366,11 @@ impl UrlFilterEvaluator {
             }
         }
 
-        // 2. Evaluate search query parameters (`q`, `query`, `search_query`, `p`, `text`)
-        //    against all enabled `keywords.search_query_deny_lists`.
+        // 2. Evaluate the searches in the address against all enabled `keywords.search_query_deny_lists`.
         if !self.active_keyword_lists.is_empty() {
-            for (param_key, param_val) in &parsed.query_params {
-                if !SEARCH_QUERY_PARAMS.contains(&param_key.as_str()) {
-                    continue;
-                }
+            let mut searches = searches_in(&parsed.normalized_path, &parsed.query_params);
+            searches.extend(searches_in_fragment(raw_url));
+            for (param_key, param_val) in &searches {
                 let normalized_query = normalize_search_text(param_val);
                 if normalized_query.is_empty() {
                     continue;
@@ -501,7 +541,8 @@ fn path_matches_pattern(normalized_path: &str, normalized_pattern: &str) -> bool
         if after_ok {
             return true;
         }
-        search_start = idx + 1;
+        // To the next character, which may be more than one byte away.
+        search_start = idx + normalized_pattern.chars().next().map_or(1, char::len_utf8);
     }
     false
 }
@@ -523,6 +564,40 @@ fn parse_query_params(raw_query: &str) -> Vec<(String, String)> {
         }
     }
     out
+}
+
+fn is_search_param(name: &str) -> bool {
+    SEARCH_QUERY_PARAMS.contains(&name) || SEARCH_NAME_PARTS.iter().any(|part| name.contains(part))
+}
+
+/// The searches in one path and its parameters, each with the name of where it was.
+fn searches_in(normalized_path: &str, query_params: &[(String, String)]) -> Vec<(String, String)> {
+    let mut searches: Vec<_> = query_params
+        .iter()
+        .filter(|(name, _)| is_search_param(name))
+        .cloned()
+        .collect();
+    let mut segments = normalized_path.split('/');
+    if segments.any(|segment| SEARCH_PATH_SEGMENTS.contains(&segment)) {
+        let rest: Vec<_> = segments.collect();
+        searches.push(("path".to_owned(), rest.join(" ")));
+    }
+    searches
+}
+
+/// The searches in the part of the address after `#`, where some pages keep their own path and parameters.
+fn searches_in_fragment(raw_url: &str) -> Vec<(String, String)> {
+    let Some((_, fragment)) = raw_url.split_once('#') else {
+        return Vec::new();
+    };
+    // What follows `:~:` is text to highlight on the page, which nobody searched for.
+    let fragment = fragment.split(":~:").next().unwrap_or(fragment);
+    let (path, query) = match fragment.split_once('?') {
+        Some(parts) => parts,
+        None if fragment.contains('=') => ("", fragment),
+        None => (fragment, ""),
+    };
+    searches_in(&normalize_url_path(path), &parse_query_params(query))
 }
 
 /// Normalize search query text to lowercase space-separated alphanumeric tokens.
@@ -550,22 +625,8 @@ pub fn normalize_search_text(input: &str) -> String {
 /// Returns `true` if `normalized_query` contains `normalized_term` on word boundaries.
 #[must_use]
 pub fn contains_whole_term(normalized_query: &str, normalized_term: &str) -> bool {
-    if normalized_term.is_empty() || normalized_query.len() < normalized_term.len() {
-        return false;
-    }
-    let bytes = normalized_query.as_bytes();
-    let mut search_from = 0;
-    while let Some(rel) = normalized_query[search_from..].find(normalized_term) {
-        let start = search_from + rel;
-        let end = start + normalized_term.len();
-        let left_ok = start == 0 || bytes[start - 1] == b' ';
-        let right_ok = end == bytes.len() || bytes[end] == b' ';
-        if left_ok && right_ok {
-            return true;
-        }
-        search_from = start + 1;
-    }
-    false
+    !normalized_term.is_empty()
+        && format!(" {normalized_query} ").contains(&format!(" {normalized_term} "))
 }
 
 fn host_matches_pattern(host: &str, pattern: &str) -> bool {
@@ -692,27 +753,77 @@ mod tests {
 
     /// `browser-ext/tests/filter.test.mjs` reads the same cases.
     #[test]
-    fn gambling_terms_block_looking_for_a_bet_and_leave_sports_and_help_open() {
-        let cases: SearchCases =
-            serde_json::from_str(include_str!("../testdata/gambling_searches.json"))
-                .expect("cases");
-        let mut policy = sample_policy();
-        policy.keywords.search_query_deny_lists = vec![cases.list];
-        let eval = UrlFilterEvaluator::new(policy);
+    fn terms_block_what_they_are_for_and_leave_health_education_and_help_open() {
+        for cases in [
+            include_str!("../testdata/explicit_searches.json"),
+            include_str!("../testdata/gambling_searches.json"),
+        ] {
+            let cases: SearchCases = serde_json::from_str(cases).expect("cases");
+            let mut policy = sample_policy();
+            policy.keywords.search_query_deny_lists = vec![cases.list];
+            let eval = UrlFilterEvaluator::new(policy);
+            let clock = ClockHealth::Verified { trusted_now: 1_000 };
+            let allowed = |search: &str| {
+                let search = search.replace(' ', "+");
+                eval.evaluate_url(&format!("https://www.google.com/search?q={search}"), clock)
+                    .is_allowed()
+            };
+
+            assert!(!cases.blocked.is_empty() && !cases.open.is_empty());
+            for search in &cases.blocked {
+                assert!(!allowed(search), "left open: {search}");
+            }
+            for search in &cases.open {
+                assert!(allowed(search), "blocked: {search}");
+            }
+        }
+    }
+
+    #[derive(Deserialize)]
+    struct AddressCases {
+        blocked: Vec<String>,
+        open: Vec<String>,
+    }
+
+    /// `browser-ext/tests/filter.test.mjs` reads the same cases.
+    #[test]
+    fn searches_are_found_in_the_address_of_any_site() {
+        let cases: AddressCases =
+            serde_json::from_str(include_str!("../testdata/search_addresses.json")).expect("cases");
+        let eval = UrlFilterEvaluator::new(sample_policy());
         let clock = ClockHealth::Verified { trusted_now: 1_000 };
-        let allowed = |search: &str| {
-            let search = search.replace(' ', "+");
-            eval.evaluate_url(&format!("https://www.google.com/search?q={search}"), clock)
-                .is_allowed()
-        };
 
         assert!(!cases.blocked.is_empty() && !cases.open.is_empty());
-        for search in &cases.blocked {
-            assert!(!allowed(search), "left open: {search}");
+        for url in &cases.blocked {
+            assert!(
+                matches!(
+                    eval.evaluate_url(url, clock),
+                    UrlFilterDecision::Deny {
+                        detail: UrlDecisionReason::SearchQueryKeywordDeny { .. }
+                    }
+                ),
+                "left open: {url}"
+            );
         }
-        for search in &cases.open {
-            assert!(allowed(search), "blocked: {search}");
+        for url in &cases.open {
+            assert!(eval.evaluate_url(url, clock).is_allowed(), "blocked: {url}");
         }
+    }
+
+    #[test]
+    fn a_path_rule_in_another_script_does_not_panic() {
+        let mut policy = sample_policy();
+        policy.keywords.url_path_deny = vec!["порно".to_owned()];
+        let eval = UrlFilterEvaluator::new(policy);
+        let clock = ClockHealth::Verified { trusted_now: 1_000 };
+        assert!(
+            eval.evaluate_url("https://example.org/порнография", clock)
+                .is_allowed()
+        );
+        assert!(
+            eval.evaluate_url("https://example.org/порнография/порно", clock)
+                .is_denied()
+        );
     }
 
     #[test]
