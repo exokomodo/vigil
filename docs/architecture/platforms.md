@@ -27,8 +27,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium | The extension running in Firefox, or installed from a package |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
-  packaged unit, that Polkit refuses to let an ordinary user stop it, and that the firewall table is present or
-  absent when it should be.
+  packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
+  daemon that crashed or hangs, and that the firewall table is present or absent when it should be.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and

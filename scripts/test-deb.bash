@@ -128,6 +128,7 @@ api() {
 }
 devices() { api mod/devices | jq -r "$1"; }
 heartbeat_after() { api mod/devices | jq -e --argjson after "$1" 'any(.[]; .last_heartbeat_seq > $after)'; }
+events() { api mod/events | jq -r --arg kind "$1" '[.[] | select(.kind == $kind)] | length'; }
 event() { api mod/events | jq -e --arg kind "$1" 'any(.[]; .kind == $kind)' >/dev/null; }
 same_device() {
   [[ $(devices length) == 1 && $(devices '.[0].id') == "${device}" ]] || fail "it enrolled as another device"
@@ -135,7 +136,7 @@ same_device() {
 }
 
 inside() {
-  local pid seq before password user device second second_token request
+  local pid seq before password user device second second_token request restarts
   finish() {
     local status=$?
     if ((status != 0)); then
@@ -219,17 +220,47 @@ inside() {
   wait_for "the firewall rules are in place" 10 rules
   sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
 
-  step "Try to stop it as an ordinary user"
-  local refusal
-  refusal=$(runuser -u nobody -- systemctl --no-ask-password stop "${unit}" 2>&1) && fail "an ordinary user stopped it"
-  # Without the rule, Polkit would offer to authenticate instead.
-  [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule is not in force: ${refusal}"
-  running || fail "it is not running"
-  ok "the packaged Polkit rule refuses"
+  step "Try to switch it off as an ordinary user"
+  local verb refusal
+  pid=$(property MainPID)
+  for verb in stop restart kill disable mask; do
+    refusal=$(runuser -u nobody -- systemctl --no-ask-password "${verb}" "${unit}" 2>&1) && fail "an ordinary user could ${verb} it"
+    # Without the rule, Polkit would offer to authenticate instead.
+    [[ ${refusal} == *"Access denied"* ]] || fail "the Polkit rule is not in force for ${verb}: ${refusal}"
+  done
+  ! runuser -u nobody -- kill -KILL "${pid}" 2>/dev/null || fail "an ordinary user killed the process"
+  running && enabled && [[ $(property MainPID) == "${pid}" ]] || fail "it does not run as before"
+  ok "the packaged Polkit rule refuses to stop, restart, kill, disable and mask it"
+
+  # Kills or stops the process and waits for systemd to replace it.
+  recovers() {
+    local signal=$1 seconds=$2 restarts
+    pid=$(property MainPID)
+    restarts=$(property NRestarts)
+    seq=$(devices '.[0].last_heartbeat_seq')
+    kill "-${signal}" "${pid}"
+    replaced() { [[ $(property NRestarts) -gt ${restarts} && $(property MainPID) != "${pid}" ]] && running; }
+    wait_for "systemd started another daemon" "${seconds}" replaced
+    wait_for "it reports again" 30 heartbeat_after "${seq}"
+    rules || fail "the firewall rules are gone"
+    ok "the firewall rules are in place"
+    same_device
+  }
+
+  step "Recover from a crash"
+  recovers KILL 15
+  wait_for "the crash was reported" 15 event DAEMON_KILLED_RESTARTED
+
+  step "Recover from a hang"
+  # The process exists but does nothing, so only the watchdog of 30 seconds can notice.
+  recovers STOP 60
+  journalctl --no-pager --unit "${unit}" | grep -qi "watchdog timeout" || fail "something else ended it"
+  ok "the watchdog ended it"
 
   step "Upgrade"
   echo '# a line of the administrator' >>"${settings}"
   before=$(sha256sum "${settings}")
+  restarts=$(events DAEMON_KILLED_RESTARTED)
   pid=$(property MainPID)
   seq=$(devices '.[0].last_heartbeat_seq')
   packages install /test/next.deb
@@ -241,7 +272,8 @@ inside() {
   [[ $(sha256sum "${settings}") == "${before}" && $(mode "${settings}") == "600 root:root" ]] || fail "the settings changed"
   ok "the settings are unchanged"
   wait_for "it reports again" 30 heartbeat_after "${seq}"
-  wait_for "the restart was reported" 15 event DAEMON_KILLED_RESTARTED
+  restart_reported() { [[ $(events DAEMON_KILLED_RESTARTED) -gt ${restarts} ]]; }
+  wait_for "the restart was reported" 15 restart_reported
   same_device
 
   step "Remove the package without a release"
