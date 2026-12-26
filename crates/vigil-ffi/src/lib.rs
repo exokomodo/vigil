@@ -19,8 +19,7 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
-use serde::de::Error as _;
-use serde::{Deserialize, Deserializer, Serialize};
+use serde::{Deserialize, Serialize};
 use vigil_core::{
     AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, CosignedEnvelope,
     Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
@@ -122,19 +121,41 @@ struct ValidateModeratorKeyResponse {
     moderator_key_id: String,
 }
 
-/// Reads a policy that the evaluation functions can enforce. An error is a refusal to the caller.
-fn enforceable_policy<'de, D: Deserializer<'de>>(
-    deserializer: D,
-) -> Result<PolicyBundle, D::Error> {
-    let policy = PolicyBundle::deserialize(deserializer)?;
-    refuse_unlisted_sites(&policy).map_err(D::Error::custom)?;
-    Ok(policy)
+/// A request to one of the functions. [`run_ffi_json`] takes nothing else, so every request says whether it has a policy.
+trait Request: for<'de> Deserialize<'de> {
+    /// The policy that the caller wants to be enforced.
+    fn policy(&self) -> Option<&PolicyBundle>;
 }
+
+macro_rules! requests {
+    (with_policy: $($with:ty),+; without_policy: $($without:ty),+ $(,)?) => {
+        $(impl $crate::Request for $with {
+            fn policy(&self) -> Option<&vigil_core::PolicyBundle> {
+                Some(&self.policy)
+            }
+        })+
+        $crate::requests!(without_policy: $($without),+);
+    };
+    (without_policy: $($without:ty),+ $(,)?) => {
+        $(impl $crate::Request for $without {
+            fn policy(&self) -> Option<&vigil_core::PolicyBundle> {
+                None
+            }
+        })+
+    };
+}
+use requests;
+
+requests!(
+    with_policy: EvaluateDnsRequest, EvaluateSniRequest, EvaluateUrlRequest, CheckAntiBypassRequest;
+    // `vigil_core` refuses the policy in a `VerifyPolicyRequest` once it has checked the signature.
+    without_policy: VerifyPolicyRequest, ValidateModeratorKeyRequest, VerifyOfflineRequest, VerifyCosignedRequest,
+        EvaluateBlocklistRequest,
+);
 
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
 #[derive(Debug, Deserialize)]
 struct EvaluateDnsRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -172,7 +193,6 @@ struct EvaluateDnsResponse {
 /// JSON request payload for `vigil_ffi_evaluate_sni`.
 #[derive(Debug, Deserialize)]
 struct EvaluateSniRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -222,7 +242,6 @@ struct EvaluateSniResponse {
 /// JSON request payload for `vigil_ffi_evaluate_url`.
 #[derive(Debug, Deserialize)]
 struct EvaluateUrlRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
@@ -253,7 +272,6 @@ struct EvaluateUrlResponse {
 /// JSON request payload for `vigil_ffi_check_antibypass`.
 #[derive(Debug, Deserialize)]
 struct CheckAntiBypassRequest {
-    #[serde(deserialize_with = "enforceable_policy")]
     policy: PolicyBundle,
     #[serde(default)]
     dst_ip: Option<String>,
@@ -403,7 +421,7 @@ unsafe fn read_c_str(ptr: *const c_char) -> Result<String, String> {
 
 fn run_ffi_json<Req, Resp, E, F>(request_json: *const c_char, handler: F) -> *mut c_char
 where
-    Req: for<'de> Deserialize<'de>,
+    Req: Request,
     Resp: Serialize,
     E: Into<FfiError>,
     F: FnOnce(Req) -> Result<Resp, E>,
@@ -414,6 +432,9 @@ where
         #[allow(unsafe_code)]
         let raw = unsafe { read_c_str(request_json)? };
         let req: Req = serde_json::from_str(&raw).map_err(|e| unreadable_json(&e))?;
+        if let Some(policy) = req.policy() {
+            refuse_unlisted_sites(policy).map_err(|e| e.to_string())?;
+        }
         handler(req).map_err(Into::into)
     }));
 

@@ -743,19 +743,20 @@ impl DaemonAgent {
             answered_after.as_secs(),
             wall_unix_ts,
         );
-        if anchored.set_back_secs > 0 {
-            self.shorten_what_runs(anchored.set_back_secs);
-        }
+        // First, so that nothing begins by the old time any more.
         self.dns_proxy.set_clock_health(anchored.health);
+        if anchored.set_back_secs > 0 {
+            self.shorten_what_runs(anchored.set_back_secs, anchored.health.trusted_now());
+        }
         self.note_server_time(server_unix_ts);
         anchored.health
     }
 
-    /// Trusted time was set back by `secs`. Whatever was begun by it ends that much sooner, so that it does not last
+    /// Trusted time was set back by `secs` to `now`. Whatever was begun by it ends that much sooner, so that it does not last
     /// longer than it would have.
-    fn shorten_what_runs(&mut self, secs: u64) {
+    fn shorten_what_runs(&mut self, secs: u64, now: u64) {
         self.dns_proxy.grant_ledger().set_back(secs);
-        self.app_limits.set_back(secs);
+        self.app_limits.set_back(secs, now);
         for grant in &mut self.active_grants {
             // The device gave these their times itself. The others have theirs from the moderator.
             if grant.issued_by_moderator_id == OFFLINE_ISSUER {

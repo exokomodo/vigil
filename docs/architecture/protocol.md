@@ -705,7 +705,8 @@ server, and reports tampering if that clock is behind the saved value.
 A wall clock that is ahead after a restart must not make the server's time look old. The device therefore also saves
 the highest trusted time that goes back to an answer of the server, and compares the first answer with only that. An
 older time is still refused. If the first answer sets trusted time back, running single-use grants, pauses from
-offline codes and app sessions move back by as much, so that none of them lasts longer.
+offline codes and app sessions move back by as much, so that none of them lasts longer. The day that the app limits
+count for follows the corrected clock, and keeps what was counted.
 
 Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding and the
 time the request took never put trusted time ahead of the server's.

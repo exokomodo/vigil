@@ -672,7 +672,6 @@ const fn hex_nibble(b: u8) -> Option<u8> {
 mod tests {
     use super::*;
 
-    // Devices put this ID in their challenges, and the server checks it.
     #[test]
     fn a_secret_that_cannot_be_read_is_not_quoted() {
         let secret = OfflineSecret::from_bytes([7; 32]).to_base64url();
@@ -689,6 +688,7 @@ mod tests {
         }
     }
 
+    // Devices put this ID in their challenges, and the server checks it.
     #[test]
     fn known_answer_device_short_id() {
         assert_eq!(device_short_id("dev_01KAT"), [0xd2, 0x28, 0xe3, 0x7f]);

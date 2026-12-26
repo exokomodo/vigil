@@ -54,7 +54,7 @@ impl DeviceClock {
         Self::start(
             wall_unix_ts,
             monotonic_secs,
-            high_water_unix_ts,
+            high_water_unix_ts.max(confirmed_unix_ts),
             confirmed_unix_ts,
         )
     }
@@ -299,6 +299,15 @@ mod tests {
             assert!(!next.health.is_tampered());
             assert_eq!(next.set_back_secs, 0);
             assert!(clock.is_verified());
+        }
+    }
+
+    #[test]
+    fn swapped_values_at_a_restart_still_show_a_wall_clock_that_is_behind() {
+        for (high_water, confirmed) in [(NOW + 100, NOW), (NOW, NOW + 100)] {
+            let mut clock = DeviceClock::resume(NOW + 50, 5, high_water, confirmed);
+            assert_eq!(clock.high_water_unix_ts(), NOW + 100);
+            assert!(clock.check(6, NOW + 51).is_tampered());
         }
     }
 

@@ -17,7 +17,7 @@ use vigil_core::{
     verify_server_time,
 };
 
-use crate::{BASE64_STANDARD, FfiError, run_ffi_json};
+use crate::{BASE64_STANDARD, FfiError, requests, run_ffi_json};
 use base64::Engine as _;
 
 const ENROLL_PATH: &str = "/api/v1/enroll";
@@ -384,6 +384,13 @@ struct BeginGrantUseResponse {
     grant_uses: GrantUses,
     ends_at: u64,
 }
+
+requests!(
+    // The policy in an enrollment answer is handed on, still signed, to `vigil_ffi_verify_policy`.
+    without_policy: ResumeClockRequest, CheckClockRequest, PrepareEnrollmentRequest, VerifyEnrollmentRequest,
+        DeviceRequest, FinishDeviceRequest, PrepareHeartbeatRequest, FinishHeartbeatRequest,
+        SettleFailedHeartbeatRequest, VerifyHeartbeatAnswerRequest, GrantRequest, BeginGrantUseRequest,
+);
 
 fn handle_resume_clock(req: &ResumeClockRequest) -> ClockReading {
     let mut clock = DeviceClock::resume(

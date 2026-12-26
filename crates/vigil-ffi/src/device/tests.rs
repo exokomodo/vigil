@@ -2,7 +2,8 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use serde_json::{Value, json};
 use vigil_core::{
     DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, SINGLE_USE_SECS, ServerKeypair,
-    sign_grant, sign_server_time, verify_device_request, verify_heartbeat_json,
+    StarterProfileKind, UnlistedSites, UnlistedSitesMode, build_starter_policy, sign_grant,
+    sign_policy, sign_server_time, verify_device_request, verify_heartbeat_json,
 };
 
 use super::*;
@@ -201,6 +202,55 @@ fn an_enrollment_answer_needs_the_pinned_moderator_and_the_server_that_it_names(
     assert_eq!(data["clock_verified"], false);
     assert_eq!(data["trusted_now"], NOW);
     assert_needs_every_field(vigil_ffi_verify_enrollment, &request);
+}
+
+#[test]
+fn a_first_policy_with_unlisted_sites_is_refused_when_it_is_verified() {
+    let moderator = ModeratorKeypair::generate();
+    let server = ServerKeypair::generate();
+    let mut policy = build_starter_policy(
+        StarterProfileKind::Standard,
+        "pol_ffi",
+        "usr_ffi",
+        None,
+        NOW,
+        30,
+    );
+    for (unlisted_sites, ok) in [
+        (None, true),
+        (
+            Some(UnlistedSites {
+                mode: UnlistedSitesMode::KnownSites,
+                list_sha256: "a".repeat(64),
+                starts_at: None,
+                part_hosts: Vec::new(),
+                step_hosts: Vec::new(),
+            }),
+            false,
+        ),
+    ] {
+        policy.unlisted_sites = unlisted_sites;
+        let mut request = enrollment(&moderator, &server);
+        let answer = &mut request["answer"];
+        answer["initial_policy"] = json!(sign_policy(&policy, &moderator).expect("sign policy"));
+        answer["server_time_sig_ed25519"] =
+            sign_server_time(&server, DEVICE, NOW, policy.policy_version).into();
+        // The token is used up, so the device learns who it is in both cases.
+        let data = accept(vigil_ffi_verify_enrollment, &request);
+
+        let verify = json!({
+            "envelope": data["initial_policy"],
+            "moderator_pk_b64": moderator.public_key().to_base64url(),
+            "user_id": "usr_ffi",
+            "device_id": DEVICE,
+        });
+        let answer = call_ffi(crate::vigil_ffi_verify_policy, &verify);
+        assert_eq!(answer["ok"], ok, "{answer}");
+        if !ok {
+            let error = answer["error"].as_str().expect("error");
+            assert!(error.contains("unlisted_sites"), "{error}");
+        }
+    }
 }
 
 #[test]

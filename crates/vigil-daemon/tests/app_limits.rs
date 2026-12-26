@@ -201,6 +201,42 @@ async fn a_restart_keeps_the_day_and_the_unsent_events() {
 }
 
 #[tokio::test]
+async fn the_day_counter_follows_a_clock_that_the_server_sets_right() {
+    const DAY: u64 = 1_440 * MIN;
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let budget = AppLimit {
+        daily_budget_minutes: Some(1),
+        ..limit(LimitMode::Strict)
+    };
+    let agent = daemon_with(&world, tmp.path(), budget).await;
+    drop(agent);
+
+    let ahead = T0 + 2 * DAY;
+    let mut agent = world.restart(tmp.path(), ahead).await.expect("restart");
+    assert!(open(&mut agent, 1, ahead + 1).is_allowed());
+    close(&mut agent, 1 + 2 * MIN, ahead + 1 + 2 * MIN);
+    let spent = Decision::Deny(reached(LimitKind::DailyBudget));
+    assert_eq!(open(&mut agent, 3 * MIN, ahead + 3 * MIN), spent);
+
+    beat(&world, &mut agent, 4 * MIN, T0 + 4 * MIN).await;
+    beat(&world, &mut agent, 5 * MIN, T0 + 5 * MIN).await;
+    assert_eq!(stored_events(&world), ["vigil.limit.reached"]);
+    assert_eq!(
+        open(&mut agent, 6 * MIN, T0 + 6 * MIN),
+        spent,
+        "what was used today still counts"
+    );
+
+    // Past the next midnight, a new day begins, and the limit is reported again.
+    assert!(open(&mut agent, DAY, T0 + DAY).is_allowed());
+    close(&mut agent, DAY + 2 * MIN, T0 + DAY + 2 * MIN);
+    assert_eq!(open(&mut agent, DAY + 3 * MIN, T0 + DAY + 3 * MIN), spent);
+    beat(&world, &mut agent, DAY + 4 * MIN, T0 + DAY + 4 * MIN).await;
+    assert_eq!(stored_events(&world).len(), 2);
+}
+
+#[tokio::test]
 async fn a_limit_covers_an_app_by_the_class_of_its_window() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");
