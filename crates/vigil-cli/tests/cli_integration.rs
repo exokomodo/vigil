@@ -1256,9 +1256,6 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     assert_eq!(deny[3], "gamblng");
     assert!(warnings.contains("has no 'gamblng'"), "{warnings}");
     assert!(warnings.contains("nothing blocks it"), "{warnings}");
-    let (_, warnings) = policy(&["explicit-forums"]);
-    assert!(!warnings.contains("has no"), "{warnings}");
-    assert!(warnings.contains("nothing blocks it"), "{warnings}");
     assert!(
         !vigilctl(&["init-policy", "--user-id", "usr_01", "--block", " "])
             .status
