@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
 use tokio::net::TcpListener;
 use tower::ServiceExt;
+use uuid::Uuid;
 use vigil_core::{ServerKeypair, TamperEventKind, TelemetrySeverity};
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
@@ -23,6 +24,10 @@ const SAM: &str = "usr_sam";
 const ALLY: &str = "mod_ally";
 const OTHER: &str = "mod_other";
 const ADDRESS: &str = "ally@example.test";
+
+fn random() -> String {
+    Uuid::new_v4().simple().to_string()
+}
 
 type Inbox = Arc<Mutex<Vec<String>>>;
 
@@ -81,7 +86,7 @@ async fn harness(with_mail: bool) -> Harness {
     let account = MailAccount::parse(&account.to_string()).expect("account");
     let db = Database::open_in_memory(generate_master_key()).expect("db");
     for id in [ALLY, OTHER] {
-        db.create_moderator(id, id, id, id, id, id, T0)
+        db.create_moderator(id, id, id, &random(), id, id, T0)
             .expect("moderator");
         db.create_moderator_session(&format!("session_{id}"), id, T0, T0 + 30 * 86_400)
             .expect("session");
