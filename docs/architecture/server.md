@@ -54,6 +54,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
 | `notify.rs` | Alert channels and delivery |
+| `alert_groups.rs`, `db/alert_groups.rs` | [Counts of repeated alerts](#repeated-alerts), and the messages that say how many there were |
 | `destination.rs` | Where alert channels may connect |
 | `email_alerts.rs` | [Alerts by email](#email-from-the-servers-account) to an address that got a code |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
@@ -108,6 +109,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
 | `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
+| `alert_groups` | [Counts of repeated alerts](#repeated-alerts) by device and kind, until the message about them is sent |
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
 | `log_checkpoint` | One row: the latest signed checkpoint of the chain |
@@ -823,7 +825,7 @@ One refused event does not affect the others or the heartbeat:
 | Metadata or an ID with [image data](../no-image-data.md#what-the-server-does-with-an-image) in it | The same as without it, with the size in place of each value removed from the metadata. An ID is replaced by one from the server, so a repeat of that event is stored again | One `IMAGE_DATA_REMOVED` for each request |
 | A `LOCAL_AI_FLAGGED` event that is not a [content finding](./protocol.md#content-findings) | Its own kind, at `WARN` or above, with only the reason `malformed_content_report` as metadata. An ID that could hold text is replaced by one from the server, so a repeat of that event is stored again | `CONTENT_REPORT_REJECTED`, with nothing from the metadata |
 
-All but the exact repeat alert. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
+All but the exact repeat alert, or are [counted](#repeated-alerts) with others of their kind. In `tamper_events`, the ID of a reported event is the device ID, a colon and the ID
 the device chose, so devices cannot use up each other's IDs. Rows from versions that stored the chosen ID
 alone are kept as they are, and a repeat of one from the same device is still recognized.
 
@@ -1180,12 +1182,30 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
+| [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
 | Reported events, releases, changed release key holders, MDM removal and channel tests | None |
 
-Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
+Every alert is sent immediately, except those that are [counted](#repeated-alerts). Earlier versions stored a `digest_mode` for each channel and never used it. The
 setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
 unused column.
+
+### Repeated alerts
+
+One program that keeps trying a blocked connection can cause many events in a minute. So `alert_groups.rs` counts the
+alerts about four kinds: `BYPASS_DOH_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_QUIC_ATTEMPT` and `BYPASS_DNS_ATTEMPT`.
+
+- **The first is sent at once** and opens a window of 15 minutes for its kind and device. Further ones in the window are
+  counted, and do not make it longer. One message at the end says how many there were, at the highest severity among them.
+- **Nothing else is held back**: no other kind, no other device, and no higher severity than was already sent in the
+  window. Silence, sequence problems, removal, releases and grants are never counted.
+- **Only alerts are counted.** Each event is stored, shown and logged as before, with its own severity.
+- **The count is stored in the same transaction as the event**, so it survives a restart. If it cannot be read or stored,
+  the alert is sent on its own.
+- **The message goes out whatever became of the device**, to every channel that takes its severity at that time. If a
+  channel did not get it, or the server stopped while sending, it is sent again after 15 minutes to those that lack
+  it, 5 times in all. Then `ALERT_SUMMARY_NOT_SENT` goes into the audit log. After a crash, a channel can get it twice.
+- **A window also ends when the clock is set** to before its start or past its end.
 
 ### Delivery and failures
 
@@ -1196,7 +1216,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - **Queues.** Each channel makes up to 4 deliveries at a time and holds up to 256 alerts, counting those under
   way. Alerts at `HIGH_TAMPER` or above have a queue of their own with the same limits. No channel waits for
   another.
-- **Failures are not retried.** Each one is written to the audit log as `ALERT_DELIVERY_FAILED`, with the channel's
+- **Failures are not retried**, except for the weekly digest and the [count of repeated alerts](#repeated-alerts). Each one is written to the audit log as `ALERT_DELIVERY_FAILED`, with the channel's
   ID and kind, the reason, and the alert's kind, severity and device. Alerts that a full queue did not accept are
   recorded together, with an `alert_count`. The entry has the time of the alert, not of the failure.
 - **An unusable channel is skipped** and recorded as `ALERT_CHANNEL_UNUSABLE` for each alert it did not get.

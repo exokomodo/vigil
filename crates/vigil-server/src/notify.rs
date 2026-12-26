@@ -250,6 +250,15 @@ pub enum AlertDetails {
         /// Devices for which the server cannot tell everything. If both lists are empty, it could not compare at all.
         unknown_device_ids: Vec<String>,
     },
+    /// Further alerts of the same kind about the same device, which were counted and not sent.
+    Repeated {
+        /// How many there were.
+        count: u64,
+        /// When the first alert was sent, which is not part of the count.
+        from: u64,
+        /// When the last one was counted.
+        to: u64,
+    },
     /// A test of a channel. There is nothing to read in the console.
     Test,
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
@@ -318,6 +327,9 @@ impl AlertDetails {
                 "loosened_device_ids": loosened_device_ids,
                 "unknown_device_ids": unknown_device_ids,
             }),
+            Self::Repeated { count, from, to } => {
+                serde_json::json!({ "repeated": count, "from": from, "to": to })
+            }
             Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
         }
     }
@@ -361,6 +373,14 @@ impl AlertDetails {
                     text.push_str(" The server could not compare it with the rules before.");
                 }
                 format!("{text}\n{SIGN_IN}")
+            }
+            Self::Repeated { count, from, to } => {
+                let reports = if *count == 1 { "report" } else { "reports" };
+                let minutes = to.saturating_sub(*from).div_ceil(60).max(1);
+                let unit = if minutes == 1 { "minute" } else { "minutes" };
+                format!(
+                    "{count} more {reports} of this kind within {minutes} {unit} of the first alert. {SIGN_IN}"
+                )
             }
             Self::Test => {
                 "Someone pressed the test button. Nothing happened on a device.".to_owned()

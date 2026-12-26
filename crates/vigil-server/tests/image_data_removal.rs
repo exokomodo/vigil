@@ -328,7 +328,10 @@ async fn an_event_is_kept_and_alerted_without_the_image_it_carried() {
             );
             assert_eq!(metadata(&stored[0]), json!({ "target": "first.example" }));
             assert_eq!(metadata(&stored[2]), json!({ "target": "last.example" }));
-            assert_eq!(h.notifier.snapshot().len(), 3);
+            // The last event is of the same kind as the first, so its alert is counted and not sent.
+            let alerts = h.notifier.snapshot();
+            let alerted: Vec<_> = alerts.iter().map(|a| a.kind.as_str()).collect();
+            assert_eq!(alerted, ["BYPASS_DOH_ATTEMPT", "FIREWALL_RULE_TAMPER"]);
 
             let audited = h.audited();
             assert_eq!(audited.len(), 1);

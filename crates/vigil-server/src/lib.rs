@@ -5,6 +5,7 @@
 //! and an embedded Moderator + Transparent User web portal.
 
 pub mod access_requests;
+pub mod alert_groups;
 pub mod api;
 pub mod block_suggestions;
 pub mod bootstrap;

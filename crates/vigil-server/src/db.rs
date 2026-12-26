@@ -1,5 +1,6 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod alert_groups;
 mod assigned_request;
 mod block_suggestions;
 mod category_lists;
@@ -37,6 +38,7 @@ mod journal;
 mod key_checks;
 mod log_chain;
 
+pub use alert_groups::{GROUP_WINDOW_SECS, HeldAlerts, SUMMARY_ATTEMPTS, SUMMARY_RETRY_SECS};
 pub use assigned_request::{ApprovedRequest, AssignedRequest, StoredApproval};
 pub use block_suggestions::BlockSuggestionRecord;
 pub use closed_setups::SetupClosure;
@@ -1511,6 +1513,7 @@ impl Database {
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
         tx.execute_batch(grant_pickups::SCHEMA)?;
+        tx.execute_batch(alert_groups::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;
