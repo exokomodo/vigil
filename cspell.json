@@ -121,6 +121,8 @@
     "nftables",
     "NNAPI",
     "nologin",
+    "noopener",
+    "noreferrer",
     "nosniff",
     "nspawn",
     "ntfy",

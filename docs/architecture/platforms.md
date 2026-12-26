@@ -239,7 +239,7 @@ Vigil does not stop these:
   `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#260). The terms are
   phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
   most searches for help stay open. A search for help that contains one of the phrases, such as "online casino
-  addiction", is blocked.
+  addiction", is blocked, and the block page names places to get help.
 - **Gambling inside a game**, such as paid chances for a random prize. It looks like the rest of the game to Vigil.
 - **Payments.** Vigil neither sees nor stops one. Some banks can block payments for gambling, and some countries have a
   register with which people exclude themselves from betting sites. Both work where Vigil cannot, so use them as well.
@@ -470,6 +470,9 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   otherwise. Right after the browser starts, that can take a few seconds.
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
+- `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
+  list. They are among the `help_sites` in `data/list-sources.toml`. Time on them is kept as `health`, or without a
+  category of its own, and never by name.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
   tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for

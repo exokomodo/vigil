@@ -30,7 +30,7 @@
   ],
   "web_accessible_resources": [
     {
-      "resources": ["blocked.html", "dist/blocked.js"],
+      "resources": ["blocked.html", "dist/blocked.js", "dist/help.js"],
       "matches": ["<all_urls>"]
     }
   ],
