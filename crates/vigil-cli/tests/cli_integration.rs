@@ -1277,6 +1277,10 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
         assert_eq!(sign(deny, digest, &["--category-list", &list]), "");
     }
 
+    let asked = sign(serde_json::json!(["Social-Networks"]), Value::Null, &[]);
+    assert!(asked.contains("ask first"), "{asked}");
+    assert!(asked.contains("support group"), "{asked}");
+
     let args = ["sign-policy", "--policy", &policy_path, "--key", &key];
     assert_refused(
         &[&args[..], &["--category-list", &policy_path]].concat(),
@@ -1393,6 +1397,13 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     assert_eq!(deny, serde_json::json!(expected));
     assert_eq!(warnings, "");
 
+    let (deny, asked) = policy(&["dating"]);
+    assert_eq!((&deny[4], asked.as_str()), (&"dating".into(), ""));
+    let (deny, asked) = policy(&["social-networks"]);
+    assert_eq!(deny[4], "social-networks");
+    assert!(asked.contains("ask first"), "{asked}");
+    assert!(asked.contains("support group"), "{asked}");
+
     let (deny, warnings) = policy(&["gamblng"]);
     assert_eq!(deny[4], "gamblng");
     assert!(warnings.contains("has no 'gamblng'"), "{warnings}");
@@ -1425,4 +1436,5 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
         text.contains("gambling: Gambling and sports betting"),
         "{text}"
     );
+    assert_eq!(text.matches("Ask first: ").count(), 1, "{text}");
 }

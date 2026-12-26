@@ -10,6 +10,8 @@ export interface BlockChoice {
   switch?: string;
   covers: string;
   leaves_open: string;
+  /** What the ally and the user should settle before the rules are signed. */
+  ask_first?: string;
   has_list: boolean;
 }
 
@@ -50,6 +52,10 @@ function listHtml(choice: BlockChoice): string {
     : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
 }
 
+function askFirstHtml(choice: BlockChoice): string {
+  return choice.ask_first ? `<p><strong>Ask first:</strong> ${escapeHtml(choice.ask_first)}</p>` : "";
+}
+
 function nameInRules(choice: BlockChoice): string {
   return choice.switch ? `safesearch.${choice.switch}` : choice.categories.join(", ");
 }
@@ -63,6 +69,7 @@ export function blockChoicesHtml(choices: BlockChoice[]): string {
           <h3>${escapeHtml(choice.name)}</h3>
           <p>${escapeHtml(choice.covers)}</p>
           <p><strong>Stays open:</strong> ${escapeHtml(choice.leaves_open)}</p>
+          ${askFirstHtml(choice)}
           <p>${listHtml(choice)}</p>
           <p class="muted">Name in the rules: <code>${escapeHtml(nameInRules(choice))}</code></p>
         </article>`

@@ -81,7 +81,8 @@ help_sites = [
     "sexetc.org",
 ]
 
-# Sites that none of these lists should have. A list that blocks one is broken and is refused.
+# Sites that these lists should not have. A list that blocks one is broken and is refused, unless its source names that
+# site in `blocks_ordinary_sites`.
 ordinary_sites = [
     "amazon.com",
     "apple.com",
@@ -98,6 +99,7 @@ ordinary_sites = [
     "fifa.com",
     "github.com",
     "google.com",
+    "meetup.com",
     "microsoft.com",
     "nba.com",
     "netflix.com",
@@ -107,6 +109,7 @@ ordinary_sites = [
     "reddit.com",
     "robinhood.com",
     "steampowered.com",
+    "theknot.com",
     "wikipedia.org",
     "yahoo.com",
     "youtube.com",
@@ -230,3 +233,67 @@ must_have = [
     "gemini.google.com",
     "www.perplexity.ai",
 ]
+
+# Two lists for one category. The second is Vigil's own, data/dating.txt, with well-known names that the first lacks.
+[[sources]]
+id = "shadowwhisperer-dating"
+categories = ["dating"]
+url = "https://raw.githubusercontent.com/ShadowWhisperer/BlockLists/master/RAW/Dating"
+homepage = "https://github.com/ShadowWhisperer/BlockLists"
+licence = "Unlicense"
+covers_subdomains = true
+min_entries = 1000
+must_have = [
+    "badoo.com",
+    "bumble.com",
+    "eharmony.com",
+    "hinge.co",
+    "match.com",
+    "okcupid.com",
+    "pof.com",
+    "tinder.com",
+    "zoosk.com",
+]
+
+[[sources]]
+id = "vigil-dating"
+categories = ["dating"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/dating.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 70
+must_have = [
+    "adultfriendfinder.com",
+    "ashleymadison.com",
+    "feeld.co",
+    "gotinder.com",
+    "grindr.com",
+    "hornet.com",
+    "muzz.com",
+    "scruff.com",
+]
+
+# reddit.com is a social network, so this list is meant to block it. No other list is.
+[[sources]]
+id = "hagezi-social"
+categories = ["social-networks"]
+url = "https://raw.githubusercontent.com/hagezi/dns-blocklists/main/wildcard/social-onlydomains.txt"
+homepage = "https://github.com/hagezi/dns-blocklists"
+licence = "GPL-3.0"
+covers_subdomains = true
+min_entries = 4000
+must_have = [
+    "bsky.app",
+    "facebook.com",
+    "instagram.com",
+    "mastodon.social",
+    "pinterest.com",
+    "reddit.com",
+    "snapchat.com",
+    "threads.com",
+    "tiktok.com",
+    "tumblr.com",
+    "x.com",
+]
+blocks_ordinary_sites = ["reddit.com"]

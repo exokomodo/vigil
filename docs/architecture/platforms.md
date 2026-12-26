@@ -285,6 +285,44 @@ Vigil does not stop these:
   register with which people exclude themselves from betting sites. Both work where Vigil cannot, so use them as well.
   [GambleAware](https://www.gambleaware.org/gambling-blocking-software) explains them for Great Britain.
 
+### What blocking dating sites covers
+
+Denying `dating` blocks websites for dating, hook-ups, affairs and paid dates. Two lists make up the category. In
+December 2026, ShadowWhisperer's list had 20 of 44 well-known names that were looked up. Vigil's own short list,
+`data/dating.txt`, adds others, such as Grindr, Feeld, Scruff, Hornet, Muzz and `gotinder.com`, which the Tinder app uses.
+No list says which sites are for hook-ups and which for ordinary dating.
+
+These stay open: dating inside social networks and chats, sites that are on no list, and sites that are for something
+else, such as `meetup.com` and `theknot.com`. A list that blocks one of those two is refused. No client closes a dating
+app. One whose servers are on the list may stop working, which nobody has measured. Phones, where most dating happens in
+an app, do not get these lists yet (#319).
+
+The Linux daemon reports how many lookups it blocked, and not of which sites. A request to open a site names that site
+to the ally.
+
+### What blocking social networks covers
+
+Denying `social-networks` blocks the names on the
+[HaGeZi list of social networks](https://github.com/hagezi/dns-blocklists#social). This is what it had when names were
+looked up in December 2026. The list changes often.
+
+| Kind | Names |
+| --- | --- |
+| Networks that close | Facebook, Instagram, TikTok, X, Snapchat, Reddit, Pinterest, Tumblr, Threads, Bluesky, LinkedIn, Quora, VK and many Mastodon servers |
+| Other services that close | Discord: `discord.com` opens, but everything goes through `gateway.discord.gg`, which is blocked, and its pictures and calls come from `discordapp.com`, `discordapp.net` and `discord.media`. Facebook Messenger, LINE, and `mail.ru` with its email |
+| Parts of other sites | Links shortened by X (`t.co`). Signing in to other sites with Facebook (`facebook.net`). Pictures and scripts on `meta.com`, which come from `fbcdn.net` |
+| What stays open | YouTube with its Shorts, Twitch, WhatsApp and Telegram |
+
+- **Support groups close too.** Many people get help on Reddit, Facebook or Mastodon. `vigilctl sign-policy` and the
+  console therefore say what to ask the user before the rules are signed.
+- **A site can be allowed by name, but a single group on it cannot.** Vigil sees the name of a site and not the page. A
+  site often needs several names. For Reddit they are `*.reddit.com`, `*.redd.it`, `*.redditstatic.com` and
+  `*.redditmedia.com`, and for Discord `*.discord.gg`, `*.discordapp.com`, `*.discordapp.net` and `*.discord.media`.
+- **A time limit is gentler.** One on the category `social` counts the time and warns. It closes nothing yet (#262), and it
+  counts websites only where the browser extension is connected.
+- **Apps** are not closed (#262, and #319 for phones). One whose servers are on the list may stop working, which nobody
+  has measured. Short videos inside YouTube cannot be told apart by the name of the site.
+
 ### Firewall checks and DNS routing
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules

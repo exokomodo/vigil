@@ -214,17 +214,22 @@ sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 | `search-engines` | [Vigil's own list](../data/search-engines.txt) | about 100 | CC0-1.0 |
 | `ai-companions` | [Vigil's own list](../data/ai-companions.txt) | about 70 | CC0-1.0 |
 | `ai-assistants` | [Vigil's own list](../data/ai-assistants.txt) | about 15 | CC0-1.0 |
+| `dating` | [ShadowWhisperer Dating](https://github.com/ShadowWhisperer/BlockLists) | about 1,500 | Unlicense |
+| `dating`, together with the one above | [Vigil's own list](../data/dating.txt) | about 90 | CC0-1.0 |
+| `social-networks` | [HaGeZi Social Networks](https://github.com/hagezi/dns-blocklists#social) | about 8,300 | GPL-3.0 |
 
-The maintainers of the first three change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
+The maintainers of the HaGeZi and OISD lists change them every day or nearly so. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
 
-- **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page.
+- **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page. One exception is named in the file: the list for `social-networks` may block `reddit.com`. Every other list that does so is refused.
 - **Places to get help stay open**: crisis lines, recovery groups, sex education, and help with mental health, eating disorders, drugs and debt. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them. A list made before a place was added can still block it, until you make the list again. An entry in `domains.deny` blocks such a place all the same, and `vigilctl sign-policy` warns about it.
 - **`proxy-bypass` blocks VPN services**, some of which people use for work. Allow such a site by name in `domains.allow`.
 - **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else. [What blocking gambling covers](./architecture/platforms.md#what-blocking-gambling-covers) has the details, and what to use beside Vigil.
 - **`search-engines` leaves Google and DuckDuckGo open**, because Vigil can force their SafeSearch. To keep another engine, name it in `domains.allow`, for example `www.bing.com`, for which `safesearch.bing` forces it too. Vigil cannot force SafeSearch for the others on the list, and `vigilctl sign-policy` warns when the policy opens one. To block one of the first two, name it in `domains.deny`. The `strict` starter profile denies this category.
 - **AI tools are two categories.** `ai-companions` has AI partners, tools for explicit content, and assistants whose published rules do not forbid explicit content or could not be read, such as Grok, Le Chat and Kimi. Every starter profile denies it. `ai-assistants` has the ones whose rules forbid it, such as ChatGPT and Gemini. No starter profile denies it. Vigil read the rules and did not test the tools. To keep one tool, name it in `domains.allow`.
+- **`dating` is one category for dating and hook-ups**, because no list tells them apart. No starter profile denies it. To keep one site, name it in `domains.allow`, with the other names that it uses, for example `*.tinder.com` and `*.gotinder.com`.
+- **`social-networks` closes more than feeds**, support groups on Reddit, Facebook and Mastodon included. Read [what it covers](./architecture/platforms.md#what-blocking-social-networks-covers) and ask the user first. No starter profile denies it.
 - **Other sources**: copy `data/list-sources.toml`, change it, and pass it with `--sources`. Only `https` addresses are fetched, except on the same machine.
-- Vigil does not contain the first three lists and does not relicense them. If you pass a compiled list on to others, the licence of each list in it applies.
+- Vigil contains only its own lists, and does not relicense the others. If you pass a compiled list on to others, the licence of each list in it applies.
 
 ### Managed Browser Policies
 

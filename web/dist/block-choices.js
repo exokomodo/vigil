@@ -33,6 +33,9 @@ function listHtml(choice) {
         ? `<span class="badge badge-ok">List available</span>`
         : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
 }
+function askFirstHtml(choice) {
+    return choice.ask_first ? `<p><strong>Ask first:</strong> ${escapeHtml(choice.ask_first)}</p>` : "";
+}
 function nameInRules(choice) {
     return choice.switch ? `safesearch.${choice.switch}` : choice.categories.join(", ");
 }
@@ -44,6 +47,7 @@ export function blockChoicesHtml(choices) {
           <h3>${escapeHtml(choice.name)}</h3>
           <p>${escapeHtml(choice.covers)}</p>
           <p><strong>Stays open:</strong> ${escapeHtml(choice.leaves_open)}</p>
+          ${askFirstHtml(choice)}
           <p>${listHtml(choice)}</p>
           <p class="muted">Name in the rules: <code>${escapeHtml(nameInRules(choice))}</code></p>
         </article>`)

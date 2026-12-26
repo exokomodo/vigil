@@ -45,6 +45,17 @@ pub fn add(policy: &mut PolicyBundle, names: &[String]) -> Result<(), String> {
     Ok(())
 }
 
+/// Print what the ally and the user should settle before `policy` is signed.
+pub fn ask_first(policy: &PolicyBundle) -> Result<(), String> {
+    for (choice, question) in bundled_choices()?.to_ask_about(&policy.categories.deny) {
+        eprintln!(
+            "ask first, because the policy blocks '{}': {question}",
+            choice.name
+        );
+    }
+    Ok(())
+}
+
 fn bundled_choices() -> Result<BlockChoices, String> {
     BlockChoices::bundled().map_err(|e| format!("the bundled choices are invalid: {e}"))
 }
@@ -61,9 +72,13 @@ pub fn print() -> Result<(), String> {
             "None is recommended yet, so nothing blocks this until you compile one of your own."
         };
         println!(
-            "{}: {}\n  Blocks:        {}\n  Leaves open:   {}\n  List of sites: {list}\n",
+            "{}: {}\n  Blocks:        {}\n  Leaves open:   {}\n  List of sites: {list}",
             choice.id, choice.name, choice.covers, choice.leaves_open
         );
+        if let Some(question) = &choice.ask_first {
+            println!("  Ask first:     {question}");
+        }
+        println!();
     }
     Ok(())
 }

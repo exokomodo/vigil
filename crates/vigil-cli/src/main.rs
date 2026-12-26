@@ -639,6 +639,7 @@ fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
         args.ttl_days,
     );
     block_choices::add(&mut bundle, args.block)?;
+    block_choices::ask_first(&bundle)?;
 
     let rendered = match args.format.trim().to_ascii_lowercase().as_str() {
         "toml" => toml::to_string_pretty(&bundle)
@@ -887,6 +888,7 @@ fn cmd_sign_policy(
     if let Some(warning) = category_warning(policy, category_list)? {
         eprintln!("warning: {warning}");
     }
+    block_choices::ask_first(policy)?;
     let engines = allowed_engines_without_safesearch(policy);
     if !engines.is_empty() {
         eprintln!(

@@ -99,6 +99,10 @@ pub struct ListSource {
     pub min_entries: usize,
     /// Sites that a working list has.
     pub must_have: Vec<String>,
+    /// The [`ListSources::ordinary_sites`] that this list is meant to block. Any other one still gets it
+    /// refused.
+    #[serde(default)]
+    pub blocks_ordinary_sites: Vec<String>,
 }
 
 /// The lists to choose from, and the sites that none of them may block.
@@ -113,7 +117,7 @@ pub struct ListSources {
     /// knows are taken out too. See [`is_help_site`] for the exception.
     #[serde(default)]
     pub help_sites: Vec<String>,
-    /// A list that blocks one of these is refused.
+    /// A list that blocks one of these is refused, unless [`ListSource::blocks_ordinary_sites`] names it.
     #[serde(default)]
     pub ordinary_sites: Vec<String>,
     /// The lists.
@@ -288,10 +292,12 @@ impl ListSources {
                 site: site.clone(),
             });
         }
+        // Places to get help come first and whole: no exception reaches them.
+        let ordinary_sites = self.ordinary_sites.iter();
         let mut stay_open = HELP_SITES
             .iter()
             .chain(&self.help_sites)
-            .chain(&self.ordinary_sites);
+            .chain(ordinary_sites.filter(|site| !source.blocks_ordinary_sites.contains(site)));
         if let Some(site) = stay_open.find(blocks) {
             return Err(ListSourceError::BlocksTooMuch {
                 id: id(),
@@ -377,6 +383,7 @@ mod tests {
                 covers_subdomains,
                 min_entries: 2,
                 must_have: vec!["bet.test".to_owned()],
+                blocks_ordinary_sites: Vec::new(),
             }],
         }
     }
@@ -395,6 +402,13 @@ mod tests {
             crate::validate_https_url(&source.url).expect("https");
             assert!(source.min_entries > 0 && !source.must_have.is_empty());
             assert_ne!(source.licence, "");
+            for site in &source.blocks_ordinary_sites {
+                assert_eq!(
+                    (source.id.as_str(), site.as_str()),
+                    ("hagezi-social", "reddit.com")
+                );
+                assert!(bundled.ordinary_sites.contains(site) && source.must_have.contains(site));
+            }
         }
         for category in [
             "adult",
@@ -404,11 +418,12 @@ mod tests {
             "search-engines",
             "ai-companions",
             "ai-assistants",
+            "social-networks",
         ] {
             let wanted = BTreeSet::from([category.to_owned()]);
             assert_eq!(bundled.for_categories(&wanted).len(), 1, "{category}");
         }
-        let unknown = BTreeSet::from(["dating-hookup".to_owned()]);
+        let unknown = BTreeSet::from(["no-such-category".to_owned()]);
         assert_eq!(bundled.for_categories(&unknown), Vec::<&ListSource>::new());
     }
 
@@ -494,6 +509,102 @@ mod tests {
                 assert!(tool.contains("(read 20"), "{line}");
             }
             in_comment = line.starts_with('#');
+        }
+    }
+
+    /// The names in `must_have`, and enough others for a list of full length.
+    fn stand_in_for(source: &ListSource) -> String {
+        let others = (0..source.min_entries).map(|n| format!("site{n}.test"));
+        let names: Vec<String> = source.must_have.iter().cloned().chain(others).collect();
+        names.join("\n")
+    }
+
+    fn source<'a>(sources: &'a ListSources, id: &str) -> &'a ListSource {
+        let mut all = sources.sources.iter();
+        all.find(|source| source.id == id).expect("source")
+    }
+
+    #[test]
+    fn both_lists_of_dating_sites_are_used_and_vigils_own_passes_its_checks() {
+        let bundled = ListSources::bundled().expect("valid");
+        let chosen = bundled.for_categories(&BTreeSet::from(["dating".to_owned()]));
+        let ids: Vec<&str> = chosen.iter().map(|source| source.id.as_str()).collect();
+        assert_eq!(ids, ["shadowwhisperer-dating", "vigil-dating"]);
+
+        let own = include_str!("../../../data/dating.txt").to_owned();
+        let (bytes, summaries) = bundled
+            .compile(&[(chosen[0], stand_in_for(chosen[0])), (chosen[1], own)])
+            .expect("compile");
+        assert_eq!(summaries[1].unreadable_lines, 0);
+        assert_eq!(summaries[1].help_sites_kept_open, Vec::<String>::new());
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.categories(), ["dating"]);
+        for blocked in ["www.tinder.com", "api.gotinder.com", "www.grindr.com"] {
+            assert_ne!(list.lookup_mask(blocked), 0, "{blocked}");
+        }
+        for open in ["www.meetup.com", "www.theknot.com", "www.facebook.com"] {
+            assert_eq!(list.lookup_mask(open), 0, "{open}");
+        }
+    }
+
+    #[test]
+    fn a_list_of_dating_sites_that_blocks_meetup_or_the_knot_is_refused() {
+        let bundled = ListSources::bundled().expect("valid");
+        for site in ["meetup.com", "theknot.com"] {
+            for id in ["shadowwhisperer-dating", "vigil-dating"] {
+                let source = source(&bundled, id);
+                let text = format!("{}\n{site}", stand_in_for(source));
+                let refusal = bundled.compile(&[(source, text)]).expect_err("refuse");
+                assert!(refusal.to_string().contains(&format!("block {site}")));
+            }
+        }
+    }
+
+    #[test]
+    fn only_the_list_of_social_networks_may_block_reddit() {
+        let bundled = ListSources::bundled().expect("valid");
+        for source in &bundled.sources {
+            let text = format!("{}\n*.reddit.com", stand_in_for(source));
+            let compiled = bundled.compile(&[(source, text)]);
+            if source.id == "hagezi-social" {
+                let (bytes, _) = compiled.expect("compile");
+                let list = BlocklistRef::parse(&bytes).expect("parse");
+                assert_ne!(list.lookup_mask("www.reddit.com"), 0);
+            } else {
+                let refusal = compiled.expect_err("refuse").to_string();
+                assert!(refusal.contains("block reddit.com"), "{refusal}");
+            }
+        }
+    }
+
+    #[test]
+    fn the_list_of_social_networks_may_block_no_other_ordinary_site_and_no_help_site() {
+        let bundled = ListSources::bundled().expect("valid");
+        let social = source(&bundled, "hagezi-social");
+        let with = |site: &str| {
+            let text = format!("{}\n{site}", stand_in_for(social));
+            bundled.compile(&[(social, text)])
+        };
+        for site in bundled.ordinary_sites.iter().filter(|s| *s != "reddit.com") {
+            let refusal = with(site).expect_err("refuse").to_string();
+            assert!(refusal.contains(&format!("block {site}")), "{refusal}");
+        }
+        let (_, summaries) = with("samaritans.org").expect("compile");
+        assert_eq!(summaries[0].help_sites_kept_open, ["samaritans.org"]);
+    }
+
+    #[test]
+    fn an_exception_does_not_reach_a_place_to_get_help() {
+        // The first is known from the file of the sources, and the second to every Vigil.
+        for (help, parent) in [("sub.help.test", "help.test"), ("gamcare.org.uk", "org.uk")] {
+            let mut sources = sources(true);
+            sources.help_sites = vec!["sub.help.test".to_owned()];
+            sources.ordinary_sites = vec![help.to_owned()];
+            sources.sources[0].blocks_ordinary_sites = vec![help.to_owned()];
+            let text = format!("bet.test\nother.test\n{parent}");
+            let refusal = sources.compile(&[(&sources.sources[0], text)]);
+            let refusal = refusal.expect_err("refuse").to_string();
+            assert!(refusal.contains("would block "), "{refusal}");
         }
     }
 
