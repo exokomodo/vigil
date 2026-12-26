@@ -164,7 +164,7 @@ sudo chattr +i /etc/resolv.conf
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
    ```
 
-2. **Put the digest in the policy**, raise `policy_version` and sign it. `fetch-lists` has done the first two in `policy-next.json`. For a list of your own, use the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
+2. **Put the digest in the policy**, raise `policy_version` and sign it. `fetch-lists` has done the first two in `policy-next.json`. If you published this policy before, also give it a new `policy_id`, because the server refuses one that it has seen. For a list of your own, use the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
 
    ```toml
    [categories]

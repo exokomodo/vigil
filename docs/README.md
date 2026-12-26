@@ -12,7 +12,7 @@ This directory houses ExoKomodo-authored architecture guides, deployment runbook
 
 ## Running a Server
 
-- [Running a Vigil server](./self-hosting.md): install, HTTPS, first moderator, backup and restore, recovery, upgrades, common problems
+- [Running a Vigil server](./self-hosting.md): install, HTTPS, first moderator, first rules, backup and restore, recovery, upgrades, common problems
 
 ## Moderator Guides
 

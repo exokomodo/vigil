@@ -8,15 +8,15 @@ It covers the server only. To protect a computer or phone afterwards, use the
 [guide for its platform](./README.md#hardening--deployment-guides), and check first
 [what works there today](./architecture/platforms.md).
 
-**This page has not yet been followed by someone who did not write it.** Its author ran the commands, with the
-exceptions listed under [What has been tested](#what-has-been-tested). Please report steps that are unclear.
+Every step was run on a clean system, with the exceptions listed under [What has been tested](#what-has-been-tested).
+**We know of nobody who has set up a server for a real group with it yet.** Please report steps that are unclear.
 
 ## Before you start
 
 You need:
 
-- **A computer that stays on**, with Ubuntu 24.04 or another Linux that uses `systemd`. A small rented server or a
-  spare PC is enough. The commands were tested on Ubuntu 24.04, and use its package names.
+- **A computer that stays on**, with Ubuntu 24.04, Debian 13 or another Linux that uses `systemd`. A small rented server
+  or a spare PC is enough. The commands were tested on these two, and use their package names.
 - **A domain name** that points to that computer, such as `vigil.example.org`. Replace that name everywhere below.
 - **Ports 80 and 443 open** from the internet, in your router and firewall. Do not open port 8080.
 
@@ -39,16 +39,24 @@ Install the tools that this page uses:
 
 ```sh
 sudo apt-get update
-sudo apt-get install -y curl jq openssl sqlite3 gpg git build-essential
+sudo apt-get install -y curl jq openssl sqlite3 gpg git nano build-essential
 ```
+
+Where this page says to change a file, `sudo nano` followed by the file's name opens it. Ctrl-O and Enter save, and
+Ctrl-X closes.
 
 ### Get the program
 
 **Build it from source for now.** The latest release, 0.2.0, is too old for this page: it forgets its keys at every
-restart and has none of the options below. Install Rust from
-[rustup.rs](https://rustup.rs/), then:
+restart and has none of the options below. The build needs about 2 GB of free
+memory and 3 GB of disk space.
+
+Install Rust with the command that [rustup.rs](https://rustup.rs/) shows, and press Enter when it asks how to proceed.
+The terminal that is open does not know the new programs yet, so the first line below loads them. A new terminal does
+that by itself:
 
 ```sh
+. "$HOME/.cargo/env"
 git clone https://github.com/exokomodo/vigil.git
 cd vigil
 cargo build --release --locked -p vigil-server -p vigil-cli
@@ -131,11 +139,11 @@ Check it:
 
 ```sh
 systemctl status vigil-server --no-pager
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
+curl -sS --fail-with-body --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
 ```
 
 The first should say `active (running)`, the second `"status": "ok"`. A line that says `Failed to connect` before that
-is normal while the server starts. If the status is not `ok`, see
+is normal while the server starts. If the status is not `ok`, the check that is not `ok` says why. See
 [When something goes wrong](#when-something-goes-wrong). [server.md](./architecture/server.md#server) lists every
 option.
 
@@ -159,6 +167,9 @@ as your database backups: whoever has both can read the encrypted settings too.
 The server speaks plain HTTP, so a *reverse proxy* has to stand in front of it, answer on the internet and encrypt the
 connection. Use **one** of the two below. Caddy is easier, because it gets and renews the certificate by itself.
 
+**A certificate that you made yourself does not work**, even if you install it on every device. The Linux client accepts
+only certificates from public authorities, such as Let's Encrypt, which both ways below use.
+
 Both examples also:
 
 - **Close `/dns-query`.** Anyone who can reach it can use your server to look up names. To use the
@@ -175,7 +186,14 @@ Both examples also:
 sudo apt-get install -y caddy
 ```
 
-Replace everything in `/etc/caddy/Caddyfile` with this, with your own domain:
+Empty the settings file and open it:
+
+```sh
+sudo truncate -s 0 /etc/caddy/Caddyfile
+sudo nano /etc/caddy/Caddyfile
+```
+
+Paste this, with your own domain:
 
 ```caddyfile
 {
@@ -231,7 +249,8 @@ sudo certbot certonly --nginx --domain vigil.example.org \
   --deploy-hook 'systemctl reload nginx'
 ```
 
-Create `/etc/nginx/sites-available/vigil`, with your own domain in all five places:
+Create the settings file with `sudo nano /etc/nginx/sites-available/vigil`, and paste this, with your own domain in all
+five places:
 
 ```nginx
 # $uri leaves out what follows the question mark, which can hold a secret.
@@ -293,7 +312,7 @@ To open `/dns-query` to a home network, replace its block with this. The address
 ```
 
 Switch the site on, check the files and load them. If the check says `Address family not supported`, the computer has
-no IPv6. Delete the two lines with `[::]`:
+no IPv6. Delete the two lines with `[::]`. A warning that `listen ... http2` is deprecated is harmless:
 
 ```sh
 sudo ln -s /etc/nginx/sites-available/vigil /etc/nginx/sites-enabled/vigil
@@ -307,7 +326,7 @@ On another computer or a phone, open `https://vigil.example.org/`. The Vigil con
 certificate warning. Then run these there. The first should print `ok`, the other two `404`:
 
 ```sh
-curl -fsS https://vigil.example.org/api/v1/health/ready | jq -r .status
+curl -sS --fail-with-body https://vigil.example.org/api/v1/health/ready | jq -r .status
 curl -s -o /dev/null -w '%{http_code}\n' https://vigil.example.org/dns-query
 curl -s -o /dev/null -w '%{http_code}\n' https://vigil.example.org/api/v1/metrics
 ```
@@ -337,6 +356,9 @@ read -r -s -p 'New password: ' PASSWORD; echo
 export EMAIL NAME PUBLIC_KEY PASSWORD
 ```
 
+Some home routers do not let a computer reach its own public name. If the next command cannot connect although the
+[check from outside](#check-it-from-outside) worked, type `SERVER=http://127.0.0.1:8080` and run it again.
+
 Register the account. This works once, with the bootstrap token from step 1:
 
 ```bash
@@ -362,8 +384,17 @@ The moderator can now sign in to the console.
 
 ### Sign in on the command line
 
-The next steps need a session. This stores one in `TOKEN` for 24 hours and defines a short command, `api`, that uses
-it. If you come back later in a new terminal, set `SERVER`, `EMAIL` and `PASSWORD` again as above first:
+The next steps need a session. **If you come back later in a new terminal**, say first who signs in. Right after
+registering, skip this:
+
+```bash
+SERVER=https://vigil.example.org
+read -r -p 'Email: ' EMAIL
+read -r -s -p 'Password: ' PASSWORD; echo
+export EMAIL PASSWORD
+```
+
+This stores a session in `TOKEN` for 24 hours and defines a short command, `api`, that uses it:
 
 ```bash
 TOKEN=$(jq -n '{email: env.EMAIL, password: env.PASSWORD}' |
@@ -386,6 +417,14 @@ read -r -p 'Name of the protected person: ' NAME
 export NAME
 USER_ID=$(jq -n '{display_name: env.NAME}' | api /api/v1/mod/users -d @- | jq -r .id)
 echo "$USER_ID"
+```
+
+Keep the ID. The rules need it, and so do some of the commands below. In a new terminal, list the people with their IDs
+and set it again:
+
+```bash
+api /api/v1/mod/users | jq -r '.[] | "\(.id)  \(.display_name)"'
+read -r -p 'ID of the protected person: ' USER_ID
 ```
 
 **Without an alert channel, nobody is told when protection stops.** Alerts only appear in the console, for whoever
@@ -440,8 +479,9 @@ sudo systemctl daemon-reload
 sudo systemctl restart vigil-server
 ```
 
-To change the account later, do the same again. If the server does not start,
-`sudo journalctl -u vigil-server -n 5` says what is wrong with the account. Use port 465 if your provider says so. The
+Then let a moderator turn on alerts by email in the console, because nothing else tests the account. If no code arrives,
+or the server does not start, `sudo journalctl -u vigil-server -n 5` says why. To change the account later, do the same
+again. Use port 465 if your provider says so. The
 companies that carry an email can read it, and an alert
 [says only that something happened](./architecture/server.md#what-an-alert-says).
 
@@ -457,9 +497,17 @@ Do this soon. The second moderator creates their own key, as above. Then ask for
 `PASSWORD` again with the first commands of this section, and register them with the first moderator's session:
 
 ```bash
-BACKUP_ID=$(jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
-    signing_pk_b64: env.PUBLIC_KEY}' | api /api/v1/mod/register -d @- | jq -r .moderator.id)
+ANSWER=$(jq -n '{email: env.EMAIL, display_name: env.NAME, password: env.PASSWORD,
+    signing_pk_b64: env.PUBLIC_KEY}' | api /api/v1/mod/register -d @-)
 unset PASSWORD
+echo "$ANSWER" | jq
+```
+
+It prints the new account. If it prints an `error` instead, correct what it names and start again with the four
+questions. Then connect the account to the protected person:
+
+```bash
+BACKUP_ID=$(echo "$ANSWER" | jq -r .moderator.id)
 jq -n --arg moderator "$BACKUP_ID" --arg user "$USER_ID" \
   '{moderator_id: $moderator, user_id: $user, role: "backup"}' |
   api /api/v1/mod/assignments -d @- | jq
@@ -480,7 +528,75 @@ api /api/v1/mod/logout -X POST
 unset TOKEN
 ```
 
-## 4. Back up
+## 4. Publish the first rules
+
+A device blocks nothing until a moderator has published rules, and shows as `degraded`. **The moderator does this on
+their own computer**, not on the server, because it needs their signing key. What to block is a decision for the
+moderator and the protected person together. `vigilctl block-choices` says in plain words what there is.
+
+The moderator's computer needs `vigilctl`, from [step 1](#get-the-program). They also need the ID of the protected
+person, which starts with `usr_`. If the key is in a password manager,
+[`--key-cmd`](./signing-key-storage.md) reads it from there. If it is on paper, they type it into a text file that only
+they can read, here `signing-key.txt`.
+
+1. Write the rules, starting from the profile `standard`, `strict` or `focus`:
+
+   ```sh
+   vigilctl init-policy --profile standard --user-id usr_... --out rules.toml
+   ```
+
+2. Download the lists of sites that these rules need. This also writes the rules again, together with the list:
+
+   ```sh
+   vigilctl fetch-lists --policy rules.toml --policy-out rules-next.json --out lists.blk
+   ```
+
+3. Read `rules-next.json`, then sign it:
+
+   ```sh
+   vigilctl sign-policy --policy rules-next.json --key signing-key.txt \
+     --category-list lists.blk --out rules.signed.json
+   ```
+
+4. In the console, under **Publish Signed Rules**, choose `rules.signed.json` and `lists.blk`. The page says in plain
+   words what the rules do. Then press **Publish Rules**.
+
+Keep `rules-next.json` and `rules.signed.json` for the next change. Delete `signing-key.txt` if the key is also stored
+elsewhere.
+
+Now set up the first device. The console writes its settings under **Add a Person or a Device**, and the
+[guide for its platform](./README.md#hardening--deployment-guides) says how to install the client.
+
+### Change or renew the rules
+
+**Rules end 90 days after they were made.** A device keeps the ones it has. A new device cannot join with rules that have
+ended: it stops with `policy is outside its validity window`, and leaves an entry in the console that is later reported
+as missing. The lists of sites also grow old. So the moderator publishes new rules at least every 90 days, better every
+month:
+
+1. Open `rules-next.json` in a text editor. Besides anything you want to change, change these two:
+   - `policy_id`: any name that was never used before, such as `"pol_ben_2027_03"`. The server refuses an ID that it
+     has seen, with `a policy with this ID was already published`.
+   - `expires_at`: the new end. On Linux, `date -d '+90 days' +%s` prints the number to write.
+2. Fetch the lists again, which also raises `policy_version` by one, as it has to be:
+
+   ```sh
+   vigilctl fetch-lists --policy rules-next.json --policy-out rules-new.json --out lists.blk
+   ```
+
+3. Sign the result. `--replaces` shows first what the new rules loosen and tighten:
+
+   ```sh
+   vigilctl sign-policy --policy rules-new.json --key signing-key.txt \
+     --category-list lists.blk --replaces rules.signed.json --out rules-new.signed.json
+   ```
+
+4. Publish `rules-new.signed.json` and `lists.blk` in the console. Then rename the two new files to `rules-next.json`
+   and `rules.signed.json`, ready for the next time.
+
+The table of devices in the console shows the new version once a device uses it, which can take 15 minutes.
+
+## 5. Back up
 
 A backup has two parts, kept in different places:
 
@@ -551,9 +667,10 @@ Nobody is told when a backup fails, so look at these lines once a month.
 
 A copy on the same disk is lost with the disk. At least once a week, encrypt the latest one and move it to another
 computer. The records in it are personal, so do not store it unencrypted. `gpg` asks for a passphrase, which belongs
-in your password manager:
+in your password manager. Without the first line it often cannot ask, and says `Inappropriate ioctl for device`:
 
 ```bash
+export GPG_TTY=$(tty)
 LATEST=$(sudo ls /var/backups/vigil-server | grep '\.db$' | tail -n 1)
 sudo cat "/var/backups/vigil-server/$LATEST" |
   gpg --symmetric --cipher-algo AES256 --output "$HOME/$LATEST.gpg"
@@ -579,7 +696,7 @@ Once, at the beginning, the moderator also saves the server's public key:
 curl -fsS https://vigil.example.org/api/v1/health | jq -r .server_pk_b64 > vigil-server.pub
 ```
 
-## 5. Practise a restore
+## 6. Practise a restore
 
 Do this once after installing, then twice a year. It does not disturb the running server. **An untested backup is a
 hope, not a backup.**
@@ -587,7 +704,8 @@ hope, not a backup.**
 You need the key file from your password manager and a backup. For the last check, you also need `vigil-server.pub`
 and a checkpoint that was saved **before** the backup was made.
 
-Put everything in a new directory. If you take the backup from another computer, name that file instead:
+Copy `vigil-server.pub` and `vigil-log-checkpoint.json` to the server, into the directory that your terminal is in. `ls`
+should list both. Then put everything in a new directory. If you take the backup from another computer, name that file instead:
 
 ```bash
 DRILL=/var/lib/vigil-drill
@@ -618,7 +736,7 @@ sudo unshare --net sh -c '
   ip link set lo up
   setpriv --reuid=vigil-server --regid=vigil-server --init-groups \
     vigil-server --listen 127.0.0.1:8080 --db "$1/vigil.db" &
-  curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
+  curl -sS --fail-with-body --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
   kill $!; wait
 ' drill "$DRILL"
 ```
@@ -647,12 +765,22 @@ sudo install -m 0600 "${own[@]}" /dev/null /var/lib/vigil-server/vigil.db.keys
 sudo -u vigil-server tee /var/lib/vigil-server/vigil.db.keys > /dev/null
 ```
 
-Paste the key line, press Enter, then Ctrl-D. Check the log with `verify-log` as in the drill, but with this
-database, and start the server:
+Paste the key line, press Enter, then Ctrl-D. Check the log before the server starts. As in the drill, this needs
+`vigil-server.pub` and `vigil-log-checkpoint.json` in the directory that your terminal is in:
+
+```bash
+data=/var/lib/vigil-server
+sudo install -m 0600 "${own[@]}" vigil-server.pub vigil-log-checkpoint.json "$data/"
+sudo -u vigil-server vigilctl verify-log --db "$data/vigil.db" \
+  --checkpoint "$data/vigil-log-checkpoint.json" --server-key "$data/vigil-server.pub"
+sudo rm "$data/vigil-server.pub" "$data/vigil-log-checkpoint.json"
+```
+
+Then start the server:
 
 ```sh
 sudo systemctl start vigil-server
-curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
+curl -sS --fail-with-body --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
 ```
 
 If your checkpoint is newer than the backup, `verify-log` says that `the log ends at entry …, but the checkpoint covers
@@ -666,9 +794,10 @@ Afterwards:
 - **Tell the moderators which day you went back to.** They have to repeat what they did since: published rules,
   grants, new accounts, alert channels and new devices. A device released since then is expected again, and will be
   reported as missing.
-- **Set up the [daily backup](#4-back-up) again** if this is a new computer, and the
-  [mail account](#add-the-protected-person-and-an-alert-channel) if the server had one. It is in no backup, and without it
-  nobody gets alerts by email.
+- **On a new computer, set up again what no backup holds:** the [daily backup](#5-back-up), the
+  [mail account](#add-the-protected-person-and-an-alert-channel) if the server had one, without which nobody gets alerts by
+  email, and any option that you had added to the service file. Step 1 also made a new bootstrap token. It is not needed,
+  so remove it with the commands at the end of [Register the first moderator](#3-register-the-first-moderator).
 - **Clean up.** Delete `vigil-restored.db`, and once you are sure, `/var/lib/vigil-server.before-restore`.
 
 ## Accounts and keys
@@ -788,9 +917,19 @@ reporting.
 Read the release notes and [Upgrades and version support](./upgrades.md) first. The short version: one release at a
 time, server first, then `vigilctl` and the devices, and never back to an older version.
 
-1. Build or download the new version as in [step 1](#1-install-the-server), but do not install it yet. To build
-   the latest code, run `git pull` before `cargo build`.
-2. Make a backup, keep the old program, and swap:
+1. Build the new version, but do not install it yet. This assumes that you built the old one in your home directory.
+   Write down the last line, as at the first installation. Once you use released versions, download and check the new one
+   as in [step 1](#get-the-program) instead:
+
+   ```sh
+   cd ~/vigil
+   git pull
+   rustup update stable
+   cargo build --release --locked -p vigil-server -p vigil-cli
+   git rev-parse HEAD
+   ```
+
+2. In the same directory, make a backup, keep the old program, and swap:
 
    ```sh
    sudo systemctl stop vigil-server
@@ -798,7 +937,7 @@ time, server first, then `vigilctl` and the devices, and never back to an older 
    sudo cp -p /usr/local/bin/vigil-server /usr/local/bin/vigil-server.old
    sudo install -m 0755 target/release/vigil-server target/release/vigilctl /usr/local/bin/
    sudo systemctl start vigil-server
-   curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
+   curl -sS --fail-with-body --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
    ```
 
 3. Sign in to the console and check that devices report again.
@@ -834,7 +973,7 @@ Look at these first:
 - `vigil_devices` with `missing` or `tamper_suspected` above 0: a moderator should be dealing with it.
 - `vigil_deadman_sweep_failures_total` above 0: the check for silent devices failed.
 
-Once a month: look at the [backup](#4-back-up), at free disk space with `df -h`, and ask each moderator whether they
+Once a month: look at the [backup](#5-back-up), at free disk space with `df -h`, and ask each moderator whether they
 still get alerts and have saved a checkpoint.
 
 ## When something goes wrong
@@ -850,12 +989,39 @@ sudo journalctl -u vigil-server -n 50 --no-pager
 
 | Message | What to do |
 | --- | --- |
+| `Unable to locate executable '/usr/local/bin/vigil-server'`, or `status=203/EXEC` | The program is not installed, or was built for another kind of processor. Do [Get the program](#get-the-program) again. The server starts by itself a few seconds later |
 | `Address already in use` | Another program uses port 8080. `sudo ss -ltnp 'sport = :8080'` shows which. Stop it, or change `--listen` and the address in the proxy |
 | `the key file … does not exist, but this database was created with server keys` | [The key file is lost](#the-servers-key-file-is-lost) |
 | `the key file … does not match this database` | The key file belongs to another database. Put the right one back |
 | `the key file … has mode …, so other accounts can access it` | `sudo chmod 600 /var/lib/vigil-server/vigil.db.keys` |
 | `cannot read the key file …: Permission denied` | `sudo chown -R vigil-server: /var/lib/vigil-server` |
 | `this database was written by a version of vigil-server that did not store its keys` | It comes from 0.2.0 or earlier. See [From 0.2.0](./upgrades.md#from-020) |
+
+### The uptime monitor reports the server
+
+While the server is down, **nobody is told about any device**. Devices go on filtering by the rules they have and send
+their reports later. So fix the server first and look at devices afterwards.
+
+1. Open the address of the monitor in a browser. If nothing answers, or with 502, go to
+   [The website shows an error](#the-website-shows-an-error).
+2. If it answers with `"status":"degraded"`, look for the check that is not `ok`:
+
+   | Check | What to do |
+   | --- | --- |
+   | `database` | See whether [the disk is full](#the-disk-is-full), then restart the server |
+   | `server_keys` | The database no longer fits the keys. [Restore](#restore-for-real) the last backup |
+   | `deadman_sweep` | Silent devices are not being noticed. See whether the disk is full, then restart the server |
+   | `alert_delivery` | Alerts are not being sent. Restart the server |
+
+3. To restart it, and to see whether that helped:
+
+   ```sh
+   sudo systemctl restart vigil-server
+   curl -sS --fail-with-body --retry 5 --retry-connrefused http://127.0.0.1:8080/api/v1/health/ready | jq
+   ```
+
+4. Tell the moderators from when until when the server was down, and that they may get alerts for
+   [every device at once](#every-device-was-reported-missing-at-once).
 
 ### The website shows an error
 
@@ -872,18 +1038,31 @@ down, the server kept running and cannot know this, so the console does not show
 
 ### One device is missing or stuck
 
-In order:
+**Missing** means that the device has sent nothing for longer than its rules allow, 4 hours with the `standard` profile.
+The alert says `Device missed its heartbeat deadline`. In order:
 
-1. Is it switched on and online? It becomes `healthy` or `degraded` with its next heartbeat.
-2. Is its clock right? The server refuses a device whose clock is
+1. Did the server itself run? If [the server was down](#the-uptime-monitor-reports-the-server), or many devices are
+   missing, the cause is there. **Silent Periods** in the console shows how much of the silence was the server.
+2. Is the device switched on and online? It becomes **Healthy** or **Degraded** with its next report, which can take as
+   long as the time between two reports, 15 minutes with `standard`.
+3. Is its clock right? The server refuses a device whose clock is
    [more than 15 minutes off](./architecture/protocol.md).
-3. Is the client running? On Linux: `systemctl status vigil-daemon`.
-4. `unknown` means that the device never sent a heartbeat, or did not say whether it is protected.
-   `unenrolled` is final, and the device has to be set up again.
-   [Device states](./architecture/server.md#device-states) explains the others.
+4. Is the client running? On Linux, `systemctl status vigil-daemon` shows it, and
+   `sudo journalctl -u vigil-daemon -n 20` the reason if not. `sudo systemctl start vigil-daemon` starts it again.
 
 If nothing explains it, the moderator should ask the user. A missing device is what switching Vigil off looks like,
-and `missing` cannot be dismissed. The alert repeats every day until the device reports or is released.
+and it cannot be dismissed. The alert repeats every day until the device reports or is released. When the device is
+back, **Silent Periods** keeps the time for good, with the likely cause.
+
+The other states that need a look:
+
+- **Unknown:** the device never sent a report, or did not say whether it is protected. If it stays, the setup did not
+  finish.
+- **Degraded:** it reports, but part of the protection does not work. The console says which part.
+- **Tamper suspected:** a report did not fit the ones before it. The moderator looks at the events in the console.
+- **Released:** this is final. To protect the device again, set it up again.
+
+[Device states](./architecture/server.md#device-states) has the exact rules.
 
 ### Devices are refused after a clock change
 
@@ -932,20 +1111,30 @@ Do not open a public issue. [`SECURITY.md`](../SECURITY.md) says how to report i
 
 ## What has been tested
 
-The author ran the commands on this page in December 2026, on a clean Ubuntu 24.04 system with `systemd`, against a
-build from source. Both proxy files were checked with the real programs, Caddy 2.6.2 and nginx 1.24, and passed
-requests to the server. The backup was taken while the server ran, restored into a fresh directory and checked with
-`verify-log`.
+In December 2026 the page was followed twice, against builds from source:
+
+- **By its author**, on a clean Ubuntu 24.04 system.
+- **From the first line to the last in a dry run separate from the writing**, in clean Debian 13 containers with
+  `systemd`. The commands were run as they stand, except for the addresses of the stand-ins named below. What failed or was unclear
+  is corrected on this page.
+
+The dry run covered the installation with `rustup` and Caddy, three moderators with keys from the key setup page, a
+protected person, rules published and renewed in the console, a Linux device, backup and encryption, the practice
+restore, a real restore on a second computer, an upgrade from an older build with an older database, lost keys, and a
+device that went silent. After the restore, the device reported again by itself. nginx was tried with a certificate made
+for the test.
 
 **Not tested:**
 
-- Anything that needs the internet: a real certificate from Let's Encrypt, `certbot`, a check from another network, and
-  delivery to `ntfy.sh`. Local stand-ins took their place.
-- Installing Rust with `rustup`, and downloading a release that this page can use, because there is none yet.
+- Anything that needs a public domain: a real certificate from Let's Encrypt, `certbot`, and a check from another
+  network. The dry run used certificates of its own and other containers. The Linux device refuses such a certificate, so
+  it reached the server without HTTPS.
+- Delivery to `ntfy.sh`, and a mail account with a password. Local stand-ins took the alerts, and the mail one had no
+  password or encryption.
+- Downloading a release that this page can use, because there is none yet.
 - nginx over IPv6, and `timedatectl set-ntp`.
-- Setting up real devices again after a restore or lost keys. Automated tests
-  [restore a backup with a device enrolled](./architecture/server.md#backup-and-restore).
-- **The whole page by another person.** That is still open.
+- Setting up real devices again after lost keys, and releasing a device.
+- **The whole page by somebody who will run a server for their own group.**
 
 ## License
 
