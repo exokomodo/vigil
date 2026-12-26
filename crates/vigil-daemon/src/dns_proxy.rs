@@ -437,7 +437,8 @@ impl DnsProxy {
             return Ok(build_nxdomain_response(query_packet)?);
         }
 
-        // 1. Layer 4 anti-bypass: block public DoH domains & iCloud Private Relay canaries.
+        // 1. Layer 4 anti-bypass: block public DoH domains, iCloud Private Relay canaries
+        //    & the VPN domains of browsers.
         if let Some(finding) = bypass_finding {
             self.record_bypass(&finding, &question.name, None, now_ts);
             return Ok(build_nxdomain_response(query_packet)?);
@@ -864,6 +865,27 @@ mod tests {
         assert_eq!(counters.bypass_attempts_blocked, 1);
         assert_eq!(events.len(), 1);
         assert_eq!(events[0].kind, TamperEventKind::BypassDohAttempt);
+    }
+
+    #[tokio::test]
+    async fn the_vpn_domain_of_a_browser_is_blocked_and_reported() {
+        let proxy = DnsProxy::new(
+            make_policy(),
+            ClockHealth::Verified { trusted_now: 2_000 },
+            Arc::new(TestUpstream {
+                responses: HashMap::new(),
+            }),
+        );
+        for domain in vigil_core::BROWSER_VPN_DOMAINS {
+            assert_eq!(
+                rcode(&proxy, &format!("api.{domain}")).await,
+                RCODE_NXDOMAIN
+            );
+        }
+        let (counters, events) = proxy.drain_telemetry();
+        assert_eq!(counters.bypass_attempts_blocked, 1);
+        assert_eq!(events.len(), 1);
+        assert_eq!(events[0].kind, TamperEventKind::BypassVpnAttempt);
     }
 
     async fn rcode(proxy: &DnsProxy, domain: &str) -> u16 {

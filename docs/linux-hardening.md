@@ -416,6 +416,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | DNS over TLS and QUIC blocked | `kdig +tls @1.1.1.1 example.com` and `kdig +quic @94.140.14.14 example.com` | Rejected by `inet vigil` |
 | Public DoH IP blocked | `curl -I https://1.1.1.1/dns-query` | TCP reset by `inet vigil` |
 | DoH domain blocked | `dig @127.0.0.1 dns.google` | `NXDOMAIN` + `BYPASS_DOH_ATTEMPT` telemetry |
+| VPN of Opera blocked | `dig @127.0.0.1 sec-tunnel.com` | `NXDOMAIN` + `BYPASS_VPN_ATTEMPT` telemetry, if the policy blocks VPNs |
 | SafeSearch enforced | `dig @127.0.0.1 www.google.com` | CNAME `forcesafesearch.google.com` |
 | Listed domain blocked | `dig @127.0.0.1 <domain in the list>` | `NXDOMAIN`, if the policy names a list |
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |

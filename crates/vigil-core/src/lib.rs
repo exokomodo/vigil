@@ -50,10 +50,10 @@ pub mod usage;
 pub mod usage_collect;
 
 pub use antibypass::{
-    AntiBypassDetector, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS, DOH_PROVIDERS, DohProvider,
-    EventReportRule, FIREFOX_DOH_CANARY_DOMAIN, ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_TOR_PORTS,
-    KNOWN_VPN_PORTS, TamperEventKind, TelemetrySeverity, is_known_doh_ip, known_doh_domains,
-    known_doh_ipv4, known_doh_ipv6,
+    AntiBypassDetector, BROWSER_VPN_DOMAINS, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS,
+    DOH_PROVIDERS, DohProvider, EventReportRule, FIREFOX_DOH_CANARY_DOMAIN,
+    ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS, TamperEventKind,
+    TelemetrySeverity, is_known_doh_ip, known_doh_domains, known_doh_ipv4, known_doh_ipv6,
 };
 pub use app_limits::{
     LimitProblem, MAX_APP_LIMITS, MAX_COOL_DOWN_MINUTES, MAX_DAILY_BUDGET_MINUTES, MAX_LIMIT_APPS,

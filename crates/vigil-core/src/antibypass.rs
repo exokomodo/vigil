@@ -255,6 +255,14 @@ pub const ICLOUD_PRIVATE_RELAY_DOMAINS: &[&str] = &[
 /// Standard VPN protocol ports (`WireGuard`, `OpenVPN`, `IKEv2`/`IPsec`, `L2TP`, `PPTP`).
 pub const KNOWN_VPN_PORTS: &[u16] = &[500, 1194, 1701, 1723, 4500, 51_820];
 
+/// Domains of the VPN services that browsers have built in, blocked by `block_unauthorized_vpn`.
+///
+/// Add one only if it serves nothing but the VPN, because every name below it is blocked too.
+pub const BROWSER_VPN_DOMAINS: &[&str] = &[
+    // Opera
+    "sec-tunnel.com",
+];
+
 /// Tor OR/Dir/SOCKS ports flagged as bypass vectors.
 pub const KNOWN_TOR_PORTS: &[u16] = &[9001, 9030, 9050, 9150];
 
@@ -475,7 +483,10 @@ impl AntiBypassDetector {
         &self.config
     }
 
-    /// Inspect a queried or SNI hostname for `DoH` resolver endpoints and iCloud Private Relay canaries.
+    /// Inspect a queried or SNI hostname for `DoH` resolver endpoints, iCloud Private Relay canaries and
+    /// [`BROWSER_VPN_DOMAINS`].
+    ///
+    /// A host in `allowed_vpn_endpoints`, alone or with port 443, is not blocked as a VPN.
     #[must_use]
     pub fn check_domain(&self, domain: &str) -> Option<BypassFinding> {
         let norm = normalize_domain(domain);
@@ -503,6 +514,20 @@ impl AntiBypassDetector {
                 target: norm,
                 reason: "public DNS-over-HTTPS resolver domain blocked by anti-bypass policy"
                     .to_owned(),
+            });
+        }
+
+        if self.config.block_unauthorized_vpn
+            && BROWSER_VPN_DOMAINS
+                .iter()
+                .any(|d| matches_domain_or_subdomain(&norm, d))
+            && !self.is_vpn_endpoint_allowed(None, Some(&norm), 443)
+        {
+            return Some(BypassFinding {
+                kind: TamperEventKind::BypassVpnAttempt,
+                severity: TelemetrySeverity::HighTamper,
+                target: norm,
+                reason: "domain of a browser's VPN blocked by anti-bypass policy".to_owned(),
             });
         }
 
@@ -756,6 +781,49 @@ mod tests {
 
         // Normal domain is allowed.
         assert!(detector.check_domain("docs.rs").is_none());
+    }
+
+    #[test]
+    fn blocks_the_vpn_domains_of_browsers_unless_the_policy_allows_them() {
+        let with = |block: bool, allowed: &[&str]| {
+            AntiBypassDetector::new(AntiBypassConfig {
+                block_unauthorized_vpn: block,
+                allowed_vpn_endpoints: allowed.iter().map(ToString::to_string).collect(),
+                ..AntiBypassConfig::default()
+            })
+        };
+        let detector = with(true, &[]);
+        for domain in BROWSER_VPN_DOMAINS {
+            for name in [
+                (*domain).to_owned(),
+                format!("api.{domain}"),
+                format!("API.{domain}."),
+            ] {
+                let finding = detector.check_domain(&name).expect(&name);
+                assert_eq!(finding.kind, TamperEventKind::BypassVpnAttempt);
+                assert_eq!(finding.severity, TelemetrySeverity::HighTamper);
+            }
+            let finding = detector
+                .check_connection(None, Some(domain), 443, false, false)
+                .expect("the server name of a connection");
+            assert_eq!(finding.kind, TamperEventKind::BypassVpnAttempt);
+
+            assert!(detector.check_domain(&format!("not{domain}")).is_none());
+            assert!(
+                detector
+                    .check_domain(&format!("{domain}.example"))
+                    .is_none()
+            );
+            assert!(with(false, &[]).check_domain(domain).is_none());
+            let port = format!("{domain}:443");
+            for allowed in [*domain, &port] {
+                assert!(with(true, &[allowed]).check_domain(domain).is_none());
+            }
+            let other = format!("{domain}:51820");
+            for allowed in ["vpn.company.example", &other] {
+                assert!(with(true, &[allowed]).check_domain(domain).is_some());
+            }
+        }
     }
 
     #[test]

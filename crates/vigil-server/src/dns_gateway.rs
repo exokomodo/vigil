@@ -273,7 +273,8 @@ impl DnsGateway {
     /// Evaluate and resolve a raw DNS wire query under `profile_id` (or the default profile).
     ///
     /// Enforces:
-    /// 1. Layer 4 anti-bypass (public `DoH` domains & iCloud Private Relay canaries -> `NXDOMAIN`)
+    /// 1. Layer 4 anti-bypass (public `DoH` domains, iCloud Private Relay canaries & VPN domains of browsers
+    ///    -> `NXDOMAIN`)
     /// 2. `PolicyEvaluator` explicit deny/allow + category + optional compiled `lists.blk` (`BlocklistRef`)
     /// 3. `SafeSearchMap` CNAME rewriting
     /// 4. Upstream resolution + CNAME cloaking inspection across every hop

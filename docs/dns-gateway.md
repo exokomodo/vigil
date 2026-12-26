@@ -8,7 +8,7 @@ This guide covers deploying Vigil's optional **Tier 0 / Defense-in-Depth Self-Ho
 
 The DNS gateway compiled directly into `vigil-server` reuses `vigil-core` so network-layer filtering has **zero policy drift** from enrolled desktop and mobile agents:
 
-1. **Layer 4 Anti-Bypass:** Blocks known third-party public DoH resolver domains (`dns.google`, `cloudflare-dns.com`, `dns.nextdns.io`, etc.) and iCloud Private Relay canaries (`mask.icloud.com`, `mask-h2.icloud.com`) with `NXDOMAIN`.
+1. **Layer 4 Anti-Bypass:** Blocks known third-party public DoH resolver domains (`dns.google`, `cloudflare-dns.com`, `dns.nextdns.io`, etc.), iCloud Private Relay canaries (`mask.icloud.com`, `mask-h2.icloud.com`) and the domain of the VPN in Opera (`sec-tunnel.com`) with `NXDOMAIN`.
 2. **Policy & Compiled `lists.blk` Evaluation:** Evaluates explicit `domains.deny` / `domains.allow`, category blocks, and optional memory-mappable compiled binary blocklists (`BlocklistRef`, verified against `PolicyBundle.categories.list_bundle_sha256`).
 3. **`SafeSearch` / Restricted Mode CNAME Rewriting:** Transparently rewrites `google.*`, `youtube.com`, `bing.com`, and `duckduckgo.com` queries to their strict/moderate SafeSearch endpoints via `SafeSearchMap`.
 4. **CNAME Cloaking Defense:** Resolves allowed queries upstream and inspects every `CNAME` hop against policy and `lists.blk` before returning the answer.
