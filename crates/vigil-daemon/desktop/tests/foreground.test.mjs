@@ -77,6 +77,11 @@ const STAND_INS = {
   "resource:///org/gnome/shell/extensions/extension.js": "export class Extension {}",
   "resource:///org/gnome/shell/ui/main.js": "export const sessionMode = globalThis.shell.sessionMode;",
 };
+// icon.test.mjs looks at the icon. Here it breaks, which must not reach the reports.
+globalThis.icon = { made: 0 };
+STAND_INS["./icon.js"] = `export class ScreenTime {
+  constructor() { globalThis.icon.made++; throw new Error("this GNOME is different"); }
+};`;
 const url = (source) => `data:text/javascript,${encodeURIComponent(source)}`;
 registerHooks({
   resolve: (name, context, next) =>
@@ -151,6 +156,28 @@ test("GNOME says unknown if it cannot tell", () => {
   for (const idleMs of [undefined, NaN, -1]) {
     assert.equal(front({ idleMs, keptAwake: false, locked: false, window: null }), "unknown");
   }
+});
+
+test("the reports go on if the icon breaks, and stop although it cannot be taken away", async (t) => {
+  t.mock.method(console, "error", () => {});
+  globalThis.global = {
+    backend: { get_core_idle_monitor: () => ({ get_idletime: () => 0 }) },
+    display: { focus_window: editor },
+  };
+  globalThis.icon.made = 0;
+  shell.said.length = 0;
+  const extension = new VigilForeground();
+  extension.enable();
+  await new Promise((done) => setTimeout(done, 50));
+  assert.equal(globalThis.icon.made, 1);
+  shell.timer.fire();
+  assert.deepEqual(shell.said, [EDITOR, EDITOR]);
+  extension._screenTime = { destroy: () => assert.fail("broken") };
+  extension.disable();
+  assert.equal(shell.timer, null);
+  // Node.js may warn there too.
+  const said = console.error.mock.calls.map((call) => String(call.arguments[0])).filter((text) => text.startsWith("Vigil"));
+  assert.equal(said.length, 2);
 });
 
 test("GNOME says nothing after the extension was turned off", () => {

@@ -86,7 +86,7 @@ gnome=crates/vigil-daemon/desktop/gnome
 uuid=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${gnome}/metadata.json")
 [[ -n ${uuid} ]] || fail "the GNOME extension has no ID."
 install -D -m 0644 -t "${root}/usr/share/gnome-shell/extensions/${uuid}" \
-  "${gnome}/metadata.json" "${gnome}/extension.js" "${gnome}/front.js"
+  "${gnome}/metadata.json" "${gnome}/unknown.svg" "${gnome}/"*.js
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 # A release builds the server in the same command.
 node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt" \

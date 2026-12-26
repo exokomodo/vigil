@@ -372,6 +372,14 @@ To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "
 
 Taking the ring out of the bar again changes nothing about filtering or reporting.
 
+**In GNOME 45 to 51** nothing has to be written. The extension that [reports which app is in front](#screen-time-in-a-wayland-session) also shows the ring in the top bar and renews it once a minute. The numbers appear when the pointer is on it, and the chart after a click. Without numbers it shows the question mark, and the text says "unknown" and why. That is also what an account sees that `VIGIL_USAGE_ACCOUNT` does not name.
+
+To hide the ring, click it, choose **Settings**, and turn off **Show today's screen time**. To bring it back, run `gnome-extensions prefs vigil-foreground@exokomodo.com` or open the settings of the extension in the Extensions app. This changes nothing about filtering or reporting. Turning off the whole extension does: the time is then unknown.
+
+Nobody has seen the ring on a real GNOME desktop yet. It was tried in GNOME Shell 48 in a container.
+
+**On KDE Plasma, Xfce and Cinnamon** Vigil brings no ring yet.
+
 ### Screen Time in a Wayland Session
 
 On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE Plasma 6 and GNOME 45 to 51 a small program in the user's session can tell it:
@@ -389,7 +397,7 @@ On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE P
    GNOME also needs an extension. The Debian package brings it. Without the package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`.
 3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured.
 
-On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, only against stand-ins, so check step 3 with care.
+On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, so check step 3 with care. The script ran against stand-ins only, and the extension also in GNOME Shell 48 in a container.
 
 The program sends the process and the class of the focused window, never its title. When it does not run, or the GNOME extension is off, the time is unknown, and the weekly report says for how long.
 

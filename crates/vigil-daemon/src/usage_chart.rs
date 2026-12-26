@@ -419,6 +419,14 @@ mod tests {
     }
 
     #[test]
+    fn the_gnome_extension_brings_the_same_ring_for_when_the_command_does_not_run() {
+        assert_eq!(
+            include_str!("../desktop/gnome/unknown.svg"),
+            render_ring_without_numbers("unknown")
+        );
+    }
+
+    #[test]
     fn the_chart_has_every_number_and_escapes_what_the_ally_wrote() {
         let svg = render_chart(&today(), NOW);
         for text in [
