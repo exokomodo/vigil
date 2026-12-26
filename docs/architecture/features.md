@@ -78,7 +78,7 @@ the crate named in the section heading.
 | --- | --- | --- | --- |
 | F-060 | Moderator accounts and sessions | Implemented | `src/api.rs`, `src/db.rs`, `src/login.rs`. Moderators and users can end their sessions. No route changes a password or disables an account |
 | F-061 | Safe first-moderator bootstrap | Implemented | `src/bootstrap.rs`, `src/api.rs` (`mod_register`). Needs a one-time token |
-| F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`, `user_session`). The console loads the summary again after a reload |
+| F-062 | User portal sign-in with single-use codes | Implemented | `src/api.rs` (`user_login`, `user_session`), `src/db/user_sign_in.rs`. The console loads the summary again after a reload. When a moderator loses the role, [the sessions that their codes opened end](server.md#what-outlasts-a-role) |
 | F-063 | Separate operator role | Planned | #39 |
 | F-064 | Heartbeat checks and device states | Implemented | `src/api.rs` (`device_heartbeat`), `src/deadman.rs` (`state_for_travel_window`). A released device is refused. Health that was not reported is `unknown` |
 | F-065 | Dead-man's switch | Implemented | `src/deadman.rs`. Alerts again every 24 hours while a device stays missing. A travel window raises the grace to 24 hours and does not suspend it |

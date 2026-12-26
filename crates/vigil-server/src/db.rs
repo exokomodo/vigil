@@ -60,6 +60,7 @@ mod record_views;
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
 
 mod usage;
+mod user_sign_in;
 
 pub use usage::{
     DueWeeklyDigest, TimeUseDay, UsageDevice, UsageQuery, UsageSummary, WEEKLY_DIGEST_GIVE_UP_SECS,
@@ -146,15 +147,19 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 3;
+pub const SCHEMA_VERSION: u32 = 4;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
 type Upgrade = fn(&Transaction<'_>) -> Result<(), DbError>;
 
 /// The upgrade steps, in order. Version 0 is every database from before the schema version existed.
-const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] =
-    [log_chain::upgrade, cross_check::upgrade, usage::upgrade];
+const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [
+    log_chain::upgrade,
+    cross_check::upgrade,
+    usage::upgrade,
+    user_sign_in::upgrade,
+];
 
 /// Why a change to a user's moderator assignments was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -2015,43 +2020,8 @@ impl Database {
         Ok(())
     }
 
-    /// Atomically consume a sign-in code at `now_ts`, returning its user ID if it was usable.
-    ///
-    /// A code is usable only while the moderator who created it has an acting role for the user.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn consume_user_login_code(
-        &self,
-        raw_code: &str,
-        now_ts: u64,
-    ) -> Result<Option<String>, DbError> {
-        let code_hash = sha256_hex(raw_code.as_bytes());
-        let conn = self.conn.lock().expect("db lock");
-        let usable: Option<(String, String)> = conn
-            .query_row(
-                "SELECT user_id, moderator_id FROM user_login_codes
-                 WHERE code_hash = ?1 AND consumed_at IS NULL AND expires_at >= ?2",
-                params![code_hash, to_i64(now_ts)],
-                |r| Ok((r.get(0)?, r.get(1)?)),
-            )
-            .optional()?;
-        let Some((user_id, moderator_id)) = usable else {
-            return Ok(None);
-        };
-        if !holds_acting_role(&conn, &moderator_id, &user_id)? {
-            return Ok(None);
-        }
-        conn.execute(
-            "UPDATE user_login_codes SET consumed_at = ?2 WHERE code_hash = ?1",
-            params![code_hash, to_i64(now_ts)],
-        )?;
-        Ok(Some(user_id))
-    }
-
-    /// Store a hashed protected-user session token.
+    /// Store a hashed protected-user session token, without saying whose sign-in code opened it.
+    /// [`WriteTransaction::redeem_user_login_code`] does say.
     ///
     /// # Errors
     ///
@@ -2144,6 +2114,9 @@ impl Database {
     /// hold an acting role. The rules are checked in the transaction that makes the change, so
     /// concurrent requests cannot break them together.
     ///
+    /// A role that may not act also ends the user's sessions that codes from `moderator_id` opened, and
+    /// cancels their unused codes.
+    ///
     /// # Errors
     ///
     /// Returns [`DbError::AssignmentRefused`] if a rule forbids the change, [`DbError::NotFound`] if
@@ -2172,6 +2145,9 @@ impl Database {
             ));
         }
         let assignment = upsert_assignment(&tx, moderator_id, user_id, role, now)?;
+        if !is_acting_role(role) && current.iter().any(|a| a.moderator_id == moderator_id) {
+            user_sign_in::end_access_from_codes(&tx, caller_id, moderator_id, user_id, now)?;
+        }
         tx.commit()?;
         Ok(assignment)
     }
