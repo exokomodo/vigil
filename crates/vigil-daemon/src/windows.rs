@@ -925,7 +925,8 @@ pub fn render_windows_browser_policies_reg(opts: &WindowsBrowserPolicyOptions) -
     out
 }
 
-/// Render Windows Firefox Enterprise `distribution\policies.json` disabling `DoH`, proxies and the built-in VPN,
+/// Render Windows Firefox Enterprise `distribution\policies.json` disabling `DoH`, proxies, add-ons that can
+/// set one, and the built-in VPN,
 /// optionally disabling Private Browsing, and force-installing the Vigil `WebExtension`.
 #[must_use]
 pub fn render_windows_firefox_policies_json(opts: &WindowsBrowserPolicyOptions) -> String {
@@ -949,17 +950,14 @@ pub fn render_windows_firefox_policies_json(opts: &WindowsBrowserPolicyOptions) 
             serde_json::Value::Bool(true),
         );
     }
+    let mut extensions = serde_json::json!({ "*": { "blocked_permissions": ["proxy"] } });
     if let Some(ref url) = opts.firefox_extension_url {
-        policies.insert(
-            "ExtensionSettings".to_owned(),
-            serde_json::json!({
-                "vigil@exokomodo.org": {
-                    "installation_mode": "force_installed",
-                    "install_url": url,
-                }
-            }),
-        );
+        extensions["vigil@exokomodo.org"] = serde_json::json!({
+            "installation_mode": "force_installed",
+            "install_url": url,
+        });
     }
+    policies.insert("ExtensionSettings".to_owned(), extensions);
     let root = serde_json::json!({ "policies": policies });
     serde_json::to_string_pretty(&root).unwrap_or_else(|_| "{}".to_owned())
 }
@@ -1316,7 +1314,11 @@ mod tests {
         }
 
         let firefox = render_windows_firefox_policies_json(&opts);
-        let firefox: Value = serde_json::from_str(&firefox).expect("json");
+        let mut firefox: Value = serde_json::from_str(&firefox).expect("json");
+        // The Linux templates do not install the extension.
+        if let Some(extensions) = firefox["policies"]["ExtensionSettings"].as_object_mut() {
+            extensions.remove("vigil@exokomodo.org");
+        }
         for (name, value) in linux_settings("firefox") {
             assert_eq!(firefox["policies"][&name], value, "{name}");
         }

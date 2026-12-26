@@ -831,7 +831,8 @@ The files say nothing about the search engine of the address bar unless `--searc
 started with it, and lets the user choose another. The option was not tried with the other browsers.
 
 Firefox and the browsers built on it share one policy too, and `FIREFOX_BROWSERS` holds where each reads it. It turns
-off DNS over HTTPS, proxies, the built-in VPN and private windows. It replaces a policy file that came with the browser. In
+off DNS over HTTPS, proxies, the built-in VPN and private windows, and add-ons cannot set a proxy in Firefox 153 and
+later. It replaces a policy file that came with the browser. In
 LibreWolf that one also installs an ad blocker.
 
 These Chromium browsers were tried by hand, headless, with their packages for Linux. Each read only the directory
@@ -856,6 +857,12 @@ set. Without the file, the page came through the proxy. With it, the page came d
 | --- | --- |
 | Chromium 159.0.8154.112 and the eight in the table | On the command line, in the environment, and by an extension with `chrome.proxy.settings`, as a fixed server and as a script |
 | Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10, Floorp 12.21.6 | In the profile |
+
+**Add-ons that need the permission `proxy`.** On 2026-12-26, FoxyProxy was installed in Firefox 162.0.2, LibreWolf 162.0.1,
+Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6, and then the browser started with our file. Each turned it off,
+refused another add-on with that permission, and ran add-ons without it, Vigil's among them. FoxyProxy stayed off when the file was
+taken away again. An add-on that asks for the permission later was not tried, nor a version before 153, which does not
+have the setting. The daemon does not look at the version of a browser.
 
 **Tor and VPN.** Tried with a window on a hidden desktop, with the file and without it:
 

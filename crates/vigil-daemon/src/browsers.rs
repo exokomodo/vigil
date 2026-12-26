@@ -14,6 +14,7 @@ use vigil_core::{
     BrowserProblem, BrowserReport, BrowserResolution, ExtensionState, TamperEventKind,
 };
 
+use crate::extension_setup::FIREFOX_EXTENSION_ID;
 use crate::extension_watch::ExtensionStates;
 use crate::templates::{CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE};
 
@@ -296,15 +297,35 @@ fn check_firefox(file: &Path) -> io::Result<Option<BrowserProblem>> {
         bytes => serde_json::from_slice(&bytes?)?,
     };
     let expected: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE)?;
-    Ok((!satisfies("", &expected, &actual)).then_some(BrowserProblem::SettingsChanged))
+    let is_right = satisfies("", &expected, &actual) && !has_proxy_exception(&actual);
+    Ok((!is_right).then_some(BrowserProblem::SettingsChanged))
 }
 
-/// Whether `actual` is `expected`, with anything added to its objects.
+/// Whether an add-on has an entry of its own that lets it set a proxy. Firefox then ignores the entry for all.
+fn has_proxy_exception(policy: &Value) -> bool {
+    let names_proxy = |list: &Value| {
+        list.as_array()
+            .is_some_and(|list| list.iter().any(|name| name == "proxy"))
+    };
+    let Some(entries) = policy["policies"]["ExtensionSettings"].as_object() else {
+        return false;
+    };
+    entries.iter().any(|(id, entry)| {
+        let is_blocked =
+            names_proxy(&entry["blocked_permissions"]) || entry["installation_mode"] == "blocked";
+        names_proxy(&entry["allowed_permissions"]) || !(is_blocked || id == FIREFOX_EXTENSION_ID)
+    })
+}
+
+/// Whether `actual` is `expected`, with anything added to its objects and lists.
 fn satisfies(key: &str, expected: &Value, actual: &Value) -> bool {
     match (expected, actual) {
         (Value::Object(expected), Value::Object(actual)) => expected
             .iter()
             .all(|(key, value)| actual.get(key).is_some_and(|a| satisfies(key, value, a))),
+        (Value::Array(expected), Value::Array(actual)) => {
+            expected.iter().all(|value| actual.contains(value))
+        }
         // 2 is the strict form of the restricted mode, and 1 the moderate one.
         _ => expected == actual || (key == "ForceYouTubeRestrict" && *actual == 2),
     }
@@ -562,9 +583,29 @@ mod tests {
         device.install("firefox-esr");
         let path = FIREFOX_BROWSERS[0].path;
         let mut policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE).expect("json");
-        policy["policies"]["ExtensionSettings"] = serde_json::json!({ "*": {} });
+        let ours = serde_json::json!({ "installation_mode": "force_installed" });
+        policy["policies"]["ExtensionSettings"][FIREFOX_EXTENSION_ID] = ours;
         device.write(path, &policy.to_string());
         assert_eq!(device.problem("Firefox"), None);
+        for (entry, expected) in [
+            (
+                r#"{ "installation_mode": "allowed" }"#,
+                Some(SettingsChanged),
+            ),
+            (r#"{ "blocked_permissions": [] }"#, Some(SettingsChanged)),
+            (
+                r#"{ "blocked_permissions": ["proxy"], "allowed_permissions": ["proxy"] }"#,
+                Some(SettingsChanged),
+            ),
+            (r#"{ "blocked_permissions": ["proxy", "tabs"] }"#, None),
+            (r#"{ "installation_mode": "blocked" }"#, None),
+        ] {
+            let mut other = policy.clone();
+            let entry: Value = serde_json::from_str(entry).expect("json");
+            other["policies"]["ExtensionSettings"]["other@example.test"] = entry.clone();
+            device.write(path, &other.to_string());
+            assert_eq!(device.problem("Firefox"), expected, "{entry}");
+        }
         for setting in ["DNSOverHTTPS", "Proxy"] {
             let mut weaker = policy.clone();
             weaker["policies"][setting]["Locked"] = false.into();

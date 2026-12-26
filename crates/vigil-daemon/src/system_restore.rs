@@ -18,7 +18,8 @@ use crate::extension_setup::EXTENSION_FILES;
 use crate::firewall::FirewallBackend;
 use crate::state::{StateError, holds_device, read_release_proof};
 use crate::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine, firefox_policy,
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine,
+    earlier_firefox_policies, firefox_policy,
 };
 
 /// Where every release is recorded, one JSON object in a line. Purging the package keeps it.
@@ -342,7 +343,10 @@ impl<'a> SystemRestore<'a> {
             let known = engines.map(|engine| browser.policy(engine));
             steps.extend(self.remove_policy(browser.path, &known, |_| true));
         }
-        let known = engines.map(firefox_policy);
+        let known: Vec<_> = engines
+            .into_iter()
+            .flat_map(|engine| earlier_firefox_policies(engine).chain([firefox_policy(engine)]))
+            .collect();
         for browser in &FIREFOX_BROWSERS {
             steps.extend(self.remove_policy(browser.path, &known, has_firefox_settings));
         }

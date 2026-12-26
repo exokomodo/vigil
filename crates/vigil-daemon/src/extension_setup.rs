@@ -8,7 +8,7 @@ use crate::state::DaemonState;
 /// The name that the extension asks the browser for.
 const HELPER_NAME: &str = "org.exokomodo.vigil";
 /// `browser_specific_settings.gecko.id` in `browser-ext/manifest.json`.
-const FIREFOX_EXTENSION_ID: &str = "vigil@exokomodo.org";
+pub(crate) const FIREFOX_EXTENSION_ID: &str = "vigil@exokomodo.org";
 
 /// Every file that [`setup_files`] names. Each belongs to Vigil alone.
 pub const EXTENSION_FILES: [&str; 14] = [

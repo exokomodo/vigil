@@ -712,7 +712,7 @@ pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> Str
 }
 
 /// Render macOS managed Firefox plist (`/Library/Managed Preferences/org.mozilla.firefox.plist`)
-/// locking `DoH`, proxies and the built-in VPN off, without private windows, and optionally force-installing the Vigil `WebExtension`.
+/// locking `DoH`, proxies and the built-in VPN off, without private windows or add-ons that can set a proxy, and optionally force-installing the Vigil `WebExtension`.
 #[must_use]
 pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> String {
     let mut ext_block = String::new();
@@ -720,16 +720,14 @@ pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> Stri
         let url_xml = xml_escape(url);
         let _ = write!(
             ext_block,
-            "\t<key>ExtensionSettings</key>\n\
-\t<dict>\n\
+            "\
 \t\t<key>vigil@exokomodo.org</key>\n\
 \t\t<dict>\n\
 \t\t\t<key>installation_mode</key>\n\
 \t\t\t<string>force_installed</string>\n\
 \t\t\t<key>install_url</key>\n\
 \t\t\t<string>{url_xml}</string>\n\
-\t\t</dict>\n\
-\t</dict>\n"
+\t\t</dict>\n"
         );
     }
     format!(
@@ -759,7 +757,17 @@ pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> Stri
 	<true/>
 	<key>DisableTelemetry</key>
 	<true/>
-{ext_block}</dict>
+	<key>ExtensionSettings</key>
+	<dict>
+		<key>*</key>
+		<dict>
+			<key>blocked_permissions</key>
+			<array>
+				<string>proxy</string>
+			</array>
+		</dict>
+{ext_block}	</dict>
+</dict>
 </plist>
 "#
     )
@@ -1059,6 +1067,13 @@ mod tests {
             Value::Bool(on) => rest.starts_with(if *on { "<true/>\n" } else { "<false/>\n" }),
             Value::Number(number) => rest.starts_with(&format!("<integer>{number}</integer>\n")),
             Value::String(text) => rest.starts_with(&format!("<string>{text}</string>\n")),
+            Value::Array(items) => {
+                let items: Vec<_> = items.iter().filter_map(Value::as_str).collect();
+                let items = items.join(&format!("</string>\n{indent}\t<string>"));
+                rest.starts_with(&format!(
+                    "<array>\n{indent}\t<string>{items}</string>\n{indent}</array>\n"
+                ))
+            }
             Value::Object(fields) => {
                 let end = format!("\n{indent}</dict>");
                 let inner = rest.strip_prefix("<dict>").and_then(|r| r.split_once(&end));
@@ -1070,16 +1085,18 @@ mod tests {
                         .all(|(k, v)| has_setting(&inner, &deeper, k, v))
                 })
             }
-            _ => false,
+            Value::Null => false,
         }
     }
 
     #[test]
     fn every_setting_of_the_linux_templates_is_in_the_macos_ones() {
         use crate::templates::linux_settings;
+        let with_extension = render_macos_firefox_doh_plist(Some("https://example.test/v.xpi"));
         for (kind, plist) in [
             ("chrome", render_macos_chrome_doh_plist(None)),
             ("firefox", render_macos_firefox_doh_plist(None)),
+            ("firefox", with_extension),
         ] {
             for (name, value) in linux_settings(kind) {
                 assert!(

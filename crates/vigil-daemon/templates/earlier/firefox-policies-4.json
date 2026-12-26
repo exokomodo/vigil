@@ -1,0 +1,15 @@
+{
+  "policies": {
+    "DNSOverHTTPS": {
+      "Enabled": false,
+      "Locked": true
+    },
+    "Proxy": {
+      "Mode": "none",
+      "Locked": true
+    },
+    "IPProtectionAvailable": false,
+    "DisablePrivateBrowsing": true,
+    "DisableTelemetry": true
+  }
+}
