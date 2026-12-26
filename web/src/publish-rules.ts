@@ -35,6 +35,25 @@ export interface Rules {
   searchesOff: string[];
 }
 
+/** The new rules next to the latest ones for some devices. */
+export interface RulesComparison {
+  device_ids: string[];
+  /** Those of them that did not report using the older rules. */
+  not_in_use_device_ids: string[];
+  version: number | null;
+  /** The devices keep the older rules, because the new ones have no higher version. */
+  is_outdated: boolean;
+  changes: { effect: "loosens" | "unclear" | "tightens"; text: string }[];
+  /** Settings that the server does not know. */
+  not_compared: string[];
+}
+
+export interface RulesComparisons {
+  comparisons: RulesComparison[];
+  /** Devices that take rules from another ally only. */
+  other_key_device_ids: string[];
+}
+
 export interface PublishConsole {
   request: <T>(path: string, init?: RequestInit) => Promise<T>;
   setStatus: (message: string, isError?: boolean) => void;
@@ -160,6 +179,59 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
   ];
 }
 
+const EFFECTS: [RulesComparison["changes"][number]["effect"], string][] = [
+  ["loosens", "Loosens"],
+  ["unclear", "Vigil cannot tell whether these loosen or tighten"],
+  ["tightens", "Tightens"],
+];
+
+function deviceNames(ids: string[], devices: KnownDevice[]): string {
+  return ids.map((id) => devices.find((device) => device.id === id)?.name ?? id).join(", ");
+}
+
+/** What the new rules change: a heading and its sentences for each kind of change, what they loosen first. */
+export function changeSections(
+  comparison: RulesComparison,
+  devices: KnownDevice[]
+): { heading: string; lines: string[] }[] {
+  const { version, device_ids, not_in_use_device_ids: notInUse } = comparison;
+  const onDevices = device_ids.length === 0 ? "" : ` on ${deviceNames(device_ids, devices)}`;
+  const sections = EFFECTS.map(([effect, heading]) => ({
+    heading,
+    lines: comparison.changes.filter((change) => change.effect === effect).map(({ text }) => text),
+  })).filter(({ lines }) => lines.length > 0);
+  if (comparison.not_compared.length > 0) {
+    sections.unshift({
+      heading: "Not compared, because this server does not know these settings",
+      lines: comparison.not_compared,
+    });
+  }
+  const statements = [
+    version === null
+      ? `There are no earlier rules${onDevices} to compare with.`
+      : `Compared with version ${version}, the latest rules${onDevices}.`,
+  ];
+  if (comparison.is_outdated) {
+    statements.push("These rules need a higher version. Until then, the latest ones stay in force there.");
+  }
+  if (notInUse.length > 0) {
+    statements.push(
+      `Not known to use the latest rules: ${deviceNames(notInUse, devices)}. More or less than this can change there.`
+    );
+  }
+  if (version !== null && sections.length === 0) statements.push("Nothing changes that Vigil can compare.");
+  return [{ heading: statements.join(" "), lines: [] }, ...sections];
+}
+
+/** Asks what the rules change. Sends them without the signature, so that nobody can use them before they are published. */
+export async function compareRules(rules: Rules, page: PublishConsole): Promise<RulesComparisons> {
+  return page.request<RulesComparisons>("/api/v1/mod/policies/compare", {
+    method: "POST",
+    // The text is put in as it was signed, because parsing it here could round a large number.
+    body: `{"policy":${rules.envelope.payload_jcs}}`,
+  });
+}
+
 /** Uploads the list first, so that no device is told to use a list that the server does not have. */
 export async function publishRules(
   rules: Rules,
@@ -199,6 +271,24 @@ function find<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
+function comparisonParts(answer: RulesComparisons, devices: KnownDevice[]): HTMLElement[] {
+  const parts = answer.comparisons.flatMap((comparison) =>
+    changeSections(comparison, devices).flatMap(({ heading, lines }) => {
+      if (lines.length === 0) return [textEl("p", heading)];
+      const list = document.createElement("ul");
+      list.append(...lines.map((line) => textEl("li", line)));
+      return [textEl("h3", heading), list];
+    })
+  );
+  if (answer.other_key_device_ids.length > 0) {
+    const names = deviceNames(answer.other_key_device_ids, devices);
+    parts.push(textEl("p", `Rules from your key do not reach these devices, which take them from another ally: ${names}.`));
+  }
+  const note =
+    "Not every device enforces every setting. The server made this comparison. To make it yourself, use vigilctl compare-policies.";
+  return [...parts, textEl("p", note, "muted")];
+}
+
 export function setupPublishRules(page: PublishConsole) {
   const form = find<HTMLFormElement>("rules-form");
   const rulesFile = find<HTMLInputElement>("rules-file");
@@ -209,6 +299,7 @@ export function setupPublishRules(page: PublishConsole) {
   let devices: KnownDevice[] = [];
   let moderatorId: string | null = null;
   let latestRead = 0;
+  let comparing = false;
 
   async function readChosen(): Promise<Rules | { problem: string }> {
     const file = rulesFile.files?.[0];
@@ -222,6 +313,7 @@ export function setupPublishRules(page: PublishConsole) {
 
   async function showChosen(): Promise<void> {
     const read = ++latestRead;
+    comparing = false;
     summary.replaceChildren();
     if (!rulesFile.files?.length) return;
     const rules = await readChosen().catch(() => ({ problem: NOT_RULES }));
@@ -232,11 +324,27 @@ export function setupPublishRules(page: PublishConsole) {
     }
     const list = document.createElement("ul");
     list.append(...summaryLines(rules, users, devices).map((line) => textEl("li", line)));
-    summary.replaceChildren(list);
+    const changes = document.createElement("div");
+    changes.append(textEl("p", "Comparing these rules with the ones in force…", "muted"));
+    summary.replaceChildren(list, changes);
+    let parts: HTMLElement[];
+    comparing = true;
+    try {
+      parts = comparisonParts(await compareRules(rules, page), devices);
+    } catch (err) {
+      parts = [
+        textEl("p", reportFailure("compare_rules", err)),
+        textEl("p", "Before you publish them, compare them yourself with vigilctl compare-policies.", "muted"),
+      ];
+    }
+    if (read !== latestRead) return;
+    comparing = false;
+    changes.replaceChildren(...parts);
   }
 
   function clear(): void {
     latestRead++;
+    comparing = false;
     form.reset();
     summary.replaceChildren();
   }
@@ -253,6 +361,7 @@ export function setupPublishRules(page: PublishConsole) {
 
   function showUnavailable(): void {
     latestRead++;
+    comparing = false;
     summary.replaceChildren();
     users = [];
     devices = [];
@@ -260,6 +369,10 @@ export function setupPublishRules(page: PublishConsole) {
   }
 
   async function submit(): Promise<void> {
+    if (comparing) {
+      page.setStatus("The rules are still being compared, so nothing was sent. Publish them when you have seen what they change.", true);
+      return;
+    }
     const list = listFile.files?.[0] ?? null;
     let rules: Rules | { problem: string };
     let problem: string | null;
