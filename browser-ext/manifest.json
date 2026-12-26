@@ -6,6 +6,7 @@
   "permissions": [
     "alarms",
     "idle",
+    "nativeMessaging",
     "storage",
     "webNavigation"
   ],
@@ -38,7 +39,7 @@
   "browser_specific_settings": {
     "gecko": {
       "id": "vigil@exokomodo.org",
-      "strict_min_version": "121.0"
+      "strict_min_version": "129.0"
     }
   }
 }

@@ -476,6 +476,12 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   ones included. For Google, Bing and Yandex that is below `/search`, and for the others on every page of the engine.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
   list. They are among the `help_sites` in `data/list-sources.toml`.
+- `daemon-link.ts` gets an ally's grants from the daemon, if the managed settings have the public keys of the ally
+  and the server (`ally_public_key`, `server_public_key`) and the `device_id`. The browser starts
+  `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
+  `allow_domain` opens a site with its paths, searches and pictures, and `pause_filtering` opens everything. Grants
+  are never stored, and none counts when the daemon is gone, when the last signed time is over an hour old, or when
+  the clock of the computer is more than 5 minutes off. The extension sends the daemon nothing.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
   tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
@@ -489,12 +495,12 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
 
 **Known limits today.**
 
-- Settings come from managed browser storage (`managed_schema.json`). The extension does not verify a
-  signature, contact the server or report events. The usage it keeps is therefore never sent (#32).
+- Settings come from managed browser storage (`managed_schema.json`). Their signature is not
+  checked. The extension does not contact the server or report events. The usage it keeps is therefore never sent (#32).
 - Without managed settings it falls back to a few built-in path rules and search terms.
-- It accepts no unlock grants, so an exception that a moderator approves does not reach it. `grants.ts` can check the
-  signature of a grant and the time that the server signed, but nothing hands the extension either of them yet
-  (#260).
+- No package installs `vigil-browser-helper` for a browser, or writes the keys that the extension needs, so an
+  exception that a moderator approves reaches it only after a setup by hand (#260). It takes no single-use grant. A
+  page that is open when a grant ends stays until it is loaded again or changes its address.
 - The image and video switches know only the engines above, and an engine may change its addresses. They are managed
   settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
   then only the pictures are hidden. Pictures that a style sheet draws, or that are in a

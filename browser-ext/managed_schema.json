@@ -6,9 +6,17 @@
       "type": "string",
       "description": "Enrolled Vigil device identifier used to scope UnlockGrants."
     },
+    "ally_public_key": {
+      "type": "string",
+      "description": "Public key of the ally (base64url), as pinned at enrollment. With this, server_public_key and device_id set, the extension asks the Vigil daemon for exceptions that the ally signed."
+    },
+    "server_public_key": {
+      "type": "string",
+      "description": "Public key of the Vigil server (base64url), which signs the time."
+    },
     "fail_closed_on_clock_tamper": {
       "type": "boolean",
-      "description": "Ignore active UnlockGrants when clock tampering is flagged."
+      "description": "Has no effect in the browser. The extension never accepts a grant while it does not know the time."
     },
     "domains_allow": {
       "type": "array",

@@ -17,10 +17,11 @@ export const DEFAULT_POLICY: Readonly<ExtensionPolicy> = {
  */
 export function readPolicy(managed: Readonly<Record<string, unknown>>): ExtensionPolicy | null {
   const policy: ExtensionPolicy = { ...DEFAULT_POLICY };
-  const { device_id: deviceId } = managed;
-  if (deviceId !== undefined) {
-    if (typeof deviceId !== "string") return null;
-    policy.device_id = deviceId;
+  for (const key of ["device_id", "ally_public_key", "server_public_key"] as const) {
+    const value = managed[key];
+    if (value === undefined) continue;
+    if (typeof value !== "string") return null;
+    policy[key] = value;
   }
   for (const key of ["fail_closed_on_clock_tamper", "block_image_search", "block_video_search"] as const) {
     const value = managed[key];

@@ -159,7 +159,7 @@ export async function verifyServerTime(signed, serverPublicKey, deviceId) {
 }
 /** Tells the time from what the server signed, because the user can set the clock of the computer. */
 export class SignedClock {
-    /** `time` was reached when `steadySecs` read `at`. Only a signed time makes it `signed`. */
+    /** `time` was reached when `steadySecs` read `at`. `goodUntil` is another reading, if the time was signed. */
     #anchor;
     #steadySecs;
     #wallSecs;
@@ -170,25 +170,30 @@ export class SignedClock {
         }
         this.#steadySecs = steadySecs;
         this.#wallSecs = wallSecs;
-        this.#anchor = { time: reached, at: steadySecs(), signed: false };
+        this.#anchor = { time: reached, at: steadySecs(), goodUntil: null };
     }
     #elapsed() {
         return Math.max(0, this.#steadySecs() - this.#anchor.at);
     }
     /** The latest time that was reached, to save for the next `SignedClock`. */
     reached() {
-        return Math.floor(this.#anchor.time + (this.#anchor.signed ? this.#elapsed() : 0));
+        return Math.floor(this.#anchor.time + (this.#anchor.goodUntil === null ? 0 : this.#elapsed()));
     }
     /**
      * Takes over a time that `verifyServerTime` returned. Returns `false` for one that is well behind the time
      * already reached. One that is a little behind only took longer to arrive, and does not turn the time back.
+     *
+     * `age` is how many seconds ago the server signed it, as the one who hands it over says. It is not signed and
+     * may be wrong, so `now` compares the sum with the clock of the computer. Too large, it puts the time ahead,
+     * and correct times are refused until they catch up.
      */
-    accept(time) {
+    accept(time, age = 0) {
         const reached = this.reached();
-        if (!isCount(time) || time < reached - MAX_DRIFT_SECS) {
+        if (!isCount(time) || !isCount(age) || age > MAX_TIME_AGE_SECS || time + age < reached - MAX_DRIFT_SECS) {
             return false;
         }
-        this.#anchor = { time: Math.max(time, reached), at: this.#steadySecs(), signed: true };
+        const at = this.#steadySecs();
+        this.#anchor = { time: Math.max(time + age, reached), at, goodUntil: at + MAX_TIME_AGE_SECS - age };
         return true;
     }
     /**
@@ -197,8 +202,9 @@ export class SignedClock {
      */
     now() {
         const time = this.reached();
-        const isKnown = this.#anchor.signed &&
-            this.#elapsed() <= MAX_TIME_AGE_SECS &&
+        const { goodUntil } = this.#anchor;
+        const isKnown = goodUntil !== null &&
+            this.#steadySecs() <= goodUntil &&
             Math.abs(this.#wallSecs() - time) <= MAX_DRIFT_SECS;
         return isKnown ? time : null;
     }
