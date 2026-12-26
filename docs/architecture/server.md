@@ -1167,7 +1167,7 @@ has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console.
 
@@ -1183,6 +1183,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
+| Alerts that [did not fit](#delivery-and-failures) | `alert_count` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
 | Reported events, releases, changed release key holders, MDM removal and channel tests | None |
 
@@ -1213,12 +1214,15 @@ Each delivery runs in a background task. The request or sweep that raised the al
 
 - **Time limits.** The host lookup, and each attempt to connect, may take 5 seconds. A delivery may take 15
   seconds in total.
-- **Queues.** Each channel makes up to 4 deliveries at a time and holds up to 256 alerts, counting those under
-  way. Alerts at `HIGH_TAMPER` or above have a queue of their own with the same limits. No channel waits for
-  another.
+- **Queues.** For each channel, each device has its own share of the queue for the events that it reports. Each kind of
+  alert that the server raises itself has a share of its own for each device, and so does an accepted release. In each
+  share, alerts at `HIGH_TAMPER` or above are apart from the others. A share makes up to 4 deliveries at a time and
+  holds up to 256 alerts, counting those under way. No share and no channel waits for another.
+- **Alerts that do not fit** are counted. A `MORE_ALERTS` alert follows in the same share, with their number and the
+  highest severity among them. If it does not arrive, its number counts for the next one, if there is one.
 - **Failures are not retried**, except for the weekly digest and the [count of repeated alerts](#repeated-alerts). Each one is written to the audit log as `ALERT_DELIVERY_FAILED`, with the channel's
-  ID and kind, the reason, and the alert's kind, severity and device. Alerts that a full queue did not accept are
-  recorded together, with an `alert_count`. The entry has the time of the alert, not of the failure.
+  ID and kind, the reason, and the alert's kind, severity and device. Alerts that did not fit are
+  recorded together, with an `alert_count` and the device. The entry has the time of the alert, not of the failure.
 - **An unusable channel is skipped** and recorded as `ALERT_CHANNEL_UNUSABLE` for each alert it did not get.
 - **When the server is stopped**, deliveries under way get to finish, and alerts still waiting are recorded as failed.
   The queue is only in memory. If the process is killed or crashes, alerts that were waiting or under way are not

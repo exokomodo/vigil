@@ -2486,7 +2486,7 @@ async fn device_heartbeat(
         return Err(refuse_heartbeat(&state, &device.id, payload.seq, now).await?);
     };
     state.metrics.record_heartbeat();
-    send_alerts(&state, &device.user_id, &alerts).await;
+    send_reported_alerts(&state, &device.user_id, &alerts).await;
     let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
     let next_heartbeat_sec = state
@@ -2613,7 +2613,7 @@ async fn device_submit_events(
     let Some(alerts) = accepted else {
         return Err(refuse_released_device(&state, &device.id, now)?);
     };
-    send_alerts(&state, &device.user_id, &alerts).await;
+    send_reported_alerts(&state, &device.user_id, &alerts).await;
 
     Ok(Json(SubmitEventsResp {
         ingested: req.events.len(),
@@ -2859,6 +2859,16 @@ pub(crate) async fn send_alerts(state: &AppState, user_id: &str, alerts: &[Alert
         let _ = state
             .dispatcher
             .dispatch_for_user(&state.db, user_id, alert)
+            .await;
+    }
+}
+
+/// Send alerts about events that a device reported and that are already stored.
+async fn send_reported_alerts(state: &AppState, user_id: &str, alerts: &[AlertMessage]) {
+    for alert in alerts {
+        let _ = state
+            .dispatcher
+            .dispatch_reported(&state.db, user_id, alert)
             .await;
     }
 }
