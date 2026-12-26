@@ -237,7 +237,9 @@ const unescape = (html) =>
     .replaceAll("&gt;", ">")
     .replaceAll("&quot;", '"')
     .replaceAll("&amp;", "&");
-const plain = (html) => unescape(html.replace(/<[^>]*>/g, "")).replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
+// What is outside the tags. It has no "<" before the escapes are read.
+const outsideTags = (html) => [...html.matchAll(/(?:^|>)([^<]*)/g)].map(([, text]) => text).join("");
+const plain = (html) => unescape(outsideTags(html)).replace(/[ \t]+/g, " ").replace(/\s*\n\s*/g, "\n").trim();
 
 /**
  * Reads the notices that Rust ships for its standard library. `linked` has the names of the crates that are in the
