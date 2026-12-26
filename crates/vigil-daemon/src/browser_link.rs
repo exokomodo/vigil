@@ -61,8 +61,11 @@ impl BrowserState {
     }
 
     /// The message with its length before it.
-    #[cfg(unix)]
-    fn to_message(&self) -> serde_json::Result<Vec<u8>> {
+    ///
+    /// # Errors
+    ///
+    /// Returns [`serde_json::Error`] if a grant cannot be written as JSON.
+    pub fn to_message(&self) -> serde_json::Result<Vec<u8>> {
         #[derive(Serialize)]
         struct BrowserTime<'a> {
             server_unix_ts: u64,
@@ -233,7 +236,6 @@ mod tests {
         assert_eq!(state.grants.len(), 0);
     }
 
-    #[cfg(unix)]
     #[test]
     fn a_message_has_its_length_before_it_and_stays_below_what_browsers_take() {
         let mut state = BrowserState::default();
