@@ -1,0 +1,8 @@
+Package: maven org.jetbrains.kotlin:kotlin-stdlib 2.1.0
+License: Apache-2.0 AND BSL-1.0
+Source: LICENSE.txt https://raw.githubusercontent.com/JetBrains/kotlin/5dd9cea66ee526f0251c9b1d2543229202622f6b/license/LICENSE.txt
+Source: NOTICE.txt https://raw.githubusercontent.com/JetBrains/kotlin/5dd9cea66ee526f0251c9b1d2543229202622f6b/license/NOTICE.txt
+Source: README.txt https://raw.githubusercontent.com/JetBrains/kotlin/5dd9cea66ee526f0251c9b1d2543229202622f6b/license/README.md
+Source: boost_LICENSE.txt https://raw.githubusercontent.com/JetBrains/kotlin/5dd9cea66ee526f0251c9b1d2543229202622f6b/license/third_party/boost_LICENSE.txt
+Source: gwt_license.txt https://raw.githubusercontent.com/JetBrains/kotlin/5dd9cea66ee526f0251c9b1d2543229202622f6b/license/third_party/gwt_license.txt
+Source: guava_license.txt https://raw.githubusercontent.com/JetBrains/kotlin/5dd9cea66ee526f0251c9b1d2543229202622f6b/license/third_party/guava_license.txt

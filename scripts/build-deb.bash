@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # Packages vigil-daemon and vigilctl as a .deb, for the architecture and C library they were built for. It runs
-# the daemon to print the browser policies, so it needs a machine of that architecture.
+# the daemon to print the browser policies, so it needs a machine of that architecture. It also needs Node.js, for the
+# licence texts of the dependencies.
 #
 #   scripts/build-deb.bash <directory with the binaries> <output directory>
 set -euo pipefail
@@ -87,6 +88,9 @@ uuid=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${gnome}/metadata.json")
 install -D -m 0644 -t "${root}/usr/share/gnome-shell/extensions/${uuid}" \
   "${gnome}/metadata.json" "${gnome}/extension.js" "${gnome}/front.js"
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
+# A release builds the server in the same command.
+node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt" \
+  --package vigil-daemon --package vigil-cli --built-with vigil-server
 
 size=$(du --summarize --block-size=1K "${root}" | cut -f 1)
 firefox=$(sha256sum "${templates}/firefox-policies.json" | cut -d ' ' -f 1)

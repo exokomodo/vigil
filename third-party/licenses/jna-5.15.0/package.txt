@@ -1,0 +1,5 @@
+Package: maven net.java.dev.jna:jna 5.15.0
+License: Apache-2.0 AND MIT
+Source: LICENSE https://raw.githubusercontent.com/java-native-access/jna/fad4d1dc4e791f8083d6a3afa28a3ea8bdcbe0ee/LICENSE
+Source: AL2.0 https://raw.githubusercontent.com/java-native-access/jna/fad4d1dc4e791f8083d6a3afa28a3ea8bdcbe0ee/AL2.0
+Source: libffi-LICENSE https://raw.githubusercontent.com/java-native-access/jna/fad4d1dc4e791f8083d6a3afa28a3ea8bdcbe0ee/native/libffi/LICENSE

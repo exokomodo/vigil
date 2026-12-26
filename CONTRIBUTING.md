@@ -99,5 +99,37 @@ Vigil is dedicated to the public domain, and contributions are accepted on the s
 The web font in `site/fonts/` is third-party and keeps its own
 [SIL Open Font License](./site/fonts/OFL.txt).
 
+### Licences of dependencies
+
+Every release archive has a file `THIRD-PARTY-LICENSES.txt` with the licence texts of what is compiled into its
+programs. The Debian package has it in `/usr/share/doc/vigil-daemon/`, and the Android app in its assets.
+[`scripts/third-party-licenses.mjs`](./scripts/third-party-licenses.mjs) makes it during each build, from what Cargo and
+Gradle say is compiled in and from the texts in the packages. There is no list to update, and the file is not committed.
+`make build/licenses` writes the one for your computer to `target/`.
+
+When you add or update a dependency, run `make build/licenses`. CI does the same for each platform. If it fails:
+
+- **deny.toml does not allow its licence:** `make check/licenses` fails as well. Choose another package, or propose the
+  licence in the pull request.
+- **It has no text for its licence, or no text is kept for this version:** take the text from the repository of the package
+  at the commit of that version. Libraries for Android come without one, so each new version of them needs this. Make a
+  folder in [`third-party/licenses/`](./third-party/licenses/) with the unchanged files, the `NOTICE` file too if there is
+  one, and a `package.txt`:
+
+  ```text
+  Package: crate some-name 1.2.3
+  Package: maven org.example:some-library 1.2.3
+  License: MIT
+  Source: LICENSE https://raw.githubusercontent.com/<owner>/<repository>/<commit>/LICENSE
+  ```
+
+  `Package` can be there more than once, and each file needs a `Source`. Look for code from others inside the package,
+  such as libffi in JNA, and add its texts. If the package offers a choice of licences, name the one that Vigil uses.
+  Never write a copyright line yourself. If the repository has no text either, ask its authors, or do without the package.
+- **The text is there, but the script does not know it:** add words that are only in the full text of that licence to
+  `KNOWN` in the script.
+
+The texts in `third-party/licenses/` belong to their packages and are not under MIT-0.
+
 By submitting a contribution you confirm that you have the right to release it on these terms. Do
 not submit code or content copied from a source whose license does not allow that.

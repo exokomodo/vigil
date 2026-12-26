@@ -86,6 +86,10 @@ build/deb: ## Package vigil-daemon and vigilctl as a .deb in target/deb (Linux o
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-deb.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/deb
 
+.PHONY: build/licenses
+build/licenses: ## Write the licence texts of the packages compiled into the programs (needs Node.js)
+	node scripts/third-party-licenses.mjs --output "$${CARGO_TARGET_DIR:-target}/THIRD-PARTY-LICENSES.txt"
+
 .PHONY: build/shims/apple
 build/shims/apple: ## Build the Swift package (macOS only)
 ifeq ($(UNAME_S),Darwin)
@@ -153,7 +157,7 @@ serve/site: ## Serve the homepage on localhost (SITE_PORT=8000)
 test: test/unit test/integration ## Run every unit and integration test
 
 .PHONY: test/unit
-test/unit: test/unit/rust test/unit/browser-ext test/unit/web test/unit/desktop ## Run unit tests
+test/unit: test/unit/rust test/unit/browser-ext test/unit/web test/unit/desktop test/unit/licenses ## Run unit tests
 
 .PHONY: test/unit/rust
 test/unit/rust: ## Run workspace unit and documentation tests
@@ -171,6 +175,10 @@ test/unit/web: ## Run web console tests
 .PHONY: test/unit/desktop
 test/unit/desktop: ## Run the tests of the KWin script and the GNOME Shell extension
 	node --test crates/vigil-daemon/desktop/tests/*.test.mjs
+
+.PHONY: test/unit/licenses
+test/unit/licenses: ## Run the tests of the script that collects licence texts
+	node --test scripts/third-party-licenses.test.mjs
 
 # The tests call the vigil-ffi of this computer through JNA.
 .PHONY: test/unit/shims/android

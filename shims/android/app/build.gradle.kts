@@ -3,6 +3,9 @@
 // App module Gradle build script for the razor-thin Vigil Android Device Owner + VpnService shim.
 // Links prebuilt `libvigil_ffi.so` (`arm64-v8a`, `armeabi-v7a`, `x86_64`) from `crates/vigil-ffi`.
 
+import org.gradle.process.ExecOperations
+import javax.inject.Inject
+
 plugins {
     id("com.android.application")
     id("org.jetbrains.kotlin.android")
@@ -64,6 +67,54 @@ val checkFfiLibraries by tasks.registering {
 // The app only. The unit tests load the library that Cargo built for this computer.
 tasks.matching { it.name.startsWith("merge") && it.name.endsWith("NativeLibs") }.configureEach {
     dependsOn(checkFfiLibraries)
+}
+
+// Puts the licence texts of all that the app contains into its assets. A library without a text fails the build:
+// see "Licences of dependencies" in CONTRIBUTING.md.
+abstract class ThirdPartyLicenses @Inject constructor(private val exec: ExecOperations) : DefaultTask() {
+    @get:Input
+    abstract val libraries: SetProperty<String>
+
+    @get:Input
+    abstract val targets: ListProperty<String>
+
+    @get:Internal
+    abstract val repository: DirectoryProperty
+
+    @get:OutputDirectory
+    abstract val assets: DirectoryProperty
+
+    @TaskAction
+    fun write() {
+        val output = assets.file("THIRD-PARTY-LICENSES.txt").get().asFile.path
+        exec.exec {
+            workingDir(repository)
+            commandLine("node", "scripts/third-party-licenses.mjs", "--output", output, "--package", "vigil-ffi")
+            args(targets.get().flatMap { listOf("--target", it) })
+            args(libraries.get().flatMap { listOf("--maven", it) })
+        }
+    }
+}
+
+val rustTargets = mapOf(
+    "arm64-v8a" to "aarch64-linux-android",
+    "armeabi-v7a" to "armv7-linux-androideabi",
+    "x86_64" to "x86_64-linux-android",
+)
+
+androidComponents.onVariants { variant ->
+    val licenses = tasks.register<ThirdPartyLicenses>("${variant.name}ThirdPartyLicenses") {
+        libraries.set(
+            variant.runtimeConfiguration.incoming.artifacts.resolvedArtifacts.map { artifacts ->
+                artifacts.map { it.id.componentIdentifier.displayName }.toSet()
+            },
+        )
+        targets.set(android.defaultConfig.ndk.abiFilters.map(rustTargets::getValue))
+        repository.set(file("$rootDir/../.."))
+        // Gradle does not see what Cargo reads.
+        outputs.upToDateWhen { false }
+    }
+    variant.sources.assets?.addGeneratedSourceDirectory(licenses, ThirdPartyLicenses::assets)
 }
 
 tasks.withType<Test>().configureEach {

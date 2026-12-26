@@ -88,6 +88,10 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         run: make test/unit/desktop
 
+      - name: Run tests of the script that collects licence texts
+        if: needs.changes.outputs.rust != 'false'
+        run: make test/unit/licenses
+
       - name: Run integration tests
         if: needs.changes.outputs.rust != 'false'
         run: make test/integration
@@ -346,3 +350,7 @@ jobs:
       # bash recipes are not supported on the Windows runner.
       - name: Build Rust release binaries
         run: cargo build --release --locked --target ${{ matrix.target }} -p vigil-server -p vigil-daemon -p vigil-cli
+
+      # Also from release.yml. Fails when a dependency comes without the text of its licence.
+      - name: Collect the licence texts of the dependencies
+        run: node scripts/third-party-licenses.mjs --target ${{ matrix.target }} --output THIRD-PARTY-LICENSES.txt

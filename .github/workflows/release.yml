@@ -46,6 +46,10 @@ jobs:
       - name: Build Rust release binaries
         run: cargo build --release --locked --target ${{ matrix.target }} -p vigil-server -p vigil-daemon -p vigil-cli
 
+      # The Debian package makes its own.
+      - name: Collect the licence texts of the dependencies
+        run: node scripts/third-party-licenses.mjs --target ${{ matrix.target }} --output THIRD-PARTY-LICENSES.txt
+
       - name: Build macOS Swift menu bar companion
         if: matrix.swift_menubar
         run: |
@@ -66,8 +70,10 @@ jobs:
           if [[ "${{ matrix.swift_menubar }}" == "true" ]]; then
             cp "shims/apple/.build/release/vigil-menubar" "$STAGE/"
           fi
-          cp LICENSE "$STAGE/LICENSE"
+          cp LICENSE THIRD-PARTY-LICENSES.txt "$STAGE/"
           cp -R site "$STAGE/site"
+          # The licence of the font has to stay beside it.
+          test -s "$STAGE/site/fonts/OFL.txt"
           mkdir -p release-assets
           tar -C dist -czf "release-assets/vigil-${TAG}-${{ matrix.target }}.tar.gz" "vigil-${TAG}-${{ matrix.target }}"
 
@@ -86,6 +92,7 @@ jobs:
           Copy-Item "target/${{ matrix.target }}/release/vigil-daemon.exe" "$stage/"
           Copy-Item "target/${{ matrix.target }}/release/vigilctl.exe" "$stage/"
           Copy-Item "LICENSE" "$stage/LICENSE"
+          Copy-Item "THIRD-PARTY-LICENSES.txt" "$stage/"
           New-Item -ItemType Directory -Force -Path release-assets | Out-Null
           Compress-Archive -Path "$stage" -DestinationPath "release-assets/vigil-$tag-${{ matrix.target }}.zip"
 

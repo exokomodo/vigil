@@ -6,8 +6,13 @@ ci: &ci
   - Makefile
   - .github/path-filters.yml
   - .github/workflows/ci.yml
+licenses: &licenses
+  - scripts/third-party-licenses.*
+  - third-party/licenses/**
+  - deny.toml
 rust: &rust
   - *ci
+  - *licenses
   - crates/**
   - Cargo.toml
   - Cargo.lock
@@ -76,6 +81,7 @@ apple:
   - rust-toolchain.toml
 android:
   - *ci
+  - *licenses
   - shims/android/**
   - scripts/build-android-ffi.bash
   # The app contains this crate, and with it vigil-core and the files that embeds. The unit tests call it too.
