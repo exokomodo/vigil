@@ -25,13 +25,13 @@ use lists::{GivenList, VerifyBlocklistFileRequest, handle_verify_blocklist_file}
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     AntiBypassDetector, Blocklist, BlocklistRef, Challenge, ClockHealth, ClockTamperReason,
-    CosignedEnvelope, Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret,
-    OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard,
-    QuicInspectResult, ReleaseGrant, ReleaseKeyHolders, SafeSearchMap, SignedEnvelope,
-    SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator,
-    build_nxdomain_response, build_safesearch_cname_response, extract_client_hello_sni,
-    extract_cname_targets, inspect_quic_initial, parse_query, refuse_unlisted_sites,
-    strip_ech_from_response, verify_key_holder_change, verify_release,
+    CosignedEnvelope, Decision, DecisionReason, DnsMessage, GrantUses, ModeratorPublicKey,
+    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
+    PolicyVersionGuard, QuicInspectResult, ReleaseGrant, ReleaseKeyHolders, SafeSearchMap,
+    SignedEnvelope, SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant,
+    UrlFilterEvaluator, build_nxdomain_response, build_safesearch_cname_response,
+    extract_client_hello_sni, extract_cname_targets, inspect_quic_initial, parse_query,
+    refuse_unlisted_sites, strip_ech_from_response, verify_key_holder_change, verify_release,
 };
 
 #[derive(Debug, Serialize)]
@@ -160,11 +160,15 @@ requests!(
 );
 
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct EvaluateDnsRequest {
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
+    /// The uses of grants that the device has saved. With them, a single-use grant opens nothing before its use has
+    /// begun or after it is over. Without them, a caller must leave such grants out itself.
+    #[serde(default)]
+    grant_uses: Option<GrantUses>,
     /// Raw DNS wire-format query or response packet encoded as standard base64.
     packet_b64: String,
     #[serde(default)]
@@ -201,11 +205,15 @@ struct EvaluateDnsResponse {
 }
 
 /// JSON request payload for `vigil_ffi_evaluate_sni`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct EvaluateSniRequest {
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
+    /// The uses of grants that the device has saved. With them, a single-use grant opens nothing before its use has
+    /// begun or after it is over. Without them, a caller must leave such grants out itself.
+    #[serde(default)]
+    grant_uses: Option<GrantUses>,
     /// Optional raw TLS `ClientHello` records (TCP) or QUIC Initial datagram (UDP), standard base64.
     #[serde(default)]
     payload_b64: Option<String>,
@@ -254,11 +262,15 @@ struct EvaluateSniResponse {
 }
 
 /// JSON request payload for `vigil_ffi_evaluate_url`.
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Clone, Deserialize)]
 struct EvaluateUrlRequest {
     policy: PolicyBundle,
     #[serde(default)]
     grants: Vec<UnlockGrant>,
+    /// The uses of grants that the device has saved. With them, a single-use grant opens nothing before its use has
+    /// begun or after it is over. Without them, a caller must leave such grants out itself.
+    #[serde(default)]
+    grant_uses: Option<GrantUses>,
     url: String,
     #[serde(default)]
     domain_categories: Vec<String>,
@@ -298,6 +310,96 @@ struct CheckAntiBypassRequest {
     dst_port: u16,
     #[serde(default)]
     is_udp: bool,
+}
+
+/// The decision, and the grant that the caller can use to change it.
+#[derive(Debug, Serialize)]
+struct WithGrantToBegin<T> {
+    #[serde(flatten)]
+    decision: T,
+    /// ID of a single-use grant that would open what is blocked. The caller begins its use with
+    /// `vigil_ffi_begin_grant_use`, saves that and asks again. Until then it stays blocked.
+    grant_to_begin: Option<String>,
+}
+
+/// A request for a decision that grants can change.
+trait TakesGrants: Clone {
+    type Decision;
+    fn grants(&mut self) -> &mut Vec<UnlockGrant>;
+    fn uses(&self) -> Option<&GrantUses>;
+    fn trusted_now(&self) -> u64;
+    fn decide(self) -> Result<Self::Decision, String>;
+    fn is_blocked(decision: &Self::Decision) -> bool;
+}
+
+macro_rules! takes_grants {
+    ($request:ty, $decision:ty, $handler:ident, $is_blocked:expr) => {
+        impl TakesGrants for $request {
+            type Decision = $decision;
+            fn grants(&mut self) -> &mut Vec<UnlockGrant> {
+                &mut self.grants
+            }
+            fn uses(&self) -> Option<&GrantUses> {
+                self.grant_uses.as_ref()
+            }
+            fn trusted_now(&self) -> u64 {
+                self.trusted_now
+            }
+            fn decide(self) -> Result<$decision, String> {
+                $handler(self)
+            }
+            fn is_blocked(decision: &$decision) -> bool {
+                let is_blocked: fn(&$decision) -> bool = $is_blocked;
+                is_blocked(decision)
+            }
+        }
+    };
+}
+
+takes_grants!(
+    EvaluateDnsRequest,
+    EvaluateDnsResponse,
+    handle_evaluate_dns,
+    |decision| decision.action == "block"
+);
+takes_grants!(
+    EvaluateSniRequest,
+    EvaluateSniResponse,
+    handle_evaluate_sni,
+    |decision| decision.action == "block"
+);
+takes_grants!(
+    EvaluateUrlRequest,
+    EvaluateUrlResponse,
+    handle_evaluate_url,
+    |decision| !decision.allowed
+);
+
+/// Decide with the grants that apply now. Only if that blocks, look for one whose use has not begun.
+fn decide_with_grants<R: TakesGrants>(mut req: R) -> Result<WithGrantToBegin<R::Decision>, String> {
+    let mut unused = Vec::new();
+    if let Some(uses) = req.uses().cloned() {
+        let now = req.trusted_now();
+        let grants = std::mem::take(req.grants());
+        (*req.grants(), unused) = uses.split(grants, now);
+    }
+    let decision = req.clone().decide()?;
+    let mut grant_to_begin = None;
+    if R::is_blocked(&decision) {
+        for grant in unused {
+            let id = grant.grant_id.clone();
+            let mut with_it = req.clone();
+            with_it.grants().push(grant);
+            if !R::is_blocked(&with_it.decide()?) {
+                grant_to_begin = Some(id);
+                break;
+            }
+        }
+    }
+    Ok(WithGrantToBegin {
+        decision,
+        grant_to_begin,
+    })
 }
 
 /// JSON response data for `vigil_ffi_check_antibypass`.
@@ -1058,7 +1160,7 @@ pub unsafe extern "C" fn vigil_ffi_validate_moderator_key(
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_evaluate_dns_packet(request_json: *const c_char) -> *mut c_char {
-    run_ffi_json(request_json, handle_evaluate_dns)
+    run_ffi_json(request_json, decide_with_grants::<EvaluateDnsRequest>)
 }
 
 /// Evaluate a TLS `ClientHello` (TCP) or QUIC Initial (UDP) connection flow and SNI hostname.
@@ -1070,7 +1172,7 @@ pub unsafe extern "C" fn vigil_ffi_evaluate_dns_packet(request_json: *const c_ch
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_evaluate_sni(request_json: *const c_char) -> *mut c_char {
-    run_ffi_json(request_json, handle_evaluate_sni)
+    run_ffi_json(request_json, decide_with_grants::<EvaluateSniRequest>)
 }
 
 /// Evaluate a Layer 3 URL against domain policy, `keywords.url_path_deny`,
@@ -1083,7 +1185,7 @@ pub unsafe extern "C" fn vigil_ffi_evaluate_sni(request_json: *const c_char) -> 
 #[unsafe(no_mangle)]
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_evaluate_url(request_json: *const c_char) -> *mut c_char {
-    run_ffi_json(request_json, handle_evaluate_url)
+    run_ffi_json(request_json, decide_with_grants::<EvaluateUrlRequest>)
 }
 
 /// Evaluate an outbound connection tuple against Layer 4 anti-bypass rules.
@@ -1331,6 +1433,78 @@ mod tests {
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
         }
+    }
+
+    #[test]
+    fn a_single_use_grant_opens_nothing_before_its_use_has_begun() {
+        let policy: serde_json::Value = serde_json::json!({
+            "policy_id": "pol_1", "policy_version": 1, "user_id": "usr_1", "issued_at": 1_000,
+            "not_before": 1_000, "expires_at": 9_000,
+            "domains": { "deny": ["denied.test", "other.test"] },
+        });
+        let grant = |id: &str, domain: &str| {
+            serde_json::json!({
+                "grant_id": id, "device_id": "dev_1", "issued_by_moderator_id": "mod_1",
+                "scope": { "type": "allow_domain", "value": domain }, "reason": "", "not_before": 1_000,
+                "expires_at": 9_000, "single_use": true,
+            })
+        };
+        let grants = [
+            grant("grt_other", "other.test"),
+            grant("grt_1", "denied.test"),
+        ];
+        let request = |uses: serde_json::Value, host: &str, tampered: bool| {
+            serde_json::json!({
+                "policy": policy, "grants": grants, "grant_uses": uses, "trusted_now": 2_000,
+                "clock_tampered": tampered, "hostname": host, "url": format!("https://{host}/"),
+                "packet_b64": BASE64_STANDARD.encode(build_query(1, host, TYPE_A).expect("query")),
+            })
+        };
+        let ask = |uses: serde_json::Value, host: &str, tampered: bool| {
+            let request = request(uses, host, tampered);
+            let [dns, sni, url] = [
+                vigil_ffi_evaluate_dns_packet,
+                vigil_ffi_evaluate_sni,
+                vigil_ffi_evaluate_url,
+            ]
+            .map(|function| call_ffi(function, &request)["data"].clone());
+            assert_eq!(dns["action"], sni["action"]);
+            assert_eq!(url["allowed"], sni["action"] == "allow");
+            assert_eq!(dns["grant_to_begin"], sni["grant_to_begin"]);
+            assert_eq!(url["grant_to_begin"], sni["grant_to_begin"]);
+            (sni["action"].clone(), sni["grant_to_begin"].clone())
+        };
+        let none = serde_json::Value::Null;
+        let answer = |action: &str, id: serde_json::Value| (serde_json::json!(action), id);
+        let id = serde_json::json!("grt_1");
+        let empty = serde_json::json!({});
+        assert_eq!(
+            ask(empty.clone(), "denied.test", false),
+            answer("block", id)
+        );
+        // Nothing begins without need, or while the clock cannot be trusted.
+        assert_eq!(
+            ask(empty.clone(), "free.test", false),
+            answer("allow", none.clone())
+        );
+        assert_eq!(
+            ask(empty, "denied.test", true),
+            answer("block", none.clone())
+        );
+        for (ends_at, action) in [(2_000, "allow"), (1_999, "block")] {
+            let uses = serde_json::json!({ "grt_1": ends_at });
+            assert_eq!(
+                ask(uses, "denied.test", false),
+                answer(action, none.clone())
+            );
+        }
+        // As before for a caller that does not say what was used.
+        assert_eq!(
+            ask(none.clone(), "denied.test", false),
+            answer("allow", none.clone())
+        );
+        let unreadable = request(serde_json::json!({ "grt_1": "soon" }), "denied.test", false);
+        assert_eq!(call_ffi(vigil_ffi_evaluate_sni, &unreadable)["ok"], false);
     }
 
     #[test]

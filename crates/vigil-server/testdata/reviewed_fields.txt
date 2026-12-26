@@ -899,3 +899,5 @@ field WireGuardDnsConfig.gateway_dns_ip: String
 field WireGuardDnsConfig.preshared_key: Option<String>
 field WireGuardDnsConfig.server_endpoint: String
 field WireGuardDnsConfig.server_public_key: String
+field WithGrantToBegin.decision: T
+field WithGrantToBegin.grant_to_begin: Option<String>

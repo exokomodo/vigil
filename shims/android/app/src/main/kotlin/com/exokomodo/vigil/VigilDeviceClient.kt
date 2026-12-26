@@ -99,14 +99,14 @@ internal class VigilDeviceClient(
     private val log: (String) -> Unit,
 ) {
     /**
-     * Held while the stored state is read or first written, and its policy applied. Never during a request,
-     * because [enforceStored] waits for it. [run] holds the lock of this object as well, for all it does.
+     * Held while the stored state is read or changed, from reading the old value to saving the new one. Never during
+     * a request, because [enforceStored] and [beginGrantUse] wait for it. [run] holds the lock of this object as
+     * well, for all it does.
      */
-    private val startLock = Any()
+    private val stateLock = Any()
 
     /**
-     * What is on disk, or `null` until it was read or the device enrolled. It is set for the first time under
-     * [startLock], and after that only [run] changes it.
+     * What is on disk, or `null` until it was read or the device enrolled. Set under [stateLock], by [hold].
      */
     @Volatile
     private var saved: JSONObject? = null
@@ -195,7 +195,7 @@ internal class VigilDeviceClient(
 
     /** Take over the stored state, unless that has happened. Returns `false` when there is none. */
     private fun resumeStored(): Boolean =
-        synchronized(startLock) {
+        synchronized(stateLock) {
             if (saved == null) store.load()?.let(::resume)
             saved != null
         }
@@ -227,10 +227,42 @@ internal class VigilDeviceClient(
                     .toString(),
             )
         }
-        saved = state
+        hold(state)
         reportClock(reading)
         enforceStoredPolicy()
     }
+
+    /**
+     * Begin the use of the single-use grant with this ID, because it would open what was just blocked. For the
+     * thread of the VPN service, which does not wait for a request that [run] has under way.
+     *
+     * Returns whether the use is on disk and applies. Otherwise the traffic stays blocked.
+     */
+    fun beginGrantUse(id: String): Boolean =
+        try {
+            synchronized(stateLock) {
+                val grant = VigilRuntimeState.grant(id)
+                val now = VigilRuntimeState.snapshot()
+                if (grant == null || now == null) return false
+                val begun = VigilNative.dataOf(
+                    VigilNative.beginGrantUse(
+                        JSONObject()
+                            .put("envelope", grant.envelope)
+                            .put("moderator_pk_b64", state().getString("moderator_pk_b64"))
+                            .put("device_id", state().getString("device_id"))
+                            .put("grant_uses", state().getJSONObject("grant_uses"))
+                            .put("trusted_now", now.trustedNowUnixSecs)
+                            .put("clock_tampered", now.clockTampered)
+                            .toString(),
+                    ),
+                )
+                change { it.with("grant_uses", begun.getJSONObject("grant_uses")) }
+            }
+            true
+        } catch (problem: Exception) {
+            log("the use of a grant did not begin: ${problem.javaClass.simpleName}")
+            false
+        }
 
     private fun enroll(extras: VigilProvisioningExtras) {
         val devicePk = key.createIfMissing()
@@ -287,9 +319,10 @@ internal class VigilDeviceClient(
         for (name in listOf("device_id", "user_id", "server_pk_b64", "offline_secret_b64", "device_short_id_hex")) {
             state.put(name, enrolled.getString(name))
         }
-        synchronized(startLock) {
+        synchronized(stateLock) {
             // The token is used up by now, so this comes before anything else.
-            save(state.withTimesOf(enrolled))
+            store.save(state.withTimesOf(enrolled))
+            hold(state.withTimesOf(enrolled))
             reportClock(enrolled)
             enrolled.optJSONObject("initial_policy")?.let { takePolicy(it, enrolled.getLong("trusted_now")) }
         }
@@ -326,7 +359,7 @@ internal class VigilDeviceClient(
         val gone = countersGone ?: VigilCounts()
         // On disk before the heartbeat goes out, so that a failure loses nothing that was counted.
         VigilLiveCounters.handOver { counted ->
-            save(state().with("counters", (counters() + counted).toJson()).withTimesOf(reading))
+            change { it.with("counters", (counters() + counted).toJson()).withTimesOf(reading) }
         }
         val prepared = VigilNative.dataOf(
             VigilNative.prepareHeartbeat(
@@ -352,20 +385,25 @@ internal class VigilDeviceClient(
 
         // Saved before it is used. If that fails, nothing is sent, because the number could be used twice.
         val seq = prepared.getLong("seq")
-        save(state().with("last_seq", seq))
+        change { it.with("last_seq", seq) }
         val reply = transport.send(state().getString("server_url"), path, headers, decode(bodyB64))
-        val answered = try {
-            verifyAnswer(reply, askedAt, policy)
-        } catch (failure: Exception) {
-            settle(seq, reply)
-            throw failure
+        // One step, so that no use of a grant begins between reading the uses and saving them.
+        val answered = synchronized(stateLock) {
+            val answered = try {
+                verifyAnswer(reply, askedAt, policy)
+            } catch (failure: Exception) {
+                settle(seq, reply)
+                throw failure
+            }
+            change {
+                val next = it.withTimesOf(answered).put("grant_uses", answered.getJSONObject("grant_uses"))
+                // The server adds counters up. Those that went out before without an answer that counts go out
+                // once more.
+                if (answered.getBoolean("acknowledged")) next.put("counters", gone.toJson()) else next
+            }
+            answered
         }
-
         val acknowledged = answered.getBoolean("acknowledged")
-        var next = state().withTimesOf(answered).with("grant_uses", answered.getJSONObject("grant_uses"))
-        // The server adds counters up. Those that went out before without an answer that counts go out once more.
-        if (acknowledged) next = next.with("counters", gone.toJson())
-        save(next)
         countersGone = if (acknowledged) null else counters()
         if (!acknowledged) {
             events.keepAfterRefusal(batch)
@@ -379,11 +417,69 @@ internal class VigilDeviceClient(
         // Also after a refused time: a policy has a signature of its own.
         val policyChanged = answered.getBoolean("fetch_policy") && fetchPolicy(answered.getLong("trusted_now"))
         fetchMissingList()
+        // Also when there is no newer policy, and each time, because the server hands out only those that run.
+        if (answered.getBoolean("fetch_grants")) fetchGrants(answered.getLong("trusted_now"))
 
         val clockWasSettled = !reading.getBoolean("clock_verified") && answered.getBoolean("clock_verified")
         val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
         if (more) return null
         return answered.getLong("next_heartbeat_sec").coerceAtLeast(SHORTEST_WAIT_SECS)
+    }
+
+    /**
+     * Ask the server for the grants of this device, and let those apply that Rust accepts.
+     *
+     * One that it refuses does not affect the others, and is reported once. Asking also tells the server that the
+     * device has them.
+     */
+    private fun fetchGrants(trustedNow: Long) {
+        val reply = transport.send(
+            state().getString("server_url"),
+            GRANTS_PATH,
+            signedHeaders("GET", GRANTS_PATH, "", facts.wallUnixSecs()),
+            null,
+        )
+        val envelopes = (reply as? VigilReply.Answer)
+            ?.takeIf { it.status == 200 }
+            ?.let { runCatching { JSONObject(it.body).getJSONArray("grants") }.getOrNull() }
+        if (envelopes == null) {
+            // The next heartbeat says again that there are some. Those that the device has go on until they end.
+            log("could not fetch the grants")
+            return
+        }
+        synchronized(stateLock) {
+            val known = state().optJSONArray("refused_grants") ?: JSONArray()
+            val reported = (0 until known.length()).map(known::getString)
+            val refused = LinkedHashSet<String>()
+            val verified = mutableListOf<VigilVerifiedGrant>()
+            for (place in 0 until envelopes.length()) {
+                try {
+                    verified += VigilRuntimeState.verifyGrant(
+                        envelope = envelopes.get(place),
+                        moderatorPkB64 = state().getString("moderator_pk_b64"),
+                        deviceId = state().getString("device_id"),
+                        uses = state().getJSONObject("grant_uses"),
+                        trustedNowUnixSecs = trustedNow,
+                    )
+                } catch (refusal: VigilRefusal) {
+                    log("a grant does not apply: ${refusal.code}")
+                    // One for another device, that is over or that was used is no tampering.
+                    val kind = refusal.tamperKind ?: continue
+                    // It has the digest of the grant, so it tells one from another.
+                    val metadata = refusal.tamperMetadata.toString()
+                    if (refused.add(metadata) && metadata !in reported) {
+                        events.add(
+                            kind,
+                            refusal.tamperSeverity ?: "HIGH_TAMPER",
+                            "Refused a grant: ${refusal.message}",
+                            refusal.tamperMetadata,
+                        )
+                    }
+                }
+            }
+            if (refused != reported.toSet()) change { it.with("refused_grants", JSONArray(refused)) }
+            VigilRuntimeState.useGrants(verified)
+        }
     }
 
     /** Ask the server for the policy that it says is newer. Returns whether another one is in force now. */
@@ -477,7 +573,12 @@ internal class VigilDeviceClient(
             .put("ts", event.unixSecs)
             .put("severity", event.severity)
             .put("kind", event.kind)
-            .put("metadata", JSONObject().put("detail", event.detail).put("count", event.count))
+            .put(
+                "metadata",
+                JSONObject((event.metadata ?: JSONObject()).toString())
+                    .put("detail", event.detail)
+                    .put("count", event.count),
+            )
 
     private fun signedHeaders(
         method: String,
@@ -551,7 +652,7 @@ internal class VigilDeviceClient(
                     .toString(),
             ),
         )
-        save(state().with("last_seq", settled.getLong("last_seq")))
+        change { it.with("last_seq", settled.getLong("last_seq")) }
     }
 
     /** Enforce the stored policy if none is enforced: after a restart, or when it was refused until now. */
@@ -597,7 +698,7 @@ internal class VigilDeviceClient(
             .put("envelope", envelope)
             .put("version", policy.version)
             .put("sha256_hex", policy.sha256Hex)
-        save(state().with("policy", stored))
+        change { it.with("policy", stored) }
         waiting = null
         enforce(policy)
         lists.keepOnly(setOfNotNull(policy.listToFetch))
@@ -646,9 +747,19 @@ internal class VigilDeviceClient(
 
     private fun state(): JSONObject = saved ?: throw IOException("no state")
 
-    private fun save(state: JSONObject) {
-        store.save(state)
+    /** Save the state that [edit] makes of the present one, and go by it only then. */
+    private fun change(edit: (JSONObject) -> JSONObject) {
+        synchronized(stateLock) {
+            val next = edit(state())
+            store.save(next)
+            hold(next)
+        }
+    }
+
+    /** Go by [state], which is on disk. */
+    private fun hold(state: JSONObject) {
         saved = state
+        VigilRuntimeState.useGrantUses(state.optJSONObject("grant_uses"))
     }
 
     private fun JSONObject.with(name: String, value: Any): JSONObject = JSONObject(toString()).put(name, value)
@@ -663,6 +774,7 @@ internal class VigilDeviceClient(
     companion object {
         private const val PLATFORM = "android"
         private const val POLICY_PATH = "/api/v1/policy/latest"
+        private const val GRANTS_PATH = "/api/v1/grants/active"
         private const val LIST_PATH = "/api/v1/device/category-lists/"
         private const val DAY_SECS = 86_400L
 

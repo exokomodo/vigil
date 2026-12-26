@@ -74,7 +74,29 @@ internal class TestAlly {
         val payload = "{${categories.orEmpty()}\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
             "\"issued_at\":${Kat.now},\"not_before\":$beginsAt,\"policy_id\":\"pol_test\"," +
             "\"policy_version\":$version,\"user_id\":\"${Kat.USER_ID}\"}"
-        val message = "exokomodo-vigil:policy:v1\n".toByteArray() + sha256(payload.toByteArray())
+        return envelope("policy", payload, signedBy)
+    }
+
+    /** A grant that begins at [Kat.now] and lasts [secs]. */
+    fun grant(
+        id: String,
+        scope: String = "allow_domain",
+        domain: String? = "denied.test",
+        singleUse: Boolean = false,
+        beginsAt: Long = Kat.now,
+        secs: Long = 86_400,
+        deviceId: String = Kat.deviceId,
+        signedBy: TestAlly = this,
+    ): JSONObject {
+        val value = domain?.let { ",\"value\":\"$it\"" }.orEmpty()
+        val payload = "{\"device_id\":\"$deviceId\",\"expires_at\":${beginsAt + secs},\"grant_id\":\"$id\"," +
+            "\"issued_by_moderator_id\":\"mod_test\",\"not_before\":$beginsAt,\"reason\":\"test\"," +
+            "\"scope\":{\"type\":\"$scope\"$value},\"single_use\":$singleUse}"
+        return envelope("grant", payload, signedBy)
+    }
+
+    private fun envelope(kind: String, payload: String, signedBy: TestAlly): JSONObject {
+        val message = "exokomodo-vigil:$kind:v1\n".toByteArray() + sha256(payload.toByteArray())
         val url = Base64.getUrlEncoder().withoutPadding()
         val keyId = sha256(Base64.getUrlDecoder().decode(signedBy.publicKey)).copyOf(12)
         return JSONObject()
@@ -154,6 +176,9 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
 
     /** What it hands out in place of the policy that it talks about. */
     var handedOut: JSONObject? = null
+
+    /** The grants that run, as it hands them out. */
+    var grants: List<Any> = emptyList()
     val files = HashMap<String, ByteArray>()
 
     override fun send(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray?): VigilReply {
@@ -163,6 +188,8 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             "/api/v1/enroll" -> VigilReply.Answer(201, enrollment().toString())
             "/api/v1/policy/latest" ->
                 (handedOut ?: policy)?.let { VigilReply.Answer(200, it.toString()) } ?: VigilReply.Answer(404, "")
+            "/api/v1/grants/active" ->
+                VigilReply.Answer(200, JSONObject().put("grants", JSONArray(grants)).toString())
             else -> heartbeatAnswer()
         }
     }
@@ -200,7 +227,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
         JSONObject()
             .put("server_unix_ts", unixSecs)
             .put("latest_policy_version", versionOf(policy))
-            .put("pending_grant_ids", JSONArray())
+            .put("pending_grant_ids", JSONArray(grants.indices.map { "grt_$it" }))
             .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
             .apply(change)
             .toString(),

@@ -5,6 +5,7 @@
 package com.exokomodo.vigil
 
 import android.os.SystemClock
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** What Rust checks a policy against. All of it was pinned or stored when the device enrolled. */
@@ -28,11 +29,20 @@ internal class VigilVerifiedPolicy(
     val listToFetch: String?,
 )
 
+/** A grant that Rust has verified. Only [VigilRuntimeState.verifyGrant] makes one. */
+internal class VigilVerifiedGrant(
+    /** As the server sent it, because Rust checks it again when its use begins. */
+    val envelope: Any,
+    val grant: JSONObject,
+) {
+    val id: String get() = grant.getString("grant_id")
+}
+
 /**
- * Holds the policy that the VPN service enforces, and trusted time.
+ * Holds the policy that the VPN service enforces, the grants, and trusted time.
  *
- * A policy has to come from [verify], which has Rust check the signature against the pinned moderator
- * key. There is no way to supply grants yet.
+ * A policy has to come from [verify] and a grant from [verifyGrant], which have Rust check the signature against
+ * the pinned moderator key.
  */
 internal object VigilRuntimeState {
     /** What one decision goes by. */
@@ -40,6 +50,9 @@ internal object VigilRuntimeState {
         val policyJson: String,
         /** The file with the list that the policy names, or `null` if it names none or the file is not here. */
         val listPath: String?,
+        val grantsJson: String,
+        /** The uses of single-use grants that are saved, or `null` when there is no grant. */
+        val grantUsesJson: String?,
         val trustedNowUnixSecs: Long,
         val clockTampered: Boolean,
     )
@@ -47,6 +60,12 @@ internal object VigilRuntimeState {
     private class Enforced(val policy: VigilVerifiedPolicy, val listPath: String?)
 
     private var enforced: Enforced? = null
+
+    /** In memory only. After a restart, the first heartbeat fetches them again. */
+    private var grants: List<VigilVerifiedGrant> = emptyList()
+
+    /** As on disk. `null` when they are not known, and then no grant applies. */
+    private var grantUses: JSONObject? = null
 
     /** The clock as Rust returned it last. It is never stored: after a restart, `resume_clock` makes a new one. */
     private var clock: JSONObject? = null
@@ -101,6 +120,43 @@ internal object VigilRuntimeState {
     }
 
     /**
+     * Have Rust verify a grant that the server sent, against the [uses] that are saved. Nothing applies yet.
+     *
+     * Throws [VigilRefusal], also for a grant that is over or used up.
+     */
+    fun verifyGrant(
+        envelope: Any,
+        moderatorPkB64: String,
+        deviceId: String,
+        uses: JSONObject,
+        trustedNowUnixSecs: Long,
+    ): VigilVerifiedGrant {
+        val request = JSONObject()
+            .put("envelope", envelope)
+            .put("moderator_pk_b64", moderatorPkB64)
+            .put("device_id", deviceId)
+            .put("grant_uses", uses)
+            .put("trusted_now", trustedNowUnixSecs)
+        val data = VigilNative.dataOf(VigilNative.verifyGrant(request.toString()))
+        return VigilVerifiedGrant(envelope, data.getJSONObject("grant"))
+    }
+
+    /** Let [verified] apply from now on, instead of the grants before. */
+    @Synchronized
+    fun useGrants(verified: List<VigilVerifiedGrant>) {
+        grants = verified
+    }
+
+    /** Take over the uses that are on disk now. */
+    @Synchronized
+    fun useGrantUses(saved: JSONObject?) {
+        grantUses = saved
+    }
+
+    @Synchronized
+    fun grant(id: String): VigilVerifiedGrant? = grants.firstOrNull { it.id == id }
+
+    /**
      * Enforce [policy] from now on. The caller has stored it, or an older one could be applied after a restart.
      *
      * [listPath] is the file with the list that the policy names. Without it, Rust blocks what the policy does
@@ -120,7 +176,7 @@ internal object VigilRuntimeState {
     fun lacksList(): Boolean = enforced?.let { it.policy.listToFetch != null && it.listPath == null } == true
 
     /**
-     * The verified policy and the time, for one decision. `null` when there is no policy, which means "block".
+     * The verified policy, the grants and the time, for one decision. `null` when there is no policy, which means "block".
      *
      * Rust looks at both clocks each time, so a wall clock that was changed counts at once. Throws when it
      * cannot say what time it is, which means "block" too.
@@ -138,9 +194,12 @@ internal object VigilRuntimeState {
                     .toString(),
             )
         }
+        val uses = grantUses?.takeIf { grants.isNotEmpty() }
         return Snapshot(
             policyJson = now.policy.policyJson,
             listPath = now.listPath,
+            grantsJson = if (uses == null) "[]" else JSONArray(grants.map { it.grant }).toString(),
+            grantUsesJson = uses?.toString(),
             trustedNowUnixSecs = reading.getLong("trusted_now"),
             clockTampered = reading.getBoolean("clock_tampered"),
         )
@@ -150,6 +209,8 @@ internal object VigilRuntimeState {
     @Synchronized
     internal fun clear() {
         enforced = null
+        grants = emptyList()
+        grantUses = null
         clock = null
     }
 }

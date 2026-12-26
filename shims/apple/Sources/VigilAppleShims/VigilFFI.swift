@@ -34,6 +34,8 @@ public struct VigilDNSDecision: Decodable, Sendable {
     public let echStripped: Bool
     public let tamperKind: String?
     public let tamperSeverity: String?
+    /// ID of a single-use grant that would open what is blocked, once its use has begun and is saved.
+    public let grantToBegin: String?
 
     enum CodingKeys: String, CodingKey {
         case action
@@ -43,6 +45,7 @@ public struct VigilDNSDecision: Decodable, Sendable {
         case echStripped = "ech_stripped"
         case tamperKind = "tamper_kind"
         case tamperSeverity = "tamper_severity"
+        case grantToBegin = "grant_to_begin"
     }
 }
 
@@ -53,6 +56,8 @@ public struct VigilSNIDecision: Decodable, Sendable {
     public let reason: String
     public let tamperKind: String?
     public let tamperSeverity: String?
+    /// ID of a single-use grant that would open what is blocked, once its use has begun and is saved.
+    public let grantToBegin: String?
 
     enum CodingKeys: String, CodingKey {
         case action
@@ -61,6 +66,7 @@ public struct VigilSNIDecision: Decodable, Sendable {
         case reason
         case tamperKind = "tamper_kind"
         case tamperSeverity = "tamper_severity"
+        case grantToBegin = "grant_to_begin"
     }
 }
 
@@ -71,6 +77,8 @@ public struct VigilURLDecision: Decodable, Sendable {
     public let reason: String
     public let tamperKind: String?
     public let tamperSeverity: String?
+    /// ID of a single-use grant that would open what is blocked, once its use has begun and is saved.
+    public let grantToBegin: String?
 
     enum CodingKeys: String, CodingKey {
         case allowed
@@ -79,6 +87,7 @@ public struct VigilURLDecision: Decodable, Sendable {
         case reason
         case tamperKind = "tamper_kind"
         case tamperSeverity = "tamper_severity"
+        case grantToBegin = "grant_to_begin"
     }
 }
 
@@ -137,6 +146,7 @@ public final class VigilFFI: Sendable {
     public func evaluateDNSPacket(
         policyJSON: String,
         grantsJSON: String = "[]",
+        grantUsesJSON: String? = nil,
         packet: Data,
         listsBlkB64: String? = nil,
         trustedNow: UInt64,
@@ -152,6 +162,9 @@ public final class VigilFFI: Sendable {
         if let listsBlkB64 {
             fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
         }
+        if let grantUsesJSON {
+            fields.append("\"grant_uses\":\(grantUsesJSON)")
+        }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_dns_packet)
     }
@@ -159,6 +172,7 @@ public final class VigilFFI: Sendable {
     public func evaluateSNI(
         policyJSON: String,
         grantsJSON: String = "[]",
+        grantUsesJSON: String? = nil,
         payload: Data? = nil,
         hostname: String? = nil,
         dstIP: String? = nil,
@@ -188,6 +202,9 @@ public final class VigilFFI: Sendable {
         if let listsBlkB64 {
             fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
         }
+        if let grantUsesJSON {
+            fields.append("\"grant_uses\":\(grantUsesJSON)")
+        }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_sni)
     }
@@ -216,6 +233,7 @@ public final class VigilFFI: Sendable {
     public func evaluateURL(
         policyJSON: String,
         grantsJSON: String = "[]",
+        grantUsesJSON: String? = nil,
         url: String,
         listsBlkB64: String? = nil,
         trustedNow: UInt64,
@@ -230,6 +248,9 @@ public final class VigilFFI: Sendable {
         ]
         if let listsBlkB64 {
             fields.append("\"lists_blk_b64\":\(Self.jsonStringLiteral(listsBlkB64))")
+        }
+        if let grantUsesJSON {
+            fields.append("\"grant_uses\":\(grantUsesJSON)")
         }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_url)

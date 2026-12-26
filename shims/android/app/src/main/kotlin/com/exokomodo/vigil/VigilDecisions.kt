@@ -1,0 +1,113 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// What the VPN service asks Rust about a packet. Nothing here uses an Android class, so the tests run it.
+
+package com.exokomodo.vigil
+
+import org.json.JSONObject
+
+/** The calls whose errors make the VPN service drop traffic. */
+internal enum class VigilFfiOperation(val label: String) {
+    DNS_QUERY("a DNS query"),
+    CONNECTION("a connection"),
+    CLOCK("a packet"),
+}
+
+/** What Rust flagged along with a decision. */
+internal data class VigilFinding(val kind: String, val severity: String, val reason: String)
+
+/**
+ * Has Rust decide, with the policy and the grants of a snapshot, and counts and reports what it says.
+ *
+ * [beginGrantUse] begins the use of a single-use grant and returns whether it applies now. [onError] and [onFinding]
+ * are called for each packet, so they have to bound what they send.
+ */
+internal class VigilDecisions(
+    private val beginGrantUse: (id: String) -> Boolean,
+    private val onError: (VigilFfiOperation, message: String) -> Unit,
+    private val onFinding: (VigilFinding) -> Unit,
+) {
+    /** The decision on a DNS query, or `null` when there is none and the query has to be dropped. */
+    fun dns(now: VigilRuntimeState.Snapshot, packet: ByteArray): JSONObject? {
+        VigilLiveCounters.count(VigilCounts.DNS_QUERIES)
+        return decide(VigilFfiOperation.DNS_QUERY, now, VigilCounts.DNS_BLOCKED, "dns_bypass_blocked") {
+            VigilNative.evaluateDnsPacket(
+                policyJson = it.policyJson,
+                grantsJson = it.grantsJson,
+                grantUsesJson = it.grantUsesJson,
+                packet = packet,
+                listPath = it.listPath,
+                trustedNow = it.trustedNowUnixSecs,
+                clockTampered = it.clockTampered,
+            )
+        }
+    }
+
+    /** The decision on a packet of a connection, or `null` when there is none and the packet has to be dropped. */
+    fun connection(
+        now: VigilRuntimeState.Snapshot,
+        payload: ByteArray,
+        dstIp: String,
+        dstPort: Int,
+        isUdp: Boolean,
+    ): JSONObject? =
+        decide(VigilFfiOperation.CONNECTION, now, VigilCounts.SNI_BLOCKED, "transport_bypass_blocked") {
+            VigilNative.evaluateSni(
+                policyJson = it.policyJson,
+                grantsJson = it.grantsJson,
+                grantUsesJson = it.grantUsesJson,
+                payload = payload,
+                dstIp = dstIp,
+                dstPort = dstPort,
+                isUdp = isUdp,
+                listPath = it.listPath,
+                trustedNow = it.trustedNowUnixSecs,
+                clockTampered = it.clockTampered,
+            )
+        }
+
+    private fun decide(
+        operation: VigilFfiOperation,
+        now: VigilRuntimeState.Snapshot,
+        blockedCounter: String,
+        defaultReason: String,
+        ask: (VigilRuntimeState.Snapshot) -> JSONObject,
+    ): JSONObject? {
+        val decision = try {
+            val first = VigilNative.dataOf(ask(now))
+            val again = first.stringOrNull("grant_to_begin")
+                ?.takeIf(beginGrantUse)
+                ?.let { VigilRuntimeState.snapshot() }
+            if (again == null) first else VigilNative.dataOf(ask(again))
+        } catch (refusal: VigilRefusal) {
+            onError(operation, refusal.message)
+            return null
+        } catch (problem: Exception) {
+            onError(operation, problem.javaClass.simpleName)
+            return null
+        } catch (problem: LinkageError) {
+            onError(operation, problem.javaClass.simpleName)
+            return null
+        }
+        decision.stringOrNull("tamper_kind")?.let { kind ->
+            onFinding(
+                VigilFinding(
+                    kind,
+                    decision.stringOrNull("tamper_severity") ?: "HIGH_TAMPER",
+                    decision.stringOrNull("reason") ?: defaultReason,
+                ),
+            )
+        }
+        countBlocked(decision, blockedCounter)
+        return decision
+    }
+
+    /** Count a [decision] to block under [counter], and as an attempt to get around the filter if Rust says so. */
+    private fun countBlocked(decision: JSONObject, counter: String) {
+        if (decision.optString("action", "block") != "block") return
+        VigilLiveCounters.count(counter)
+        if (decision.stringOrNull("tamper_kind")?.startsWith("BYPASS_") == true) {
+            VigilLiveCounters.count(VigilCounts.BYPASS_BLOCKED)
+        }
+    }
+}

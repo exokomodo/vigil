@@ -52,6 +52,26 @@ impl GrantUses {
         }
     }
 
+    /// Which of `grants` can apply at `now`, and which would only once their use begins. Those that are spent are in
+    /// neither.
+    #[must_use]
+    pub fn split(
+        &self,
+        grants: Vec<UnlockGrant>,
+        now: u64,
+    ) -> (Vec<UnlockGrant>, Vec<UnlockGrant>) {
+        let (recorded, mut open): (Vec<_>, Vec<_>) = grants.into_iter().partition(records_use);
+        let mut unused = Vec::new();
+        for grant in recorded {
+            match self.of(&grant, now) {
+                GrantUse::Running => open.push(grant),
+                GrantUse::Unused => unused.push(grant),
+                GrantUse::Spent => {}
+            }
+        }
+        (open, unused)
+    }
+
     /// The end of the use of the grant with this ID, if it has begun.
     #[must_use]
     pub fn ends_at(&self, grant_id: &str) -> Option<u64> {
@@ -119,6 +139,32 @@ mod tests {
         assert_eq!(uses.of(&grant, end + 1), GrantUse::Spent);
         uses.begin(&grant, end + 1);
         assert_eq!(uses.of(&grant, end + 1), GrantUse::Spent);
+    }
+
+    #[test]
+    fn only_a_running_use_applies() {
+        let named = |id: &str, scope, single_use| UnlockGrant {
+            grant_id: id.to_owned(),
+            single_use,
+            ..grant(scope, 10 * SINGLE_USE_SECS)
+        };
+        let grants = vec![
+            named("open", site(), false),
+            named("pause", GrantScope::PauseFiltering, true),
+            named("running", site(), true),
+            named("spent", site(), true),
+            named("unused", site(), true),
+        ];
+        let uses = GrantUses(BTreeMap::from([
+            ("running".to_owned(), NOW + 60),
+            ("spent".to_owned(), NOW - 1),
+        ]));
+        let ids = |grants: Vec<UnlockGrant>| -> Vec<String> {
+            grants.into_iter().map(|grant| grant.grant_id).collect()
+        };
+        let (open, unused) = uses.split(grants, NOW);
+        assert_eq!(ids(open), ["open", "pause", "running"]);
+        assert_eq!(ids(unused), ["unused"]);
     }
 
     #[test]

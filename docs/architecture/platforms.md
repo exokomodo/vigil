@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats and policy sync. No grants, no traffic forwarding. Tried in an emulator, never on a phone |
+| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, policy sync and grants. No traffic forwarding. Tried in an emulator, never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, policy sync, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, policy sync, grants, the decisions, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -121,8 +121,7 @@ the same way. The Apple shims bound what Rust flags along with a decision like t
 
 The C ABI has what a device client needs to enroll, sign requests and heartbeats, keep trusted time and check
 grants. The Linux daemon uses the same code in `vigil-core` for the enrollment answer, trusted time, the check of a
-grant and the choice of the next sequence number. **Of the shims, only the Android app calls these functions**, all but
-the two for grants. The Apple shims count trusted time forward from the time that came with the policy, on a
+grant and the choice of the next sequence number. **Of the shims, only the Android app calls these functions**. The Apple shims count trusted time forward from the time that came with the policy, on a
 monotonic clock, and do not notice that the wall clock was changed.
 
 - **The device's private key does not cross the boundary.** A `prepare` function returns the bytes to sign. The
@@ -140,8 +139,9 @@ monotonic clock, and do not notice that the wall clock was changed.
   overwrite a newer one. State that cannot be read blocks, and is not replaced by an empty one.
 - **A heartbeat with a missing counter or an unknown field is refused** before it is signed.
 - **`clock_verified` in a heartbeat comes from the clock state**, whatever the caller writes there.
-- **A single-use grant is not limited by the evaluation functions.** The caller begins its use with
-  `vigil_ffi_begin_grant_use` and saves that first. No use begins while the clock counts as tampered with.
+- **The evaluation functions limit a single-use grant only if they get the saved uses** (`grant_uses`). Such a grant then
+  opens nothing before its use has begun. If it would open what is blocked, the answer names it in `grant_to_begin`. The
+  caller begins its use with `vigil_ffi_begin_grant_use`, saves that and asks again. No use begins while the clock counts as tampered with.
 
 Fetching over the network, storing, and the time between two heartbeats are left to the client.
 
@@ -636,13 +636,21 @@ the list does not come. The first policy does not wait: until its list is here, 
 that is not here is asked for again with each heartbeat. The app looks only for the list of the policy that waits, or else of
 the one in force. Lists that neither needs are deleted when a policy takes effect.
 
+**Grants.** When the answer to a heartbeat names grants, the app fetches them, and Rust checks each one: the pinned
+moderator's signature, the device, the time and whether it was used. One that is refused does not affect the others. If the
+moderator did not sign it, or this version cannot read it, the app reports it once, so that the server can say
+[which grant was refused](./server.md#whether-the-device-has-the-grant). The [use of a single-use
+grant](./protocol.md#single-use-grants) begins with the first DNS query or connection that would be blocked without it, and is
+on disk before the grant opens anything. If it cannot be saved, or the saved uses cannot be read, the grant opens nothing.
+Grants are not saved. After a restart they apply again from the first heartbeat on, except those that are used up. A pause
+opens sites. Heartbeats, events and counters go on during it, and ways around the filter stay blocked.
+
 **Known limits today.**
 
 - Rust verifies the stored policy again at each start. Without a policy the VPN service drops all packets and reports it.
-- Nothing fetches grants, so a pause or an exception that the moderator signs has no effect.
+- A grant changes only what Rust decides. An allowed connection still goes nowhere, because nothing forwards it.
 - Rust looks at the clock for each decision, so a wall clock that was changed counts at once. The report goes out with the next
   heartbeat. If Rust cannot say what time it is, the packet is dropped and that is reported.
-- While a list is missing, each undecided name that is blocked is reported, and nothing bounds how many reports that makes.
 - The list of the policy in force stays in memory, which takes about 15 to 20 MB.
 - Rust checks the moderator key before it is pinned. A key that it refuses is not stored, no locks are applied, and
   that is reported.
@@ -652,7 +660,8 @@ the one in force. Lists that neither needs are deleted when a policy takes effec
 - The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
 - Tamper events wait in a local preferences file for the next heartbeat, also severe ones. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
-  repeat within the same second, are written asynchronously. What Rust flags is not rate-bounded here.
+  repeat within the same second, are written asynchronously. What Rust flags with a decision, such as names that are blocked because a list is missing, goes out at once the first
+  time. What follows is counted, and one report a minute says how often. What was counted since the last one is lost if Android ends the app.
 - Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
   over TLS count as attempts to get around the filter.
 - There is no app screen and no usage reporting (#31).
