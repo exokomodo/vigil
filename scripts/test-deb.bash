@@ -18,7 +18,7 @@ fail() {
 # --- On this machine: build the system, start it, and wait for its verdict ---
 
 outside() {
-  local work root next version suite status=0 options=()
+  local work root next later version suite status=0 options=()
   for tool in debootstrap systemd-nspawn dpkg-deb; do
     command -v "${tool}" >/dev/null || fail "this test needs ${tool}"
   done
@@ -44,13 +44,16 @@ outside() {
   cp "$1" "${root}/test/first.deb"
   cp "$2/vigil-server" "${root}/test/"
   cp "${BASH_SOURCE[0]}" "${root}/test/test-deb.bash"
+  cp -r "$(dirname "${BASH_SOURCE[0]}")/../crates/vigil-daemon/templates/earlier" "${root}/test/"
 
-  # The same files under a higher version stand in for the next release.
+  # The same files under higher versions stand in for the next two releases.
   next="${work}/next"
   dpkg-deb --raw-extract "$1" "${next}"
   version=$(dpkg-deb --field "$1" Version)
-  sed -i "s/^Version: .*/Version: ${version}+next/" "${next}/DEBIAN/control"
-  dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/next.deb" >/dev/null
+  for later in next next2; do
+    sed -i "s/^Version: .*/Version: ${version}+${later}/" "${next}/DEBIAN/control"
+    dpkg-deb --root-owner-group -Znone --build "${next}" "${root}/test/${later}.deb" >/dev/null
+  done
 
   cat >"${root}/etc/systemd/system/vigil-deb-test.service" <<'EOF'
 [Unit]
@@ -121,6 +124,7 @@ rules() { nft list table inet vigil >/dev/null 2>&1; }
 mode() { stat --format '%a %U:%G' "$1"; }
 
 none_exists() { for file; do [[ ! -e ${file} ]] || return 1; done; }
+is_packaged() { cmp --silent "$1" /usr/share/vigil-daemon/firefox-policies.json && [[ $(mode "$1") == "644 root:root" ]]; }
 all_filled() { for file; do [[ -s ${file} ]] || return 1; done; }
 
 api() {
@@ -137,7 +141,7 @@ same_device() {
 }
 
 inside() {
-  local pid seq before password user device second second_token request restarts
+  local pid seq before changed linked below other password user device second second_token request restarts
   finish() {
     local status=$?
     if ((status != 0)); then
@@ -179,11 +183,20 @@ inside() {
   rm "${firefox}"
   packages install /test/first.deb
   for policy in "${firefox}" "${firefox_based[@]}"; do
-    cmp "${policy}" /usr/share/vigil-daemon/firefox-policies.json || fail "${policy} is not the packaged policy"
+    is_packaged "${policy}" || fail "${policy} is not the packaged policy"
   done
   jq --exit-status '.DnsOverHttpsMode == "off"' "${chromium[@]}" >/dev/null || fail "a Chromium policy is missing"
   jq --exit-status .TorDisabled /etc/brave/policies/managed/vigil.json >/dev/null || fail "Brave got another browser's policy"
   ok "the policies for all browsers are in place"
+
+  step "Install over the Firefox policies of earlier versions"
+  local policy earlier
+  for earlier in /test/earlier/firefox-policies-*.json; do
+    cp "${earlier}" "${firefox}"
+    packages install --reinstall /test/first.deb
+    is_packaged "${firefox}" || fail "${earlier} was not replaced"
+  done
+  ok "each of them is replaced"
 
   step "Enroll with a real server"
   cd /test
@@ -292,7 +305,32 @@ inside() {
   restarts=$(events DAEMON_KILLED_RESTARTED)
   pid=$(property MainPID)
   seq=$(devices '.[0].last_heartbeat_seq')
+  # In this order: untouched, changed, a link, below a link, and of another program.
+  read -r changed linked below other <<<"${firefox_based[*]}"
+  cp "${earlier}" "${firefox}"
+  jq '.policies.DisablePocket = true' "${earlier}" >"${changed}"
+  cp "${earlier}" /test/linked.json
+  ln -sf /test/linked.json "${linked}"
+  mv "${below%/*}" /test/below
+  cp "${earlier}" "/test/below/${below##*/}"
+  ln -s /test/below "${below%/*}"
+  echo '{"policies": {"DisablePocket": true}}' >"${other}"
+  sha256sum "${firefox_based[@]}" >/test/kept
   packages install /test/next.deb
+  is_packaged "${firefox}" || fail "the untouched Firefox policy was not replaced"
+  said "${firefox} was from an earlier version"
+  none_exists "${firefox%/*}"/*.vigil-new || fail "a temporary file was left"
+  ok "the untouched policy of the earlier version is replaced"
+  sha256sum --check --status /test/kept || fail "a policy that is not only Vigil's was replaced"
+  [[ -L ${linked} && -L ${below%/*} ]] || fail "a link was replaced"
+  for policy in "${firefox_based[@]}"; do
+    said "${policy} differs"
+  done
+  ok "a changed one, a link, one below a link and one of another program stay, and the package says so"
+  unlink "${linked}"
+  unlink "${below%/*}"
+  mkdir "${below%/*}"
+  cp /usr/share/vigil-daemon/firefox-policies.json "${linked}"
   [[ $(dpkg-query --show --showformat '${Version}' vigil-daemon) == *+next ]] || fail "it was not upgraded"
   running || fail "the daemon does not run after the upgrade"
   [[ $(property MainPID) != "${pid}" ]] || fail "the old daemon still runs"
@@ -304,6 +342,25 @@ inside() {
   restart_reported() { [[ $(events DAEMON_KILLED_RESTARTED) -gt ${restarts} ]]; }
   wait_for "the restart was reported" 15 restart_reported
   same_device
+
+  step "Upgrade again"
+  # Two files are missing now, and one is still changed.
+  rm "${other}"
+  none_exists "${below}" "${other}" || fail "the test did not remove the files"
+  before=$(stat --format '%i %Y' "${firefox}" "${linked}")
+  seq=$(devices '.[0].last_heartbeat_seq')
+  packages install /test/next2.deb
+  is_packaged "${below}" && is_packaged "${other}" || fail "a missing Firefox policy was not installed"
+  ok "missing policies are installed"
+  [[ $(stat --format '%i %Y' "${firefox}" "${linked}") == "${before}" ]] || fail "a current policy was written again"
+  ! grep -qF -e "${firefox}" -e "${linked}" /test/output || fail "the package mentioned a current policy"
+  ok "current policies are not touched"
+  grep "${changed}\$" /test/kept | sha256sum --check --status || fail "the changed policy was replaced"
+  said "${changed} differs"
+  ok "the changed one still stays"
+  wait_for "it reports again" 30 heartbeat_after "${seq}"
+  same_device
+  cp /usr/share/vigil-daemon/firefox-policies.json "${changed}"
 
   step "Remove the package without a release"
   packages remove vigil-daemon
@@ -327,7 +384,7 @@ inside() {
 
   step "Install again"
   seq=$(devices '.[0].last_heartbeat_seq')
-  packages install /test/next.deb
+  packages install /test/next2.deb
   wait_for "it reports again without being told to start" 30 heartbeat_after "${seq}"
   same_device
 
@@ -348,7 +405,7 @@ inside() {
   [[ $(mode "${releases}") == "600 root:root" ]] || fail "the record is $(mode "${releases}")"
   ok "the unit restored the resolver and the browsers, and recorded that"
   ln -s /dev/null "/etc/systemd/system/${unit}"
-  packages install --reinstall /test/next.deb
+  packages install --reinstall /test/next2.deb
   said "not enrolled"
   said "/etc/systemd/system/${unit} overrides"
   none_exists "${firefox}" "${firefox_based[@]}" || fail "installing over a released device brought policies back"

@@ -129,7 +129,8 @@ impl ChromiumBrowser {
 /// locked off, no add-ons that can set a proxy, and no private windows.
 pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
 
-/// What [`FIREFOX_POLICY_TEMPLATE`] was before, oldest first. Such a file is still Vigil's own.
+/// What [`FIREFOX_POLICY_TEMPLATE`] was before, oldest first. Such a file is still Vigil's own. The Debian package
+/// replaces it on an upgrade, by what is in the directory.
 const EARLIER_FIREFOX_POLICIES: [&str; 4] = [
     include_str!("../templates/earlier/firefox-policies-1.json"),
     include_str!("../templates/earlier/firefox-policies-2.json"),
@@ -280,6 +281,34 @@ mod tests {
             json!({ "*": { "blocked_permissions": ["proxy"] } })
         );
         assert_eq!(policies["DisablePrivateBrowsing"], true);
+    }
+
+    #[test]
+    fn the_firefox_policy_is_kept_when_it_changes() {
+        use sha2::{Digest as _, Sha256};
+        let known = "3e18ada5bfc8f9759bf2da2795a6de4c07a4d488af229828abb522f22c0e9804";
+        let digest = Sha256::digest(FIREFOX_POLICY_TEMPLATE);
+        let now: Vec<String> = digest.iter().map(|byte| format!("{byte:02x}")).collect();
+        assert_eq!(
+            now.concat(),
+            known,
+            "copy the old firefox-policies.json to templates/earlier/ and add it to EARLIER_FIREFOX_POLICIES, \
+             or upgrades leave it in place; then change this hash"
+        );
+        assert!(!EARLIER_FIREFOX_POLICIES.contains(&FIREFOX_POLICY_TEMPLATE));
+
+        let dir = concat!(env!("CARGO_MANIFEST_DIR"), "/templates/earlier");
+        let files = std::fs::read_dir(dir).expect("directory");
+        let mut files: Vec<String> = files
+            .map(|file| std::fs::read_to_string(file.expect("file").path()).expect("text"))
+            .collect();
+        let mut listed = EARLIER_FIREFOX_POLICIES.to_vec();
+        files.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(
+            files, listed,
+            "the package and the daemon know the same ones"
+        );
     }
 
     #[test]

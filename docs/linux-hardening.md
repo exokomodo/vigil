@@ -52,7 +52,7 @@ continue with the [system resolver](#system-resolver). What it installs:
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
 | `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera and Whale in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
-| `/etc/<name>/policies/policies.json` for Firefox, LibreWolf, Zen, Waterfox and Floorp | Browser policies, each only if there was none. An existing file is left alone and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
+| `/etc/<name>/policies/policies.json` for Firefox, LibreWolf, Zen, Waterfox and Floorp | Browser policies. A file that is exactly what an earlier version of Vigil wrote is replaced. Any other one is left alone, also one behind a link, and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
 
 **Upgrading** restarts the daemon and keeps the settings and the device. The Moderator sees a
 `DAEMON_KILLED_RESTARTED` event, as after any restart.
@@ -281,7 +281,7 @@ done
 
 **Add-ons that set a proxy.** In Firefox and the browsers built on it, add-ons cannot set a proxy from Firefox 153 on. So proxy and VPN add-ons stop working, and so does any other that requires the permission `proxy`. The browser turns off those that are installed. All others stay as they are, and so do themes, dictionaries and language packs. After a release, such an add-on may have to be installed again. Earlier versions, such as Firefox ESR 140, do not know the setting. If an administrator adds an entry under `ExtensionSettings` for one add-on, it replaces the entry for all, so it needs `"blocked_permissions": ["proxy"]` too. Without that, Vigil reports the settings as changed.
 
-**Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. The Debian package replaces files that nobody changed for the Chromium browsers. It leaves every existing file of the Firefox browsers and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
+**Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. The Debian package replaces files that nobody changed for the Chromium browsers. For the Firefox browsers it replaces a file that is exactly what an earlier version of Vigil wrote. It leaves any other one, such as one with `--search-engine`, and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
 
 Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. The Flatpak packages of Chromium and Firefox do not read these files (#426). [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
 
