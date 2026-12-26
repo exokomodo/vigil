@@ -39,6 +39,7 @@ pub mod sensitive_apps;
 pub mod silence_limits;
 pub mod site_request;
 pub mod sni;
+pub mod starter_sites;
 pub mod unlisted_sites;
 pub mod url_filter;
 pub mod usage;
@@ -174,6 +175,7 @@ pub use sni::{
     SniError, SniParseResult, build_test_client_hello_handshake, extract_client_hello_sni,
     extract_handshake_sni, wrap_tls_records,
 };
+pub use starter_sites::is_starter_site;
 pub use unlisted_sites::{
     MAX_HELPER_HOSTS, MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, UnlistedSites,
     UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites,

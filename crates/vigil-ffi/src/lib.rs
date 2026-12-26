@@ -400,6 +400,12 @@ fn decision_reason_label(reason: &DecisionReason) -> String {
         }
         DecisionReason::ClockTamperFailClosed => "clock_tamper_fail_closed".to_owned(),
         DecisionReason::BlocklistMissing => "blocklist_missing".to_owned(),
+        DecisionReason::StarterSite => "starter_site".to_owned(),
+        DecisionReason::KnownSite => "known_site".to_owned(),
+        DecisionReason::HelperHost => "helper_host".to_owned(),
+        DecisionReason::LearningWeek => "learning_week".to_owned(),
+        DecisionReason::KnownSitesMissing => "known_sites_missing".to_owned(),
+        DecisionReason::NotListed => "not_listed".to_owned(),
         DecisionReason::DefaultAllow => "default_allow".to_owned(),
     }
 }

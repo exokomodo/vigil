@@ -9,6 +9,7 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 - `site-categories.toml` — Well-known websites and the app category that each is mainly for. The browser extension has a copy.
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.
 - `shared-domains.toml` — Hosting domains under which anybody can have a site. A request for everything under one is refused.
+- `starter-sites.toml` — What stays open when a policy blocks every site that nobody listed: time, certificate checks and system updates. No client enforces such a policy yet.
 - `list-sources.toml` — Where `vigilctl fetch-lists` downloads lists of sites, how it checks them, and places to get help that no list may block. The lists themselves are not here, except the next five.
 - `search-engines.txt` — Search engines for the category `search-engines`, which `vigilctl fetch-lists` downloads like the other lists.
 - `ai-companions.txt`, `ai-assistants.txt` — AI tools for the categories `ai-companions` and `ai-assistants`, downloaded in the same way. The first is blocked in every starter profile. Each file says what decides where a tool belongs, and when somebody last looked. Look again every three months.

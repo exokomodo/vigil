@@ -1,0 +1,64 @@
+# Names that stay open when a policy blocks every site that nobody listed, also without the list of known sites.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# What a device needs to get out of trouble, and nothing else. Two more kinds of names count, which are not repeated
+# here: the names that SafeSearch answers with (`safesearch.toml`) and places to get help (`help_sites` in
+# `list-sources.toml`). A denial by name and a denied category still win.
+#
+# Every client has these names, and no ally chooses them. Before you add one, look at what it serves: it must not be a
+# site to read, show other sites, or hold files that anybody can upload. `*.` covers the name and everything below it.
+
+schema_version = 1
+license = "CC0-1.0"
+
+sites = [
+    # Time
+    "*.pool.ntp.org",
+    "ntp.ubuntu.com",
+    "time.cloudflare.com",
+    "time.google.com",
+    "time.nist.gov",
+
+    # Certificate checks: whether one is revoked, and the certificates between it and its root
+    "*.amazontrust.com",
+    "*.c.lencr.org",
+    "*.i.lencr.org",
+    "c.pki.goog",
+    "cacerts.digicert.com",
+    "crl.entrust.net",
+    "crl.globalsign.com",
+    "crl.godaddy.com",
+    "crl.sectigo.com",
+    "crl.usertrust.com",
+    "crl3.digicert.com",
+    "crl4.digicert.com",
+    "crt.sectigo.com",
+    "crt.usertrust.com",
+    "i.pki.goog",
+    "o.pki.goog",
+    "ocsp.comodoca.com",
+    "ocsp.digicert.com",
+    "ocsp.entrust.net",
+    "ocsp.globalsign.com",
+    "ocsp.godaddy.com",
+    "ocsp.sectigo.com",
+    "ocsp.usertrust.com",
+    "secure.globalsign.com",
+
+    # System updates of Linux distributions. Only the Linux daemon is meant to enforce this mode so far. openSUSE is
+    # missing, because its servers also hold the packages that anybody can upload.
+    "*.archive.ubuntu.com",
+    "cdn.fwupd.org",
+    "cdn.redhat.com",
+    "changelogs.ubuntu.com",
+    "deb.debian.org",
+    "dl.fedoraproject.org",
+    "esm.ubuntu.com",
+    "fastly.mirror.pkgbuild.com",
+    "geo.mirror.pkgbuild.com",
+    "mirrors.fedoraproject.org",
+    "packages.linuxmint.com",
+    "ports.ubuntu.com",
+    "security.debian.org",
+    "security.ubuntu.com",
+]
