@@ -128,6 +128,7 @@ fn build_gateway_fixtures() -> (PolicyBundle, Vec<u8>, HashMap<String, Vec<u8>>)
             youtube: SafeSearchLevel::Moderate,
             bing: SafeSearchLevel::Strict,
             duckduckgo: SafeSearchLevel::Strict,
+            ..SafeSearchConfig::default()
         },
         categories: CategoriesConfig {
             deny: vec!["adult".to_owned()],

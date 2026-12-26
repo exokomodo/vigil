@@ -20,7 +20,7 @@ use vigil_core::{
 };
 use vigil_daemon::{
     DaemonAgent, DaemonError, DnsProxyError, EnrollOptions, InMemoryFirewallBackend,
-    NftablesConfig, StateStore, UpstreamResolver,
+    NftablesConfig, StateError, StateStore, UpstreamResolver,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock as _};
 use vigil_server::db::{Database, DeviceRecord, PolicyRecord, UnlockGrantRecord};
@@ -397,6 +397,13 @@ impl World {
 
     /// Start again without a token, as after a restart.
     pub async fn restart(&self, dir: &Path, now: u64) -> Result<DaemonAgent, DaemonError> {
+        // A program that a test beside this one is just starting has the lock file open for a moment.
+        for _ in 0..50 {
+            if !matches!(StateStore::open(dir), Err(StateError::InUse(_))) {
+                break;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
         self.start_with(dir, self.options(String::new()), 0, now)
             .await
     }

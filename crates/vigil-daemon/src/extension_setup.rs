@@ -51,11 +51,14 @@ pub fn setup_files(
     state: &DaemonState,
     helper_path: &str,
 ) -> Result<[SetupFile; 2], String> {
-    let keys = json!({
+    let mut keys = json!({
         "device_id": state.device_id,
         "ally_public_key": state.moderator_pk_b64,
         "server_public_key": state.server_pk_b64,
     });
+    if let Some(user_id) = &state.user_id {
+        keys["user_id"] = json!(user_id);
+    }
     let mut helper = json!({
         "name": HELPER_NAME,
         "description": "Vigil: carries signed exceptions from vigil-daemon to the extension",
@@ -164,8 +167,11 @@ mod tests {
             manifest["browser_specific_settings"]["gecko"]["id"],
             FIREFOX_EXTENSION_ID
         );
+        let mut state = state();
+        state.user_id = Some("usr_sam".to_owned());
         let [settings, helper] =
-            setup_files(ExtensionBrowser::Firefox, None, &state(), HELPER).expect("files");
+            setup_files(ExtensionBrowser::Firefox, None, &state, HELPER).expect("files");
+        assert_eq!(settings.content["data"]["user_id"], "usr_sam");
         assert_eq!(settings.content["name"], FIREFOX_EXTENSION_ID);
         assert_eq!(settings.content["data"]["device_id"], "dev_1");
         assert_eq!(

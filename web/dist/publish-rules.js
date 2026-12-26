@@ -48,6 +48,7 @@ export function readRules(text, nowSecs) {
     const deny = Array.isArray(categories.deny) ? categories.deny : [];
     const digest = categories.list_bundle_sha256;
     const domains = objectOf(policy.domains);
+    const safesearch = objectOf(policy.safesearch);
     return {
         envelope,
         userId: user_id,
@@ -59,6 +60,7 @@ export function readRules(text, nowSecs) {
         list: typeof digest === "string" && deny.length > 0 ? digest.trim().toLowerCase() : null,
         allowedSites: countOf(domains.allow),
         blockedSites: countOf(domains.deny),
+        searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
     };
 }
 /** Why these rules cannot be published for the people and devices that the moderator sees. */
@@ -104,6 +106,9 @@ export function summaryLines(rules, users, devices) {
                 ? `Meant to be blocked: ${denied}. The rules name no list of sites, so nothing blocks these yet.`
                 : `Blocked: ${denied}. The rules name a list of sites, which you have to choose below.`,
         `Sites named in the rules: ${rules.allowedSites} allowed, ${rules.blockedSites} blocked.`,
+        rules.searchesOff.length === 0
+            ? "Image and video search stay on."
+            : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
     ];
 }
 /** Uploads the list first, so that no device is told to use a list that the server does not have. */

@@ -109,7 +109,7 @@ do not notice that the wall clock was changed.
 | Policy section | Linux daemon | Apple and Android shims | Browser extension |
 | --- | --- | --- | --- |
 | `domains` | Yes | Yes | Yes |
-| `safesearch` | Yes, in DNS | Yes, in DNS | No |
+| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension), on Linux |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
@@ -122,7 +122,8 @@ do not notice that the wall clock was changed.
   On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). The Apple and
   Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
-- The extension takes its settings from managed browser storage, not from a signed policy.
+- The extension takes its settings from managed browser storage. Only the switches in `safesearch` come from the signed
+  policy.
 
 ## Linux
 
@@ -141,14 +142,15 @@ do not notice that the wall clock was changed.
   neither sent nor routed by the host, so the table does not filter them. The
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
-- With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`). It
-  sends the last time that the server signed, the signed `allow_domain` and `pause_filtering` grants, and the ends of
-  the single uses that have begun, whenever they change. It takes two messages. One is that the use of a single-use
-  grant has begun. Any local account can send it, which only ends that grant sooner. The other is whether the user looks
-  at the browser. It goes into the screen time of today below and nowhere else. Offline codes are not sent. The browser
-  starts `vigil-browser-helper` as the user, and that only
-  copies between the browser and the socket. Any local account can connect and read the grants, with their reasons,
-  so it is off until an administrator [turns it on](../linux-hardening.md#exceptions-in-the-browser-extension).
+- With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`).
+  It sends the last time that the server signed, the signed policy in force, the signed `allow_domain` and
+  `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes two
+  messages. One is that the use of a single-use grant has begun. Any local account can send it, which only ends that
+  grant sooner. The other is whether the user looks at the browser. It goes into the screen time of today below and
+  nowhere else. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
+  names, and the grants, with their reasons, so it is off until an administrator [turns it
+  on](../linux-hardening.md#exceptions-in-the-browser-extension).
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
   `seat0`, and for an X11 session asks `xprop` for the process and the class of the focused window and reads the
   name of the process from `/proc`. It never reads a window title. `identify_app` in `vigil-core` goes by the class
@@ -500,17 +502,22 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
 - `filter.ts` holds the rules: domains, URL paths and search terms.
 - `media-search.ts` holds the addresses of image and video search for Google, DuckDuckGo, Bing, Brave Search, Yahoo,
-  Yandex, Startpage and Ecosia. The managed settings `block_image_search` and `block_video_search` block them. Both
-  are off unless set. With image search blocked, `pictures.css` also hides the pictures among ordinary results, harmless
-  ones included. For Google, Bing and Yandex that is below `/search`, and for the others on every page of the engine.
+  Yandex, Startpage and Ecosia. `block_image_search` and `block_video_search` block them, each if the managed
+  settings or the [signed policy](./protocol.md#image-and-video-search) turn it on. Both are off otherwise. With
+  image search blocked, `pictures.css` also hides the pictures among ordinary results, harmless ones included. For
+  Google, Bing and Yandex that is below `/search`, and for the others on every page of the engine.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
   list. They are among the `help_sites` in `data/list-sources.toml`.
-- `daemon-link.ts` gets an ally's grants from the daemon, if the managed settings have the public keys of the ally
-  and the server (`ally_public_key`, `server_public_key`) and the `device_id`. The browser starts
-  `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
+- `daemon-link.ts` gets an ally's grants and the signed policy from the daemon, if the managed settings have the
+  public keys of the ally and the server (`ally_public_key`, `server_public_key`) and the `device_id`. The browser
+  starts `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
   `allow_domain` opens a site with its paths, searches and pictures, and `pause_filtering` opens everything. Grants
   are never stored, and none counts when the daemon is gone, when the last signed time is over an hour old, or when
-  the clock of the computer is more than 5 minutes off. The extension sends the daemon nothing.
+  the clock of the computer is more than 5 minutes off. Of the policy it applies the two switches for image and
+  video search, and nothing else yet. It stores those with the version, so they stay when the daemon is gone and
+  when the policy has expired. Only a higher version for the same user replaces them. That is the `user_id` of the
+  managed settings, or without one the user of the first policy that arrived. The daemon leaves out a policy that
+  takes more than 500,000 bytes in the message, and logs that. The extension then keeps the switches it had.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
   tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
@@ -520,12 +527,12 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
 `crates/vigil-core/src/url_filter.rs`, `usage.ts` reimplements `RegistrableDomain::from_host`, and `grants.ts`
-reimplements `verify_grant` and `verify_server_time`, so a change to one needs the same change in the other.
+reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a change to one needs the same change in the other.
 
 **Known limits today.**
 
-- Settings come from managed browser storage (`managed_schema.json`). Their signature is not
-  checked. The extension does not contact the server or report events. The usage it keeps per website is therefore never sent (#32). The Linux daemon
+- Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
+  and video search come from the signed policy too. The extension does not contact the server or report events. The usage it keeps per website is therefore never sent (#32). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. Limits on apps
   still go by the app.
@@ -537,11 +544,13 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
   that is open when a grant ends stays until it is loaded again or changes its address.
 - When it blocks one of the search engines above, the block page names those of DuckDuckGo, Google and Bing that its
   own settings leave open. It does not know what the policy blocks on the network.
-- The image and video switches know only the engines above, and an engine may change its addresses. They are managed
-  settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
-  then only the pictures are hidden. Pictures that a style sheet draws, or that are in a
-  shadow root or an embedded frame of another website, are not hidden. With only video search blocked, ordinary
-  results still show videos.
+- The image and video switches know only the engines above, and an engine may change its addresses. Those of the
+  signed policy reach only an extension that is
+  [connected](../linux-hardening.md#exceptions-in-the-browser-extension) to the Linux daemon, from the first time
+  that the daemon hands them over. No other client applies them. Startpage may leave the kind of search out of its
+  address, and then only the pictures are hidden. Pictures that a style sheet draws, or that are in a shadow root or
+  an embedded frame of another website, are not hidden. With only video search blocked, ordinary results still show
+  videos.
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
 

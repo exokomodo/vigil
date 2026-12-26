@@ -60,7 +60,7 @@ Linux is the only platform with a working device client. This is a summary: the 
 - **macOS:** posture status, the hardening bundle and the menu bar app work. Filtering does not: the network extension never receives a policy, and blocks all external traffic without one.
 - **Windows:** no filtering. The rule compiler and policy templates exist, but the native backend is a placeholder that returns an error.
 - **Android, iOS and iPadOS:** no usable client. The shims cannot enroll, sync a policy, send heartbeats or forward allowed traffic. The server's Apple MDM support is partial.
-- **Browser extension:** filters URL paths and searches from managed browser settings, not from the signed policy.
+- **Browser extension:** filters URL paths and searches from managed browser settings. From the signed policy it takes only the switches for image and video search, on Linux.
 - **DNS gateway:** answers DNS over HTTPS with one default profile. Per-device profiles, DNS over TLS, WireGuard setup and the gateway witness check are not connected.
 - **On-device AI:** a library that no client uses, without a trained model.
 

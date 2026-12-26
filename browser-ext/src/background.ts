@@ -8,7 +8,7 @@
 import { DaemonLink, type Exceptions, type LinkHost, type NativePort } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents, type ExtensionPolicy } from "./filter.js";
-import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
+import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
 import { readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
@@ -112,6 +112,7 @@ let policy = loadPolicy();
 
 const TIME_KEY = "vigil_time";
 const USES_KEY = "vigil_grant_uses";
+const RULES_KEY = "vigil_signed_rules";
 const linkHost: LinkHost = {
   connect: (name) => chrome.runtime.connectNative(name),
   // Reading the error marks it as handled. There is one whenever the daemon does not run.
@@ -120,6 +121,8 @@ const linkHost: LinkHost = {
   saveTime: (time) => chrome.storage.local.set({ [TIME_KEY]: time }),
   loadUses: async () => (await chrome.storage.local.get(USES_KEY))[USES_KEY],
   saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
+  loadRules: async () => (await chrome.storage.local.get(RULES_KEY))[RULES_KEY],
+  saveRules: (rules) => chrome.storage.local.set({ [RULES_KEY]: rules }),
 };
 let link: DaemonLink | null = null;
 /** The category of the page that the user looks at, or null if they do not look at this browser. */
@@ -178,6 +181,21 @@ async function isExcepted(url: string, current: ExtensionPolicy, wait: boolean):
   return unused !== undefined && allowed.begin(unused);
 }
 
+/**
+ * Which searches are off on the page at `url`: those that the managed settings turn off, and those that the ally
+ * signed. Other pages than those of search engines need not wait to learn that. For `wait`, see `exceptions`.
+ */
+async function mediaSearchRules(url: string, current: ExtensionPolicy, wait: boolean): Promise<MediaSearchPolicy> {
+  if (!isSearchEngine(parseUrlComponents(url).host)) {
+    return {};
+  }
+  const signed = await linkFor(current)?.signedRules(wait);
+  return {
+    block_image_search: current.block_image_search === true || signed?.block_image_search === true,
+    block_video_search: current.block_video_search === true || signed?.block_video_search === true,
+  };
+}
+
 /** The address of the page to show in place of `url`, or null when `url` is allowed. For `wait`, see `exceptions`. */
 async function blockedUrlFor(url: string, wait: boolean): Promise<string | null> {
   if (!/^https?:\/\//i.test(url)) {
@@ -188,7 +206,9 @@ async function blockedUrlFor(url: string, wait: boolean): Promise<string | null>
     return blockPage(new URL(url).hostname, "policy_unreadable", "managed settings");
   }
   const decision = evaluateUrl(url, current);
-  const blocked = decision.allowed ? judgeMediaSearch(parseUrlComponents(url), current) : decision;
+  const blocked = decision.allowed
+    ? judgeMediaSearch(parseUrlComponents(url), await mediaSearchRules(url, current, wait))
+    : decision;
   if (!blocked || (await isExcepted(url, current, wait))) {
     return null;
   }
@@ -201,7 +221,7 @@ async function blockedUrlFor(url: string, wait: boolean): Promise<string | null>
 
 async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {
   const current = await policy;
-  if (!current || !hidesPictures(parseUrlComponents(url), current)) {
+  if (!current || !hidesPictures(parseUrlComponents(url), await mediaSearchRules(url, current, wait))) {
     return false;
   }
   // The page itself is open, so this begins no use.
@@ -256,7 +276,7 @@ async function blockRouteChange(details: NavigationDetails): Promise<void> {
 /** Such a page may have become one of search results, or stopped being one. */
 async function updatePictures(details: NavigationDetails): Promise<void> {
   const current = await policy;
-  if (current?.block_image_search) {
+  if (current && isSearchEngine(parseUrlComponents(details.url).host)) {
     const hidePictures = await mustHidePictures(details.url, false);
     tellFrame(details, { type: "vigil:hide_pictures", hidePictures });
   }

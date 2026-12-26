@@ -13,7 +13,7 @@ export const DEFAULT_POLICY = {
  */
 export function readPolicy(managed) {
     const policy = { ...DEFAULT_POLICY };
-    for (const key of ["device_id", "ally_public_key", "server_public_key"]) {
+    for (const key of ["device_id", "user_id", "ally_public_key", "server_public_key"]) {
         const value = managed[key];
         if (value === undefined)
             continue;

@@ -53,3 +53,11 @@ test("a choice without a list says that nothing blocks it", () => {
   assert.match(late, /No list yet.*Nothing blocks this/);
   assert.ok(!late.includes("<b>"));
 });
+
+test("a choice that is a switch needs no list and names its setting", () => {
+  const images = { ...CHOICES[0], id: "image-search", categories: [], switch: "block_image_search", has_list: false };
+  const html = blockChoicesHtml([images]);
+  assert.match(html, /No list needed.*extension/);
+  assert.match(html, /safesearch\.block_image_search/);
+  assert.ok(!html.includes("No list yet"));
+});

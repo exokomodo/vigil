@@ -1,9 +1,9 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Gets an ally's grants from the Vigil daemon on the same computer, through the program that the browser starts
-// for this extension. A grant counts only with the signature of the ally, and a time only with that of the
-// server. How long ago the server signed it is not signed.
-import { SignedClock, verifyGrant, verifyServerTime } from "./grants.js";
+// Gets an ally's grants and policy from the Vigil daemon on the same computer, through the program that the browser
+// starts for this extension. A grant or a policy counts only with the signature of the ally, and a time only with that
+// of the server. How long ago the server signed it is not signed.
+import { SignedClock, verifyGrant, verifyPolicy, verifyServerTime, } from "./grants.js";
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
 const NATIVE_HOST = "org.exokomodo.vigil";
 /** How long a page that is blocked otherwise waits for the daemon after a start. */
@@ -29,12 +29,32 @@ function readUses(stored) {
     }
     return new Map(stored);
 }
+function isForUser(rules, { user }) {
+    return user === undefined || rules.user_id === user;
+}
+/** Reads what `saveRules` stored. `null` if there is nothing for these keys. */
+function readRules(stored, keys) {
+    if (stored === undefined) {
+        return null;
+    }
+    const rules = stored;
+    if (typeof rules?.user_id !== "string" ||
+        !Number.isSafeInteger(rules.policy_version) ||
+        typeof rules.block_image_search !== "boolean" ||
+        typeof rules.block_video_search !== "boolean") {
+        throw new TypeError("these are not the rules of an ally");
+    }
+    const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules, keys);
+    return isForKeys ? rules : null;
+}
 export class DaemonLink {
     #keys;
     #host;
     #clock;
     /** `null` when they cannot be read. No single-use grant counts then. */
     #uses;
+    /** The newest rules that the ally signed. Unlike grants, they stay when the daemon is gone. */
+    #rules;
     /** Settles when the uses are saved. One after the other, so that an old list never replaces a newer one. */
     #saving = Promise.resolve();
     #port = null;
@@ -50,7 +70,8 @@ export class DaemonLink {
         if (!policy?.ally_public_key || !policy.server_public_key || !policy.device_id) {
             return null;
         }
-        const keys = { ally: policy.ally_public_key, server: policy.server_public_key, device: policy.device_id };
+        const { ally_public_key: ally, server_public_key: server, device_id: device, user_id: user } = policy;
+        const keys = { ally, server, device, user };
         return new DaemonLink(keys, host);
     }
     constructor(keys, host) {
@@ -61,10 +82,21 @@ export class DaemonLink {
             console.error("vigil: uses of grants not read", error);
             return null;
         });
+        this.#rules = host
+            .loadRules()
+            .then((stored) => readRules(stored, keys))
+            .catch((error) => {
+            // The daemon sends them again.
+            console.error("vigil: signed rules not read", error);
+            return null;
+        });
     }
     isFor(policy) {
-        const { ally, server, device } = this.#keys;
-        return (policy?.ally_public_key === ally && policy.server_public_key === server && policy.device_id === device);
+        const { ally, server, device, user } = this.#keys;
+        return (policy?.ally_public_key === ally &&
+            policy.server_public_key === server &&
+            policy.device_id === device &&
+            policy.user_id === user);
     }
     /** Connects, unless there is a connection. */
     connect() {
@@ -114,6 +146,17 @@ export class DaemonLink {
             // The daemon counts the time as unknown.
             console.error("vigil: use of the browser not reported", error);
         }
+    }
+    /**
+     * The newest rules that the ally signed, or `null` if none have arrived yet. With `wait`, it gives the daemon time to
+     * send the first ones.
+     */
+    async signedRules(wait) {
+        const rules = await this.#rules;
+        if (rules || !wait)
+            return rules;
+        await this.#answered;
+        return this.#rules;
     }
     /** What an ally allows now, or `null` if nothing. With `wait`, it gives the daemon time to answer after a start. */
     async exceptions(wait) {
@@ -196,15 +239,23 @@ export class DaemonLink {
         this.#readsFront = false;
     }
     async #take(port, message) {
-        const { time, grants, uses, reads_front } = (message ?? {});
+        const { time, grants, policy, uses, reads_front } = (message ?? {});
         const { ally, server, device } = this.#keys;
         const signedTime = await verifyServerTime(time, server, device);
         const clock = await this.#clock;
         const knownUses = await this.#uses;
         const envelopes = Array.isArray(grants) ? grants : [];
         const verified = await Promise.all(envelopes.map((envelope) => verifyGrant(envelope, ally, device)));
+        const rules = await verifyPolicy(policy, ally, device);
+        const knownRules = await this.#rules;
         if (this.#port !== port) {
             return;
+        }
+        if (rules && isForUser(rules, this.#keys) && isNewer(rules, knownRules)) {
+            this.#rules = Promise.resolve(rules);
+            void this.#host
+                .saveRules({ ally, device, ...rules })
+                .catch((error) => console.error("vigil: signed rules not saved", error));
         }
         const usable = verified.filter((grant) => grant !== null && opensPages(grant));
         if (knownUses)
@@ -225,6 +276,10 @@ export class DaemonLink {
             await this.#host.saveTime(reached).catch((error) => console.error("vigil: time not saved", error));
         }
     }
+}
+/** Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. */
+function isNewer(rules, known) {
+    return !known || (rules.user_id === known.user_id && rules.policy_version > known.policy_version);
 }
 /** The kinds that open pages. */
 function opensPages({ scope }) {

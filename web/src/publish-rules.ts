@@ -31,6 +31,8 @@ export interface Rules {
   list: string | null;
   allowedSites: number;
   blockedSites: number;
+  /** Which searches are turned off: "image", "video". */
+  searchesOff: string[];
 }
 
 export interface PublishConsole {
@@ -93,6 +95,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
   const deny: unknown[] = Array.isArray(categories.deny) ? categories.deny : [];
   const digest = categories.list_bundle_sha256;
   const domains = objectOf(policy.domains);
+  const safesearch = objectOf(policy.safesearch);
   return {
     envelope,
     userId: user_id,
@@ -104,6 +107,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     list: typeof digest === "string" && deny.length > 0 ? digest.trim().toLowerCase() : null,
     allowedSites: countOf(domains.allow),
     blockedSites: countOf(domains.deny),
+    searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
   };
 }
 
@@ -150,6 +154,9 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
         ? `Meant to be blocked: ${denied}. The rules name no list of sites, so nothing blocks these yet.`
         : `Blocked: ${denied}. The rules name a list of sites, which you have to choose below.`,
     `Sites named in the rules: ${rules.allowedSites} allowed, ${rules.blockedSites} blocked.`,
+    rules.searchesOff.length === 0
+      ? "Image and video search stay on."
+      : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
   ];
 }
 

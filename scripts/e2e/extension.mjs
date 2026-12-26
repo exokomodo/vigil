@@ -39,7 +39,9 @@ async function writeHelper() {
     grant("ended.denied.test", { expires_at: now - 1 }),
     grant("once.denied.test", { single_use: true }),
   ];
-  const json = Buffer.from(JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants, reads_front: true }));
+  const policy = ally.signRules({ block_video_search: true });
+  const text = JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants, policy, reads_front: true });
+  const json = Buffer.from(text);
   const length = Buffer.alloc(4);
   // Browsers use the byte order of the machine.
   new Uint32Array(length.buffer, length.byteOffset, 1)[0] = json.length;
@@ -166,6 +168,11 @@ const CHECKS = {
     const other = await browser.open("http://fine.test/");
     await other.assertShown("http://fine.test/");
     assert.equal(await other.eval(visibility), "visible");
+  },
+
+  async "video search is blocked, because a policy that the ally signed says so"(browser) {
+    const engine = "http://search.yahoo.co.jp";
+    await (await browser.open(`${engine}/video/search?p=lighthouse`)).assertBlocked("video_search_deny");
   },
 
   async "an address that a page gives itself is judged"(browser) {

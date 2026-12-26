@@ -602,7 +602,7 @@ fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
         issued_at,
         args.ttl_days,
     );
-    block_choices::add(&mut bundle.categories.deny, args.block)?;
+    block_choices::add(&mut bundle, args.block)?;
 
     let rendered = match args.format.trim().to_ascii_lowercase().as_str() {
         "toml" => toml::to_string_pretty(&bundle)

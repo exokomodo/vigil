@@ -1290,6 +1290,22 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
             .success()
     );
 
+    let output = vigilctl(&[
+        "init-policy",
+        "--user-id",
+        "usr_01",
+        "--format",
+        "json",
+        "--block",
+        "image-search",
+    ]);
+    let rules: Value = serde_json::from_slice(&output.stdout).expect("policy");
+    assert_eq!(rules["safesearch"]["block_image_search"], true);
+    assert!(rules["safesearch"].get("block_video_search").is_none());
+    assert_eq!(rules["categories"]["deny"], plain);
+    let warnings = String::from_utf8(output.stderr).expect("utf8");
+    assert!(warnings.contains("extension"), "{warnings}");
+
     let output = vigilctl(&["block-choices"]);
     let text = String::from_utf8(output.stdout).expect("utf8");
     assert!(

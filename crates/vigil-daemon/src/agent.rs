@@ -740,7 +740,13 @@ impl DaemonAgent {
         self.dns_proxy
             .update_policy(verified.policy.clone(), self.active_grants.clone(), list);
         self.active_policy_sha256 = verified.payload_sha256_hex;
+        let user_id = verified.policy.user_id.clone();
         self.active_policy = Some(verified.policy);
+        // A restart may bring back one for another user. The extension would keep that and refuse the right one.
+        if self.user_id.as_deref() == Some(user_id.as_str()) {
+            self.browser_state
+                .send_modify(|state| state.set_policy(&envelope));
+        }
         self.policy_envelope = Some(envelope);
         self.save(false);
         Ok(firewall?)

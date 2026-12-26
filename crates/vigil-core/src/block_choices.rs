@@ -5,10 +5,31 @@ use std::collections::BTreeSet;
 use serde::{Deserialize, Serialize};
 
 use crate::list_sources::ListSources;
+use crate::policy::SafeSearchConfig;
 
 const BUNDLED_BLOCK_CHOICES_TOML: &str = include_str!("../../../data/block-choices.toml");
 
-/// Something to block, and the categories that stand for it in a policy.
+/// A setting in `safesearch` of a policy, by the name it has there.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SearchSwitch {
+    /// Image search.
+    BlockImageSearch,
+    /// Video search.
+    BlockVideoSearch,
+}
+
+impl SearchSwitch {
+    /// Turn it on in `safesearch`.
+    pub const fn turn_on(self, safesearch: &mut SafeSearchConfig) {
+        match self {
+            Self::BlockImageSearch => safesearch.block_image_search = true,
+            Self::BlockVideoSearch => safesearch.block_video_search = true,
+        }
+    }
+}
+
+/// Something to block, and the categories or the setting that stand for it in a policy.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockChoice {
@@ -17,7 +38,11 @@ pub struct BlockChoice {
     /// Name to show.
     pub name: String,
     /// The names in `categories.deny` that this choice stands for.
+    #[serde(default)]
     pub categories: Vec<String>,
+    /// The setting that this choice turns on, if it is not about categories. It needs no list.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub switch: Option<SearchSwitch>,
     /// What it blocks, if a list has sites for it.
     pub covers: String,
     /// What it does not block.
@@ -46,11 +71,17 @@ impl BlockChoices {
         toml::from_str(BUNDLED_BLOCK_CHOICES_TOML)
     }
 
+    /// The choice with this ID.
+    #[must_use]
+    pub fn choice(&self, id: &str) -> Option<&BlockChoice> {
+        self.choices.iter().find(|choice| choice.id == id)
+    }
+
     /// The categories that `name` stands for: those of the choice with this ID, or the category of this
     /// name. `None` if the file has neither.
     #[must_use]
     pub fn categories_for(&self, name: &str) -> Option<Vec<String>> {
-        let choice = self.choices.iter().find(|choice| choice.id == name);
+        let choice = self.choice(name);
         choice.map(|choice| choice.categories.clone()).or_else(|| {
             let mut categories = self.choices.iter().flat_map(|choice| &choice.categories);
             categories
@@ -64,10 +95,11 @@ impl BlockChoice {
     /// Whether one of `sources` has sites for every category of this choice.
     #[must_use]
     pub fn has_list(&self, sources: &ListSources) -> bool {
-        self.categories.iter().all(|category| {
-            let category = BTreeSet::from([category.clone()]);
-            !sources.for_categories(&category).is_empty()
-        })
+        !self.categories.is_empty()
+            && self.categories.iter().all(|category| {
+                let category = BTreeSet::from([category.clone()]);
+                !sources.for_categories(&category).is_empty()
+            })
     }
 }
 
@@ -89,7 +121,12 @@ mod tests {
         let distinct: BTreeSet<&String> = all.iter().copied().collect();
         assert_eq!(distinct.len(), all.len());
         for choice in &choices {
-            assert!(!choice.categories.is_empty(), "{}", choice.id);
+            assert_eq!(
+                choice.categories.is_empty(),
+                choice.switch.is_some(),
+                "{}",
+                choice.id
+            );
             for text in [&choice.name, &choice.covers, &choice.leaves_open] {
                 assert!(!text.trim().is_empty(), "{}", choice.id);
             }
@@ -119,6 +156,21 @@ mod tests {
                 let wanted = BTreeSet::from([category]);
                 assert!(!sources.for_categories(&wanted).is_empty(), "{wanted:?}");
             }
+        }
+    }
+
+    #[test]
+    fn a_switch_turns_on_its_own_setting_and_has_its_name() {
+        for (id, images, videos) in [("image-search", true, false), ("video-search", false, true)] {
+            let choices = choices();
+            let choice = choices.choice(id).expect("choice");
+            let mut safesearch = SafeSearchConfig::default();
+            choice.switch.expect("switch").turn_on(&mut safesearch);
+            assert_eq!(safesearch.block_image_search, images);
+            assert_eq!(safesearch.block_video_search, videos);
+            let name = serde_json::to_value(choice.switch).expect("json");
+            let written = serde_json::to_value(&safesearch).expect("json");
+            assert_eq!(written[name.as_str().expect("text")], true);
         }
     }
 

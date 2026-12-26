@@ -6,6 +6,8 @@ export interface BlockChoice {
   id: string;
   name: string;
   categories: string[];
+  /** The setting below `safesearch` that this choice turns on, if it is not about categories. */
+  switch?: string;
   covers: string;
   leaves_open: string;
   has_list: boolean;
@@ -39,6 +41,19 @@ export function inPlainWords(coverage: CategoryCoverage): CategoryCoverage {
     : coverage;
 }
 
+function listHtml(choice: BlockChoice): string {
+  if (choice.switch) {
+    return `<span class="badge badge-ok">No list needed</span> Vigil's browser extension blocks this.`;
+  }
+  return choice.has_list
+    ? `<span class="badge badge-ok">List available</span>`
+    : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
+}
+
+function nameInRules(choice: BlockChoice): string {
+  return choice.switch ? `safesearch.${choice.switch}` : choice.categories.join(", ");
+}
+
 /** What can be blocked, for people who do not know the names of categories. */
 export function blockChoicesHtml(choices: BlockChoice[]): string {
   return choices
@@ -48,12 +63,8 @@ export function blockChoicesHtml(choices: BlockChoice[]): string {
           <h3>${escapeHtml(choice.name)}</h3>
           <p>${escapeHtml(choice.covers)}</p>
           <p><strong>Stays open:</strong> ${escapeHtml(choice.leaves_open)}</p>
-          <p>${
-            choice.has_list
-              ? `<span class="badge badge-ok">List available</span>`
-              : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`
-          }</p>
-          <p class="muted">Name in the rules: <code>${escapeHtml(choice.categories.join(", "))}</code></p>
+          <p>${listHtml(choice)}</p>
+          <p class="muted">Name in the rules: <code>${escapeHtml(nameInRules(choice))}</code></p>
         </article>`
     )
     .join("");

@@ -1,12 +1,13 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Checks an ally's grant and the server's time inside the extension, so that whoever hands them over can neither
-// make nor change one. They can still hold one back: a signature does not say that a time is recent. These are `verify_grant` in crates/vigil-core/src/crypto.rs and `verify_server_time` in
-// protocol.rs. Both sides are tested with crates/vigil-core/testdata/browser_grants_kat.json.
+// Checks an ally's grant and policy and the server's time inside the extension, so that whoever hands them over can
+// neither make nor change one. They can still hold one back: a signature does not say that a time is recent. These
+// are `verify_grant` and `verify_policy` in crates/vigil-core/src/crypto.rs and `verify_server_time` in protocol.rs. Both sides are tested with crates/vigil-core/testdata/browser_grants_kat.json.
 
 import type { UnlockGrant, UnlockGrantScope } from "./filter.js";
 
 const GRANT_DOMAIN_PREFIX = "exokomodo-vigil:grant:v1\n";
+const POLICY_DOMAIN_PREFIX = "exokomodo-vigil:policy:v1\n";
 const SERVER_TIME_DOMAIN_PREFIX = "exokomodo-vigil:server-time:v1\n";
 /** How long a signed time is good for. */
 const MAX_TIME_AGE_SECS = 3600;
@@ -24,6 +25,14 @@ const SCOPES_WITHOUT_VALUE: ReadonlySet<unknown> = new Set([
 export interface VerifiedGrant extends UnlockGrant {
   /** For `allow_domain`, one use ends before the grant may expire. `daemon-link.ts` keeps the end. */
   single_use: boolean;
+}
+
+/** What the extension applies of a policy that the ally signed. */
+export interface SignedRules {
+  user_id: string;
+  policy_version: number;
+  block_image_search: boolean;
+  block_video_search: boolean;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -136,15 +145,27 @@ function parseGrant(grant: unknown): VerifiedGrant | null {
   return { grant_id, device_id, scope, not_before, expires_at, single_use };
 }
 
-/**
- * The grant in a signed envelope, or `null` unless the ally with the key `allyPublicKey` signed it for this
- * device. It says nothing about time: `evaluateUrl` compares that with the time of a `SignedClock`.
- */
-export async function verifyGrant(
-  envelope: unknown,
-  allyPublicKey: string,
-  deviceId: string,
-): Promise<VerifiedGrant | null> {
+function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
+  if (!isObject(policy)) {
+    return null;
+  }
+  const { user_id, policy_version, safesearch = {} } = policy;
+  // Without a device, it is for all of the user's.
+  if (typeof user_id !== "string" || !isCount(policy_version) || (policy.device_id ?? deviceId) !== deviceId) {
+    return null;
+  }
+  if (!isObject(safesearch)) {
+    return null;
+  }
+  const { block_image_search = false, block_video_search = false } = safesearch;
+  if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
+    return null;
+  }
+  return { user_id, policy_version, block_image_search, block_video_search };
+}
+
+/** What the envelope holds, or `null` unless the ally with the key `allyPublicKey` signed it as what `prefix` names. */
+async function openEnvelope(envelope: unknown, prefix: string, allyPublicKey: string): Promise<unknown> {
   try {
     const key = fromBase64Url(allyPublicKey, 32);
     if (!key || !isObject(envelope) || typeof envelope.payload_jcs !== "string") {
@@ -161,18 +182,39 @@ export async function verifyGrant(
     }
     const encoder = new TextEncoder();
     const message = new Uint8Array([
-      ...encoder.encode(GRANT_DOMAIN_PREFIX),
+      ...encoder.encode(prefix),
       ...(await sha256(encoder.encode(text))),
     ]);
-    if (!(await isSignedBy(key, envelope.signature_ed25519, message))) {
-      return null;
-    }
-    const grant = parseGrant(payload);
-    return grant?.device_id === deviceId ? grant : null;
+    return (await isSignedBy(key, envelope.signature_ed25519, message)) ? payload : null;
   } catch {
     // Not JSON, or a browser without Ed25519.
     return null;
   }
+}
+
+/**
+ * The grant in a signed envelope, or `null` unless the ally with the key `allyPublicKey` signed it for this
+ * device. It says nothing about time: `evaluateUrl` compares that with the time of a `SignedClock`.
+ */
+export async function verifyGrant(
+  envelope: unknown,
+  allyPublicKey: string,
+  deviceId: string,
+): Promise<VerifiedGrant | null> {
+  const grant = parseGrant(await openEnvelope(envelope, GRANT_DOMAIN_PREFIX, allyPublicKey));
+  return grant?.device_id === deviceId ? grant : null;
+}
+
+/**
+ * The same for a policy, of which it checks only the fields that it returns. It says nothing about newer ones:
+ * `daemon-link.ts` keeps the newest. When a policy begins is up to the daemon, which hands over the one in force.
+ */
+export async function verifyPolicy(
+  envelope: unknown,
+  allyPublicKey: string,
+  deviceId: string,
+): Promise<SignedRules | null> {
+  return parsePolicy(await openEnvelope(envelope, POLICY_DOMAIN_PREFIX, allyPublicKey), deviceId);
 }
 
 /** The time in `signed`, or `null` unless the server with the key `serverPublicKey` signed it for this device. */
