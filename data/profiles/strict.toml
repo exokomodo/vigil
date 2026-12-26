@@ -27,6 +27,8 @@ google = "strict"
 youtube = "strict"
 bing = "strict"
 duckduckgo = "strict"
+block_image_search = true
+block_video_search = true
 
 [categories]
 deny = ["adult", "explicit-video", "proxy-bypass", "anonymizer", "search-engines"]

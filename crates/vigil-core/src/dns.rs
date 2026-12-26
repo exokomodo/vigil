@@ -922,6 +922,7 @@ mod tests {
             youtube: SafeSearchLevel::Moderate,
             bing: SafeSearchLevel::Strict,
             duckduckgo: SafeSearchLevel::Off,
+            ..SafeSearchConfig::default()
         };
 
         assert_eq!(

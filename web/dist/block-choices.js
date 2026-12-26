@@ -25,6 +25,17 @@ export function inPlainWords(coverage) {
         ? { ...coverage, report: { ...report, not_blocked: categoryNames(report.not_blocked) } }
         : coverage;
 }
+function listHtml(choice) {
+    if (choice.switch) {
+        return `<span class="badge badge-ok">No list needed</span> Vigil's browser extension blocks this.`;
+    }
+    return choice.has_list
+        ? `<span class="badge badge-ok">List available</span>`
+        : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
+}
+function nameInRules(choice) {
+    return choice.switch ? `safesearch.${choice.switch}` : choice.categories.join(", ");
+}
 /** What can be blocked, for people who do not know the names of categories. */
 export function blockChoicesHtml(choices) {
     return choices
@@ -33,10 +44,8 @@ export function blockChoicesHtml(choices) {
           <h3>${escapeHtml(choice.name)}</h3>
           <p>${escapeHtml(choice.covers)}</p>
           <p><strong>Stays open:</strong> ${escapeHtml(choice.leaves_open)}</p>
-          <p>${choice.has_list
-        ? `<span class="badge badge-ok">List available</span>`
-        : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`}</p>
-          <p class="muted">Name in the rules: <code>${escapeHtml(choice.categories.join(", "))}</code></p>
+          <p>${listHtml(choice)}</p>
+          <p class="muted">Name in the rules: <code>${escapeHtml(nameInRules(choice))}</code></p>
         </article>`)
         .join("");
 }

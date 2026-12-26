@@ -5,7 +5,9 @@ mod common;
 
 use common::{T0, UPTIME, World};
 use serde_json::json;
-use vigil_core::{ModeratorKeypair, PolicyBundle, StarterProfileKind, build_starter_policy};
+use vigil_core::{
+    GrantUses, ModeratorKeypair, PolicyBundle, StarterProfileKind, build_starter_policy,
+};
 use vigil_daemon::{DaemonAgent, StateStore};
 
 const SITE: &str = "blocked.example.test";
@@ -130,6 +132,36 @@ async fn a_saved_policy_for_another_device_gives_way_to_the_right_one() {
     let saved = StateStore::open(tmp.path()).expect("open").load();
     let saved = saved.expect("load").expect("state");
     assert_eq!(saved.user_id.as_deref(), Some("usr_sam"));
+}
+
+/// The version of the policy that the browser extension is sent, if any.
+fn version_for_browsers(agent: &DaemonAgent) -> Option<u64> {
+    let state = agent.browser_state().borrow().clone();
+    let message = state.to_message(&GrantUses::default()).expect("message");
+    let message: serde_json::Value = serde_json::from_slice(&message[4..]).expect("json");
+    let payload = message["policy"]["payload_jcs"].as_str()?;
+    let policy: PolicyBundle = serde_json::from_str(payload).expect("policy");
+    Some(policy.policy_version)
+}
+
+#[tokio::test]
+async fn a_saved_policy_for_another_user_is_not_handed_to_the_browser() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    world.store_policy(&policy(3, "usr_sam", None), &world.moderator);
+    let agent = world.enroll(tmp.path()).await;
+    assert_eq!(version_for_browsers(&agent), Some(3));
+    drop(agent);
+    let foreign = policy(9, "usr_alex", None);
+    let foreign = vigil_core::sign_policy(&foreign, &world.moderator).expect("sign");
+    edit_state(tmp.path(), |state| state["policy"] = json!(foreign));
+
+    let mut agent = world.restart(tmp.path(), T0).await.expect("restart");
+    let enforced = agent.active_policy().expect("policy");
+    assert_eq!(enforced.policy_version, 9, "better than none");
+    assert_eq!(version_for_browsers(&agent), None);
+    assert!(heartbeat(&world, &mut agent, 1).await);
+    assert_eq!(version_for_browsers(&agent), Some(3));
 }
 
 fn edit_state(dir: &std::path::Path, edit: impl FnOnce(&mut serde_json::Value)) {

@@ -95,6 +95,7 @@ fn build_policy_v1(user_id: &str, issued_at: u64) -> PolicyBundle {
             youtube: SafeSearchLevel::Strict,
             bing: SafeSearchLevel::Strict,
             duckduckgo: SafeSearchLevel::Strict,
+            ..SafeSearchConfig::default()
         },
         categories: CategoriesConfig {
             deny: vec!["adult".to_owned()],

@@ -1,4 +1,4 @@
-//! Hands signed grants and the signed time to the browser extension, over a local socket.
+//! Hands signed grants, the signed policy and the signed time to the browser extension, over a local socket.
 //!
 //! Browsers start `vigil-browser-helper` for the extension, as the user. It connects here and copies bytes both
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
@@ -19,7 +19,9 @@ use vigil_core::{
 };
 
 /// How much of a message the grants may fill. Browsers end the connection over a message above 1 MiB.
-const MAX_GRANT_BYTES: usize = 1_000_000;
+const MAX_GRANT_BYTES: usize = 500_000;
+/// How much of it the policy may fill.
+const MAX_POLICY_BYTES: usize = 500_000;
 
 /// A time that the server signed for this device, as the heartbeat answer has it.
 #[derive(Debug, Clone)]
@@ -66,6 +68,9 @@ pub struct BrowserState {
     /// `None` until the server has answered a heartbeat of this process.
     time: Option<SignedTime>,
     grants: Vec<BrowserGrant>,
+    /// The policy in force, for the settings that only a browser can apply. `None` without one, or if it does not
+    /// fit in a message.
+    policy: Option<SignedEnvelope>,
 }
 
 impl BrowserState {
@@ -78,6 +83,16 @@ impl BrowserState {
             signature: answer.server_time_sig_ed25519.trim().to_owned(),
             received: Instant::now(),
         });
+    }
+
+    /// Take over the policy in force. If it is too long for a message, the extension keeps what it had.
+    pub(crate) fn set_policy(&mut self, envelope: &SignedEnvelope) {
+        let length = serde_json::to_vec(envelope).map_or(usize::MAX, |json| json.len());
+        let fits = length <= MAX_POLICY_BYTES;
+        if !fits {
+            tracing::warn!(length, "the policy is too long for the browser extension");
+        }
+        self.policy = fits.then(|| envelope.clone());
     }
 
     /// Take over `grants`, oldest first. If they are too many for one message, the oldest are left out, and the
@@ -115,6 +130,7 @@ impl BrowserState {
         struct BrowserMessage<'a> {
             time: Option<BrowserTime<'a>>,
             grants: Vec<&'a SignedEnvelope>,
+            policy: Option<&'a SignedEnvelope>,
             /// When the use of a single-use grant ends, by grant ID, for those whose use has begun.
             uses: BTreeMap<&'a str, u64>,
             /// That this daemon reads which browser is in front. An older one ends the connection over it.
@@ -138,6 +154,7 @@ impl BrowserState {
             &BrowserMessage {
                 time,
                 grants,
+                policy: self.policy.as_ref(),
                 uses,
                 reads_front: true,
             },
@@ -365,8 +382,8 @@ mod tests {
         let mut state = BrowserState::default();
         state.set_grants(vec![
             envelope(1),
-            envelope(500_000),
-            envelope(500_000),
+            envelope(MAX_GRANT_BYTES / 2),
+            envelope(MAX_GRANT_BYTES / 2),
             envelope(2),
         ]);
         let lengths: Vec<_> = state
@@ -374,7 +391,7 @@ mod tests {
             .iter()
             .map(|g| g.envelope.payload_jcs.len())
             .collect();
-        assert_eq!(lengths, [500_000, 2]);
+        assert_eq!(lengths, [MAX_GRANT_BYTES / 2, 2]);
         state.set_grants(vec![envelope(3), envelope(4)]);
         assert_eq!(state.grants.len(), 2);
         state.set_grants(vec![envelope(MAX_GRANT_BYTES)]);
@@ -386,6 +403,8 @@ mod tests {
         let mut state = BrowserState::default();
         state.set_grants(vec![envelope(MAX_GRANT_BYTES - 1_000)]);
         assert_eq!(state.grants.len(), 1);
+        state.set_policy(&envelope(MAX_POLICY_BYTES - 1_000).envelope);
+        assert!(state.policy.is_some());
         let message = state.to_message(&GrantUses::default()).expect("message");
         let (length, json) = message.split_at(4);
         let length = u32::from_ne_bytes(length.try_into().expect("four bytes"));
@@ -393,5 +412,8 @@ mod tests {
         assert!(json.len() < 1024 * 1024);
         let json: serde_json::Value = serde_json::from_slice(json).expect("json");
         assert_eq!(json["time"], serde_json::Value::Null);
+
+        state.set_policy(&envelope(MAX_POLICY_BYTES).envelope);
+        assert!(state.policy.is_none());
     }
 }

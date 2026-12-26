@@ -4,6 +4,8 @@
 # A choice stands for one or more category names of a policy's `categories.deny`. A policy may also deny a
 # category that is not here. Whether something really blocks a choice depends on the compiled list of sites, and
 # list-sources.toml says for which ones there is a recommended list.
+#
+# A choice with a `switch` turns on that setting in `safesearch` instead, and needs no list.
 
 schema_version = 1
 license = "CC0-1.0"
@@ -35,3 +37,17 @@ name = "Search engines other than Google and DuckDuckGo"
 categories = ["search-engines"]
 covers = "Bing, Yahoo, Yandex, Brave Search, Startpage and about 60 more, with search for images and faces. Vigil turns SafeSearch on for the two that stay open. Another one can be allowed by name."
 leaves_open = "Search inside other websites, AI assistants, and search engines that are on no list yet."
+
+[[choices]]
+id = "image-search"
+name = "Image search"
+switch = "block_image_search"
+covers = "Search for images on Google, DuckDuckGo, Bing, Brave Search, Yahoo, Yandex, Startpage and Ecosia. Pictures among their other results are hidden, harmless ones too."
+leaves_open = "Every browser without Vigil's extension, or where the extension is not connected to Vigil on that computer. Pictures on websites, and in apps."
+
+[[choices]]
+id = "video-search"
+name = "Video search"
+switch = "block_video_search"
+covers = "Search for videos on the same search engines."
+leaves_open = "Every browser without Vigil's extension, or where the extension is not connected to Vigil on that computer. Videos among other results, on YouTube and other websites, and in apps."

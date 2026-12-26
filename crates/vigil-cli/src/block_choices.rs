@@ -2,10 +2,10 @@
 
 use std::collections::BTreeSet;
 
-use vigil_core::{BlockChoices, ListSources};
+use vigil_core::{BlockChoices, ListSources, PolicyBundle};
 
-/// Add what each of `names` stands for to the denied categories.
-pub fn add(deny: &mut Vec<String>, names: &[String]) -> Result<(), String> {
+/// Block what each of `names` stands for in `policy`.
+pub fn add(policy: &mut PolicyBundle, names: &[String]) -> Result<(), String> {
     let choices = bundled_choices()?;
     let sources = ListSources::bundled().map_err(|e| e.to_string())?;
     for name in names {
@@ -14,6 +14,13 @@ pub fn add(deny: &mut Vec<String>, names: &[String]) -> Result<(), String> {
             return Err(
                 "--block needs the name of a choice; see `vigilctl block-choices`".to_owned(),
             );
+        }
+        if let Some(switch) = choices.choice(&name).and_then(|choice| choice.switch) {
+            switch.turn_on(&mut policy.safesearch);
+            eprintln!(
+                "warning: only browsers with Vigil's extension connected to Vigil block '{name}'"
+            );
+            continue;
         }
         let categories = choices.categories_for(&name).unwrap_or_else(|| {
             eprintln!(
@@ -30,8 +37,8 @@ pub fn add(deny: &mut Vec<String>, names: &[String]) -> Result<(), String> {
                     "warning: there is no recommended list for '{category}', so nothing blocks it until you compile a list of your own"
                 );
             }
-            if !deny.contains(&category) {
-                deny.push(category);
+            if !policy.categories.deny.contains(&category) {
+                policy.categories.deny.push(category);
             }
         }
     }
@@ -46,7 +53,9 @@ fn bundled_choices() -> Result<BlockChoices, String> {
 pub fn print() -> Result<(), String> {
     let sources = ListSources::bundled().map_err(|e| e.to_string())?;
     for choice in bundled_choices()?.choices {
-        let list = if choice.has_list(&sources) {
+        let list = if choice.switch.is_some() {
+            "Not needed. Vigil's browser extension blocks it."
+        } else if choice.has_list(&sources) {
             "`vigilctl fetch-lists` gets a recommended one."
         } else {
             "None is recommended yet, so nothing blocks this until you compile one of your own."

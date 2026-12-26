@@ -1,12 +1,19 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// Gets an ally's grants from the Vigil daemon on the same computer, through the program that the browser starts
-// for this extension. A grant counts only with the signature of the ally, and a time only with that of the
-// server. How long ago the server signed it is not signed.
+// Gets an ally's grants and policy from the Vigil daemon on the same computer, through the program that the browser
+// starts for this extension. A grant or a policy counts only with the signature of the ally, and a time only with that
+// of the server. How long ago the server signed it is not signed.
 
 import type { ClockContext, ExtensionPolicy } from "./filter.js";
 import type { SiteCategory } from "./site-categories.js";
-import { SignedClock, verifyGrant, verifyServerTime, type VerifiedGrant } from "./grants.js";
+import {
+  SignedClock,
+  verifyGrant,
+  verifyPolicy,
+  verifyServerTime,
+  type SignedRules,
+  type VerifiedGrant,
+} from "./grants.js";
 
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
 const NATIVE_HOST = "org.exokomodo.vigil";
@@ -33,12 +40,23 @@ export interface LinkHost {
   /** The uses that `saveUses` was given last, whatever is stored there now. Fails when they cannot be read. */
   loadUses(): Promise<unknown>;
   saveUses(uses: [string, number][]): Promise<void>;
+  /** The rules that `saveRules` was given last, whatever is stored there now. */
+  loadRules(): Promise<unknown>;
+  saveRules(rules: StoredRules): Promise<void>;
+}
+
+/** Rules, and for which keys they were checked. */
+interface StoredRules extends SignedRules {
+  ally: string;
+  device: string;
 }
 
 interface Keys {
   ally: string;
   server: string;
   device: string;
+  /** Whose rules count, if an administrator said so. Otherwise it is the user of the first ones. */
+  user: string | undefined;
 }
 
 /** The grants in force, and the time to compare them with. */
@@ -76,12 +94,36 @@ function readUses(stored: unknown): Uses {
   return new Map(stored as [string, number][]);
 }
 
+function isForUser(rules: SignedRules, { user }: Keys): boolean {
+  return user === undefined || rules.user_id === user;
+}
+
+/** Reads what `saveRules` stored. `null` if there is nothing for these keys. */
+function readRules(stored: unknown, keys: Keys): SignedRules | null {
+  if (stored === undefined) {
+    return null;
+  }
+  const rules = stored as Partial<StoredRules> | null;
+  if (
+    typeof rules?.user_id !== "string" ||
+    !Number.isSafeInteger(rules.policy_version) ||
+    typeof rules.block_image_search !== "boolean" ||
+    typeof rules.block_video_search !== "boolean"
+  ) {
+    throw new TypeError("these are not the rules of an ally");
+  }
+  const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules as StoredRules, keys);
+  return isForKeys ? (rules as StoredRules) : null;
+}
+
 export class DaemonLink {
   readonly #keys: Keys;
   readonly #host: LinkHost;
   readonly #clock: Promise<SignedClock>;
   /** `null` when they cannot be read. No single-use grant counts then. */
   readonly #uses: Promise<Uses | null>;
+  /** The newest rules that the ally signed. Unlike grants, they stay when the daemon is gone. */
+  #rules: Promise<SignedRules | null>;
   /** Settles when the uses are saved. One after the other, so that an old list never replaces a newer one. */
   #saving: Promise<unknown> = Promise.resolve();
   #port: NativePort | null = null;
@@ -98,7 +140,8 @@ export class DaemonLink {
     if (!policy?.ally_public_key || !policy.server_public_key || !policy.device_id) {
       return null;
     }
-    const keys = { ally: policy.ally_public_key, server: policy.server_public_key, device: policy.device_id };
+    const { ally_public_key: ally, server_public_key: server, device_id: device, user_id: user } = policy;
+    const keys = { ally, server, device, user };
     return new DaemonLink(keys, host);
   }
 
@@ -110,12 +153,23 @@ export class DaemonLink {
       console.error("vigil: uses of grants not read", error);
       return null;
     });
+    this.#rules = host
+      .loadRules()
+      .then((stored) => readRules(stored, keys))
+      .catch((error: unknown) => {
+        // The daemon sends them again.
+        console.error("vigil: signed rules not read", error);
+        return null;
+      });
   }
 
   isFor(policy: ExtensionPolicy | null): boolean {
-    const { ally, server, device } = this.#keys;
+    const { ally, server, device, user } = this.#keys;
     return (
-      policy?.ally_public_key === ally && policy.server_public_key === server && policy.device_id === device
+      policy?.ally_public_key === ally &&
+      policy.server_public_key === server &&
+      policy.device_id === device &&
+      policy.user_id === user
     );
   }
 
@@ -165,6 +219,17 @@ export class DaemonLink {
       // The daemon counts the time as unknown.
       console.error("vigil: use of the browser not reported", error);
     }
+  }
+
+  /**
+   * The newest rules that the ally signed, or `null` if none have arrived yet. With `wait`, it gives the daemon time to
+   * send the first ones.
+   */
+  async signedRules(wait: boolean): Promise<SignedRules | null> {
+    const rules = await this.#rules;
+    if (rules || !wait) return rules;
+    await this.#answered;
+    return this.#rules;
   }
 
   /** What an ally allows now, or `null` if nothing. With `wait`, it gives the daemon time to answer after a start. */
@@ -252,9 +317,10 @@ export class DaemonLink {
   }
 
   async #take(port: NativePort, message: unknown): Promise<void> {
-    const { time, grants, uses, reads_front } = (message ?? {}) as {
+    const { time, grants, policy, uses, reads_front } = (message ?? {}) as {
       time?: { age_secs?: unknown } | null;
       grants?: unknown;
+      policy?: unknown;
       uses?: unknown;
       reads_front?: unknown;
     };
@@ -264,8 +330,16 @@ export class DaemonLink {
     const knownUses = await this.#uses;
     const envelopes: unknown[] = Array.isArray(grants) ? grants : [];
     const verified = await Promise.all(envelopes.map((envelope) => verifyGrant(envelope, ally, device)));
+    const rules = await verifyPolicy(policy, ally, device);
+    const knownRules = await this.#rules;
     if (this.#port !== port) {
       return;
+    }
+    if (rules && isForUser(rules, this.#keys) && isNewer(rules, knownRules)) {
+      this.#rules = Promise.resolve(rules);
+      void this.#host
+        .saveRules({ ally, device, ...rules })
+        .catch((error: unknown) => console.error("vigil: signed rules not saved", error));
     }
     const usable = verified.filter((grant) => grant !== null && opensPages(grant)) as VerifiedGrant[];
     if (knownUses) this.#syncUses(knownUses, usable, uses);
@@ -286,6 +360,11 @@ export class DaemonLink {
       await this.#host.saveTime(reached).catch((error: unknown) => console.error("vigil: time not saved", error));
     }
   }
+}
+
+/** Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. */
+function isNewer(rules: SignedRules, known: SignedRules | null): boolean {
+  return !known || (rules.user_id === known.user_id && rules.policy_version > known.policy_version);
 }
 
 /** The kinds that open pages. */

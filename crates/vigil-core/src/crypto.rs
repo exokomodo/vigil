@@ -868,7 +868,51 @@ mod tests {
         assert!(!rewritten.contains("limits"), "{rewritten}");
     }
 
-    // `browser-ext/src/grants.ts` checks grants and the server's time itself, and is tested with the same file.
+    #[test]
+    fn the_switches_for_media_search_are_signed_and_leave_a_policy_without_them_alone() {
+        // The section as a build without the switches reads it.
+        #[derive(serde::Deserialize)]
+        struct OldSafeSearch {
+            google: crate::policy::SafeSearchLevel,
+        }
+        #[derive(serde::Deserialize)]
+        struct OldPolicy {
+            safesearch: OldSafeSearch,
+        }
+
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let old: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("old policy");
+        assert!(!old.safesearch.block_image_search && !old.safesearch.block_video_search);
+        assert_eq!(
+            to_canonical_string(&old).expect("canonical"),
+            KAT_POLICY_JCS
+        );
+
+        let mut policy = old;
+        policy.safesearch.block_image_search = true;
+        let signed = sign_policy(&policy, &keypair).expect("sign");
+        let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+        assert_eq!(verified.policy, policy);
+        let as_before: OldPolicy = serde_json::from_str(&signed.payload_jcs).expect("old reader");
+        assert_eq!(as_before.safesearch.google, policy.safesearch.google);
+
+        let changed = signed.payload_jcs.replace(
+            r#""block_image_search":true"#,
+            r#""block_image_search":false"#,
+        );
+        assert_ne!(changed, signed.payload_jcs);
+        let tampered = SignedEnvelope {
+            payload_jcs: changed,
+            ..signed
+        };
+        assert!(matches!(
+            verify_policy(&tampered, keypair.public_key()),
+            Err(CryptoError::InvalidSignature)
+        ));
+    }
+
+    // `browser-ext/src/grants.ts` checks grants, policies and the server's time itself, and is tested with the same
+    // file.
     // To write it again after adding a case, take what this test prints when it fails.
     #[test]
     #[allow(clippy::too_many_lines)]
@@ -944,6 +988,48 @@ mod tests {
             "not begun": signed(&with("not_before", json!(NOW + 1))),
         });
 
+        let policy = |safesearch: Value| {
+            json!({
+                "expires_at": NOW + 3_600, "issued_at": NOW, "not_before": NOW, "policy_id": "pol_01TEST",
+                "policy_version": 7, "safesearch": safesearch, "user_id": "usr_01TEST",
+            })
+        };
+        let switched_on = || policy(json!({ "block_image_search": true, "google": "strict" }));
+        let signed_policy =
+            |value: &Value| envelope(&canonical(value), POLICY_DOMAIN_PREFIX, &ally);
+        let policy_text = canonical(&switched_on());
+        let mut complete: Value = serde_json::from_str(KAT_POLICY_JCS).expect("policy");
+        complete["safesearch"]["block_video_search"] = json!(true);
+        let mut without_section = switched_on();
+        without_section
+            .as_object_mut()
+            .expect("object")
+            .remove("safesearch");
+        let mut without_user = switched_on();
+        without_user
+            .as_object_mut()
+            .expect("object")
+            .remove("user_id");
+        let policy_accepted = json!({
+            "image search": signed_policy(&switched_on()),
+            "video search, among everything else that a policy has": signed_policy(&complete),
+            "neither": signed_policy(&policy(json!({ "block_image_search": false }))),
+            "no word on searches": signed_policy(&without_section),
+            "for another device":
+                signed_policy(&replace(switched_on(), "device_id", json!("dev_02TEST"))),
+        });
+        let policy_refused = json!({
+            "signed by a stranger": envelope(&policy_text, POLICY_DOMAIN_PREFIX, &stranger),
+            "signed as a grant": envelope(&policy_text, GRANT_DOMAIN_PREFIX, &ally),
+            "changed after signing":
+                replace(signed_policy(&switched_on()), "payload_jcs", json!(policy_text.replace("true", "false"))),
+            "a switch that is text": signed_policy(&policy(json!({ "block_image_search": "yes" }))),
+            "a switch that is null": signed_policy(&policy(json!({ "block_video_search": null }))),
+            "a section that is null": signed_policy(&policy(json!(null))),
+            "a version that is text": signed_policy(&replace(switched_on(), "policy_version", json!("7"))),
+            "for nobody": signed_policy(&without_user),
+        });
+
         let time = |device: &str, at: u64, signed_at: u64, key: &DeviceKeypair| {
             json!({
                 "server_unix_ts": at,
@@ -960,6 +1046,8 @@ mod tests {
             "accepted": accepted,
             "refused": refused,
             "not_now": not_now,
+            "policy_accepted": policy_accepted,
+            "policy_refused": policy_refused,
             "time_accepted": time("dev_01TEST", NOW, NOW, &server),
             "time_refused": {
                 "for another device": time("dev_02TEST", NOW, NOW, &server),
@@ -991,6 +1079,24 @@ mod tests {
         }
         for (name, envelope) in cases("refused") {
             assert!(judge(&envelope).is_err(), "{name}");
+        }
+        let judge_policy = |envelope: &Value| {
+            let envelope = serde_json::from_value(envelope.clone()).expect("envelope");
+            verify_policy(&envelope, ally.public_key())
+        };
+        for (name, envelope) in cases("policy_accepted") {
+            let policy = judge_policy(&envelope).expect(&name).policy;
+            assert_eq!(
+                policy.safesearch.block_image_search,
+                name == "image search" || name == "for another device"
+            );
+            assert_eq!(
+                policy.safesearch.block_video_search,
+                name.starts_with("video search")
+            );
+        }
+        for (name, envelope) in cases("policy_refused") {
+            assert!(judge_policy(&envelope).is_err(), "{name}");
         }
         let judge_time = |time: &Value| {
             let signature = time["server_time_sig_ed25519"].as_str().expect("signature");

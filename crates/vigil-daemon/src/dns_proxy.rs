@@ -664,6 +664,7 @@ mod tests {
                 youtube: SafeSearchLevel::Moderate,
                 bing: SafeSearchLevel::Strict,
                 duckduckgo: SafeSearchLevel::Strict,
+                ..SafeSearchConfig::default()
             },
             categories: CategoriesConfig {
                 deny: vec!["adult".to_owned()],

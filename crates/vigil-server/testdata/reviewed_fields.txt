@@ -248,6 +248,7 @@ field BrowserCoverage.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
 field BrowserCoverage.resolved: BTreeMap<String, BrowserResolution>
 field BrowserMessage.grants: Vec<&'a SignedEnvelope>
+field BrowserMessage.policy: Option<&'a SignedEnvelope>
 field BrowserMessage.time: Option<BrowserTime<'a>>
 field BrowserMessage.uses: BTreeMap<&'a str, u64>
 field BrowserReport.extension: Option<BTreeMap<String, ExtensionState>>

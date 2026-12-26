@@ -260,7 +260,7 @@ Verify inside browsers:
 
 The [browser extension](./architecture/platforms.md#browser-extension) blocks pages by itself, so it has to learn of a site that the Moderator allows. It gets the signed exceptions from the daemon and checks the signatures itself. No package installs the extension yet (#202), so install it first. Then, on an enrolled device:
 
-1. Set `VIGIL_BROWSER_SOCKET=/run/vigil/browser.sock` in `/etc/vigil/daemon.env` and run `sudo systemctl restart vigil-daemon`. Every account of the computer can then read the exceptions in force, with the reasons that the Moderator wrote.
+1. Set `VIGIL_BROWSER_SOCKET=/run/vigil/browser.sock` in `/etc/vigil/daemon.env` and run `sudo systemctl restart vigil-daemon`. Every account of the computer can then read the exceptions in force, with the reasons that the Moderator wrote, and the whole signed policy, with the websites it names.
 2. Write the two files that the browser needs. For Firefox:
 
    ```sh
@@ -274,7 +274,8 @@ The [browser extension](./architecture/platforms.md#browser-extension) blocks pa
 
 From then on the Moderator is told when one of these browsers [runs without the extension](./architecture/platforms.md#browsers-without-the-extension), so set up every one that is installed, or remove it.
 
-- **Rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
+- **Image and video search** can be turned off in the signed policy: `vigilctl init-policy --block image-search --block video-search`, or `block_image_search = true` and `block_video_search = true` under `[safesearch]` in a policy that you have already. The connected extension applies them without a change to the browser's settings. Update Vigil and the extension first, because older ones ignore them. The `strict` starter profile turns both on.
+- **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
 - **Snap and Flatpak browsers** may not start the helper. Nobody has tried them.

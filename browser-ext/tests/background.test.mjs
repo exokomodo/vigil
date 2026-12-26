@@ -298,6 +298,118 @@ test("the daemon cannot allow anything by itself", async () => {
   assert.equal(await judge(browser), null);
 });
 
+const IMAGES = "https://www.google.com/search?q=lighthouse&udm=2";
+const VIDEOS = "https://www.google.com/search?q=lighthouse&udm=7";
+const RESULTS = "https://www.google.com/search?q=lighthouse";
+
+async function sendPolicy(browser, policy) {
+  browser.ports.at(-1).onMessage.fire({ time: null, grants: [], uses: {}, policy });
+  await checked();
+}
+
+test("a policy that the ally signed turns searches off, and stays when the daemon is gone", async () => {
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  const early = judge(browser, IMAGES);
+  await settled();
+  await sendPolicy(browser, ally.signRules({ block_image_search: true }));
+  assert.equal(await early, "image_search_deny", "the first page waits for the daemon");
+  assert.equal(await judge(browser, VIDEOS), null);
+  const look = () => browser.ask({ type: "vigil:check_document" }, { url: RESULTS });
+  assert.equal((await look()).hidePictures, true);
+  await browser.changeRoute(RESULTS);
+  assert.deepEqual(browser.frameMessages.at(-1).message, { type: "vigil:hide_pictures", hidePictures: true });
+
+  await sendPolicy(browser, null);
+  browser.ports.at(-1).onDisconnect.fire();
+  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+
+  const second = await startBackground({ local: browser.local });
+  await second.answer(KEYS);
+  assert.equal(await judge(second, IMAGES), "image_search_deny", "before the daemon answers");
+  await sendPolicy(second, ally.signRules({ version: 2, block_video_search: true }));
+  assert.equal(await judge(second, IMAGES), null);
+  assert.equal(await judge(second, VIDEOS), "video_search_deny");
+});
+
+test("only a newer policy of the same ally for the same person replaces the one before", async () => {
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  await sendPolicy(browser, ally.signRules({ version: 5, block_image_search: true }));
+  for (const [name, policy] of [
+    ["none", undefined],
+    ["an older one", ally.signRules({ version: 4 })],
+    ["another one with this version", ally.signRules({ version: 5 })],
+    ["for somebody else", ally.signRules({ version: 6, user_id: "usr_other" })],
+    ["signed by a stranger", newSigner().signRules({ version: 6 })],
+  ]) {
+    await sendPolicy(browser, policy);
+    assert.equal(await judge(browser, IMAGES), "image_search_deny", name);
+  }
+  await sendPolicy(browser, ally.signRules({ version: 6 }));
+  assert.equal(await judge(browser, IMAGES), null);
+});
+
+test("with a user in the managed settings, only a policy for them counts", async () => {
+  const settings = { ...KEYS, user_id: "usr_test" };
+  const browser = await startBackground();
+  await browser.answer(settings);
+  await sendPolicy(browser, ally.signRules({ version: 9, user_id: "usr_other", block_video_search: true }));
+  assert.equal(await judge(browser, VIDEOS), null);
+  await sendPolicy(browser, ally.signRules({ block_image_search: true }));
+  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+
+  // Rules that were stored before the setting was there.
+  const local = { vigil_signed_rules: { ...browser.local.vigil_signed_rules, user_id: "usr_other", policy_version: 9 } };
+  const second = await startBackground({ local });
+  await second.answer(settings);
+  second.ports[0].onDisconnect.fire();
+  assert.equal(await judge(second, IMAGES), null);
+  await sendPolicy(second, ally.signRules({ block_image_search: true }));
+  assert.equal(await judge(second, IMAGES), "image_search_deny");
+});
+
+test("pictures come back on an open page when a newer policy allows them", async () => {
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  await sendPolicy(browser, ally.signRules({ block_image_search: true }));
+  await browser.changeRoute(RESULTS);
+  await sendPolicy(browser, ally.signRules({ version: 2 }));
+  await browser.changeRoute(RESULTS);
+  assert.deepEqual(browser.frameMessages.map(({ message }) => message.hidePictures), [true, false]);
+});
+
+test("a policy cannot turn off what the managed settings block, and a pause opens both", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendPolicy(browser, ally.signRules({ block_image_search: false, block_video_search: true }));
+  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+  assert.equal(await judge(browser, VIDEOS), "video_search_deny");
+  await sendFromDaemon(browser, [signedGrant({ type: "pause_filtering" })]);
+  assert.equal(await judge(browser, IMAGES), null);
+  assert.equal(await judge(browser, VIDEOS), null);
+});
+
+test("stored rules count only for the keys that they were checked with", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const stored = {
+    ally: KEYS.ally_public_key, device: "dev_1", user_id: "usr_test", policy_version: 3,
+    block_image_search: true, block_video_search: false,
+  };
+  for (const [rules, reason] of [
+    [stored, "image_search_deny"],
+    [{ ...stored, ally: "another" }, null],
+    [{ ...stored, device: "dev_2" }, null],
+    [{ ...stored, policy_version: "3" }, null],
+    ["nonsense", null],
+  ]) {
+    const browser = await startBackground({ local: { vigil_signed_rules: rules } });
+    await browser.answer(KEYS);
+    browser.ports[0].onDisconnect.fire();
+    assert.equal(await judge(browser, IMAGES), reason, JSON.stringify(rules));
+  }
+});
+
 const HOUR = 3600;
 const once = (changes = {}) => signedGrant(SITE, { single_use: true, expires_at: now() + 10 * HOUR, ...changes });
 const sendUses = (browser, uses, grants = [once()]) =>

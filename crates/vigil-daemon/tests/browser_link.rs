@@ -16,8 +16,8 @@ use tokio::process::{Child, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use vigil_core::{
-    GrantScope, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope, UnlockGrant, sign_grant,
-    verify_grant, verify_server_time,
+    GrantScope, ModeratorKeypair, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope, UnlockGrant,
+    sign_grant, verify_grant, verify_policy, verify_server_time,
 };
 use vigil_daemon::extension_watch::BrowserLinks;
 use vigil_daemon::{DaemonAgent, browser_link};
@@ -105,7 +105,7 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     let first = next_message(&mut messages).await;
     assert_eq!(
         first,
-        json!({ "time": null, "grants": [], "uses": {}, "reads_front": true })
+        json!({ "time": null, "grants": [], "policy": null, "uses": {}, "reads_front": true })
     );
 
     let store = |id: &str, scope: GrantScope, single_use: bool| {
@@ -162,6 +162,48 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     link.abort();
     let status = timeout(PATIENCE, helper.wait()).await.expect("ends");
     assert!(status.expect("status").success(), "the daemon hung up");
+}
+
+#[tokio::test]
+async fn the_extension_gets_the_policy_in_force_as_the_ally_signed_it() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let state = tmp.path().join("state");
+    let mut agent = world.enroll(&state).await;
+    let socket = tmp.path().join("browser.sock");
+    let link = serve(browser_link::listen(&socket).expect("listen"), &agent);
+    let (_helper, mut messages) = start_helper(&socket);
+    let version = |message: &Value| {
+        let envelope: Option<SignedEnvelope> =
+            serde_json::from_value(message["policy"].clone()).expect("policy");
+        envelope.map(|envelope| {
+            let verified = verify_policy(&envelope, world.moderator.public_key());
+            verified.expect("signed by the ally").policy.policy_version
+        })
+    };
+    assert_eq!(version(&next_message(&mut messages).await), None);
+
+    world.publish_policy(1);
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    message_where(&mut messages, |message| version(message) == Some(1)).await;
+
+    // The server cannot put another one in its place.
+    world.publish_policy_signed_by(2, &ModeratorKeypair::generate());
+    world.clock.set(T0 + 20);
+    let refused = agent.send_heartbeat(UPTIME + 20, T0 + 20).await;
+    assert!(refused.is_err(), "a stranger signed it");
+    let later = |message: &Value| message["time"]["server_unix_ts"] == T0 + 20;
+    assert_eq!(version(&message_where(&mut messages, later).await), Some(1));
+    link.abort();
+
+    // It is there again before the first heartbeat of the next process.
+    drop(agent);
+    let agent = world.restart(&state, T0 + 30).await.expect("restart");
+    let socket = tmp.path().join("again.sock");
+    let link = serve(browser_link::listen(&socket).expect("listen"), &agent);
+    let (_helper, mut messages) = start_helper(&socket);
+    assert_eq!(version(&next_message(&mut messages).await), Some(1));
+    link.abort();
 }
 
 #[tokio::test]

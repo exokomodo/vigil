@@ -82,6 +82,13 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 4. A denied category blocks.
 5. Everything else is allowed.
 
+### Image and video search
+
+`safesearch.block_image_search` and `safesearch.block_video_search` are optional and `false` by default. Each is left out
+of the payload when it is off, so a policy without them keeps its bytes, hash and signature. A client older than the
+fields ignores them. Only the browser extension applies them, and it checks the policy itself
+([platforms.md](./platforms.md#browser-extension)). The `strict` starter profile turns both on.
+
 ### App limits
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy

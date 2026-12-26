@@ -58,6 +58,26 @@ for (const [label, mod] of [
     }
   });
 
+  test(`[${label}] a policy that the ally signed for this device turns searches off`, async () => {
+    for (const [name, envelope] of Object.entries(examples.policy_accepted)) {
+      const rules = await mod.verifyPolicy(envelope, ally, device);
+      if (name === "for another device") {
+        assert.equal(rules, null);
+        continue;
+      }
+      assert.equal(rules?.user_id, "usr_01TEST", name);
+      assert.equal(rules.block_image_search, name === "image search", name);
+      assert.equal(rules.block_video_search, name.startsWith("video search"), name);
+    }
+    for (const [name, envelope] of Object.entries(examples.policy_refused)) {
+      assert.equal(await mod.verifyPolicy(envelope, ally, device), null, name);
+    }
+    const good = examples.policy_accepted["image search"];
+    assert.equal(await mod.verifyPolicy(good, server, device), null);
+    assert.equal(await mod.verifyPolicy(examples.accepted["a site"], ally, device), null);
+    assert.equal(await mod.verifyGrant(good, ally, device), null);
+  });
+
   test(`[${label}] only a time that the server signed for this device counts`, async () => {
     assert.equal(await mod.verifyServerTime(examples.time_accepted, server, device), now);
     for (const [name, time] of Object.entries(examples.time_refused)) {

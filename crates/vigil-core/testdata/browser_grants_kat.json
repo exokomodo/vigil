@@ -47,6 +47,75 @@
       }
     },
     "now": 1797533700,
+    "policy_accepted": {
+      "for another device": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"device_id\":\"dev_02TEST\",\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "2ymyUdYLZjwCASXXMsfNYbah0JGRVqduoA7VBTUQ1JF-PrDTuS91SCAvibiGR_UHiAXvW1kBsdnF50Bf02AjBw"
+      },
+      "image search": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "mCZ1grxjNbWoJ-jqQuFQs-ZOkF1Ex9TqAoon0T3rE9-e6dPvBuLk3ri2cRr4iDCNPqaULYwN6HE03ZlgfqMBCg"
+      },
+      "neither": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":false},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "078bSFkUmw18YHU-5N6-e46UiwJLcXlnHVaV64C19t7kieZfamtwzS7gZKFHXNuxsa_YXEXn_rMTk1sOkqavCg"
+      },
+      "no word on searches": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "-7TC5mbOBDl0vmbEmcXNNGYDjfqwscyFwjAvsp9-tnlTe_7x1ZbQUD_bcQfHQDD-Y9Wx6J8YTbv-1o9qBgJSCw"
+      },
+      "video search, among everything else that a policy has": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"schedules\":[]},\"categories\":{\"deny\":[]},\"device_id\":\"dev_01TEST\",\"domains\":{\"allow\":[\"docs.rs\"],\"deny\":[\"bad.example.test\"]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":14400,\"heartbeat_interval_sec\":900,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1800124800,\"issued_at\":1797532800,\"keywords\":{\"search_query_deny_lists\":[],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797532800,\"policy_id\":\"pol_v42\",\"policy_version\":42,\"safesearch\":{\"bing\":\"strict\",\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "0FVBe0BHjayPbxke8w-c26OfVLeXGuxbwm9hb-NGXqumQgCRfcm9lHS0u2P6F2-wEPMsNulLqgXM-V_jGM89Dw"
+      }
+    },
+    "policy_refused": {
+      "a section that is null": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":null,\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "Qf7o-Dlq3127CGq2HhXj7NmzAOf8ZioBYdGLAPHzAv-VSODr9w8ShxtynJI0GwJ-5j3BX6N3tSkdaLbOl1YMCw"
+      },
+      "a switch that is null": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_video_search\":null},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "DHXBPV66REd7nvg1B8tYSSrXF15KeSsXrQaREOZYv7zv81MGbRfZ_pXLS2--FYwZaO8Q6n7qGUaPHRV1lWzVAg"
+      },
+      "a switch that is text": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":\"yes\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "w6Stk4VdlLR57Ks1oYPR_CnRpoJF7JUWnhIX05ERVrimjkeqHTN7Luqy-kUhcmVnfoq9eO3ETzV-gYS0cU7pAA"
+      },
+      "a version that is text": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":\"7\",\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "4dmroi1ohuBPmcKk7bBPJnDzAi-R7fhJHKI-82qDn7Yu3r5BczcCwuymP8qdAkSPPVC7gpZGQUCxSwVEdBL3AA"
+      },
+      "changed after signing": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":false,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "mCZ1grxjNbWoJ-jqQuFQs-ZOkF1Ex9TqAoon0T3rE9-e6dPvBuLk3ri2cRr4iDCNPqaULYwN6HE03ZlgfqMBCg"
+      },
+      "for nobody": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"}}",
+        "signature_ed25519": "Zz9y1gMOct-SehipyZ_DDwTDcyKbKIEmHLOaOhaApuxnArCU0PCNHjVgglD0htJ6AU6LNimIoACcQ_O7s5laDg"
+      },
+      "signed as a grant": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "vrq10bDaPbSv53mnVbH3QX-UhK4jNhj13Z4w0fuMTzyjzhzfIQqbZoQCNv4OvHKEIn4kgmF9nQnxDO72d7-qDQ"
+      },
+      "signed by a stranger": {
+        "moderator_key_id": "modkey_sAZjWdZPl-snmUf-",
+        "payload_jcs": "{\"expires_at\":1797537300,\"issued_at\":1797533700,\"not_before\":1797533700,\"policy_id\":\"pol_01TEST\",\"policy_version\":7,\"safesearch\":{\"block_image_search\":true,\"google\":\"strict\"},\"user_id\":\"usr_01TEST\"}",
+        "signature_ed25519": "dz2VmjfxPzjwAFl6wdb0gvcnaQMCqLQ7vVR-LX0Xh3RSZUQdPZAkxkjG0YvT3klqEudr7ssuxLcLrK7egt8eCw"
+      }
+    },
     "refused": {
       "a kind that is not known": {
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",

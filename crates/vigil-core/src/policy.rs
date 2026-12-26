@@ -152,6 +152,19 @@ pub struct SafeSearchConfig {
     pub bing: SafeSearchLevel,
     /// `DuckDuckGo` `SafeSearch` mode.
     pub duckduckgo: SafeSearchLevel,
+    /// Whether to block image search, and to hide pictures among other results. Only the browser extension
+    /// does. Left out when off, so that a policy without it keeps the bytes it had before this existed.
+    #[serde(skip_serializing_if = "is_false")]
+    pub block_image_search: bool,
+    /// Whether to block video search, in the same way.
+    #[serde(skip_serializing_if = "is_false")]
+    pub block_video_search: bool,
+}
+
+// Serde passes a reference.
+#[allow(clippy::trivially_copy_pass_by_ref)]
+const fn is_false(value: &bool) -> bool {
+    !*value
 }
 
 impl Default for SafeSearchConfig {
@@ -161,6 +174,8 @@ impl Default for SafeSearchConfig {
             youtube: SafeSearchLevel::Moderate,
             bing: SafeSearchLevel::Strict,
             duckduckgo: SafeSearchLevel::Strict,
+            block_image_search: false,
+            block_video_search: false,
         }
     }
 }

@@ -17,7 +17,7 @@ export const DEFAULT_POLICY: Readonly<ExtensionPolicy> = {
  */
 export function readPolicy(managed: Readonly<Record<string, unknown>>): ExtensionPolicy | null {
   const policy: ExtensionPolicy = { ...DEFAULT_POLICY };
-  for (const key of ["device_id", "ally_public_key", "server_public_key"] as const) {
+  for (const key of ["device_id", "user_id", "ally_public_key", "server_public_key"] as const) {
     const value = managed[key];
     if (value === undefined) continue;
     if (typeof value !== "string") return null;
