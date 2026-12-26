@@ -318,9 +318,13 @@ const CHECKS = {
       async () => (await browser.open("http://denied.test/")).assertBlocked("domain_deny"),
       async () => (await browser.open("http://fine.test/")).assertShown("http://fine.test/"),
     ]) {
-      const { targetId } = await until("the service worker runs", () => browser.worker());
-      await browser.send("Target.closeTarget", { targetId });
-      await until("the service worker has stopped", async () => !(await browser.worker()));
+      await until("the service worker runs", () => browser.worker());
+      // A late event of the page before starts it again, so it may have to be stopped more than once.
+      await until("the service worker has stopped", async () => {
+        const worker = await browser.worker();
+        if (worker) await browser.send("Target.closeTarget", { targetId: worker.targetId });
+        return !worker;
+      });
       await check();
       assert.ok(await browser.worker(), "the page started the service worker again");
     }
