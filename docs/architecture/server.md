@@ -178,6 +178,25 @@ Bodies have a fixed limit, and a larger one gets 413 before the signature is che
 events or `/journal` (`DEVICE_REPORT_BODY_LIMIT`, which the daemon sizes its batches to fit), and 64 KiB for an enrollment, an
 access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_limits.rs` checks all of these.
 
+### Enrollments that cannot finish
+
+`device_enroll` refuses what it can before the token is used up, so that the same token works afterwards:
+
+- **Rules that have ended or not begun.** The device would take the token and then refuse the rules. The server looks at
+  the latest rules that the device would get, with the same check as the device (`check_policy_validity` in
+  `vigil-core`). It answers with 409 and says what the moderator has to do. The first refusal of each user and reason in an
+  hour is recorded as `ENROLLMENT_REFUSED`, [with the number of the others](#repeated-refusals).
+- **A request that cannot be read**, such as a wrong `offline_ikm_b64`, gets 400.
+
+These are not refused:
+
+- **A user without rules**, or with none signed by the key that the device will pin. The device enrolls and waits for the
+  first rules. Until then it blocks nothing and shows as `degraded`.
+- **An enrollment that names `ios` or `macos` as its platform.** A device that only MDM manages never reads the rules. A
+  device that names one of them wrongly still checks the rules itself.
+
+Whoever has no usable token is told only what is wrong with the token.
+
 ### Where secrets travel
 
 Secrets go in a header or the request body, never in the URL, because proxies, browsers and access logs keep
@@ -688,6 +707,11 @@ request. Any other challenge is refused with 400, and nothing is recorded.
 | `missing` | A sweep finds the grace window exceeded |
 | `tamper_suspected` | A heartbeat sequence did not increase, a release claim had nothing to support it, or a device reported a kind that only the server records |
 | `unenrolled` | The device reported [a release that enough key holders signed](./trust-and-keys.md#what-the-server-records) |
+
+`setup_unfinished` stands beside the state. The server works it out whenever it reads a device: it is true while there is
+no heartbeat, no event from the device and no MDM check-in. The console then shows `unknown` and `missing` as "Setup did
+not finish", and the digest says so with the same severity as before. Nothing else depends on it. The sweep, the alerts, the gap
+ledger and the protection score treat the device like any other in its state.
 
 During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
 the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
@@ -1422,6 +1446,7 @@ not yet recorded.
 | A signed request above [the device limit](#device-and-enrollment-limits), counted per device. Only the first is recorded | Audit log, as `DEVICE_REQUEST_LIMITED`, with the number as above |
 | A DNS query above [the limit](#query-limit). Only the first is recorded | Server log, without the address |
 | An enrollment above [the limit](#device-and-enrollment-limits). Only the first is recorded | Server log, without the address |
+| An enrollment that [the user's rules](#enrollments-that-cannot-finish) would stop, counted per user and reason. Only the first is recorded | Audit log, as `ENROLLMENT_REFUSED`, with the number as above |
 | A request for `/api/v1/metrics` without the metrics token | Server log |
 
 [Refused sign-ins](#sign-in-attempts) have their own limit. Refused login codes, enrollment tokens, device

@@ -26,6 +26,7 @@ import {
   categoryCoverageHtml,
   codeHtml,
   deviceLabels,
+  deviceStateHtml,
   escapeHtml,
   eventFieldsHtml,
   eventKindHtml,
@@ -39,7 +40,6 @@ import {
   scopeHtml,
   supportCodesHtml,
   severityBadgeHtml,
-  stateBadgeHtml,
   tierBadgeHtml,
   timeHtml,
 } from "./readable.js";
@@ -69,6 +69,8 @@ interface DeviceSummary {
   protection_tier: string;
   deadman_state: string;
   active_policy_version: number;
+  // The server has nothing from the device since it was enrolled.
+  setup_unfinished: boolean;
   last_heartbeat_at: number | null;
   last_heartbeat_seq: number;
 }
@@ -778,7 +780,7 @@ function renderDevices(
         <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
-        <td>${stateBadgeHtml(d.deadman_state)}</td>
+        <td>${deviceStateHtml(d)}</td>
         <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
@@ -1159,7 +1161,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
           </div>
           <div class="actions">
             ${tierBadgeHtml(d.protection_tier)}
-            ${stateBadgeHtml(d.deadman_state)}
+            ${deviceStateHtml(d)}
             ${releaseBadge(d, summary.release_keys ?? [])}
           </div>
         </div>`

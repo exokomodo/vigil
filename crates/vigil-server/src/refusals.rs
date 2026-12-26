@@ -12,7 +12,7 @@ pub const RECORDED_PER_WINDOW: u64 = 5;
 pub const WINDOW_SECS: u64 = 3_600;
 
 /// A kind of refusal, counted separately from the others. Holds nothing that the caller chose, so the
-/// number of counters is limited by the number of devices.
+/// number of counters is limited by the number of devices and users.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum Refusal {
     /// Registering the first moderator without the bootstrap token. Goes to the server log.
@@ -40,6 +40,13 @@ pub enum Refusal {
     },
     /// An enrollment attempt above the limit for its source address. Goes to the server log.
     EnrollmentLimit,
+    /// An enrollment that could not have finished, because of the user's rules. Goes to the audit log.
+    EnrollmentRules {
+        /// The user whom the token is for.
+        user_id: String,
+        /// What is wrong with the rules.
+        reason: &'static str,
+    },
     /// A request for the metrics without the metrics token. Goes to the server log.
     MetricsToken,
 }
@@ -56,7 +63,8 @@ impl Refusal {
             Self::ReleasedDevice { .. }
             | Self::DnsQueryLimit
             | Self::DeviceRequestLimit { .. }
-            | Self::EnrollmentLimit => 1,
+            | Self::EnrollmentLimit
+            | Self::EnrollmentRules { .. } => 1,
         }
     }
 
@@ -160,6 +168,10 @@ fn write_refusal(db: &Database, refusal: &Refusal, now: u64) -> Result<(), DbErr
         Refusal::EnrollmentLimit => {
             tracing::warn!("refused an enrollment: too many from one source address");
         }
+        Refusal::EnrollmentRules { user_id, reason } => {
+            let details = serde_json::json!({ "reason": reason });
+            audit_enrollment(db, user_id, &details, now)?;
+        }
         Refusal::MetricsToken => {
             tracing::warn!("refused a request for the metrics: missing or invalid metrics token");
         }
@@ -205,6 +217,10 @@ fn write_count(db: &Database, refusal: &Refusal, count: u64, now: u64) -> Result
                 "refused further enrollments: too many from one source address"
             );
         }
+        Refusal::EnrollmentRules { user_id, reason } => {
+            let details = serde_json::json!({ "reason": reason, "further_refusals": count });
+            audit_enrollment(db, user_id, &details, now)?;
+        }
         Refusal::MetricsToken => {
             tracing::warn!(
                 count,
@@ -223,4 +239,21 @@ fn audit(
     now: u64,
 ) -> Result<(), DbError> {
     db.append_audit_log("device", device_id, action, Some(device_id), details, now)
+}
+
+/// Nobody is signed in and there is no device yet, so the entry is the server's own, about the user.
+fn audit_enrollment(
+    db: &Database,
+    user_id: &str,
+    details: &serde_json::Value,
+    now: u64,
+) -> Result<(), DbError> {
+    db.append_audit_log(
+        "system",
+        "enrollment",
+        "ENROLLMENT_REFUSED",
+        Some(user_id),
+        details,
+        now,
+    )
 }

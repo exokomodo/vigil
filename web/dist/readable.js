@@ -212,6 +212,16 @@ export function tierBadgeHtml(tier) {
 export function stateBadgeHtml(state) {
     return badgeHtml(state, STATE_LABELS, "badge-bad");
 }
+/**
+ * The state of a device. One that never sent anything is told apart from one that worked and went silent, but never
+ * looks better for it. Any other state says more, so it stays.
+ */
+export function deviceStateHtml(device) {
+    const state = device.deadman_state;
+    return device.setup_unfinished && (state === "unknown" || state === "missing")
+        ? `<span class="badge badge-bad" title="${state}">Setup did not finish</span>`
+        : stateBadgeHtml(state);
+}
 export function severityBadgeHtml(severity) {
     return badgeHtml(severity, SEVERITY_LABELS, "badge-bad");
 }
