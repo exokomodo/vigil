@@ -1043,6 +1043,20 @@ impl PolicyEvaluator {
         Decision::Allow(soft.unwrap_or(DecisionReason::DefaultAllow))
     }
 
+    /// The attached `allow_domain` grant with this ID, if it is active at the time of `clock`. There is none when
+    /// `clock` is tampered and `fail_closed_on_clock_tamper` is set.
+    #[must_use]
+    pub fn active_domain_grant(&self, grant_id: &str, clock: ClockHealth) -> Option<&UnlockGrant> {
+        let permitted =
+            !(clock.is_tampered() && self.policy.enforcement.fail_closed_on_clock_tamper);
+        self.grants.iter().find(|grant| {
+            permitted
+                && grant.grant_id == grant_id
+                && matches!(grant.scope, GrantScope::AllowDomain(_))
+                && grant.is_active_at(self.policy.device_id.as_deref(), clock.trusted_now())
+        })
+    }
+
     /// The attached grants that allow `domain` at the time of `clock`. There are none when `clock` is
     /// tampered and `fail_closed_on_clock_tamper` is set.
     pub fn active_domain_grants(
@@ -1556,6 +1570,39 @@ mod tests {
             }),
             none
         );
+    }
+
+    #[test]
+    fn an_active_domain_grant_is_found_by_its_id_and_fails_closed() {
+        let grant = |id: &str, scope| UnlockGrant {
+            grant_id: id.to_owned(),
+            device_id: "dev_01TEST".to_owned(),
+            issued_by_moderator_id: "mod_1".to_owned(),
+            scope,
+            reason: "test".to_owned(),
+            not_before: 100,
+            expires_at: 200,
+            single_use: true,
+        };
+        let mut policy = sample_policy();
+        policy.enforcement.fail_closed_on_clock_tamper = true;
+        let evaluator = PolicyEvaluator::new(policy).with_grants(vec![
+            grant("site", GrantScope::AllowDomain("a.example".to_owned())),
+            grant("app", GrantScope::AllowApp("org.example".to_owned())),
+        ]);
+        let at = |trusted_now| ClockHealth::Verified { trusted_now };
+        let is_found = |id, clock| evaluator.active_domain_grant(id, clock).is_some();
+        assert!(is_found("site", at(150)));
+        assert!(!is_found("site", at(99)));
+        assert!(!is_found("site", at(201)));
+        assert!(!is_found("app", at(150)));
+        assert!(!is_found("other", at(150)));
+        let tampered = ClockHealth::Tampered {
+            reason: crate::ClockTamperReason::WallClockMovedBackwards,
+            trusted_now: 150,
+            detected_wall_ts: 0,
+        };
+        assert!(!is_found("site", tampered));
     }
 
     #[test]

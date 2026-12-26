@@ -14,6 +14,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 
 const { CHROMIUM, EXTENSION, NATIVE_HOSTS, POLICIES, WORK } = process.env;
+const REQUESTS = join(WORK, "requests");
 const TIMEOUT_MS = 20_000;
 // The first start on a fresh CI machine reads the whole browser from a slow disk, which took up to 19 seconds.
 const START_TIMEOUT_MS = 60_000;
@@ -158,22 +159,25 @@ class Tab {
 const DEVICE = "dev_e2e";
 const [ally, timekeeper, stranger] = [newSigner(), newSigner(), newSigner()];
 
-/** Stands in for `vigil-browser-helper` and the daemon behind it: sends one message and stays. */
+/** Stands in for `vigil-browser-helper` and the daemon behind it: sends one message, and writes down what the
+ * extension says. */
 async function installHelper() {
   const now = Math.floor(Date.now() / 1000);
-  const grant = (site, { signer = ally, expires_at = now + 600 } = {}) =>
+  const grant = (site, { signer = ally, expires_at = now + 600, single_use = false } = {}) =>
     signer.signGrantText(
       grantText({
         device_id: DEVICE,
         scope: { type: "allow_domain", value: site },
         not_before: now - 600,
         expires_at,
+        single_use,
       }),
     );
   const grants = [
     grant("allowed-again.denied.test"),
     grant("forged.denied.test", { signer: stranger }),
     grant("ended.denied.test", { expires_at: now - 1 }),
+    grant("once.denied.test", { single_use: true }),
   ];
   const json = Buffer.from(JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants }));
   const length = Buffer.alloc(4);
@@ -181,7 +185,7 @@ async function installHelper() {
   new Uint32Array(length.buffer, length.byteOffset, 1)[0] = json.length;
   const [helper, message] = [join(WORK, "helper"), join(WORK, "message")];
   await writeFile(message, Buffer.concat([length, json]));
-  await writeFile(helper, `#!/bin/sh\ncat '${message}' -\n`, { mode: 0o755 });
+  await writeFile(helper, `#!/bin/sh\ncat '${message}'\ncat >>'${REQUESTS}'\n`, { mode: 0o755 });
   await mkdir(NATIVE_HOSTS, { recursive: true });
   await writeFile(
     join(NATIVE_HOSTS, "org.exokomodo.vigil.json"),
@@ -223,6 +227,17 @@ const CHECKS = {
     for (const name of ["forged", "ended"]) {
       await (await browser.open(`http://${name}.denied.test/`)).assertBlocked("domain_deny");
     }
+  },
+
+  async "a single-use exception opens its website, and the daemon hears of it"(browser) {
+    const site = "http://once.denied.test/";
+    await (await browser.open(site)).assertShown(site);
+    // Its length, in four bytes, comes first.
+    const request = await until("the extension says so", async () =>
+      (await readFile(REQUESTS).catch(() => Buffer.alloc(0))).subarray(4).toString(),
+    );
+    assert.match(request, /^{"until":\d+,"use":"grt_test"}$|^{"use":"grt_test","until":\d+}$/);
+    await (await browser.open(site)).assertShown(site);
   },
 
   async "a denied path is blocked, and the rest of the website is not"(browser) {

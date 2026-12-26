@@ -2,6 +2,7 @@
 
 use std::sync::{Arc, Mutex, Weak};
 
+use tokio::sync::watch;
 use vigil_core::{GrantUse, GrantUses, UnlockGrant};
 
 use crate::state::{DaemonState, StateError, StateStore};
@@ -9,23 +10,26 @@ use crate::state::{DaemonState, StateError, StateStore};
 /// The uses that this device has begun, and where they are saved.
 #[derive(Debug, Default)]
 pub struct GrantLedger {
-    /// Held while the state file is written, so that neither writer undoes the other.
-    recorded: Mutex<Recorded>,
-}
-
-#[derive(Debug, Default)]
-struct Recorded {
-    uses: GrantUses,
-    /// Weak, because the agent owns the state directory and frees it when it ends.
-    store: Option<Weak<StateStore>>,
+    /// Held while the state file is written, so that neither writer undoes the other. Weak, because the agent
+    /// owns the state directory and frees it when it ends.
+    store: Mutex<Option<Weak<StateStore>>>,
+    /// Changed only while `store` is held.
+    uses: watch::Sender<GrantUses>,
 }
 
 impl GrantLedger {
     /// Continue with `uses`, and save to `store` from now on. Without a store, uses are kept in memory.
     #[allow(clippy::missing_panics_doc)]
     pub fn resume(&self, uses: GrantUses, store: Option<&Arc<StateStore>>) {
-        let store = store.map(Arc::downgrade);
-        *self.recorded.lock().expect("grant ledger lock") = Recorded { uses, store };
+        let mut current = self.store.lock().expect("grant ledger lock");
+        *current = store.map(Arc::downgrade);
+        self.uses.send_replace(uses);
+    }
+
+    /// The uses recorded so far, and every change of them.
+    #[must_use]
+    pub fn uses(&self) -> watch::Receiver<GrantUses> {
+        self.uses.subscribe()
     }
 
     /// Whether `grant` applies at `now`. This begins its use if it has none yet.
@@ -34,24 +38,35 @@ impl GrantLedger {
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
     pub fn permits(&self, grant: &UnlockGrant, now: u64) -> bool {
-        let mut recorded = self.recorded.lock().expect("grant ledger lock");
-        match recorded.uses.of(grant, now) {
+        let store = self.store.lock().expect("grant ledger lock");
+        let mut uses = self.uses.borrow().clone();
+        match uses.of(grant, now) {
             GrantUse::Running => return true,
             GrantUse::Spent => return false,
             GrantUse::Unused => {}
         }
-        let mut uses = recorded.uses.clone();
         uses.begin(grant, now);
-        if let Some(store) = &recorded.store
-            && !save_uses(store, &uses)
-        {
-            tracing::error!(
-                grant_id = grant.grant_id,
-                "could not record the use of a grant"
-            );
+        self.record(store.as_ref(), uses)
+    }
+
+    /// Record that the use of `grant` has begun elsewhere on the device and ends at `ends_at`, or sooner. Returns
+    /// whether that is saved.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn begun_elsewhere(&self, grant: &UnlockGrant, ends_at: u64, now: u64) -> bool {
+        let store = self.store.lock().expect("grant ledger lock");
+        let mut uses = self.uses.borrow().clone();
+        uses.begun_elsewhere(grant, ends_at, now);
+        *self.uses.borrow() == uses || self.record(store.as_ref(), uses)
+    }
+
+    /// Save `uses` to `store`, which the caller has locked, and then use them. Returns whether that worked.
+    fn record(&self, store: Option<&Weak<StateStore>>, uses: GrantUses) -> bool {
+        if store.is_some_and(|store| !save_uses(store, &uses)) {
+            tracing::error!("could not record the use of a grant");
             return false;
         }
-        recorded.uses = uses;
+        self.uses.send_replace(uses);
         true
     }
 
@@ -62,8 +77,8 @@ impl GrantLedger {
     /// Returns [`StateError`] if the file cannot be written.
     #[allow(clippy::missing_panics_doc)]
     pub fn save(&self, store: &StateStore, mut state: DaemonState) -> Result<(), StateError> {
-        let recorded = self.recorded.lock().expect("grant ledger lock");
-        state.grant_uses.clone_from(&recorded.uses);
+        let _writing = self.store.lock().expect("grant ledger lock");
+        state.grant_uses.clone_from(&self.uses.borrow());
         store.save(&state)
     }
 }

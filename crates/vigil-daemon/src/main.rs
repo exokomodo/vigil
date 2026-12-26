@@ -616,7 +616,11 @@ fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent) -> JoinSet<()> {
     match path.map(browser_link::listen) {
         None => {}
         Some(Ok(listener)) => {
-            tasks.spawn(browser_link::serve(listener, agent.browser_state()));
+            tasks.spawn(browser_link::serve(
+                listener,
+                agent.browser_state(),
+                agent.dns_proxy(),
+            ));
         }
         Some(Err(err)) => tracing::warn!(
             error = %err,

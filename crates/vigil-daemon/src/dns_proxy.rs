@@ -260,6 +260,19 @@ impl DnsProxy {
         &self.grant_ledger
     }
 
+    /// Record that a browser has begun the use of the single-use grant for a domain with this ID, which ends at
+    /// `ends_at`. Returns whether there is such a grant now and its use is saved.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn begun_in_browser(&self, grant_id: &str, ends_at: u64) -> bool {
+        let rt = self.runtime.read().expect("dns runtime read lock");
+        rt.recorded_grants
+            .active_domain_grant(grant_id, rt.clock_health)
+            .is_some_and(|grant| {
+                self.grant_ledger
+                    .begun_elsewhere(grant, ends_at, rt.clock_health.trusted_now())
+            })
+    }
+
     /// Replace the active [`UnlockGrant`] set on the current policy evaluator.
     #[allow(clippy::missing_panics_doc)]
     pub fn update_grants(&self, grants: Vec<UnlockGrant>) {

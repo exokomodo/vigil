@@ -22,7 +22,7 @@ const SCOPES_WITHOUT_VALUE: ReadonlySet<unknown> = new Set([
 ]);
 
 export interface VerifiedGrant extends UnlockGrant {
-  /** Nothing in the extension enforces this, so `daemon-link.ts` takes no such grant. */
+  /** For `allow_domain`, one use ends before the grant may expire. `daemon-link.ts` keeps the end. */
   single_use: boolean;
 }
 

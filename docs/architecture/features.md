@@ -19,7 +19,7 @@ the crate named in the section heading.
 | F-001 | Canonical JSON (RFC 8785) | Implemented | `src/jcs.rs` |
 | F-002 | Moderator-signed policies | Implemented | `src/crypto.rs` |
 | F-003 | Moderator-signed grants with scopes and expiry | Implemented | `src/crypto.rs`, `src/policy.rs` |
-| F-004 | Single-use grants | Partial | `src/grant_use.rs`. [One use](./protocol.md#single-use-grants) of a domain lasts up to an hour. Only the Linux daemon enforces it |
+| F-004 | Single-use grants | Partial | `src/grant_use.rs`. [One use](./protocol.md#single-use-grants) of a domain lasts up to an hour. Only the Linux daemon and the browser extension enforce it |
 | F-005 | Policy rollback protection, and refusal of a policy for another user or device | Partial | `src/crypto.rs`. The Linux daemon saves the last version and its IDs. The shims have no IDs to compare yet |
 | F-006 | Domain allow and deny rules | Implemented | `src/policy.rs` |
 | F-007 | Category blocking from compiled blocklists | Partial | `src/blocklist.rs`. The Linux daemon loads [the list that the policy names](./platforms.md#category-lists) (`vigil-daemon/src/category_list.rs`). `vigilctl fetch-lists` downloads, checks and compiles recommended lists (`vigil-core/src/list_sources.rs`). One of them is Vigil's own list of search engines (`data/search-engines.txt`). A moderator uploads the list and [the Linux daemon fetches it](./platforms.md#category-lists). A new policy waits for its list. The console publishes signed rules together with their list (`web/src/publish-rules.ts`) and shows when the list in use was uploaded. The shims get no list. The daemon and the C ABI block undecided domains when the list of the policy in force is missing. A policy that names no list blocks nothing by category |
@@ -65,7 +65,7 @@ the crate named in the section heading.
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
 | F-134 | Image and video search switches | Partial | `browser-ext/src/media-search.ts`. Managed settings of the extension, for [eight search engines](platforms.md#browser-extension). Not in the signed policy, and no other client has them |
-| F-135 | Exceptions in the browser extension | Partial | `browser-ext/src/daemon-link.ts`, `grants.ts`, `crates/vigil-daemon/src/browser_link.rs`. The extension checks the ally's signature [itself](platforms.md#browser-extension). An administrator [connects each browser by hand](../linux-hardening.md#exceptions-in-the-browser-extension). Linux only, and single-use grants do not reach it (#260) |
+| F-135 | Exceptions in the browser extension | Partial | `browser-ext/src/daemon-link.ts`, `grants.ts`, `crates/vigil-daemon/src/browser_link.rs`. The extension checks the ally's signature [itself](platforms.md#browser-extension). An administrator [connects each browser by hand](../linux-hardening.md#exceptions-in-the-browser-extension). Linux only, and nobody is told whether it is connected (#260) |
 
 ## Server (`crates/vigil-server`)
 

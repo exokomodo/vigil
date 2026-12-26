@@ -9,13 +9,15 @@ use std::process::Stdio;
 use std::time::Duration;
 
 use common::{T0, UPTIME, World};
-use serde_json::Value;
-use tokio::io::AsyncReadExt as _;
+use serde_json::{Value, json};
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::UnixListener;
 use tokio::process::{Child, ChildStdout, Command};
+use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use vigil_core::{
-    GrantScope, ModeratorPublicKey, SignedEnvelope, UnlockGrant, sign_grant, verify_grant,
-    verify_server_time,
+    GrantScope, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope, UnlockGrant, sign_grant,
+    verify_grant, verify_server_time,
 };
 use vigil_daemon::{DaemonAgent, browser_link};
 
@@ -34,6 +36,14 @@ fn start_helper(socket: &Path) -> (Child, ChildStdout) {
         .expect("start the helper");
     let messages = helper.stdout.take().expect("standard output");
     (helper, messages)
+}
+
+fn serve(listener: UnixListener, agent: &DaemonAgent) -> JoinHandle<()> {
+    tokio::spawn(browser_link::serve(
+        listener,
+        agent.browser_state(),
+        agent.dns_proxy(),
+    ))
 }
 
 async fn next_message(messages: &mut ChildStdout) -> Value {
@@ -83,11 +93,11 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     let mut agent = world.enroll(&tmp.path().join("state")).await;
     let socket = tmp.path().join("browser.sock");
     let listener = browser_link::listen(&socket).expect("listen");
-    let link = tokio::spawn(browser_link::serve(listener, agent.browser_state()));
+    let link = serve(listener, &agent);
 
     let (mut helper, mut messages) = start_helper(&socket);
     let first = next_message(&mut messages).await;
-    assert_eq!(first, serde_json::json!({ "time": null, "grants": [] }));
+    assert_eq!(first, json!({ "time": null, "grants": [], "uses": {} }));
 
     let store = |id: &str, scope: GrantScope, single_use: bool| {
         let grant = UnlockGrant {
@@ -114,8 +124,9 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
     .await;
     assert_eq!(
         grant_ids(&message, world.moderator.public_key()),
-        ["grt_pause", "grt_site"]
+        ["grt_once", "grt_pause", "grt_site"]
     );
+    assert_eq!(message["uses"], json!({}));
     let time = &message["time"];
     assert_eq!(time["server_unix_ts"], T0 + 10);
     let signature = time["server_time_sig_ed25519"].as_str().expect("signature");
@@ -145,8 +156,68 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
 }
 
 #[tokio::test]
-async fn one_account_cannot_take_every_connection_and_nobody_can_talk() {
-    use tokio::io::AsyncWriteExt as _;
+async fn a_use_that_the_extension_begins_is_recorded_once_and_reaches_every_browser() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(&tmp.path().join("state")).await;
+    let site = GrantScope::AllowDomain("docs.example.test".to_owned());
+    let app = GrantScope::AllowApp("org.example".to_owned());
+    for (id, scope) in [
+        ("grt_once", site.clone()),
+        ("grt_app", app),
+        ("grt_later", site),
+    ] {
+        let mut grant = World::unsigned_grant(agent.device_id(), id, scope);
+        grant.single_use = true;
+        if id == "grt_later" {
+            grant.not_before = T0 + 500;
+        }
+        let envelope = sign_grant(&grant, &world.moderator).expect("sign");
+        world.store_grant(grant, envelope);
+    }
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+
+    let socket = tmp.path().join("browser.sock");
+    let listener = browser_link::listen(&socket).expect("listen");
+    let link = serve(listener, &agent);
+    let (mut helper, mut messages) = start_helper(&socket);
+    let (_other, mut other_messages) = start_helper(&socket);
+    assert_eq!(next_message(&mut messages).await["uses"], json!({}));
+    assert_eq!(next_message(&mut other_messages).await["uses"], json!({}));
+
+    let mut to_daemon = helper.stdin.take().expect("standard input");
+    // The browser began it a while ago, and says so only now.
+    let end = T0 + 10 + SINGLE_USE_SECS / 2;
+    // Only the last one is a grant for a site that has begun.
+    for id in ["grt_unknown", "grt_app", "grt_later", "grt_once"] {
+        let request = json!({ "use": id, "until": end }).to_string();
+        let length = u32::try_from(request.len()).expect("short");
+        let message = [&length.to_ne_bytes()[..], request.as_bytes()].concat();
+        to_daemon.write_all(&message).await.expect("write");
+    }
+    let recorded = json!({ "grt_once": end });
+    assert_eq!(next_message(&mut messages).await["uses"], recorded);
+    assert_eq!(next_message(&mut other_messages).await["uses"], recorded);
+
+    // Saying it again later does not move the end.
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    assert!(agent.dns_proxy().begun_in_browser("grt_once", u64::MAX));
+    let later = |message: &Value| message["time"]["server_unix_ts"] == T0 + 70;
+    let message = message_where(&mut messages, later).await;
+    assert_eq!(message["uses"], recorded);
+
+    // JSON of another shape ends the connection.
+    let nonsense = br#"{"use":"grt_once"}"#;
+    let length = u32::try_from(nonsense.len()).expect("short");
+    let message = [&length.to_ne_bytes()[..], nonsense].concat();
+    to_daemon.write_all(&message).await.expect("write");
+    let status = timeout(PATIENCE, helper.wait()).await.expect("ends");
+    assert!(status.expect("status").success());
+    link.abort();
+}
+
+#[tokio::test]
+async fn one_account_cannot_take_every_connection_and_nonsense_ends_a_connection() {
     use tokio::net::UnixStream;
 
     let world = World::new().await;
@@ -154,7 +225,7 @@ async fn one_account_cannot_take_every_connection_and_nobody_can_talk() {
     let agent = world.enroll(&tmp.path().join("state")).await;
     let socket = tmp.path().join("browser.sock");
     let listener = browser_link::listen(&socket).expect("listen");
-    let link = tokio::spawn(browser_link::serve(listener, agent.browser_state()));
+    let link = serve(listener, &agent);
 
     let connect = async || {
         let mut stream = UnixStream::connect(&socket).await.expect("connect");

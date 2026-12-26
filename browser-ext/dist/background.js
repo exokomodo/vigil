@@ -32,12 +32,15 @@ function loadPolicy() {
 // waits for this, so the first navigation after a start is judged by the managed policy too.
 let policy = loadPolicy();
 const TIME_KEY = "vigil_time";
+const USES_KEY = "vigil_grant_uses";
 const linkHost = {
     connect: (name) => chrome.runtime.connectNative(name),
     // Reading the error marks it as handled. There is one whenever the daemon does not run.
     handleDisconnect: () => void chrome.runtime.lastError,
     loadTime: async () => (await chrome.storage.local.get(TIME_KEY))[TIME_KEY],
     saveTime: (time) => chrome.storage.local.set({ [TIME_KEY]: time }),
+    loadUses: async () => (await chrome.storage.local.get(USES_KEY))[USES_KEY],
+    saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
 };
 let link = null;
 /** Keeps the connection that has the keys of `current`, and opens one if there is none. */
@@ -59,10 +62,23 @@ function connectDaemon() {
 async function exceptions(wait) {
     return (await linkFor(await policy)?.exceptions(wait)) ?? null;
 }
-/** Whether an ally allows `url`. */
+function isOpenedBy(grants, url, current, clock) {
+    return evaluateUrl(url, current, grants, clock).reason === "active_grant";
+}
+/**
+ * Whether an ally allows `url`, which is blocked otherwise. This begins the use of a single-use grant if no other
+ * allows it.
+ */
 async function isExcepted(url, current, wait) {
     const allowed = await exceptions(wait);
-    return allowed !== null && evaluateUrl(url, current, allowed.grants, allowed.clock).reason === "active_grant";
+    if (!allowed) {
+        return false;
+    }
+    if (isOpenedBy(allowed.grants, url, current, allowed.clock)) {
+        return true;
+    }
+    const unused = allowed.unused.find((grant) => isOpenedBy([grant], url, current, allowed.clock));
+    return unused !== undefined && allowed.begin(unused);
 }
 /** The address of the page to show in place of `url`, or null when `url` is allowed. For `wait`, see `exceptions`. */
 async function blockedUrlFor(url, wait) {
@@ -82,9 +98,12 @@ async function blockedUrlFor(url, wait) {
 }
 async function mustHidePictures(url, wait) {
     const current = await policy;
-    return (current !== null &&
-        hidesPictures(parseUrlComponents(url), current) &&
-        !(await isExcepted(url, current, wait)));
+    if (!current || !hidesPictures(parseUrlComponents(url), current)) {
+        return false;
+    }
+    // The page itself is open, so this begins no use.
+    const allowed = await exceptions(wait);
+    return !allowed || !isOpenedBy(allowed.grants, url, current, allowed.clock);
 }
 function blockPage(host, reason, detail) {
     const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));

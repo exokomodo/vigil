@@ -177,7 +177,7 @@ What one use is depends on the scope. `crates/vigil-core/src/grant_use.rs` defin
 
 | Scope | One use | What `single_use` changes |
 | --- | --- | --- |
-| `allow_domain` | Begins with the first lookup that would be blocked without the grant. Lasts one hour, or until `expires_at` if that is sooner | Without it, the domain is open until `expires_at` |
+| `allow_domain` | Begins with the first lookup, or page in the browser extension, that would be blocked without the grant. Lasts one hour, or until `expires_at` if that is sooner | Without it, the domain is open until `expires_at` |
 | `allow_app` | The same, from the first launch that would be blocked | Nothing today, because no client checks app launches |
 | `pause_filtering`, `captive_portal_bypass` | One stretch, from when the device has the grant until `expires_at` | Nothing. The signer sets the length |
 | `travel_window` | The validity window, which the server reads. The device does nothing with it | Nothing |
@@ -192,8 +192,12 @@ the server relays again nor a restart moves it, and a grant ID whose use is over
 The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
 same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
 
-The C ABI does not look at `single_use`, and no shim passes it a grant today. The browser extension takes no
-single-use grant.
+The browser extension keeps the end of a use as well, and saves it before it opens the page. When it begins one, it
+tells the daemon the end, which then holds for the whole device, also if the daemon hears of it late. A page of
+search results whose pictures are hidden is not blocked, so it begins no use. The daemon tells the extension the ends that it has
+saved, and the extension takes the earlier one. Neither can make the other's hour longer.
+
+The C ABI does not look at `single_use`, and no shim passes it a grant today.
 
 ## Device request signing
 
