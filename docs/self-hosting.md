@@ -1061,8 +1061,11 @@ The other states that need a look:
 
 - **Setup did not finish:** the device was added and never sent a report, so it is not protected. A new device shows
   this until its first report. If it stays, read what Vigil says on the device. On Linux, `sudo journalctl -u vigil-daemon -n 20`
-  shows it, with what to do next. It alerts like a missing device, and the entry stays in the record. A second setup with
-  a new token makes an entry of its own.
+  shows it, with what to do next. It alerts like a missing device. A second setup with a new token makes an entry of its
+  own. An ally who may act for the user can then press **Close this entry** on the old one, as long as nothing ever
+  arrived from that device. The alerts stop, and the entry stays in the record with the ally's name. If the device
+  reports after all, the entry opens again and every ally is told. After restoring the server from a backup, wait a day before you
+  close anything, so that the devices that work have time to report.
 - **Unknown:** the device did not say whether all of its protection works.
 - **Degraded:** it reports, but part of the protection does not work. The console says which part.
 - **Tamper suspected:** a report did not fit the ones before it. The moderator looks at the events in the console.

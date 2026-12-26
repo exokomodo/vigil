@@ -225,7 +225,8 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       '<span class="badge badge-bad">future_state</span>'
     );
 
-    const deviceState = (deadman_state, setup_unfinished) => deviceStateHtml({ deadman_state, setup_unfinished });
+    const deviceState = (deadman_state, setup_unfinished) => 
+      deviceStateHtml({ deadman_state, setup_unfinished, setup_closed: null });
     for (const state of ["unknown", "missing"]) {
       assert.equal(
         deviceState(state, true),

@@ -3,6 +3,7 @@
 mod assigned_request;
 mod block_suggestions;
 mod category_lists;
+mod closed_setups;
 mod cross_check;
 mod gaps;
 mod grant_pickups;
@@ -16,6 +17,7 @@ use std::sync::{Arc, Mutex};
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
 use rand_core::{OsRng, RngCore};
+use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -37,6 +39,7 @@ mod log_chain;
 
 pub use assigned_request::{ApprovedRequest, AssignedRequest, StoredApproval};
 pub use block_suggestions::BlockSuggestionRecord;
+pub use closed_setups::SetupClosure;
 pub use grant_pickups::RefusedGrant;
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use key_checks::{AssignedKey, OpenKeyCheck};
@@ -288,6 +291,23 @@ pub struct DeviceRecord {
     /// check-in. It explains [`Self::deadman_state`] and changes nothing about it.
     #[serde(default)]
     pub setup_unfinished: bool,
+    /// Whether a moderator can close the entry: the setup did not finish, nothing else arrived from the device
+    /// either, and the entry was not closed or released before.
+    #[serde(default)]
+    pub setup_closable: bool,
+    /// Who closed the entry of the unfinished setup, if anyone did.
+    #[serde(default)]
+    pub setup_closed: Option<SetupClosure>,
+}
+
+impl DeviceRecord {
+    /// Whether a moderator closed the entry and nothing arrived from the device since.
+    #[must_use]
+    pub fn is_setup_closed(&self) -> bool {
+        self.setup_closed
+            .as_ref()
+            .is_some_and(|closure| closure.reopened_at.is_none())
+    }
 }
 
 /// Stored signed policy bundle record.
@@ -1486,6 +1506,7 @@ impl Database {
         tx.execute_batch(held_passcodes::SCHEMA)?;
         tx.execute_batch(key_checks::SCHEMA)?;
         tx.execute_batch(category_lists::SCHEMA)?;
+        tx.execute_batch(closed_setups::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
         tx.execute_batch(grant_pickups::SCHEMA)?;
@@ -1658,7 +1679,11 @@ impl Database {
     pub fn count_devices_by_deadman_state(&self) -> Result<Vec<(String, u64)>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT deadman_state, COUNT(*) FROM devices GROUP BY deadman_state ORDER BY deadman_state",
+            "SELECT CASE WHEN d.unenrolled_at IS NULL AND c.device_id IS NOT NULL
+                         THEN 'setup_closed' ELSE d.deadman_state END AS state, COUNT(*)
+             FROM devices d
+             LEFT JOIN closed_setups c ON c.device_id = d.id AND c.reopened_at IS NULL
+             GROUP BY state ORDER BY state",
         )?;
         let rows = stmt.query_map([], |r| {
             Ok((
@@ -2348,6 +2373,8 @@ impl Database {
             enrolled_at: dev.enrolled_at,
             unenrolled_at: None,
             setup_unfinished: true,
+            setup_closable: true,
+            setup_closed: None,
         })
     }
 
@@ -2422,6 +2449,7 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn get_device(&self, device_id: &str) -> Result<Option<DeviceRecord>, DbError> {
+        let setup = setup_columns();
         let conn = self.conn.lock().expect("db lock");
         conn.query_row(
             &format!(
@@ -2429,7 +2457,7 @@ impl Database {
                     protection_tier, last_heartbeat_at, last_heartbeat_seq,
                     heartbeat_grace_sec, deadman_state, active_policy_version,
                     enrolled_at, unenrolled_at,
-                    {SETUP_UNFINISHED}
+                    {setup}
              FROM devices d WHERE id = ?1"
             ),
             params![device_id],
@@ -2446,6 +2474,7 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn list_devices(&self, moderator_id: Option<&str>) -> Result<Vec<DeviceRecord>, DbError> {
+        let setup = setup_columns();
         let conn = self.conn.lock().expect("db lock");
         if let Some(mod_id) = moderator_id {
             let mut stmt = conn.prepare(&format!(
@@ -2453,7 +2482,7 @@ impl Database {
                         d.protection_tier, d.last_heartbeat_at, d.last_heartbeat_seq,
                         d.heartbeat_grace_sec, d.deadman_state, d.active_policy_version,
                         d.enrolled_at, d.unenrolled_at,
-                        {SETUP_UNFINISHED}
+                        {setup}
                  FROM devices d
                  JOIN moderator_assignments ma ON ma.user_id = d.user_id
                  WHERE ma.moderator_id = ?1
@@ -2467,7 +2496,7 @@ impl Database {
                         protection_tier, last_heartbeat_at, last_heartbeat_seq,
                         heartbeat_grace_sec, deadman_state, active_policy_version,
                         enrolled_at, unenrolled_at,
-                        {SETUP_UNFINISHED}
+                        {setup}
                  FROM devices d
                  ORDER BY enrolled_at DESC"
             ))?;
@@ -2483,13 +2512,14 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on failure.
     #[allow(clippy::missing_panics_doc)]
     pub fn list_devices_for_user(&self, user_id: &str) -> Result<Vec<DeviceRecord>, DbError> {
+        let setup = setup_columns();
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(&format!(
             "SELECT id, user_id, name, platform, device_pk_b64, offline_secret_enc,
                     protection_tier, last_heartbeat_at, last_heartbeat_seq,
                     heartbeat_grace_sec, deadman_state, active_policy_version,
                     enrolled_at, unenrolled_at,
-                    {SETUP_UNFINISHED}
+                    {setup}
              FROM devices d WHERE user_id = ?1 ORDER BY enrolled_at DESC"
         ))?;
         let rows = stmt.query_map(params![user_id], map_device)?;
@@ -4216,7 +4246,7 @@ impl Database {
 
         let active_devices: Vec<&DeviceRecord> = devices
             .iter()
-            .filter(|d| d.unenrolled_at.is_none())
+            .filter(|d| d.unenrolled_at.is_none() && !d.is_setup_closed())
             .collect();
         let healthy_device_count = active_devices
             .iter()
@@ -4297,6 +4327,35 @@ fn compute_protection_score(active_devices: &[&DeviceRecord], high_tamper_count:
     u8::try_from(score.clamp(0, 100)).unwrap_or(0)
 }
 
+fn unfinished_setup_item(dev: &DeviceRecord) -> TriageItem {
+    TriageItem {
+        device_id: dev.id.clone(),
+        device_name: dev.name.clone(),
+        platform: dev.platform.clone(),
+        category: "deadman".to_owned(),
+        severity: if dev.deadman_state == "missing" { "critical" } else { "warn" }.to_owned(),
+        headline: format!("The setup of {} did not finish", dev.name),
+        next_step: "It never sent a report, so it is not protected. Read what Vigil says on the device, and start Vigil there again. If it has to be set up again, create a new enrollment token. An acting ally can then close this entry, which stays in the record."
+            .to_owned(),
+    }
+}
+
+fn closed_setup_item(dev: &DeviceRecord, closure: &SetupClosure) -> TriageItem {
+    TriageItem {
+        device_id: dev.id.clone(),
+        device_name: dev.name.clone(),
+        platform: dev.platform.clone(),
+        category: "setup_closed".to_owned(),
+        severity: "info".to_owned(),
+        headline: format!(
+            "The setup of {} did not finish, and {} closed it",
+            dev.name, closure.closed_by_name
+        ),
+        next_step: "Nothing ever arrived from this device, so it is not protected. If it reports after all, this entry opens again and every ally is told."
+            .to_owned(),
+    }
+}
+
 fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
     let mut items = Vec::new();
     for dev in devices {
@@ -4314,18 +4373,13 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
             });
             continue;
         }
+        if let Some(closure) = dev.setup_closed.as_ref().filter(|_| dev.is_setup_closed()) {
+            items.push(closed_setup_item(dev, closure));
+            continue;
+        }
         match dev.deadman_state.as_str() {
             // As urgent as the state is without the explanation.
-            state @ ("missing" | "unknown") if dev.setup_unfinished => items.push(TriageItem {
-                device_id: dev.id.clone(),
-                device_name: dev.name.clone(),
-                platform: dev.platform.clone(),
-                category: "deadman".to_owned(),
-                severity: if state == "missing" { "critical" } else { "warn" }.to_owned(),
-                headline: format!("The setup of {} did not finish", dev.name),
-                next_step: "It never sent a report, so it is not protected. Read what Vigil says on the device, and start Vigil there again. If it has to be set up again, create a new enrollment token. This entry stays in the record."
-                    .to_owned(),
-            }),
+            "missing" | "unknown" if dev.setup_unfinished => items.push(unfinished_setup_item(dev)),
             "missing" => items.push(TriageItem {
                 device_id: dev.id.clone(),
                 device_name: dev.name.clone(),
@@ -4552,11 +4606,44 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
         enrolled_at: from_i64(r.get(12)?),
         unenrolled_at: r.get::<_, Option<i64>>(13)?.map(from_i64),
         setup_unfinished: r.get(14)?,
+        setup_closable: r.get(15)?,
+        setup_closed: r
+            .get::<_, Option<String>>(16)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(16, Type::Text, Box::new(e)))?,
     })
 }
 
-/// Whether the server has nothing from the device `d`: the last column that [`map_device`] reads. An event of any
-/// kind but the server's own report of the silence came from the device.
+/// The last columns that [`map_device`] reads, for the device `d`.
+fn setup_columns() -> String {
+    format!(
+        "{SETUP_UNFINISHED},
+         {},
+         (SELECT json_object('closed_at', c.closed_at, 'closed_by', c.closed_by,
+                             'closed_by_name', m.display_name, 'reopened_at', c.reopened_at)
+          FROM closed_setups c JOIN moderators m ON m.id = c.closed_by WHERE c.device_id = d.id)",
+        setup_closable()
+    )
+}
+
+/// Whether nothing at all ever arrived from the device `d`, and its entry was not closed or released.
+/// `device_contacts` holds every device heard from since the table exists. The other tables tell of the time before.
+fn setup_closable() -> String {
+    format!(
+        "(d.unenrolled_at IS NULL
+          AND {SETUP_UNFINISHED}
+          AND NOT EXISTS (SELECT 1 FROM device_contacts c WHERE c.device_id = d.id)
+          AND NOT EXISTS (SELECT 1 FROM device_release_holders h WHERE h.device_id = d.id)
+          AND NOT EXISTS (SELECT 1 FROM journal_entries j WHERE j.device_id = d.id)
+          AND NOT EXISTS (SELECT 1 FROM gateway_witness w
+                          WHERE w.device_id = d.id AND w.last_dns_query_at IS NOT NULL)
+          AND NOT EXISTS (SELECT 1 FROM closed_setups c WHERE c.device_id = d.id))"
+    )
+}
+
+/// Whether the server has no report from the device `d`. An event of any kind but the server's own report of the
+/// silence came from the device.
 const SETUP_UNFINISHED: &str = "d.last_heartbeat_at IS NULL
     AND NOT EXISTS (
         SELECT 1 FROM tamper_events e WHERE e.device_id = d.id AND e.kind <> 'CRITICAL_DEADMAN'

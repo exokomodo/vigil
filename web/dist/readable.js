@@ -119,6 +119,7 @@ const EVENT_KIND_LABELS = {
     GATEWAY_WITNESS_MISSING: "Silent on DNS gateway",
     LOCAL_AI_FLAGGED: "On-device content finding",
     JOURNAL_CHAIN_BROKEN: "Offline journal did not verify",
+    CLOSED_SETUP_REPORTED: "Heard from after its setup was closed",
 };
 const SCOPE_LABELS = {
     pause_filtering: "Pause filtering",
@@ -212,11 +213,28 @@ export function tierBadgeHtml(tier) {
 export function stateBadgeHtml(state) {
     return badgeHtml(state, STATE_LABELS, "badge-bad");
 }
+export function isSetupClosed(device) {
+    return device.setup_closed !== null && device.setup_closed.reopened_at === null && device.deadman_state !== "unenrolled";
+}
 /**
  * The state of a device. One that never sent anything is told apart from one that worked and went silent, but never
- * looks better for it. Any other state says more, so it stays.
+ * looks better for it. Any other state says more, so it stays. An entry that an ally closed says who and when, also
+ * after it opened again.
  */
 export function deviceStateHtml(device) {
+    const closure = device.setup_closed;
+    if (closure === null)
+        return openStateHtml(device);
+    const closed = `closed by ${escapeHtml(closure.closed_by_name)} on ${timeHtml(closure.closed_at)}`;
+    if (isSetupClosed(device)) {
+        return `<span class="badge badge-warn" title="${escapeHtml(device.deadman_state)}">Setup did not finish</span><div class="muted">${closed}</div>`;
+    }
+    const reopened = closure.reopened_at === null
+        ? ""
+        : `, opened again on ${timeHtml(closure.reopened_at)}, because the device was heard from`;
+    return `${openStateHtml(device)}<div class="muted">Setup did not finish, ${closed}${reopened}</div>`;
+}
+function openStateHtml(device) {
     const state = device.deadman_state;
     return device.setup_unfinished && (state === "unknown" || state === "missing")
         ? `<span class="badge badge-bad" title="${state}">Setup did not finish</span>`

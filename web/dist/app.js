@@ -6,6 +6,7 @@ import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
 import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
+import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
@@ -190,7 +191,7 @@ async function loadDashboard(notice) {
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
-        renderDevices(data.devices, data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? []);
+        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? []);
         renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
         byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, data.devices, Date.now() / 1000);
         renderEvents(data);
@@ -466,7 +467,7 @@ function limitsOf(device, limits) {
         return "";
     return limitEnforcementHtml(limits.find((l) => l.device_id === device.id), device);
 }
-function renderDevices(devices, releaseKeys, coverage, categories, limits) {
+function renderDevices(devices, roles, releaseKeys, coverage, categories, limits) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
@@ -478,12 +479,22 @@ function renderDevices(devices, releaseKeys, coverage, categories, limits) {
         <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
-        <td>${deviceStateHtml(d)}</td>
+        <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
         <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`)
         .join("");
+    tbody.querySelectorAll("button[data-close-setup-id]").forEach((btn) => {
+        btn.addEventListener("click", async () => {
+            const device = devices.find((d) => d.id === btn.dataset.closeSetupId);
+            if (!device)
+                return;
+            btn.disabled = true;
+            await closeSetup(device, answerConsole);
+            btn.disabled = false;
+        });
+    });
 }
 function deviceNames(devices) {
     return new Map(devices.map((d) => [d.id, d.name]));

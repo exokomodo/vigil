@@ -60,7 +60,8 @@ fn allowed_silence_secs(heartbeat_grace_sec: u64, window_active: bool) -> u64 {
 
 /// Execute a single dead-man's-switch sweep at the server clock's current timestamp.
 ///
-/// - Devices in `unenrolled` are skipped.
+/// - Devices in `unenrolled` are skipped, and so are those whose unfinished setup a moderator closed. They
+///   count again as soon as anything arrives from them.
 /// - Devices already `missing` stay so, and are reported again every [`REMINDER_INTERVAL_SECS`].
 /// - Devices silent for more than `heartbeat_grace_sec` transition to `missing`,
 ///   persist a `CRITICAL_DEADMAN` event to `tamper_events` & `audit_log`,
@@ -77,7 +78,7 @@ pub async fn sweep_deadman_switch(state: &AppState) -> Result<Vec<DeadmanTransit
     let mut transitions = Vec::new();
 
     for device in devices {
-        if device.deadman_state == "unenrolled" {
+        if device.deadman_state == "unenrolled" || device.is_setup_closed() {
             continue;
         }
 
@@ -134,7 +135,7 @@ fn is_reminder_due(state: &AppState, device: &DeviceRecord, now: u64) -> Result<
 }
 
 /// Mark a device that was silent for longer than `allowed_secs` `missing`, record it and alert. Returns
-/// `false`, having done nothing, if the device was heard or released since `device` was read.
+/// `false`, having done nothing, if the device was heard, released or closed since `device` was read.
 async fn report_missing(
     state: &AppState,
     device: &DeviceRecord,

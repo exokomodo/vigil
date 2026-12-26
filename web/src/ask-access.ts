@@ -7,6 +7,8 @@ import {
   escapeHtml,
   formatDuration,
   scopeText,
+  type SetupClosure,
+  isSetupClosed,
   scopeWordsHtml,
   supportCodesHtml,
   timeHtml,
@@ -17,6 +19,8 @@ export interface OwnDevice {
   name: string;
   platform: string;
   deadman_state: string;
+  setup_unfinished: boolean;
+  setup_closed: SetupClosure | null;
 }
 
 export interface OwnRequest {
@@ -79,7 +83,7 @@ export function readDomain(typed: string): string | null {
 }
 
 export function usableDevices(devices: OwnDevice[]): OwnDevice[] {
-  return devices.filter((device) => device.deadman_state !== "unenrolled");
+  return devices.filter((device) => device.deadman_state !== "unenrolled" && !isSetupClosed(device));
 }
 
 export function deviceOptionsHtml(devices: OwnDevice[]): string {

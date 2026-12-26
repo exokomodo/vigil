@@ -14,6 +14,7 @@ const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
+const CLOSE_SETUP_JS: &str = include_str!("../../../web/dist/close-setup.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const ADD_DEVICE_JS: &str = include_str!("../../../web/dist/add-device.js");
 const RELEASE_KEYS_JS: &str = include_str!("../../../web/dist/release-keys.js");
@@ -125,6 +126,11 @@ pub async fn failure_messages_js() -> Response {
 /// Serve the module that sends a moderator's answer to an access request.
 pub async fn answer_request_js() -> Response {
     script(ANSWER_REQUEST_JS)
+}
+
+/// Serve the module that closes the entry of a setup that never finished.
+pub async fn close_setup_js() -> Response {
+    script(CLOSE_SETUP_JS)
 }
 
 /// Serve the module with which a user asks for access and sees their requests.

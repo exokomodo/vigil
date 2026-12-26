@@ -19,9 +19,10 @@ use crate::deadman::sweep_overdue_after_secs;
 /// Environment variable an operator can supply the metrics token in.
 pub const METRICS_TOKEN_ENV: &str = "VIGIL_METRICS_TOKEN";
 
-/// Every dead-man's-switch state the server stores. Each is reported, with 0 when no device is in it, so
+/// Every dead-man's-switch state the server stores, and `setup_closed` for a device whose unfinished setup a
+/// moderator closed. Each is reported, with 0 when no device is in it, so
 /// that a state nobody is in is not mistaken for one that was not counted.
-const DEADMAN_STATES: [&str; 7] = [
+const DEADMAN_STATES: [&str; 8] = [
     "healthy",
     "degraded",
     "unknown",
@@ -29,6 +30,7 @@ const DEADMAN_STATES: [&str; 7] = [
     "missing",
     "tamper_suspected",
     "unenrolled",
+    "setup_closed",
 ];
 
 /// Why a metrics token supplied by the operator was not accepted. Messages never contain the token.

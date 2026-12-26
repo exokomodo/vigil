@@ -11,10 +11,11 @@ use base64::engine::general_purpose::URL_SAFE_NO_PAD;
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    OfflineSecret, ServerKeypair, StarterProfileKind, TYPE_A, build_query, build_starter_policy,
+    ModeratorKeypair, OfflineSecret, ServerKeypair, StarterProfileKind, TYPE_A, build_query,
+    build_starter_policy,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice};
+use vigil_server::db::{Database, DbError, NewDevice};
 use vigil_server::dns_gateway::{
     DOH_CONTENT_TYPE, DnsGateway, DnsGatewayError, GatewayProfile, GatewayUpstreamResolver,
     GatewayWitness,
@@ -134,4 +135,34 @@ async fn a_query_to_the_profile_of_a_device_is_recorded() {
     let h = harness();
     h.resolve(&h.bound, false).await;
     assert_eq!(h.last_query(), Some(T0));
+}
+
+#[tokio::test]
+async fn a_query_of_the_device_opens_the_entry_of_a_closed_setup_again() {
+    let h = harness();
+    let keypair = ModeratorKeypair::generate();
+    let key = keypair.public_key();
+    let db = &h.state.db;
+    db.create_moderator(
+        "mod_ally",
+        "Ally",
+        "ally",
+        &random(),
+        &key.to_base64url(),
+        key.key_id(),
+        T0,
+    )
+    .expect("moderator");
+    let closed: Result<bool, DbError> =
+        db.in_transaction(|tx| tx.close_unfinished_setup(DEVICE, "mod_ally", T0));
+    assert!(closed.expect("close"));
+    let is_closed = || {
+        let device = db.get_device(DEVICE).expect("db").expect("device");
+        device.is_setup_closed()
+    };
+
+    h.resolve("/dns-query", false).await;
+    assert!(is_closed());
+    h.resolve(&h.bound, false).await;
+    assert!(!is_closed());
 }

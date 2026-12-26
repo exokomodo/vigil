@@ -78,6 +78,8 @@ pub enum NoticeKind {
     KeyHolderChangeRequested,
     /// A device pinned other key holders, as enough of the previous ones had signed.
     ReleaseKeysChanged,
+    /// A moderator closed the entry of a device whose setup never finished.
+    UnfinishedSetupClosed,
     /// The weekly summary of a user's time use, gaps and pauses.
     WeeklyTimeUseDigest,
     /// A moderator tests one of their own channels.
@@ -98,6 +100,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::ReleaseSigned) => "RELEASE_SIGNED",
             Self::Notice(NoticeKind::KeyHolderChangeRequested) => "KEY_HOLDER_CHANGE_REQUESTED",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
+            Self::Notice(NoticeKind::UnfinishedSetupClosed) => "UNFINISHED_SETUP_CLOSED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
         }
@@ -119,6 +122,9 @@ impl AlertKind {
             Self::Event(TamperEventKind::AppLimitNotEnforced) => {
                 "A strict app limit was not enforced"
             }
+            Self::Event(TamperEventKind::ClosedSetupReported) => {
+                "A device whose setup was closed is reporting after all"
+            }
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
             Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
@@ -137,6 +143,9 @@ impl AlertKind {
             }
             Self::Notice(NoticeKind::ReleaseKeysChanged) => {
                 "The keys that can release a device changed"
+            }
+            Self::Notice(NoticeKind::UnfinishedSetupClosed) => {
+                "An ally closed a setup that never finished"
             }
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
             Self::Notice(NoticeKind::ChannelTest) => "Test: Vigil alerts reach you here",
@@ -1802,6 +1811,7 @@ mod tests {
             AlertKind::Notice(NoticeKind::ReleaseSigned),
             AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
+            AlertKind::Notice(NoticeKind::UnfinishedSetupClosed),
             AlertKind::Notice(NoticeKind::ChannelTest),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");

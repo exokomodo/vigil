@@ -262,7 +262,8 @@ impl WriteTransaction<'_> {
         Ok(())
     }
 
-    /// Whether nothing has been accepted from an enrolled device since heartbeat `last_seq`.
+    /// Whether nothing has been accepted from an enrolled device since heartbeat `last_seq`, and its silence is
+    /// still to be reported: nobody closed its unfinished setup.
     ///
     /// # Errors
     ///
@@ -270,7 +271,8 @@ impl WriteTransaction<'_> {
     pub fn is_still_silent(&self, device_id: &str, last_seq: u64) -> Result<bool, DbError> {
         let silent = self.0.query_row(
             "SELECT EXISTS (SELECT 1 FROM devices
-                 WHERE id = ?1 AND last_heartbeat_seq = ?2 AND unenrolled_at IS NULL)",
+                 WHERE id = ?1 AND last_heartbeat_seq = ?2 AND unenrolled_at IS NULL)
+             AND NOT EXISTS (SELECT 1 FROM closed_setups WHERE device_id = ?1 AND reopened_at IS NULL)",
             params![device_id, to_i64(last_seq)],
             |r| r.get(0),
         )?;
