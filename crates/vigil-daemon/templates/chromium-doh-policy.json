@@ -4,5 +4,8 @@
   "ForceGoogleSafeSearch": true,
   "ForceYouTubeRestrict": 1,
   "IncognitoModeAvailability": 1,
-  "BrowserGuestModeEnabled": false
+  "BrowserGuestModeEnabled": false,
+  "ProxySettings": {
+    "ProxyMode": "direct"
+  }
 }
