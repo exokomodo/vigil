@@ -46,7 +46,7 @@ pub(super) const SCHEMA: &str = "
         utc_offset_min     INTEGER NOT NULL,
         day                INTEGER NOT NULL,
         foreground_seconds INTEGER NOT NULL,
-        PRIMARY KEY (device_id, bucket_start, app_id, domain)
+        PRIMARY KEY (device_id, bucket_start, app_id, domain, app_category)
     ) WITHOUT ROWID;
 
     CREATE INDEX IF NOT EXISTS idx_usage_records_day ON usage_records (day);
@@ -83,6 +83,32 @@ pub(super) const SCHEMA: &str = "
         PRIMARY KEY (user_id, week_end_day)
     ) WITHOUT ROWID;
 ";
+
+/// Schema version 3: the key of `usage_records` has the category, because sensitive apps share one app ID.
+pub(super) fn upgrade(tx: &rusqlite::Transaction<'_>) -> Result<(), DbError> {
+    let has_category: bool = tx.query_row(
+        "SELECT pk > 0 FROM pragma_table_info('usage_records') WHERE name = 'app_category'",
+        [],
+        |r| r.get(0),
+    )?;
+    if !has_category {
+        tx.execute_batch(
+            "DROP INDEX IF EXISTS idx_usage_records_day;
+             ALTER TABLE usage_records RENAME TO usage_records_old;",
+        )?;
+        tx.execute_batch(SCHEMA)?;
+        tx.execute_batch(
+            "INSERT INTO usage_records (
+                device_id, bucket_start, app_id, domain, app_category, utc_offset_min, day,
+                foreground_seconds
+             ) SELECT device_id, bucket_start, app_id, domain, app_category, utc_offset_min, day,
+                foreground_seconds
+             FROM usage_records_old;
+             DROP TABLE usage_records_old;",
+        )?;
+    }
+    Ok(())
+}
 
 /// Which usage of a user to read. Dates are `YYYY-MM-DD` on the user's calendar.
 #[derive(Debug, Clone, Copy, Default)]
@@ -306,8 +332,14 @@ fn store_record(conn: &Connection, device_id: &str, record: &UsageRecord) -> Res
     let bucket_start = to_i64(record.start_unix_ts);
     let others: i64 = conn.query_row(
         "SELECT COALESCE(SUM(foreground_seconds), 0) FROM usage_records
-         WHERE device_id = ?1 AND bucket_start = ?2 AND NOT (app_id = ?3 AND domain = ?4)",
-        params![device_id, bucket_start, app_id.as_str(), domain],
+         WHERE device_id = ?1 AND bucket_start = ?2 AND NOT (app_id = ?3 AND domain = ?4 AND app_category = ?5)",
+        params![
+            device_id,
+            bucket_start,
+            app_id.as_str(),
+            domain,
+            category.as_str()
+        ],
         |r| r.get(0),
     )?;
     if others + i64::from(record.foreground_seconds) > i64::from(USAGE_BUCKET_SECS) {
@@ -318,8 +350,7 @@ fn store_record(conn: &Connection, device_id: &str, record: &UsageRecord) -> Res
             device_id, bucket_start, app_id, domain, app_category, utc_offset_min, day,
             foreground_seconds
          ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)
-         ON CONFLICT (device_id, bucket_start, app_id, domain) DO UPDATE SET
-            app_category = excluded.app_category,
+         ON CONFLICT (device_id, bucket_start, app_id, domain, app_category) DO UPDATE SET
             foreground_seconds = excluded.foreground_seconds
          WHERE excluded.foreground_seconds > foreground_seconds",
         params![

@@ -130,14 +130,15 @@ fn insert_error(err: rusqlite::Error, taken: &[(&str, &str)]) -> DbError {
 
 /// The schema version this build writes, kept in `PRAGMA user_version`. Raise it with each new entry in
 /// [`UPGRADES`].
-pub const SCHEMA_VERSION: u32 = 2;
+pub const SCHEMA_VERSION: u32 = 3;
 
 /// One step that moves the schema from version `i` to `i + 1`, where `i` is its index. Each step must
 /// also be safe on a new database, which starts at version 0 with the current tables.
 type Upgrade = fn(&Transaction<'_>) -> Result<(), DbError>;
 
 /// The upgrade steps, in order. Version 0 is every database from before the schema version existed.
-const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] = [log_chain::upgrade, cross_check::upgrade];
+const UPGRADES: [Upgrade; SCHEMA_VERSION as usize] =
+    [log_chain::upgrade, cross_check::upgrade, usage::upgrade];
 
 /// Why a change to a user's moderator assignments was refused.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

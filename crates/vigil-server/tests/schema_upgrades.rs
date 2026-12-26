@@ -272,3 +272,61 @@ fn findings_from_version_1_are_kept_and_gain_a_column_for_evidence() {
         .expect("findings");
     assert_eq!((count, evidence), (1, None));
 }
+
+#[test]
+fn usage_from_version_2_is_kept_and_then_told_apart_by_category() {
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("vigil.db");
+    let key = generate_master_key();
+    old_database(&path, key);
+    drop(Database::open(&path, key).expect("to the current version"));
+    let conn = Connection::open(&path).expect("open");
+    let current = schema(&conn);
+    let row = |category: &str, seconds: u32| {
+        format!(
+            "INSERT INTO usage_records VALUES
+                ('{LAPTOP}', {T0}, 'vigil.sensitive', '', '{category}', 60, 20805, {seconds});"
+        )
+    };
+    conn.execute_batch(&format!(
+        "DROP TABLE usage_records;
+         CREATE TABLE usage_records (
+             device_id          TEXT NOT NULL REFERENCES devices(id),
+             bucket_start       INTEGER NOT NULL,
+             app_id             TEXT NOT NULL,
+             domain             TEXT NOT NULL,
+             app_category       TEXT NOT NULL,
+             utc_offset_min     INTEGER NOT NULL,
+             day                INTEGER NOT NULL,
+             foreground_seconds INTEGER NOT NULL,
+             PRIMARY KEY (device_id, bucket_start, app_id, domain)
+         ) WITHOUT ROWID;
+         CREATE INDEX idx_usage_records_day ON usage_records (day);
+         {}
+         PRAGMA user_version = 2;",
+        row("health", 500)
+    ))
+    .expect("version 2");
+    assert!(conn.execute_batch(&row("finance", 300)).is_err());
+    drop(conn);
+
+    drop(Database::open(&path, key).expect("upgrade"));
+    let conn = Connection::open(&path).expect("open");
+    assert_eq!(user_version(&conn), SCHEMA_VERSION);
+    assert_eq!(schema(&conn), current);
+    conn.execute_batch(&row("finance", 300)).expect("beside it");
+    let kept: String = conn
+        .query_row(
+            "SELECT group_concat(concat_ws(' ', device_id, bucket_start, app_id, app_category,
+                utc_offset_min, day, foreground_seconds), ', ') FROM usage_records",
+            [],
+            |r| r.get(0),
+        )
+        .expect("rows");
+    let expected =
+        |category, seconds| format!("{LAPTOP} {T0} vigil.sensitive {category} 60 20805 {seconds}");
+    assert_eq!(
+        kept,
+        [expected("finance", 300), expected("health", 500)].join(", ")
+    );
+}
