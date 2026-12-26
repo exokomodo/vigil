@@ -1,5 +1,10 @@
 // Shows a user's week of time use, with its gaps and pauses. It takes no imports, so that its tests can
 // load the source as well as the compiled file.
+// Seconds of a day that only a browser reported, or 0 for less than a minute.
+function browserReported(day) {
+    const secs = day.browser_reported_seconds ?? 0;
+    return secs >= 60 ? secs : 0;
+}
 // The inside of a table: one row per category and one column per day. A day without reports is
 // "unknown"; a category missing on a day with reports is zero.
 export function timeUseTableHtml(week, format, escape) {
@@ -13,6 +18,7 @@ export function timeUseTableHtml(week, format, escape) {
     const head = week.days
         .map((day) => {
         const marks = [
+            ...(browserReported(day) > 0 ? [`${format(browserReported(day))} reported<br>by the browser`] : []),
             ...((day.unread_seconds ?? 0) >= 60 ? [`${format(day.unread_seconds ?? 0)} not measured`] : []),
             ...(day.incomplete ? ["incomplete"] : []),
         ];
@@ -38,6 +44,9 @@ export function timeUseNotesHtml(week, format, escape, label) {
     const parts = [
         `<p class="muted">From ${escape(week.from)} to ${escape(week.to)}, all devices together. A day marked incomplete overlaps a silent period, so a device may have used time it never reported. Time not measured is when a device was on, but could not tell which app was in front.</p>`,
     ];
+    if (week.days.some((day) => browserReported(day) > 0)) {
+        parts.push('<p class="muted">Time marked as reported by the browser is part of the totals. It was not measured by the device.</p>');
+    }
     if (week.days.some((day) => day.unread_not_stated)) {
         parts.push("<p>On some days a device did not say how much time it could not measure.</p>");
     }

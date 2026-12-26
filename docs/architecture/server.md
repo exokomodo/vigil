@@ -1263,7 +1263,9 @@ by the UTC offset of their latest usage.
   shown as unknown, never as zero. A day that a [gap](#gap-ledger) overlaps is marked `incomplete`. `unread_seconds` is
   the time for which devices ran but could not tell which app was in front, summed over them, or `null` if none said. The
   text and the console show it from one minute. `unread_not_stated` marks a day with usage from a device that did not
-  say it, as older clients do not.
+  say it, as older clients do not. `browser_reported_seconds` is the part of the day's total under the app ID
+  `web-browser`: time that [only a browser reported](./platforms.md#linux), because the device could not tell which app
+  was in front. It is `null` on a day without usage. The text and the console show it from one minute, without an app or a website.
 - **Outliers.** The usual for a category is its mean per day over the days with usage in the 28 days before the week.
   With fewer than 7 such days there is no usual and no outlier. A day is called out when a category reaches an hour
   and at least twice its usual, or two hours in a category with no usual, as in "Tuesday: 7h 12m social, about four
