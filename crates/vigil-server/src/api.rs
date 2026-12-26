@@ -6,7 +6,7 @@ use axum::body::Bytes;
 use axum::extract::{DefaultBodyLimit, Path, Query, State};
 use axum::http::{HeaderMap, HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
-use axum::routing::{MethodRouter, get, post, put};
+use axum::routing::{MethodRouter, get, patch, post, put};
 use axum::{Json, Router};
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -76,6 +76,12 @@ pub(crate) const USER_SUMMARY_LIMIT: RateLimit = RateLimit {
 };
 
 const USER_CHECK_IN_LIMIT: RateLimit = RateLimit {
+    max_requests: 10,
+    window_secs: 3_600,
+};
+
+/// Test alerts that one moderator may send.
+const CHANNEL_TEST_LIMIT: RateLimit = RateLimit {
     max_requests: 10,
     window_secs: 3_600,
 };
@@ -278,6 +284,14 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/alerts/channels",
             get(mod_list_alert_channels).put(mod_upsert_alert_channel),
+        )
+        .route(
+            "/api/v1/mod/alerts/channels/{id}",
+            patch(mod_change_alert_channel),
+        )
+        .route(
+            "/api/v1/mod/alerts/channels/{id}/test",
+            post(mod_test_alert_channel),
         )
         // Optional Apple MDM .mobileconfig profile generator + built-in lightweight MDM server
         .route("/api/v1/mdm/profile/{device_id}", get(mod_mdm_profile))
@@ -1590,26 +1604,114 @@ async fn mod_upsert_alert_channel(
         "ALERT_CHANNEL_CREATED"
     } else {
         state.db.update_alert_channel(&record)?;
-        if record.enabled {
-            "ALERT_CHANNEL_UPDATED"
-        } else {
-            "ALERT_CHANNEL_DISABLED"
-        }
+        alert_channel_update_action(&record)
     };
-    // The settings hold the destination and its credentials.
+    audit_alert_channel(&state, action, &record)?;
+    Ok(Json(AlertChannelEntry::new(record, policy)))
+}
+
+const fn alert_channel_update_action(channel: &AlertChannelRecord) -> &'static str {
+    if channel.enabled {
+        "ALERT_CHANNEL_UPDATED"
+    } else {
+        "ALERT_CHANNEL_DISABLED"
+    }
+}
+
+/// Record what a moderator did to a channel, without its settings, which hold the destination and its
+/// credentials.
+fn audit_alert_channel(
+    state: &AppState,
+    action: &str,
+    channel: &AlertChannelRecord,
+) -> Result<(), ApiError> {
     state.db.append_audit_log(
         "moderator",
-        &moderator.id,
+        &channel.moderator_id,
         action,
-        Some(&record.id),
+        Some(&channel.id),
         &serde_json::json!({
-            "kind": record.kind,
-            "min_severity": record.min_severity,
-            "enabled": record.enabled,
+            "kind": channel.kind,
+            "min_severity": channel.min_severity,
+            "enabled": channel.enabled,
         }),
         state.clock.now_unix_ts(),
     )?;
-    Ok(Json(AlertChannelEntry::new(record, policy)))
+    Ok(())
+}
+
+/// What to change of a channel. A field that is left out stays as it is.
+#[derive(Debug, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct ChangeAlertChannelReq {
+    min_severity: Option<TelemetrySeverity>,
+    enabled: Option<bool>,
+}
+
+/// Change when a channel gets alerts, without its settings. Its destination is checked for every alert,
+/// so it is not checked here.
+async fn mod_change_alert_channel(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+    Json(req): Json<ChangeAlertChannelReq>,
+) -> Result<Json<AlertChannelEntry>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    state.db.change_alert_channel(
+        &moderator.id,
+        &id,
+        req.min_severity.map(TelemetrySeverity::as_str),
+        req.enabled,
+    )?;
+    let channel = own_alert_channel(&state, &moderator.id, &id)?;
+    audit_alert_channel(&state, alert_channel_update_action(&channel), &channel)?;
+    let policy = state.dispatcher.destinations();
+    Ok(Json(AlertChannelEntry::new(channel, policy)))
+}
+
+/// The channel `id` of this moderator. Someone else's channel is not found.
+fn own_alert_channel(
+    state: &AppState,
+    moderator_id: &str,
+    id: &str,
+) -> Result<AlertChannelRecord, ApiError> {
+    let channels = state.db.list_alert_channels(moderator_id)?;
+    channels
+        .into_iter()
+        .find(|channel| channel.id == id)
+        .ok_or_else(|| ApiError::NotFound(format!("alert channel {id} not found")))
+}
+
+#[derive(Debug, Serialize)]
+struct ChannelTestResp {
+    /// Whether the service behind the channel accepted the test. It cannot say that a person saw it.
+    delivered: bool,
+}
+
+async fn mod_test_alert_channel(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Path(id): Path<String>,
+) -> Result<Json<ChannelTestResp>, ApiError> {
+    let moderator = authenticate_moderator(&state, &headers)?;
+    let channel = own_alert_channel(&state, &moderator.id, &id)?;
+    if !channel.enabled {
+        return Err(ApiError::Conflict(format!("alert channel {id} is off")));
+    }
+    let now = state.clock.now_unix_ts();
+    if !state
+        .rate_limiter
+        .allow("channel_test", &moderator.id, CHANNEL_TEST_LIMIT, now)
+    {
+        return Err(ApiError::TooManyRequests(format!(
+            "limit is {} tests per hour",
+            CHANNEL_TEST_LIMIT.max_requests
+        )));
+    }
+    // Recorded first, because whoever asked may not wait for the answer.
+    audit_alert_channel(&state, "ALERT_CHANNEL_TESTED", &channel)?;
+    let delivered = state.dispatcher.test_channel(&state.db, channel, now).await;
+    Ok(Json(ChannelTestResp { delivered }))
 }
 
 // ---------------------------------------------------------------------------

@@ -607,6 +607,12 @@ fn remaining_calls() -> Vec<Call> {
             "mod/alerts/channels",
             json!({ "kind": "ntfy", "config": {} }),
         ),
+        call(Method::POST, "mod/alerts/channels/chn_1/test", Value::Null),
+        call(
+            Method::PATCH,
+            "mod/alerts/channels/chn_1",
+            json!({ "enabled": false }),
+        ),
         call(Method::POST, &passcode, Value::Null),
         call(Method::DELETE, &passcode, Value::Null),
         call(Method::POST, format!("{passcode}/confirm"), Value::Null),
