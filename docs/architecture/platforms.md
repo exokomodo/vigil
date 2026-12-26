@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims. No enrollment, heartbeat or policy sync |
+| Android | Device Owner, VPN and accessibility shims, enrollment and heartbeats. No policy sync, no traffic forwarding, tried once in an emulator, never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -117,9 +117,9 @@ the same way. The Apple shims bound what Rust flags along with a decision like t
 
 The C ABI has what a device client needs to enroll, sign requests and heartbeats, keep trusted time and check
 grants. The Linux daemon uses the same code in `vigil-core` for the enrollment answer, trusted time, the check of a
-grant and the choice of the next sequence number. **No shim calls these functions yet.** The shims count trusted time
-forward from the time that came with the policy, on a monotonic clock, and do not notice that the wall clock was
-changed.
+grant and the choice of the next sequence number. **Of the shims, only the Android app calls these functions**, all but
+`peek_clock` and the two for grants. The Apple shims count trusted time forward from the time that came with the policy, on a
+monotonic clock, and do not notice that the wall clock was changed.
 
 - **The device's private key does not cross the boundary.** A `prepare` function returns the bytes to sign. The
   platform signs them, and the `finish` function checks the signature against the public key before anything is sent.
@@ -565,30 +565,59 @@ cargo build --release -p vigil-daemon
 - `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
+- `VigilDeviceClient.kt` enrolls the device and sends heartbeats. `VigilHeartbeatReceiver.kt` says when.
+
+**Enrollment.** The app needs Android 13, because that is the first version whose Keystore has Ed25519 keys. The device
+key is made there and cannot be read out. A phone that cannot make one pins nothing, gets no locks and reports it. The app
+then enrolls with the token of the QR code, and tries again after at most 5 minutes as long as it cannot reach the server. Rust checks
+the answer against the pinned moderator key. If only the answer to the enrollment is lost, the token is used up, and
+the phone needs a factory reset and a new code.
+
+**State.** One file in the app's private folder holds what was pinned, the last sequence number, the saved times, the
+offline secret and the signed policy. It is always replaced as a whole. If it cannot be read, the app sends nothing and does
+not enroll again, so the server sees silence. Android opens the file only after the phone was unlocked once since it
+started, so a phone that nobody unlocks is silent too.
+
+**Heartbeats.** An alarm that Android also fires while the phone sleeps starts each one: after a boot, after an update of the
+app, when the VPN starts, and then as often as the policy or [the server](./server.md#dead-mans-switch) asks. After a failure the
+next one comes after a minute, and then after up to 5. The alarms are exact, but in deep sleep Android lets about 9 minutes pass
+between two of them. A shorter interval, such as the 5 minutes of the strict profile, is therefore not kept while the phone sleeps, and
+the [gap ledger](./server.md#gap-ledger) records that. One below a minute never is kept.
+
+| Health flag | What the app reports |
+| --- | --- |
+| `network_filter_active` | True if the VPN service reads from its tunnel, has a verified policy, and Android says that the VPN is always on and blocks what goes around it |
+| `dns_proxy_active` | False if there is no tunnel or no policy. Otherwise left out, because nothing measures whether a DNS query gets an answer. The server therefore shows the device as `unknown` at best |
+| `device_owner_or_mdm_active` | True if the app is Device Owner and Android has each of the locks |
+| `clock_verified` | Decided by Rust, as on Linux |
+
+What Android does not say is left out too. Events and counters stay on the phone until the server confirmed them.
+Counters are in memory between two heartbeats, so Android ending the app loses what was counted since the last one.
 
 **Known limits today.**
 
-- Nothing reads the saved provisioning settings, so the app does not enroll.
-- Nothing supplies `VigilRuntimeState` with a policy, and without one the VPN service drops all packets and
-  reports it. The way in, `applySignedPolicy`, has Rust verify the signature against the moderator key pinned at
-  provisioning. It takes no grants. The C ABI can verify one, but the app does not call it.
+- The app enforces the policy that came with the enrollment, and Rust verifies it again at each start. Nothing fetches
+  a newer one, a blocklist or grants. Without a policy the VPN service drops all packets and reports it. If the policy needs
+  a blocklist, Rust blocks what no other rule decides.
+- Trusted time comes from Rust at each start and heartbeat, and is counted forward on a monotonic clock in between. A wall
+  clock that was changed is therefore noticed at the next heartbeat, not at once.
 - Rust checks the moderator key before it is pinned. A key that it refuses is not stored, no locks are applied, and
   that is reported.
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
 - Device Owner locks are applied only when a moderator key is pinned. Without one the app applies none and reports
   it. Only QR provisioning delivers a key, so a device set up with `adb` alone gets no locks.
 - The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
-- Tamper events go to a local preferences file and an optional listener, not to the server. Nothing empties
-  the file. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
-  kind. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
+- Tamper events wait in a local preferences file for the next heartbeat, also severe ones. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
+  kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags is not rate-bounded here.
+- Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
+  over TLS count as attempts to get around the filter.
 - There is no app screen and no usage reporting (#31).
 - The app cannot release a device: nothing clears Device Owner or lifts its locks. The C ABI can verify a release, but
-  the app pins no release key holders and does not call it.
+  the app does not call it. It pins the moderator of the QR code as the only release key holder, and a release needs two.
 
-**Build.** This needs the Android SDK and `libvigil_ffi.so` for each ABI in
-`shims/android/app/src/main/jniLibs/`. `make build/shims/android` builds the debug app without the libraries,
-which compiles but cannot call Rust. See the [Android guide](../android-hardening.md).
+**Build.** `make build/shims/android` builds `libvigil_ffi.so` for three ABIs and the debug app around it. See the
+[Android guide](../android-hardening.md).
 
 ## iOS and iPadOS
 

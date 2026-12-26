@@ -255,7 +255,7 @@ jobs:
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.android != 'false' }}
     runs-on: ubuntu-latest
-    timeout-minutes: 20
+    timeout-minutes: 30
 
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -272,10 +272,26 @@ jobs:
       # The runner image comes with sdkmanager, but not always with these versions: compileSdk
       # in app/build.gradle.kts, and the build tools that the Android Gradle plugin asks for.
       - name: Install Android SDK packages
-        run: '"$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install "platforms;android-35" "build-tools;34.0.0"'
+        run: |
+          "$ANDROID_HOME/cmdline-tools/latest/bin/sdkmanager" --install \
+            "platforms;android-35" "build-tools;34.0.0" "ndk;$ANDROID_NDK"
+          echo "ANDROID_NDK_HOME=$ANDROID_HOME/ndk/$ANDROID_NDK" >> "$GITHUB_ENV"
+        env:
+          ANDROID_NDK: 28.2.13676358
+
+      - name: Setup Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          target: aarch64-linux-android,armv7-linux-androideabi,x86_64-linux-android
+          rustflags: ""
 
       - name: Build Android shim
         run: make build/shims/android
+
+      # They call the vigil-ffi built for the runner.
+      - name: Test Android shim
+        if: ${{ !cancelled() }}
+        run: make test/unit/shims/android
 
   debian-package:
     name: Debian Package

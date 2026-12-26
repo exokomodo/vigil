@@ -13,26 +13,13 @@ import android.app.admin.DevicePolicyManager
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
-import android.os.Build
 import android.os.UserManager
 
 class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
 
     override fun onProfileProvisioningComplete(context: Context, intent: Intent) {
         super.onProfileProvisioningComplete(context, intent)
-        val extras = VigilProvisioning.parseProvisioningIntent(intent)
-        if (extras != null) {
-            VigilProvisioning.persistBootstrapConfig(context, extras)
-        } else {
-            // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be put in place.
-            VigilTelemetryBridge.emit(
-                context = context,
-                kind = "FIREWALL_RULE_TAMPER",
-                severity = "HIGH_TAMPER",
-                detail = "Provisioning delivered no usable Vigil settings",
-            )
-        }
-        applyTier2HardeningLocks(context)
+        VigilProvisioning.complete(context, intent)
     }
 
     override fun onEnabled(context: Context, intent: Intent) {
@@ -107,14 +94,27 @@ class VigilDeviceAdminReceiver : DeviceAdminReceiver() {
             }
 
             // 4. Enforce automatic network time so wall-clock edits cannot defeat curfews/grants.
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
-                dpm.setAutoTimeEnabled(admin, true)
-            }
+            dpm.setAutoTimeEnabled(admin, true)
             return true
+        }
+
+        /** Whether this app is Device Owner and Android has every lock that [applyTier2HardeningLocks] sets. */
+        internal fun areTier2LocksInPlace(context: Context): Boolean {
+            val dpm = context.getSystemService(Context.DEVICE_POLICY_SERVICE) as DevicePolicyManager
+            val admin = componentName(context)
+            if (!dpm.isDeviceOwnerApp(context.packageName)) {
+                return false
+            }
+            val restrictions = dpm.getUserRestrictions(admin)
+            return dpm.getAlwaysOnVpnPackage(admin) == context.packageName &&
+                dpm.isAlwaysOnVpnLockdownEnabled(admin) &&
+                dpm.isUninstallBlocked(admin, context.packageName) &&
+                dpm.getAutoTimeEnabled(admin) &&
+                TIER2_USER_RESTRICTIONS.all { restrictions.getBoolean(it) }
         }
 
         // There is no release function here. Releasing the device or dropping a lock requires a
         // release that `VigilNative.verifyRelease` accepted for the key holders pinned on this device.
-        // This app pins none.
+        // This app does not ask for one yet.
     }
 }

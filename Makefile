@@ -107,12 +107,17 @@ else
 endif
 
 .PHONY: build/shims/android
-build/shims/android: ## Build the Android shim (needs JDK 17 and an Android SDK)
+build/shims/android: ## Build the Android app with vigil-ffi in it (needs JDK 17, an Android SDK and its NDK)
 	if [[ -z "$${ANDROID_HOME:-}" && ! -f shims/android/local.properties ]]; then
 		echo "Error: set ANDROID_HOME to an Android SDK." >&2
 		exit 1
 	fi
+	$(MAKE) build/shims/android/ffi
 	./shims/android/gradlew -p shims/android :app:assembleDebug
+
+.PHONY: build/shims/android/ffi
+build/shims/android/ffi: ## Build vigil-ffi for Android (needs the Android NDK and the Rust targets)
+	scripts/build-android-ffi.bash
 
 .PHONY: generate
 generate: build/web build/browser-ext ## Rebuild the committed web/dist and browser-ext/dist scripts
@@ -166,6 +171,12 @@ test/unit/web: ## Run web console tests
 .PHONY: test/unit/desktop
 test/unit/desktop: ## Run the tests of the KWin script and the GNOME Shell extension
 	node --test crates/vigil-daemon/desktop/tests/*.test.mjs
+
+# The tests call the vigil-ffi of this computer through JNA.
+.PHONY: test/unit/shims/android
+test/unit/shims/android: ## Run the Android unit tests on this computer (needs JDK 17 and an Android SDK)
+	$(CARGO) build -p vigil-ffi
+	./shims/android/gradlew -p shims/android :app:testDebugUnitTest
 
 # The test bundle links vigil-ffi, which `swift build` of the package does not. Needs Xcode for XCTest.
 .PHONY: test/unit/shims/apple

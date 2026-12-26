@@ -24,7 +24,7 @@ connected.
 | `vigil-daemon` | Supported, tested for `state.json` | Continues as the same device from `state.json`, enforcing the saved policy before it reaches the server. The [Debian package](./linux-hardening.md#with-the-debian-package) restarts it. `make test/deb` tests that with one build under two versions, not with the previous release |
 | `vigilctl` | Supported | Signs policies and grants. A policy field that an older client does not know is ignored there, as the wire-format guide says |
 | Browser extension | Not versioned against the server | Reads its settings from managed browser storage, and two switches from the signed policy that the Linux daemon hands over. Never talks to the server |
-| Apple and Android shims | Nothing to upgrade yet | No shim enrolls, sends heartbeats or syncs a policy ([platforms](./architecture/platforms.md)) |
+| Apple and Android shims | Nothing to upgrade yet | No shim fetches a policy, and only the Android app enrolls. It is not released ([platforms](./architecture/platforms.md)) |
 
 ## Upgrade order
 

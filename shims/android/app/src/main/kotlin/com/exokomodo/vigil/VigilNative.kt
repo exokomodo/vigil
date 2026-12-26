@@ -52,10 +52,30 @@ private interface VigilFfiLibrary : Library {
 internal fun JSONObject.stringOrNull(name: String): String? =
     if (isNull(name)) null else optString(name)
 
+/** Rust refused a request, or its answer cannot be used. [tamperKind] is there if it has to be reported as such. */
+internal class VigilRefusal(
+    override val message: String,
+    val tamperKind: String? = null,
+    val tamperSeverity: String? = null,
+) : Exception(message)
+
 /** Thread-safe Kotlin bridge to `libvigil_ffi.so`. */
 object VigilNative {
     private val lib: VigilFfiLibrary by lazy {
         Native.load("vigil_ffi", VigilFfiLibrary::class.java)
+    }
+
+    /** The `data` of an [answer] from Rust. Throws [VigilRefusal] for an error. */
+    internal fun dataOf(answer: JSONObject): JSONObject {
+        val data = answer.optJSONObject("data")
+        if (answer.optBoolean("ok", false) && data != null) {
+            return data
+        }
+        throw VigilRefusal(
+            message = answer.stringOrNull("error") ?: "no reason given",
+            tamperKind = answer.stringOrNull("tamper_kind"),
+            tamperSeverity = answer.stringOrNull("tamper_severity"),
+        )
     }
 
     /** Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback. */

@@ -46,9 +46,10 @@ Swift.
   decides what to block and flags it. Do not check for it in the shim.
 - **Never use the wall clock as trusted time.** Count forward from the time handed over with the policy on a
   monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to
-  `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`, which no shim calls yet.
+  `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`. The Android app calls the first before each heartbeat. The Apple
+  shims call neither yet.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
-  `VigilRuntimeState.applySignedPolicy`. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
+  `VigilRuntimeState.applySignedPolicy`, and `VigilDeviceClient` is its one caller. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
   a grant only from `vigil_ffi_verify_grant`. No shim does yet.
 - **The moderator key is pinned once, and only after Rust has accepted it.** Call `validateModeratorKey` before you
   store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` does both, and refuses and reports a
@@ -61,7 +62,7 @@ Swift.
 - **Take no curfew times from a caller.** `VigilFamilyControlsBridge.swift` lists what must exist before a schedule
   can be registered.
 - **A local event queue has a limit and counts what it drops.** `VigilTelemetryBridge` gives up its mildest entries
-  first. Nothing else may write to its file. A new entry more severe than `WARN` is written with `commit`, so that it
+  first. Only `VigilEventQueue` may write to its file, and it removes an event only after the server confirmed it. A new entry more severe than `WARN` is written with `commit`, so that it
   survives the process being killed.
 - **Report lost protection.** When the system revokes a permission, stops the VPN or unbinds a service, emit a
   tamper event with a kind that `TamperEventKind` in `vigil-core` knows.
@@ -93,17 +94,26 @@ Change them together.
 ## Android
 
 ```sh
-make build/shims/android   # needs JDK 17 and ANDROID_HOME; the wrapper downloads Gradle
+make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the Rust targets; the wrapper downloads Gradle
+make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 ```
 
-- **`make check` does not build this module.** The "Android Shim Build" job assembles the debug app on every pull
-  request to `main` that touches `shims/android/` or `crates/vigil-ffi/`. If you cannot build it yourself, say in the
+- **Keep Android out of `VigilDeviceClient.kt`.** It takes the key, the server, the clocks and the health through
+  interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
+  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt` or one of the services, which no test covers.
+- **Only `VigilStateStore` holds what the device pinned at enrollment.** A file that cannot be read is an error, never an
+  empty state. Save a sequence number before you use it.
+- **Leave out health that was not measured.** `VigilMeasuredHealth` takes `null` for that.
+- **Pass a list to JSON as a `JSONArray`.** Android's `JSONObject.put` turns a Kotlin list into text, while the `org.json` of
+  the unit tests does not, so no test notices.
+- **`make check` does not build this module.** The "Android Shim Build" job assembles the debug app and runs the
+  unit tests on every pull request to `main` that touches `shims/android/`, `crates/vigil-ffi/` or `crates/vigil-core/`. If you cannot build it yourself, say in the
   pull request that only CI has compiled the change.
 - **To change the Gradle version**, run the wrapper task with `--gradle-version` and `--gradle-distribution-sha256-sum`,
   and commit everything it rewrites. Never edit the wrapper files by hand. CI rejects a wrapper jar that Gradle did
   not publish.
-- An app that runs also needs `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. The [Android
-  guide](../docs/android-hardening.md) has the command.
+- `make build/shims/android/ffi` puts `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. Gradle refuses
+  to build an app without them, but does not notice that they are old. `make build/shims/android` does both steps.
 - Never commit those libraries or Gradle's output. `.gitignore` lists both.
 - The bridge calls C symbols by name through JNA. A misspelled function compiles, and fails when it is first
-  called.
+  called. The unit tests call each function that `VigilDeviceClient` uses.
