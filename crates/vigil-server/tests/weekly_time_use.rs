@@ -150,13 +150,17 @@ async fn harness(flaky_failures: usize) -> Harness {
 impl Harness {
     /// Store `hours` hours of `category` on `device`, from the start of the day that begins at `day`.
     fn store(&self, device: &str, day: u64, category: &str, hours: u64) {
+        self.store_for("some.app", device, day, category, hours);
+    }
+
+    fn store_for(&self, app: &str, device: &str, day: u64, category: &str, hours: u64) {
         let records: Vec<Value> = (0..hours)
             .map(|hour| {
                 json!({
                     "start_unix_ts": day + hour * HOUR,
                     "utc_offset_min": 0,
                     "foreground_seconds": HOUR,
-                    "attributes": { "vigil.app.id": "some.app", "vigil.app.category": category },
+                    "attributes": { "vigil.app.id": app, "vigil.app.category": category },
                 })
             })
             .collect();
@@ -488,6 +492,38 @@ async fn a_day_says_how_much_of_it_was_not_measured() {
             (false, None, false),
         ]
     );
+}
+
+#[tokio::test]
+async fn a_day_says_how_much_of_it_only_a_browser_reported() {
+    let h = harness(0).await;
+    let browser = "web-browser";
+    h.store(LAPTOP, WEEK_START, "video", 2);
+    h.store_for(browser, LAPTOP, WEEK_START + DAY, "video", 2);
+    h.store_for(browser, PHONE, WEEK_START + DAY, "browsers", 1);
+    h.store(LAPTOP, WEEK_START + DAY + 2 * HOUR, "video", 1);
+    // Before the week.
+    h.store_for(browser, LAPTOP, WEEK_START - DAY, "video", 1);
+
+    let week = h.state.db.weekly_time_use(SAM, Some(20_807), MONDAY + HOUR);
+    let week = week.expect("week").expect("user");
+    let found: Vec<_> = week.days[..3]
+        .iter()
+        .map(|d| {
+            let total = d.categories.as_ref().map(|c| c.values().sum::<u64>());
+            (total, d.browser_reported_seconds)
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (Some(2 * HOUR), Some(0)),
+            (Some(4 * HOUR), Some(3 * HOUR)),
+            (None, None),
+        ]
+    );
+    let shown = serde_json::to_string(&week).expect("json");
+    assert!(!shown.contains(browser), "the summary names no app");
 }
 
 #[tokio::test]

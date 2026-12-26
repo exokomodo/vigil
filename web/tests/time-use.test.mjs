@@ -16,8 +16,8 @@ function week(overrides = {}) {
     utc_offset_min: 0,
     generated_at: 0,
     days: [
-      { date: "2026-12-14", weekday: "Monday", categories: { social: 120, video: 30 }, unread_seconds: 0, unread_not_stated: false, incomplete: false },
-      { date: "2026-12-15", weekday: "Tuesday", categories: null, unread_seconds: 0, unread_not_stated: false, incomplete: true },
+      { date: "2026-12-14", weekday: "Monday", categories: { social: 120, video: 30 }, unread_seconds: 0, unread_not_stated: false, browser_reported_seconds: null, incomplete: false },
+      { date: "2026-12-15", weekday: "Tuesday", categories: null, unread_seconds: 0, unread_not_stated: false, browser_reported_seconds: null, incomplete: true },
     ],
     baseline_days: 3,
     usual: null,
@@ -42,8 +42,8 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
 
   test(`${name}: a category is shown as zero on another reported day`, () => {
     const days = [
-      { date: "2026-12-14", weekday: "Monday", categories: { social: 120 }, unread_seconds: 0, unread_not_stated: false, incomplete: false },
-      { date: "2026-12-15", weekday: "Tuesday", categories: { video: 5 }, unread_seconds: 0, unread_not_stated: false, incomplete: false },
+      { date: "2026-12-14", weekday: "Monday", categories: { social: 120 }, unread_seconds: 0, unread_not_stated: false, browser_reported_seconds: null, incomplete: false },
+      { date: "2026-12-15", weekday: "Tuesday", categories: { video: 5 }, unread_seconds: 0, unread_not_stated: false, browser_reported_seconds: null, incomplete: false },
     ];
     const html = timeUseTableHtml(week({ days }), seconds, escape);
     assert.match(html, /<th scope="row">social<\/th><td>120s<\/td><td>0s<\/td>/);
@@ -60,6 +60,19 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
     const notes = (days) => timeUseNotesHtml(week({ days }), seconds, escape, label);
     assert.doesNotMatch(notes([monday, tuesday]), /did not say/);
     assert.match(notes([{ ...monday, unread_not_stated: true }]), /did not say how much time it could not measure/);
+  });
+
+  test(`${name}: a day says how much of it only a browser reported`, () => {
+    const [monday] = week().days;
+    const both = (browser_reported_seconds) => {
+      const shown = week({ days: [{ ...monday, browser_reported_seconds, unread_seconds: 90 }] });
+      return timeUseTableHtml(shown, seconds, escape) + timeUseNotesHtml(shown, seconds, escape, label);
+    };
+    assert.match(both(60), /60s reported<br>by the browser<\/span><br><span class="muted">90s not measured/);
+    assert.match(both(60), /It was not measured by the device\./);
+    for (const too_little of [null, 0, 59]) {
+      assert.doesNotMatch(both(too_little), /browser/);
+    }
   });
 
   test(`${name}: with nothing reported the table says so`, () => {

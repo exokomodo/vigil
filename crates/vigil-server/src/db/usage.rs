@@ -7,8 +7,8 @@ use serde::Serialize;
 use vigil_core::content::RegistrableDomain;
 use vigil_core::usage::{USAGE_BUCKET_SECS, local_day};
 use vigil_core::{
-    AppCategory, AppId, AppLimit, PolicyBundle, UsageAttributes, UsageEvent, UsageEventName,
-    UsageHour, UsageRecord, UsageReport,
+    AppCategory, AppId, AppLimit, PolicyBundle, UNNAMED_BROWSER_APP_ID, UsageAttributes,
+    UsageEvent, UsageEventName, UsageHour, UsageRecord, UsageReport,
 };
 
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
@@ -230,6 +230,9 @@ pub struct TimeUseDay {
     /// Whether usage was reported for an hour of the day without saying how much of it could not be read, as
     /// older clients do. `unread_seconds` then leaves something out.
     pub unread_not_stated: bool,
+    /// How many of the seconds in `categories` only a browser reported, because the device could not tell which app
+    /// was in front, or null if no device reported usage that day.
+    pub browser_reported_seconds: Option<u64>,
     /// Whether a gap in the ledger overlaps the day, so that a device may have used time it never reported.
     pub incomplete: bool,
 }
@@ -862,6 +865,23 @@ fn read_unread(
     ))
 }
 
+/// The seconds that only a browser reported, on each day that has any.
+fn read_browser_reported(
+    conn: &Connection,
+    user_id: &str,
+    start: i64,
+    end: i64,
+) -> Result<BTreeMap<i64, u64>, DbError> {
+    let days = read_rows(
+        conn,
+        "SELECT u.day, SUM(u.foreground_seconds) FROM usage_records u JOIN devices d ON d.id = u.device_id
+         WHERE d.user_id = ?1 AND u.day BETWEEN ?2 AND ?3 AND u.app_id = ?4 GROUP BY u.day",
+        params![user_id, start, end, UNNAMED_BROWSER_APP_ID],
+        |r| Ok((r.get(0)?, from_i64(r.get(1)?))),
+    )?;
+    Ok(days.into_iter().collect())
+}
+
 /// The usage part of a [`WeeklyTimeUse`], and the first day of the week. Silence and pauses are left
 /// empty for the caller, because they take the connection lock themselves.
 fn read_week(
@@ -913,6 +933,7 @@ fn read_week(
         },
     )?;
     let (unread, not_stated) = read_unread(conn, user_id, start, end)?;
+    let from_browser = read_browser_reported(conn, user_id, start, end)?;
     let mut days = Vec::with_capacity(week.len());
     for (day, totals) in &week {
         let (from, to) = (
@@ -925,6 +946,9 @@ fn read_week(
             categories: totals.clone(),
             unread_seconds: unread.get(day).copied(),
             unread_not_stated: not_stated.contains(day),
+            browser_reported_seconds: totals
+                .as_ref()
+                .map(|_| from_browser.get(day).copied().unwrap_or(0)),
             incomplete: gaps.iter().any(|&(s, e)| s < to && e > from),
         });
     }

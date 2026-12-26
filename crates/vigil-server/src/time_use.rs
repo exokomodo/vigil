@@ -16,7 +16,7 @@ use crate::api::{
     ApiError, authenticate_moderator, authenticate_user_access, enforce_user_rate_limit,
     ensure_moderator_assigned, record_view,
 };
-use crate::db::{DbError, DueWeeklyDigest, RecordKind, WeeklyTimeUse};
+use crate::db::{DbError, DueWeeklyDigest, RecordKind, TimeUseDay, WeeklyTimeUse};
 use crate::notify::{AlertDetails, AlertMessage, NoticeKind};
 use crate::rate_limit::RateLimit;
 
@@ -129,6 +129,42 @@ pub fn last_full_week_end(today: i64) -> i64 {
     yesterday - (yesterday - 3).rem_euclid(7)
 }
 
+/// The line of the weekly alert for one day.
+fn day_line(day: &TimeUseDay) -> String {
+    let totals = match &day.categories {
+        None => "unknown, no usage reported".to_owned(),
+        Some(categories) => {
+            let mut sorted: Vec<_> = categories.iter().collect();
+            sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
+            sorted
+                .iter()
+                .map(|(category, secs)| format!("{category} {}", format_duration(**secs)))
+                .collect::<Vec<_>>()
+                .join(", ")
+        }
+    };
+    let incomplete = if day.incomplete {
+        " (incomplete: a device was silent)"
+    } else {
+        ""
+    };
+    let unread = match day.unread_seconds.filter(|secs| *secs >= 60) {
+        None => String::new(),
+        Some(secs) => format!(" ({} not measured)", format_duration(secs)),
+    };
+    let from_browser = match day.browser_reported_seconds.filter(|secs| *secs >= 60) {
+        None => String::new(),
+        Some(secs) => format!(
+            " ({} reported by the browser, not measured by the device)",
+            format_duration(secs)
+        ),
+    };
+    format!(
+        "{} {}: {totals}{from_browser}{unread}{incomplete}",
+        day.weekday, day.date
+    )
+}
+
 /// The weekly digest as plain text for an alert: categories, durations, weekdays and counts. It names
 /// no app, website or device, and nothing a person wrote.
 #[must_use]
@@ -138,32 +174,8 @@ pub fn digest_text(week: &WeeklyTimeUse) -> String {
         week.from, week.to
     );
     for day in &week.days {
-        let totals = match &day.categories {
-            None => "unknown, no usage reported".to_owned(),
-            Some(categories) => {
-                let mut sorted: Vec<_> = categories.iter().collect();
-                sorted.sort_by(|a, b| b.1.cmp(a.1).then(a.0.cmp(b.0)));
-                sorted
-                    .iter()
-                    .map(|(category, secs)| format!("{category} {}", format_duration(**secs)))
-                    .collect::<Vec<_>>()
-                    .join(", ")
-            }
-        };
-        let incomplete = if day.incomplete {
-            " (incomplete: a device was silent)"
-        } else {
-            ""
-        };
-        let unread = match day.unread_seconds.filter(|secs| *secs >= 60) {
-            None => String::new(),
-            Some(secs) => format!(" ({} not measured)", format_duration(secs)),
-        };
-        let _ = writeln!(
-            text,
-            "{} {}: {totals}{unread}{incomplete}",
-            day.weekday, day.date
-        );
+        text.push_str(&day_line(day));
+        text.push('\n');
     }
     if week.days.iter().any(|day| day.unread_not_stated) {
         text.push_str("On some days a device did not say how much time it could not measure.\n");
@@ -427,7 +439,6 @@ mod tests {
     }
 
     fn week() -> WeeklyTimeUse {
-        use crate::db::TimeUseDay;
         let entry =
             |date: &str, weekday: &str, categories: DayTotals, incomplete: bool| TimeUseDay {
                 date: date.to_owned(),
@@ -435,6 +446,7 @@ mod tests {
                 categories,
                 unread_seconds: incomplete.then_some(3_600),
                 unread_not_stated: !incomplete,
+                browser_reported_seconds: None,
                 incomplete,
             };
         WeeklyTimeUse {
@@ -491,6 +503,20 @@ mod tests {
                 "{expected:?} missing from:\n{text}"
             );
         }
+    }
+
+    #[test]
+    fn the_alert_text_says_what_only_a_browser_reported() {
+        let mut week = week();
+        for too_little in [None, Some(0), Some(59)] {
+            week.days[0].browser_reported_seconds = too_little;
+            assert!(!digest_text(&week).contains("browser"));
+        }
+        week.days[0].browser_reported_seconds = Some(1_800);
+        week.days[0].unread_seconds = Some(600);
+        let expected = "Monday 2026-12-14: social 2h 0m, video 45m (30m reported by the browser, not measured by \
+                        the device) (10m not measured)\n";
+        assert!(digest_text(&week).contains(expected));
     }
 
     #[test]
