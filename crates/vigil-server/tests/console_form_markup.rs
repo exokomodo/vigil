@@ -39,6 +39,7 @@ fn every_input_says_what_it_holds() {
             ["alerts-server", "ntfy_server", "url", "off"],
             ["alerts-email", "alert_email", "email", "email"],
             ["alerts-code", "email_code", "text", "one-time-code"],
+            ["key-check-signature", "key_signature", "text", "off"],
             ["person-name", "person_name", "text", "off"],
             ["device-own-key", "public_key", "text", "off"],
             ["rules-file", "rules", "file", "off"],
@@ -63,7 +64,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 14);
+    assert_eq!(forms.len(), 15);
     for form in forms {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
     }

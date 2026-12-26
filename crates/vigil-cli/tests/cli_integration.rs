@@ -10,9 +10,9 @@ use std::thread;
 
 use serde_json::Value;
 use vigil_core::{
-    Challenge, CosignedEnvelope, GrantScope, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
-    OfflineSecret, OfflineVerifier, ReleaseKeyHolders, SignedEnvelope, verify_grant,
-    verify_key_holder_change, verify_release,
+    Challenge, CosignedEnvelope, GrantScope, KeyCheckChallenge, ModeratorKeypair,
+    ModeratorPublicKey, OfflineAction, OfflineSecret, OfflineVerifier, ReleaseKeyHolders,
+    SignedEnvelope, verify_grant, verify_key_holder_change, verify_release,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -940,6 +940,41 @@ fn cli_holders_sign_a_change_of_the_key_holders() {
     let envelope = serde_json::from_str(&both).expect("envelope");
     let next = verify_key_holder_change(&envelope, &current, "dev_01MAC", unix_now());
     assert_eq!(next.expect("accepted").keys().len(), 2);
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cli_proves_that_a_moderator_has_their_key() {
+    let dir = unique_temp_dir("prove-key");
+    let keys = new_keys(&dir, 2);
+    let (path, public) = &keys[0];
+    let now = unix_now();
+    let mut asked = KeyCheckChallenge {
+        challenge_id: "kch_1".to_owned(),
+        moderator_id: "mod_ally\u{1b}[2J".to_owned(),
+        moderator_key_id: public.key_id().to_owned(),
+        server_pk_b64: "c2VydmVy".to_owned(),
+        issued_at: now - 60,
+        expires_at: now + 600,
+    };
+    let text = asked.to_text().expect("text");
+    let (signature, shown) = run_shown(&["prove-key", "--challenge", &text, "--key", path]);
+    asked.verify(&signature, public, now).expect("proof");
+    assert_eq!(signature.trim().len(), 86);
+    for said in [public.key_id(), "mod_ally", "c2VydmVy", "approves nothing"] {
+        assert!(shown.contains(said), "{shown}");
+    }
+    assert!(!shown.contains('\u{1b}'), "{shown:?}");
+
+    let refuse = |challenge: &str, key: &str, why: &str| {
+        assert_refused(&["prove-key", "--challenge", challenge, "--key", key], why);
+    };
+    refuse(&text, &keys[1].0, "is for the key");
+    refuse("vigil_recovery_v1_e30", path, "not a key check-up");
+    asked.expires_at = now - 1;
+    let late = asked.to_text().expect("text");
+    let (_, shown) = run_shown(&["prove-key", "--challenge", &late, "--key", path]);
+    assert!(shown.contains("has expired"), "{shown}");
     let _ = fs::remove_dir_all(&dir);
 }
 

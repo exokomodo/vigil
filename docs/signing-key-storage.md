@@ -42,6 +42,10 @@ Put `vigilctl key-text --key <file>` in front of a store command to move an exis
 `vigilctl key-text --key moderator.key.json | sh -c "$store"`. Read it back with
 `vigilctl sign-policy --key-cmd "$load"` and check the result with `verify-policy` before you delete the file.
 
+**Check now and then that you can still read the key.** The console asks for a
+[check-up](./architecture/trust-and-keys.md#key-check-ups) every 90 days, which `vigilctl prove-key --key-cmd "$load"`
+answers.
+
 ## Recipes
 
 Set `store` and `load` as shown, then use the two commands above.

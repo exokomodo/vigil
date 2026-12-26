@@ -31,6 +31,7 @@ valid for another. Every prefix ends with a newline byte.
 | Device request | Device | `exokomodo-vigil:device-req:v1\n` | Method, path, timestamp, body hash | `protocol.rs` |
 | Server time | Server | `exokomodo-vigil:server-time:v1\n` | Device ID, time, policy version | `protocol.rs` |
 | Log checkpoint | Server | `exokomodo-vigil:log-checkpoint:v1\n` | SHA-256 of the canonical payload | `log_chain.rs` |
+| Key check-up | Moderator | `exokomodo-vigil:key-check:v1\n` | SHA-256 of the canonical payload | `key_check.rs` |
 | Journal entry | Device | `exokomodo-vigil:journal:v1\n` | SHA-256 of the canonical entry without `entry_hash` and `signature_ed25519` | `journal.rs` |
 
 The [log chain](#log-chain) uses two more prefixes, for hashes and not for signatures:
@@ -213,6 +214,24 @@ search results whose pictures are hidden is not blocked, so it begins no use. Th
 saved, and the extension takes the earlier one. Neither can make the other's hour longer.
 
 The C ABI does not look at `single_use`, and no shim passes it a grant today.
+
+## Key check-up
+
+A moderator [proves that they have their key](./trust-and-keys.md#key-check-ups) by signing a challenge from the server.
+`KeyCheckChallenge` in `crates/vigil-core/src/key_check.rs` is the payload:
+
+| Field | Meaning |
+| --- | --- |
+| `challenge_id` | Random identifier |
+| `moderator_id` | Account of the moderator |
+| `moderator_key_id` | The key to prove. `vigilctl prove-key` signs with no other |
+| `server_pk_b64` | Public key of the server that asks |
+| `issued_at`, `expires_at` | Unix seconds. The server no longer accepts the answer at `expires_at` |
+
+The text form is `vigil_key_check_v1_` followed by the canonical payload in unpadded base64url. The signature is
+detached, in the same encoding. Its prefix is used for nothing else, so it cannot stand for a policy, a grant or a
+release. The server builds the payload again from its own record, so an answer counts only for the holder, server and
+time that it asked for. Devices never see this message.
 
 ## Device request signing
 

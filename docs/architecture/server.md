@@ -58,6 +58,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `refusals.rs` | Bounded records of refused requests |
 | `category_lists.rs`, `db/category_lists.rs` | [Compiled lists of sites](#category-lists), from a moderator to devices |
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
+| `key_checks.rs`, `db/key_checks.rs` | [Key check-ups](#key-check-up-routes): challenges, answers and who holds which key |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
 | `mdm_signature.rs` | Verification of the `Mdm-Signature` CMS signature on Apple MDM requests |
@@ -120,6 +121,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `usage_hours` | How much of an hour one device could not measure |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
 | `usage_status` | When each device last reported usage, and how much of it was refused |
+| `key_check_challenges` | The open [key check-up](./trust-and-keys.md#key-check-ups) of each moderator, at most one. Answering it removes it |
+| `key_proofs` | When each signing key was last proven, by key ID |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
 | `weekly_digests` | Each user's [weekly digest](#weekly-time-use-digest) alert: the week, whether it was sent, the attempts and which channels have it |
 
@@ -404,7 +407,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, when each key was last proven, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, the one for a single access request 404, and the lists leave that user out |
 
@@ -426,6 +429,21 @@ its moderator has not published. The answer has one comparison for each latest p
 because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
 policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
+
+#### Key check-up routes
+
+`src/key_checks.rs` has the routes of a [key check-up](./trust-and-keys.md#key-check-ups). Each needs a moderator's
+session in a header.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/mod/key-checks` | Says when the caller's own key was last proven |
+| `POST /api/v1/mod/key-checks` | Makes a challenge for the caller. An earlier one stops working. At most 10 an hour |
+| `POST /api/v1/mod/key-checks/answer` | Takes `{"signature": "…"}` for the open challenge and uses it up. 400 for a wrong signature, 409 if none is open or it has expired |
+| `GET /api/v1/mod/users/{user_id}/key-checks` | Lists the keys that the user depends on. Any assignment to the user will do, and it counts as a view of their devices |
+
+The user gets the same list as `key_checks` in their summary. A key's `state` is `never_checked`, `overdue` or `proven`.
+`unknown_device_ids` names the devices that did not report their key holders.
 
 #### Category lists
 
@@ -1244,6 +1262,10 @@ not complete a release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the mo
 counted and those whose role had lapsed. Changes of the key holders have the same three entries, starting with
 `KEY_HOLDER_CHANGE_`. A set that a device reports for the first time is logged as `RELEASE_KEYS_REPORTED`. A grant stored
 for a device whose pinned moderator key the server does not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
+
+A [key check-up](./trust-and-keys.md#key-check-ups) is logged as `KEY_CHECK_STARTED`, and its result as `KEY_PROVEN` or
+`KEY_CHECK_FAILED`, with the key ID and, for a failure, `expired` or `wrong_signature`. The result has one entry for each
+user of the moderator, so that the user's other moderators see it.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
 `ALERT_CHANNEL_DISABLED` when a channel is saved or changed and is then off. The entry holds the channel's

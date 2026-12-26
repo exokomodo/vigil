@@ -18,6 +18,7 @@ pub mod grant_use;
 pub mod input_check;
 pub mod jcs;
 pub mod journal;
+pub mod key_check;
 pub mod key_text;
 pub mod list_sources;
 pub mod log_chain;
@@ -97,6 +98,10 @@ pub use jcs::{
 pub use journal::{
     JOURNAL_DOMAIN_PREFIX, JOURNAL_GENESIS_HASH, JournalChain, JournalEntry, JournalEntryBody,
     JournalError, JournalRecord, sign_journal_entry, verify_journal_entry,
+};
+pub use key_check::{
+    KEY_CHECK_DOMAIN_PREFIX, KEY_CHECK_INTERVAL_SECS, KEY_CHECK_TEXT_PREFIX, KeyCheckChallenge,
+    KeyCheckError, KeyCheckState,
 };
 pub use key_text::{
     KeyTextError, MODERATOR_KEY_TEXT_PREFIX, moderator_key_json, moderator_key_text,

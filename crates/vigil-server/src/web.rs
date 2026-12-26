@@ -8,6 +8,7 @@ const APP_JS: &str = include_str!("../../../web/dist/app.js");
 const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
 const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
 const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
+const KEY_CHECKS_JS: &str = include_str!("../../../web/dist/key-checks.js");
 const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
 const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
@@ -96,6 +97,11 @@ pub async fn passcode_js() -> Response {
 /// Serve the module that guides a moderator through holding a passcode.
 pub async fn held_passcodes_js() -> Response {
     script(HELD_PASSCODES_JS)
+}
+
+/// Serve the module for key check-ups.
+pub async fn key_checks_js() -> Response {
+    script(KEY_CHECKS_JS)
 }
 
 /// Serve the module that shows and announces status messages.

@@ -9,6 +9,7 @@ import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
+import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
@@ -26,6 +27,7 @@ let userToken = localStorage.getItem("vigil_user_token");
 let signedInUserId = null;
 let latestUserLoad = 0;
 let moderatorUsers = [];
+let moderatorDevices = [];
 const VIEWS = ["mod", "user"];
 // What to say in a view once the page has been loaded again after signing out of it.
 const SIGNED_OUT_NOTICES = {
@@ -131,6 +133,9 @@ const answerConsole = {
 const addDevice = setupAddDevice({ request: apiFetch, setStatus, reload: loadDashboard });
 const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
+const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
+    void loadModeratorKeyHolders(byId("mod-checkin-user").value);
+});
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const askAccess = setupAskAccess({
     request: userFetch,
@@ -187,6 +192,7 @@ async function loadDashboard(notice) {
         const data = await apiFetch("/api/v1/mod/dashboard");
         const users = data.users ?? [];
         moderatorUsers = users;
+        moderatorDevices = data.devices;
         renderModeratorKpis(data);
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
@@ -198,24 +204,28 @@ async function loadDashboard(notice) {
         publishRules.show(data.moderator_id, users, data.devices);
         addDevice.show(data.moderator_id, users);
         void alertChannels.show(data.moderator_id);
+        void keyChecks.show();
         void heldPasscodes.load(data.moderator_id, users, data.devices);
         renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
         moderatorUsers = [];
+        moderatorDevices = [];
         renderModeratorUnavailable();
         syncOfflineRoleControls([]);
         syncSelectedUserRole(undefined);
         publishRules.showUnavailable();
         addDevice.showUnavailable();
         alertChannels.showUnavailable();
+        keyChecks.showUnavailable();
         heldPasscodes.showUnavailable();
         if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
             sessionToken = null;
             publishRules.clear();
             addDevice.clear();
             alertChannels.clear();
+            keyChecks.clear();
             showSessionControls();
         }
         const failure = reportFailure("load_dashboard", err);
@@ -239,6 +249,8 @@ function renderModeratorUnavailable() {
     renderTriage(byId("triage-list"), undefined, []);
     renderCheckIns(byId("mod-checkins-list"), undefined);
     latestModTimeUse++;
+    latestModKeyHolders++;
+    renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
     renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices.");
     byId("requests-list").innerHTML = mutedText("Could not load access requests.");
@@ -282,6 +294,7 @@ function populateModeratorUsers(users, digests) {
         syncSelectedUserRole(undefined);
         renderCheckIns(byId("mod-checkins-list"), undefined);
         void loadModeratorTimeUse("");
+        void loadModeratorKeyHolders("");
         return;
     }
     if (users.length === 0) {
@@ -289,6 +302,7 @@ function populateModeratorUsers(users, digests) {
         syncSelectedUserRole(undefined);
         renderCheckIns(byId("mod-checkins-list"), []);
         void loadModeratorTimeUse("");
+        void loadModeratorKeyHolders("");
         return;
     }
     select.innerHTML = users
@@ -303,6 +317,32 @@ function populateModeratorUsers(users, digests) {
     const selectedDigest = digests.find((d) => d.user_id === selectedId);
     renderCheckIns(byId("mod-checkins-list"), selectedDigest?.recent_check_ins);
     void loadModeratorTimeUse(selectedId);
+    void loadModeratorKeyHolders(selectedId);
+}
+const KEY_HOLDERS_UNKNOWN = "It is not known who still has their key, because it could not be loaded.";
+// The holders of the keys that a user depends on, or `undefined` when they are unknown, with the reason.
+function renderKeyHolders(view, known, reason, devices = []) {
+    byId(`${view}-key-holders`).innerHTML = known
+        ? holdersHtml(known, deviceLabels(devices))
+        : mutedText(reason);
+}
+let latestModKeyHolders = 0;
+async function loadModeratorKeyHolders(userId) {
+    const thisLoad = ++latestModKeyHolders;
+    renderKeyHolders("mod", undefined, userId ? "Loading who still has their key…" : "Select a protected user to see who still has their key.");
+    if (!userId)
+        return;
+    try {
+        const known = await apiFetch(`/api/v1/mod/users/${encodeURIComponent(userId)}/key-checks`);
+        if (thisLoad === latestModKeyHolders)
+            renderKeyHolders("mod", known, "", moderatorDevices);
+    }
+    catch (err) {
+        if (thisLoad !== latestModKeyHolders)
+            return;
+        renderKeyHolders("mod", undefined, KEY_HOLDERS_UNKNOWN);
+        setStatus(reportFailure("load_key_holders", err), true);
+    }
 }
 // A week of time use, or `undefined` when it is unknown, with the reason.
 function renderTimeUse(view, week, reason) {
@@ -742,6 +782,7 @@ function renderUserSummary(summary) {
     renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
     askAccess.show(summary);
     renderModeratorViews(summary.moderator_views);
+    renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
     renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
     const devicesBox = byId("user-devices-list");
     if (summary.devices.length === 0) {
@@ -780,6 +821,7 @@ function renderUserUnavailable() {
     renderCheckIns(byId("user-checkins-list"), undefined);
     askAccess.showUnavailable();
     renderModeratorViews(undefined);
+    renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
     renderGapsUnknown("user");
     renderTimeUse("user", undefined, "Your week of time use is unknown, because it could not be loaded.");
     byId("user-devices-list").innerHTML = mutedText("Could not load devices.");
@@ -1091,6 +1133,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(alertChannels.form, alertChannels.submit);
     onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
     onSubmit(alertChannels.codeForm, alertChannels.submitCode);
+    onSubmit(keyChecks.form, keyChecks.submit);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     onSubmit(byId("user-portal-form"), handleUserSummary);
     onSubmit(byId("mod-checkin-form"), handleModCheckIn);
@@ -1101,6 +1144,7 @@ window.addEventListener("DOMContentLoaded", () => {
         syncSelectedUserRole(selected?.role);
         void loadModeratorCheckIns(target.value);
         void loadModeratorTimeUse(target.value);
+        void loadModeratorKeyHolders(target.value);
     });
     byId("refresh-btn").addEventListener("click", () => void loadDashboard());
     byId("user-refresh-btn").addEventListener("click", () => void restoreUserView(null));

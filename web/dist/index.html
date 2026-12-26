@@ -170,6 +170,18 @@
         <h2>Signing Key</h2>
         <p class="muted">Each moderator needs a signing key of their own, created on their own device. The server never receives the private half.</p>
         <p><a href="/key-setup">Create a signing key</a></p>
+        <h3>Your Key Check-Up</h3>
+        <p class="muted">A key that was saved once and never used may be gone when it is needed. Prove every 90 days that you still have yours. This approves nothing. The people who depend on your key see when you last did it.</p>
+        <p id="key-check-own">Sign in to see when you last proved your key.</p>
+        <button id="key-check-start-btn" type="button" class="btn" disabled>Start a Check-Up</button>
+        <form id="key-check-form" method="post" class="form-stack" hidden>
+          <p>On the computer that has your signing key, run this command. Put the path of your key file in it first, or replace --key with --key-cmd if a password manager holds the key.</p>
+          <div class="held-secret"><code id="key-check-command"></code></div>
+          <label>Signature that it prints
+            <input id="key-check-signature" name="key_signature" type="text" autocomplete="off" autocapitalize="none" spellcheck="false" required>
+          </label>
+          <button type="submit" class="btn btn-primary">Prove My Key</button>
+        </form>
       </div>
 
       <div class="card">
@@ -252,6 +264,12 @@
             </table>
           </div>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Who Still Has Their Key</h2>
+        <p class="muted">The keys that sign rules for the user selected under Daily Ally Check-In, or help to release their devices. Without enough of them, a device can never be released. If a check-up is missing, ask that person to do one.</p>
+        <div id="mod-key-holders"><p class="muted">Select a protected user to see who still has their key.</p></div>
       </div>
 
       <div class="card">
@@ -459,6 +477,12 @@
         <h2>Silent Periods</h2>
         <p class="muted">Every time a device was not heard from when a heartbeat was due. Your ally sees the same list. Nothing in Vigil can edit or remove an entry. A period starts with the last heartbeat before it.</p>
         <div id="user-gaps-list"><p class="muted">Sign in above to see silent periods.</p></div>
+      </div>
+
+      <div class="card">
+        <h2>Who Still Has Their Key</h2>
+        <p class="muted">The keys that sign your rules or help to release your devices. Without enough of them, a device can never be released. Your allies prove every 90 days that they still have theirs. If a check-up is missing, ask them about it.</p>
+        <div id="user-key-holders"><p class="muted">Sign in above to see who still has their key.</p></div>
       </div>
 
       <div class="card">

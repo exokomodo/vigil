@@ -120,6 +120,7 @@ the crate named in the section heading.
 | F-096 | Passkey sign-in | Planned | #68 |
 | F-097 | Key rotation and recovery | Planned | #71 |
 | F-123 | Guided handover of partner-held passcodes | Partial | `web/src/held-passcodes.ts`, `crates/vigil-server/src/held_passcodes.rs`. For iPhone, iPad, Windows, macOS and Linux. Records what the partner says and does not check the device. No iOS client enrolls itself yet, so an iPhone needs a device record made through the API |
+| F-138 | Key check-ups | Implemented | `crates/vigil-core/src/key_check.rs`, `vigilctl prove-key`, `crates/vigil-server/src/key_checks.rs`, `web/src/key-checks.ts`. A moderator signs a [harmless challenge](./trust-and-keys.md#key-check-ups), and the user and their moderators see when each key was last proven. The console shows what is due. No alert or reminder is sent, and a holder without an account cannot do one |
 
 ## Time use and content understanding
 

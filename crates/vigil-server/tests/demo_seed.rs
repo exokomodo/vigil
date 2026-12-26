@@ -98,6 +98,7 @@ fn device_states(devices: &Value) -> BTreeMap<&str, &str> {
 }
 
 /// The ally and the user are shown the same release keys, and the same reports about browsers and categories.
+/// The user is also shown whose key was proven.
 fn check_coverage(dashboard: &Value, summary: &Value) {
     assert_eq!(summary["release_keys"], dashboard["release_keys"]);
     let coverage = &dashboard["browser_coverage"];
@@ -106,6 +107,10 @@ fn check_coverage(dashboard: &Value, summary: &Value) {
     let coverage = &dashboard["category_coverage"];
     assert_eq!(coverage[0]["report"]["not_blocked"][0], "adult");
     assert_eq!(&summary["category_coverage"], coverage);
+    assert_eq!(
+        strings(&summary["key_checks"]["holders"], "state"),
+        BTreeSet::from(["never_checked", "proven"])
+    );
 }
 
 fn release_key_counts(dashboard: &Value) -> BTreeMap<&str, usize> {
