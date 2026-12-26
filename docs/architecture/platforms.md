@@ -581,10 +581,29 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
 - **Snap and Flatpak packages** are reported as `unverified_package`, because nobody tried whether they read the settings.
 - **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
   browser in the list.
-- **What "covered" does not mean:** the extension is not checked (#202).
+- **What "covered" does not mean:** the extension is there. That is checked only where an administrator
+  [connected it](../linux-hardening.md#exceptions-in-the-browser-extension), as described below. A device without that
+  says that it does not look (#202).
 
 The user and the ally see the same latest report in the console, and the user also sees how to fix each problem. The
 ally's list of events has the earlier reports too.
+
+### Browsers without the extension
+
+Once `VIGIL_BROWSER_SOCKET` is set, `crates/vigil-daemon/src/extension_watch.rs` also looks at whether Brave, Chrome,
+Chromium, Edge and Firefox run with the extension. Every 15 seconds it reads the names and parents of the running
+processes, and nothing else about them. A connection of `vigil-browser-helper` belongs to the browser process that
+started it.
+
+- **Missing:** a browser process ran for five minutes without a connection. That alerts the ally as the problem
+  `extension_missing`, and lasts until the browser runs with the extension. Closing the browser does not end it.
+- **Connected:** every process of that browser had a connection when it ran last. Another program of the user can make
+  one too, so this is a sign and not proof.
+- **Not seen:** the browser has not run for long enough since the daemon began to look. The console calls that
+  unknown.
+- **Not noticed:** a browser that runs for less than five minutes at a time, one profile without the extension beside
+  another that has it, a browser that is not one of the five, and one whose process was given another name.
+- A browser that a program starts for its own tests counts too.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:

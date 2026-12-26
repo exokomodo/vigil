@@ -19,6 +19,8 @@ use vigil_core::{
     GrantScope, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope, UnlockGrant, sign_grant,
     verify_grant, verify_server_time,
 };
+use vigil_daemon::browsers::BrowserSurvey;
+use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
 use vigil_daemon::{DaemonAgent, browser_link};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -39,10 +41,15 @@ fn start_helper(socket: &Path) -> (Child, ChildStdout) {
 }
 
 fn serve(listener: UnixListener, agent: &DaemonAgent) -> JoinHandle<()> {
+    serve_with(listener, agent, BrowserLinks::default())
+}
+
+fn serve_with(listener: UnixListener, agent: &DaemonAgent, links: BrowserLinks) -> JoinHandle<()> {
     tokio::spawn(browser_link::serve(
         listener,
         agent.browser_state(),
         agent.dns_proxy(),
+        links,
     ))
 }
 
@@ -273,4 +280,72 @@ async fn the_socket_replaces_only_one_that_was_left_behind() {
     std::fs::write(&file, "keep").expect("write");
     browser_link::listen(&file).expect_err("not a socket");
     assert_eq!(std::fs::read(&file).expect("read"), b"keep");
+}
+
+/// The test stands in for the browser: it starts the helper. A copy of `/proc` gives it the name of one.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn the_ally_learns_whether_a_running_browser_has_the_extension() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(&tmp.path().join("state")).await;
+    let socket = tmp.path().join("browser.sock");
+    let listener = browser_link::listen(&socket).expect("listen");
+    let links = BrowserLinks::default();
+    let link = serve_with(listener, &agent, links.clone());
+    let proc = tmp.path().join("proc");
+    for (pid, name) in [(1, "init"), (std::process::id(), "firefox")] {
+        let dir = proc.join(pid.to_string());
+        std::fs::create_dir_all(&dir).expect("mkdir");
+        std::fs::write(dir.join("stat"), format!("{pid} ({name}) S 1 1")).expect("write");
+    }
+    let look = |agent: &mut DaemonAgent, times: usize| {
+        for _ in 0..times {
+            let look = ExtensionLook::take(&proc, &links);
+            agent.report_browsers(BrowserSurvey::from([("Firefox", None)]), Some(&look));
+        }
+    };
+    let reports = || {
+        let events = world.events().into_iter();
+        let of_browsers = events.filter(|(kind, _)| kind.starts_with("BROWSER"));
+        of_browsers.collect::<Vec<_>>()
+    };
+
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    look(&mut agent, 1);
+    beat(&world, &mut agent, UPTIME + 20, T0 + 20).await;
+    let unseen = json!({ "not_covered": {}, "extension": { "Firefox": "not_seen" } });
+    let mut expected = vec![("BROWSERS_COVERED".to_owned(), unseen)];
+    assert_eq!(reports(), expected);
+
+    look(&mut agent, 20);
+    beat(&world, &mut agent, UPTIME + 30, T0 + 30).await;
+    let missing = json!({
+        "not_covered": { "Firefox": "extension_missing" },
+        "extension": { "Firefox": "missing" },
+    });
+    expected.push(("BROWSER_NOT_COVERED".to_owned(), missing));
+    assert_eq!(reports(), expected);
+
+    let (_helper, mut messages) = start_helper(&socket);
+    next_message(&mut messages).await;
+    look(&mut agent, 2);
+    beat(&world, &mut agent, UPTIME + 40, T0 + 40).await;
+    let connected = json!({
+        "not_covered": {},
+        "resolved": { "Firefox": "extension_connected" },
+        "extension": { "Firefox": "connected" },
+    });
+    expected.push(("BROWSERS_COVERED".to_owned(), connected));
+    assert_eq!(reports(), expected);
+
+    // A restarted daemon remembers what it said.
+    agent.stop();
+    drop(agent);
+    let state = tmp.path().join("state");
+    let mut agent = world.restart(&state, T0 + 50).await.expect("restart");
+    look(&mut agent, 1);
+    beat(&world, &mut agent, UPTIME + 60, T0 + 60).await;
+    assert_eq!(reports(), expected);
+    link.abort();
 }

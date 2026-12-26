@@ -47,7 +47,7 @@ the crate named in the section heading.
 | F-030 | Hardening templates for systemd, Polkit and browsers | Implemented | `templates/`. Managed policies for [seven Chromium browsers, Firefox and four browsers built on it](platforms.md#managed-policies-on-linux). `make test/deb` runs the unit in systemd and the rule in Polkit. No test in CI loads the policies in a browser |
 | F-127 | `vigil-daemon status` service, DNS proxy, firewall, policy and heartbeat checks | Implemented | `crates/vigil-daemon/src/status.rs`, `src/main.rs`. Text and `--json`. Unknown when it cannot tell. Firewall result only from a `--status-file` snapshot |
 | F-130 | Debian package for the Linux daemon and `vigilctl` | Implemented | `deb/`, `scripts/build-deb.bash`, tested by `scripts/test-deb.bash`. [What it installs and keeps](../linux-hardening.md#with-the-debian-package). Not signed. No package for the server and no `.rpm` (#202) |
-| F-131 | Report of browsers that Vigil does not cover | Implemented | `crates/vigil-daemon/src/browsers.rs`. The Linux daemon looks for [a fixed list of browsers](platforms.md#browsers-that-are-not-covered), and the console shows the result to the user and the ally. It does not check the extension, look in home directories or block a browser |
+| F-131 | Report of browsers that Vigil does not cover | Implemented | `crates/vigil-daemon/src/browsers.rs`. The Linux daemon looks for [a fixed list of browsers](platforms.md#browsers-that-are-not-covered), and the console shows the result to the user and the ally. Where the extension was connected, [it checks that too](platforms.md#browsers-without-the-extension). It does not look in home directories or block a browser |
 | F-132 | Report of denied categories that nothing blocks | Implemented | `crates/vigil-core/src/categories.rs`, `crates/vigil-daemon/src/agent.rs` (`report_categories`), `vigilctl sign-policy`. [What the Linux daemon reports](platforms.md#category-lists), shown to the user and the ally. Other devices show as unknown |
 
 ## Other clients
@@ -65,7 +65,7 @@ the crate named in the section heading.
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
 | F-134 | Image and video search switches | Partial | `browser-ext/src/media-search.ts`. Managed settings of the extension, for [eight search engines](platforms.md#browser-extension). Not in the signed policy, and no other client has them |
-| F-135 | Exceptions in the browser extension | Partial | `browser-ext/src/daemon-link.ts`, `grants.ts`, `crates/vigil-daemon/src/browser_link.rs`. The extension checks the ally's signature [itself](platforms.md#browser-extension). An administrator [connects each browser by hand](../linux-hardening.md#exceptions-in-the-browser-extension). Linux only, and nobody is told whether it is connected (#260) |
+| F-135 | Exceptions in the browser extension | Partial | `browser-ext/src/daemon-link.ts`, `grants.ts`, `crates/vigil-daemon/src/browser_link.rs`. The extension checks the ally's signature [itself](platforms.md#browser-extension). An administrator [connects each browser by hand](../linux-hardening.md#exceptions-in-the-browser-extension). Linux only |
 
 ## Server (`crates/vigil-server`)
 

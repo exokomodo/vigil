@@ -2367,6 +2367,7 @@ async fn device_heartbeat(
         server_time_sig_ed25519: server_time_sig,
         usage_schema_version,
         reads_browser_reports: true,
+        reads_extension_reports: true,
         reads_category_reports: true,
     }))
 }

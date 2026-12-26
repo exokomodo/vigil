@@ -16,7 +16,23 @@ pub enum BrowserProblem {
     NotSupported,
     /// The browser is a Snap or Flatpak package. Nobody checked that it reads the settings.
     UnverifiedPackage,
+    /// The browser ran for a while without the Vigil extension. Sent only to a server that said it reads this.
+    ExtensionMissing,
     /// The device could not find out.
+    Unknown,
+}
+
+/// What a device knows about the Vigil extension in a browser.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ExtensionState {
+    /// It was connected when the browser ran last. Another program can pretend to be it.
+    Connected,
+    /// The browser ran for a while without it.
+    Missing,
+    /// The browser has not run for long enough to tell.
+    NotSeen,
+    /// The device cannot see which programs run.
     Unknown,
 }
 
@@ -28,6 +44,10 @@ pub enum BrowserResolution {
     SettingsInPlace,
     /// The browser is not installed anymore.
     Removed,
+    /// The Vigil extension is connected again.
+    ExtensionConnected,
+    /// The device no longer looks for the extension, or cannot. Nobody knows whether it is there.
+    ExtensionNotChecked,
 }
 
 /// The metadata of `BROWSER_NOT_COVERED` and `BROWSERS_COVERED`. Browsers are named from a fixed list, so
@@ -40,4 +60,8 @@ pub struct BrowserReport {
     /// checked before and is not there now is left out, because nobody knows whether it ever was.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub resolved: BTreeMap<String, BrowserResolution>,
+    /// The Vigil extension in each installed browser that it can be set up in. `None` if the device does not
+    /// look for it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub extension: Option<BTreeMap<String, ExtensionState>>,
 }

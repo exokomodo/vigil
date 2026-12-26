@@ -333,6 +333,9 @@ pub struct HeartbeatResponse {
     /// out, and would take a journal with one of them for a broken one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_browser_reports: bool,
+    /// Whether the server also knows what such a report says about the Vigil extension.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_extension_reports: bool,
     /// The same for `CATEGORY_NOT_BLOCKED` and `CATEGORIES_CHECKED`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_category_reports: bool,

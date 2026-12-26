@@ -19,6 +19,7 @@ use vigil_daemon::browser_link;
 use vigil_daemon::browsers::survey_browsers;
 use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::extension_setup::{ExtensionBrowser, setup_files};
+use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
 use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::state::read_saved;
 use vigil_daemon::status::{
@@ -538,7 +539,10 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         dns = %bound_dns,
         "vigil-daemon active"
     );
-    let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent);
+    let links = BrowserLinks::default();
+    let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links);
+    // Looked for even if the socket could not be opened, because the extension does not work then.
+    let links = options.browser_socket.as_ref().map(|_| links);
     let write_status = |agent: &DaemonAgent| {
         if let Some(path) = &options.status_file
             && let Err(err) = persist_status_snapshot(path, options.portal_url.as_deref(), agent)
@@ -555,7 +559,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         tokio::select! {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
-                checkpoint(&mut agent, started.elapsed().as_secs()).await;
+                checkpoint(&mut agent, started.elapsed().as_secs(), links.as_ref()).await;
                 continue;
             }
             () = tokio::time::sleep_until(next_heartbeat) => {}
@@ -611,7 +615,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
 /// it.
 #[cfg(unix)]
-fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent) -> JoinSet<()> {
+fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent, links: &BrowserLinks) -> JoinSet<()> {
     let mut tasks = JoinSet::new();
     match path.map(browser_link::listen) {
         None => {}
@@ -620,6 +624,7 @@ fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent) -> JoinSet<()> {
                 listener,
                 agent.browser_state(),
                 agent.dns_proxy(),
+                links.clone(),
             ));
         }
         Some(Err(err)) => tracing::warn!(
@@ -631,7 +636,7 @@ fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent) -> JoinSet<()> {
 }
 
 #[cfg(not(unix))]
-fn serve_browsers(path: Option<&Path>, _: &DaemonAgent) -> JoinSet<()> {
+fn serve_browsers(path: Option<&Path>, _: &DaemonAgent, _: &BrowserLinks) -> JoinSet<()> {
     if path.is_some() {
         tracing::warn!("--browser-socket is not available on this system");
     }
@@ -639,14 +644,16 @@ fn serve_browsers(path: Option<&Path>, _: &DaemonAgent) -> JoinSet<()> {
 }
 
 /// Sample the foreground, look for browsers that are not covered, then save what happened since the last heartbeat.
-async fn checkpoint(agent: &mut DaemonAgent, uptime: u64) {
+/// Without `links`, nobody asked for the extension.
+async fn checkpoint(agent: &mut DaemonAgent, uptime: u64, links: Option<&BrowserLinks>) {
     let sample = tokio::task::spawn_blocking(sample_foreground)
         .await
         .ok()
         .flatten();
     agent.record_usage(sample.as_ref(), uptime, unix_now());
     if cfg!(target_os = "linux") {
-        agent.report_browsers(survey_browsers(Path::new("/")));
+        let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
+        agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
     }
     agent.checkpoint();
 }
