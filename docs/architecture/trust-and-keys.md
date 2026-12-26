@@ -351,6 +351,11 @@ belong to two people. That is for the moderators to make sure of.
    with the added signature to `POST /api/v1/mod/quorum/{id}/approve`.
 3. When there are enough signatures, the device gets the message after its next heartbeat and checks it.
 
+The server alerts the user's moderators at `WARN` when somebody asks for a release (`RELEASE_REQUESTED`), so that they know
+that their signature is wanted, and when enough people signed it (`RELEASE_SIGNED`). The alerts do not repeat the reason.
+The user and their moderators see every request of the last 30 days in the console, under **Who Still Has Their Key**: who
+asked, when, for which device, and what became of it.
+
 Everybody signs the same message. The server refuses one that the device would refuse, such as one for another
 device or for an earlier set of holders. To sign through the server, a holder needs a moderator account with an
 acting role for the user. A signature counts there only while they have that role, even after the request was
@@ -380,9 +385,8 @@ again. `vigilctl` says so before anybody signs a change, and so does the console
 The server alerts the moderators when a device reports a new set. If no approved change leads to that set, it
 records a `POLICY_ROLLBACK_ATTEMPT` at `HIGH_TAMPER`.
 
-It also alerts them as soon as somebody asks for a change, with `KEY_HOLDER_CHANGE_REQUESTED` at `WARN`. The user and
-their moderators see every request of the last 30 days in the console, under **Who Still Has Their Key**: who asked,
-when, for which device, and whether enough people signed it.
+It also alerts them as soon as somebody asks for a change, with `KEY_HOLDER_CHANGE_REQUESTED` at `WARN`. The
+request is in the same list as those for a release.
 
 ### A device with one key holder
 

@@ -209,7 +209,16 @@ async fn mod_open_release(
     Json(req): Json<OpenRequestReq>,
 ) -> Result<(StatusCode, Json<QuorumActionResp>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    open_request(&state, &moderator, &device_id, CosignedKind::Release, &req)
+    let opened = open_request(&state, &moderator, &device_id, CosignedKind::Release, &req)?;
+    let quorum = &opened.1.quorum;
+    announce(
+        &state,
+        NoticeKind::ReleaseRequested,
+        quorum,
+        quorum.created_at,
+    )
+    .await;
+    Ok(opened)
 }
 
 async fn mod_open_key_holder_change(
@@ -226,19 +235,29 @@ async fn mod_open_key_holder_change(
         CosignedKind::KeyHolders,
         &req,
     )?;
-    let quorum = &opened.1.quorum;
+    announce(
+        &state,
+        NoticeKind::KeyHolderChangeRequested,
+        &opened.1.quorum,
+        opened.1.quorum.created_at,
+    )
+    .await;
+    Ok(opened)
+}
+
+/// Tell the user's moderators about `quorum`. The alert does not say why it was asked for.
+async fn announce(state: &AppState, kind: NoticeKind, quorum: &QuorumRequestRecord, now: u64) {
     let alert = holders_alert(
         TelemetrySeverity::Warn,
-        NoticeKind::KeyHolderChangeRequested.into(),
+        kind.into(),
         &quorum.device_id,
         &quorum.user_id,
-        quorum.created_at,
+        now,
     );
     let _ = state
         .dispatcher
         .dispatch_for_user(&state.db, &quorum.user_id, &alert)
         .await;
-    Ok(opened)
 }
 
 fn holders_alert(
@@ -362,6 +381,9 @@ async fn mod_approve_quorum(
         };
         add_signature(tx, quorum, submission, now)
     })?;
+    if kind == CosignedKind::Release && resp.quorum.status == "approved" {
+        announce(&state, NoticeKind::ReleaseSigned, &resp.quorum, now).await;
+    }
     Ok(Json(resp))
 }
 

@@ -38,19 +38,19 @@ test("the list names holders and devices, and says what is not known", () => {
   const label = (id) => `<${id}>`;
   const holder = { ...PROVEN, display_name: "<b>Kim", device_ids: ["dev_1"] };
   const outsider = { ...PROVEN, state: "never_checked", last_proven_at: null, display_name: null, device_ids: [] };
-  const html = holdersHtml({ holders: [holder, outsider], unknown_device_ids: ["dev_2"], holder_changes: [] }, label);
+  const html = holdersHtml({ holders: [holder, outsider], unknown_device_ids: ["dev_2"], requests: [] }, label);
   assert.ok(!html.includes("<b>") && !html.includes("<dev_"));
   assert.match(html, /&lt;b&gt;Kim[\s\S]*Helps to release: &lt;dev_1&gt;/);
   assert.match(html, /not one of the allies/);
   assert.match(html, /holders may be missing here: &lt;dev_2&gt;/);
-  assert.match(holdersHtml({ holders: [], unknown_device_ids: [], holder_changes: [] }, label), /No keys are known/);
+  assert.match(holdersHtml({ holders: [], unknown_device_ids: [], requests: [] }, label), /No keys are known/);
 });
 
-test("a request to change the holders is shown first, with what became of it", () => {
+test("a request is shown first, with what became of it", () => {
   const change = { device_id: "dev_1", asked_by: "<b>Kim", asked_at: T0, expires_at: T0 + 86_400 };
-  const show = (state) =>
+  const show = (state, action = "change_key_holders") =>
     holdersHtml(
-      { holders: [{ ...PROVEN, display_name: "Lee", device_ids: [] }], unknown_device_ids: [], holder_changes: [{ ...change, state }] },
+      { holders: [{ ...PROVEN, display_name: "Lee", device_ids: [] }], unknown_device_ids: [], requests: [{ ...change, action, state }] },
       (id) => `<${id}>`
     );
   const waiting = show("waiting");
@@ -59,6 +59,13 @@ test("a request to change the holders is shown first, with what became of it", (
   assert.match(show("signed"), /Change signed.*for the device to accept it/);
   assert.match(show("not_signed"), /Not enough people signed it in time/);
   assert.match(show("something new"), /badge-bad">Unknown/);
+
+  assert.match(show("waiting", "unenroll"), /badge-warn">Release requested.*to release &lt;dev_1&gt;, so that.*until/);
+  assert.match(show("signed", "unenroll"), /Release signed.*for the device to accept it/);
+  assert.match(show("not_signed", "unenroll"), /Release not signed.*nothing changed/);
+  assert.match(show("released", "unenroll"), />Released<.*was released/);
+  assert.match(show("lapsed", "unenroll"), /Release lapsed.*was not released/);
+  assert.match(show("waiting", "something new"), /that this page does not know/);
 });
 
 test("only a plain challenge goes into a command", async () => {

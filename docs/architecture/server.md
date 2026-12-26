@@ -496,8 +496,9 @@ session in a header.
 | `POST /api/v1/mod/key-checks/answer` | Takes `{"signature": "…"}` for the open challenge and uses it up. 400 for a wrong signature, 409 if none is open or it has expired |
 | `GET /api/v1/mod/users/{user_id}/key-checks` | Lists the keys that the user depends on. Any assignment to the user will do, and it counts as a view of their devices |
 
-The list also has `holder_changes`, the requests of the last 30 days to change who can release a device. The `state` of each
-is `waiting`, `signed` or `not_signed`.
+The list also has `requests`, those of the last 30 days to release a device (`unenroll`) or to change who can
+(`change_key_holders`). The `state` of each is `waiting`, `signed` or `not_signed`. For a release it can also be `released`,
+or `lapsed` if enough people signed it and the device would not accept it any more. The reason that somebody typed is left out.
 
 The user gets the same list as `key_checks` in their summary. A key's `state` is `never_checked`, `overdue` or `proven`.
 `unknown_device_ids` names the devices that did not report their key holders.
@@ -1070,7 +1071,7 @@ findings with their evidence. A moderator asks for it by setting a channel to `I
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console.
 

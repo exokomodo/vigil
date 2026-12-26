@@ -70,6 +70,10 @@ pub enum NoticeKind {
     UnknownEventKind,
     /// Nobody confirmed for a long time that a passcode is still held.
     HeldPasscodeCheckDue,
+    /// A moderator asked to release a device, and others have to sign that.
+    ReleaseRequested,
+    /// Enough key holders signed the release of a device.
+    ReleaseSigned,
     /// A moderator asked for a change of the key holders of a device.
     KeyHolderChangeRequested,
     /// A device pinned other key holders, as enough of the previous ones had signed.
@@ -90,6 +94,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
+            Self::Notice(NoticeKind::ReleaseRequested) => "RELEASE_REQUESTED",
+            Self::Notice(NoticeKind::ReleaseSigned) => "RELEASE_SIGNED",
             Self::Notice(NoticeKind::KeyHolderChangeRequested) => "KEY_HOLDER_CHANGE_REQUESTED",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
@@ -120,6 +126,12 @@ impl AlertKind {
                 "Device reported something this server is too old to understand"
             }
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
+            Self::Notice(NoticeKind::ReleaseRequested) => {
+                "Somebody asked to release a device. Others have to sign it"
+            }
+            Self::Notice(NoticeKind::ReleaseSigned) => {
+                "Enough people signed the release of a device"
+            }
             Self::Notice(NoticeKind::KeyHolderChangeRequested) => {
                 "Somebody asked to change the keys that can release a device"
             }
@@ -1786,6 +1798,8 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::ReleaseRequested),
+            AlertKind::Notice(NoticeKind::ReleaseSigned),
             AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
             AlertKind::Notice(NoticeKind::ChannelTest),

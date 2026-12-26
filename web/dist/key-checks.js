@@ -23,18 +23,32 @@ export function proofHtml(proof) {
     }
     return `<span class="badge badge-bad">Unknown</span> ${last}`;
 }
-function changeHtml(change, device) {
-    const asked = `${escapeHtml(change.asked_by)} asked on ${timeHtml(change.asked_at)} to change who can release ${escapeHtml(device)}.`;
-    if (change.state === "waiting") {
-        return `<p><span class="badge badge-warn">Change requested</span> ${asked} Others can sign it until ${timeHtml(change.expires_at)}. If you did not expect this, talk to your allies now.</p>`;
+function requestHtml(request, deviceName) {
+    const isRelease = request.action === "unenroll";
+    const device = escapeHtml(deviceName);
+    // A kind of request that this page does not know is not described as one that it knows.
+    const wanted = isRelease
+        ? `to release ${device}, so that Vigil stops protecting it`
+        : request.action === "change_key_holders"
+            ? `to change who can release ${device}`
+            : `for something about ${device} that this page does not know`;
+    const asked = `${escapeHtml(request.asked_by)} asked on ${timeHtml(request.asked_at)} ${wanted}.`;
+    const what = isRelease ? "Release" : "Change";
+    const line = (badge, title, outcome) => `<p><span class="badge ${badge}">${title}</span> ${asked} ${outcome}</p>`;
+    switch (request.state) {
+        case "waiting":
+            return line("badge-warn", `${what} requested`, `Others can sign it until ${timeHtml(request.expires_at)}. If you did not expect this, talk to your allies now.`);
+        case "signed":
+            return line("badge-warn", `${what} signed`, "Enough people signed it for the device to accept it.");
+        case "not_signed":
+            return line("badge-info", `${what} not signed`, "Not enough people signed it in time, so nothing changed.");
+        case "released":
+            return line("badge-info", "Released", "Enough people signed it, and the device was released.");
+        case "lapsed":
+            return line("badge-info", "Release lapsed", "Enough people signed it, but the device was not released, and it would not accept this release any more.");
+        default:
+            return line("badge-bad", "Unknown", "This page does not know what became of it.");
     }
-    if (change.state === "signed") {
-        return `<p><span class="badge badge-warn">Change signed</span> ${asked} Enough people signed it for the device to accept it.</p>`;
-    }
-    if (change.state === "not_signed") {
-        return `<p><span class="badge badge-info">Change not signed</span> ${asked} Not enough people signed it in time, so nothing changed.</p>`;
-    }
-    return `<p><span class="badge badge-bad">Unknown</span> ${asked} This page does not know what became of it.</p>`;
 }
 export function holdersHtml(known, deviceLabel) {
     const names = (ids) => ids.map((id) => escapeHtml(deviceLabel(id))).join(", ");
@@ -48,8 +62,8 @@ export function holdersHtml(known, deviceLabel) {
     if (known.unknown_device_ids.length > 0) {
         rows.push(`<p><span class="badge badge-warn">Unknown</span> Who can release these devices was not reported, so holders may be missing here: ${names(known.unknown_device_ids)}.</p>`);
     }
-    const changes = known.holder_changes.map((change) => changeHtml(change, deviceLabel(change.device_id)));
-    return [...changes, ...rows].join("");
+    const requests = known.requests.map((request) => requestHtml(request, deviceLabel(request.device_id)));
+    return [...requests, ...rows].join("");
 }
 /** The command to run, or null if the text could do something else in a terminal. */
 export function proveKeyCommand(challenge) {
