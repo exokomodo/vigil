@@ -148,6 +148,7 @@ const SETTINGS = {
   domains_deny: ["denied.test", "*.denied.test"],
   url_path_deny: ["/blocked-path/"],
   custom_search_terms: ["forbidden words"],
+  search_query_deny_lists: ["cc0-gambling-terms-v1"],
 };
 
 const CHECKS = {
@@ -172,6 +173,19 @@ const CHECKS = {
     await (await browser.open(`${search}kind+words`)).assertShown(`${search}kind+words`);
   },
 
+  async "the block page shows where to get help, when the block is about something there is help for"(browser) {
+    const shownPlaces = `[...document.querySelectorAll("#blocked-help a")]
+      .filter((link) => link.checkVisibility()).map((link) => link.href).join(" ")`;
+    const gambling = await browser.open("http://search.test/find?q=online+casino+addiction");
+    await gambling.assertBlocked("search_query_keyword_deny");
+    await until("places to get help", async () => (await gambling.eval(shownPlaces))?.includes("gamblersanonymous.org"));
+
+    const other = await browser.open("http://search.test/find?q=forbidden+words");
+    await other.assertBlocked("search_query_keyword_deny");
+    await until("the block page has run its script", () => other.eval("document.readyState === 'complete'"));
+    assert.equal(await other.eval(shownPlaces), "");
+  },
+
   async "an address that a page gives itself is judged"(browser) {
     const tab = await browser.open("http://fine.test/");
     await tab.assertShown("http://fine.test/");
@@ -182,10 +196,20 @@ const CHECKS = {
   },
 
   async "a denied frame is blocked inside a page that stays"(browser) {
-    const page = "http://fine.test/with-denied-frame";
-    const tab = await browser.open(page);
-    await until("the frame shows the block page", () => browser.target("iframe", BLOCK_PAGE));
-    await tab.assertShown(page);
+    for (const path of ["/with-denied-frame", "/with-sandboxed-frame"]) {
+      const page = `http://fine.test${path}`;
+      const tab = await browser.open(page);
+      const { targetId } = await until(`the frame in ${path} shows the block page`, () =>
+        browser.target("iframe", BLOCK_PAGE));
+      const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
+      const frame = new Tab(browser, sessionId);
+      // Written by the script of the block page, which a sandboxed frame loads as a stranger to the extension.
+      await until(`the block page in ${path} names the website`, async () =>
+        (await frame.eval("document.getElementById('blocked-host').textContent")) === "denied.test");
+      await tab.assertShown(page);
+      await tab.eval("document.querySelector('iframe').remove()");
+      await until("the frame is gone", async () => !(await browser.target("iframe", BLOCK_PAGE)));
+    }
   },
 
   async "an address that a frame gives itself is judged"(browser) {
@@ -220,6 +244,7 @@ const CHECKS = {
 /** What each page embeds. Every other path is a page without a frame. */
 const FRAMES = new Map([
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
+  ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
