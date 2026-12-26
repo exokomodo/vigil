@@ -7,8 +7,21 @@ settings=/etc/vigil/daemon.env
 share=/usr/share/vigil-daemon
 # Firefox and the browsers built on it. build-deb.bash fills in what the daemon knows.
 firefox_policies="@FIREFOX_POLICIES@"
+# What was the packaged policy before, as SHA-256.
+earlier_firefox="@FIREFOX_EARLIER_SHA256@"
 
 say() { echo "vigil-daemon: $*" >&2; }
+
+# Whether nobody changed the file since Vigil wrote it. Behind a link, also in a directory above, it can belong to
+# something else.
+is_earlier_policy() {
+    [ -f "$1" ] && [ "$(readlink -f "$1")" = "$1" ] || return 1
+    sum=$(sha256sum <"$1") || return 1
+    case " $earlier_firefox " in
+    *" ${sum%% *} "*) return 0 ;;
+    esac
+    return 1
+}
 
 case "$1" in
 configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
@@ -32,12 +45,18 @@ if [ -e "$state/release.json" ] && [ ! -e "$state/state.json" ]; then
     released=yes
 fi
 
-# Each of these browsers reads one file only, which may belong to somebody else, so an existing one stays.
+# Each of these browsers reads one file only, which may belong to somebody else. So an existing one stays, unless it
+# is exactly what an earlier version wrote.
 for policy in $firefox_policies; do
     [ -z "$released" ] || continue
     if [ ! -e "$policy" ] && [ ! -L "$policy" ]; then
         install -d -m 0755 "${policy%/*}"
         install -m 0644 "$share/firefox-policies.json" "$policy"
+    elif is_earlier_policy "$policy"; then
+        # A browser that starts now reads the old file or the new one, never a part.
+        install -m 0644 "$share/firefox-policies.json" "$policy.vigil-new"
+        mv -f "$policy.vigil-new" "$policy"
+        say "$policy was from an earlier version and is now the packaged one."
     elif [ "$(cat "$policy")" != "$(cat "$share/firefox-policies.json")" ]; then
         say "$policy differs from the packaged policies and was left as it is. Unless it already"
         say "holds those in $share/firefox-policies.json, add them, or the browser can look names up without the filter."

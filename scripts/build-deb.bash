@@ -94,6 +94,9 @@ node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daem
 
 size=$(du --summarize --block-size=1K "${root}" | cut -f 1)
 firefox=$(sha256sum "${templates}/firefox-policies.json" | cut -d ' ' -f 1)
+# postinst replaces these, which are the policy of Firefox in earlier versions.
+earlier=$(sha256sum "${templates}"/earlier/firefox-policies-*.json | cut -d ' ' -f 1 | paste -sd ' ')
+[[ " ${earlier} " != *" ${firefox} "* ]] || fail "the policy of Firefox is also among the earlier ones."
 mkdir "${root}/DEBIAN"
 (cd "${root}" && find etc usr -type f -print0 | sort -z | xargs -0 md5sum) >"${root}/DEBIAN/md5sums"
 sed -e "s/@VERSION@/${version}/" -e "s/@ARCH@/${arch}/" -e "s/@GLIBC@/${glibc}/" -e "s/@INSTALLED_SIZE@/${size}/" \
@@ -101,7 +104,7 @@ sed -e "s/@VERSION@/${version}/" -e "s/@ARCH@/${arch}/" -e "s/@GLIBC@/${glibc}/"
 printf '%s\n' "${conffiles[@]}" >"${root}/DEBIAN/conffiles"
 install -m 0755 "${package}/prerm" "${root}/DEBIAN/"
 for script in postinst postrm; do
-  sed -e "s/@FIREFOX_SHA256@/${firefox}/" -e "s#@FIREFOX_POLICIES@#${firefox_policies}#" \
+  sed -e "s/@FIREFOX_SHA256@/${firefox}/" -e "s/@FIREFOX_EARLIER_SHA256@/${earlier}/" -e "s#@FIREFOX_POLICIES@#${firefox_policies}#" \
     "${package}/${script}" >"${root}/DEBIAN/${script}"
   chmod 755 "${root}/DEBIAN/${script}"
 done
