@@ -6,8 +6,9 @@
 // Zero page content or screenshots are ever captured.
 
 import { DaemonLink, type Exceptions, type LinkHost, type NativePort } from "./daemon-link.js";
+import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents, type ExtensionPolicy } from "./filter.js";
-import { hidesPictures, judgeMediaSearch } from "./media-search.js";
+import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
 
@@ -182,7 +183,11 @@ async function blockedUrlFor(url: string, wait: boolean): Promise<string | null>
   if (!blocked || (await isExcepted(url, current, wait))) {
     return null;
   }
-  return blockPage(decision.host, blocked.reason, blocked.detail);
+  const page = new URL(blockPage(decision.host, blocked.reason, blocked.detail));
+  if (blocked.reason === "domain_deny" && isSearchEngine(decision.host)) {
+    page.searchParams.set("engines", usableEngines((engine) => evaluateUrl(engine, current).allowed));
+  }
+  return page.toString();
 }
 
 async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {

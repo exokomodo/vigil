@@ -110,6 +110,9 @@ const isBelow = (path: string, parents: readonly string[]): boolean =>
 
 const engineOf = (host: string): Engine | undefined => ENGINES.find(({ hosts }) => hosts.test(host));
 
+/** Whether `host` belongs to one of `ENGINES`. */
+export const isSearchEngine = (host: string): boolean => engineOf(host) !== undefined;
+
 function matches(url: ParsedUrlComponents, { hosts, paths = [], params = {} }: Addresses): boolean {
   return (
     hosts?.test(url.host) === true ||

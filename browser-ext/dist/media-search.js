@@ -71,6 +71,8 @@ export const ENGINES = [
 ];
 const isBelow = (path, parents) => parents.some((parent) => path === parent || path.startsWith(`${parent}/`));
 const engineOf = (host) => ENGINES.find(({ hosts }) => hosts.test(host));
+/** Whether `host` belongs to one of `ENGINES`. */
+export const isSearchEngine = (host) => engineOf(host) !== undefined;
 function matches(url, { hosts, paths = [], params = {} }) {
     return (hosts?.test(url.host) === true ||
         isBelow(url.normalizedPath, paths) ||

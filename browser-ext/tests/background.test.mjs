@@ -172,6 +172,19 @@ test("image search is blocked, and a page of results is told to hide its picture
   });
 });
 
+test("a blocked search engine comes with the names of others that are not blocked", async () => {
+  const browser = await startBackground();
+  await browser.answer({ domains_deny: ["*.bing.com", "*.yandex.com", "plain.example.test"] });
+  const engines = async (url) => {
+    const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url });
+    return new URL(blockedUrl).searchParams.get("engines");
+  };
+  assert.equal(await engines("https://www.bing.com/search?q=lighthouse"), "DuckDuckGo,Google");
+  assert.equal(await engines("https://yandex.com/"), "DuckDuckGo,Google");
+  assert.equal(await engines("https://plain.example.test/"), null);
+  assert.equal(await engines("https://www.google.com/search?q=porn"), null, "the search is blocked, not Google");
+});
+
 test("every page is blocked when the managed policy cannot be read", async () => {
   for (const answer of [
     [undefined, "storage is corrupted"],

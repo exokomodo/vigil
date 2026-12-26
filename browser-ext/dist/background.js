@@ -5,8 +5,9 @@
 // navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
 // Zero page content or screenshots are ever captured.
 import { DaemonLink } from "./daemon-link.js";
+import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents } from "./filter.js";
-import { hidesPictures, judgeMediaSearch } from "./media-search.js";
+import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { readUsageState, subjectOf, switchTo } from "./usage.js";
 /** The policy in force, or null when it cannot be read. Null blocks every page. */
@@ -94,7 +95,11 @@ async function blockedUrlFor(url, wait) {
     if (!blocked || (await isExcepted(url, current, wait))) {
         return null;
     }
-    return blockPage(decision.host, blocked.reason, blocked.detail);
+    const page = new URL(blockPage(decision.host, blocked.reason, blocked.detail));
+    if (blocked.reason === "domain_deny" && isSearchEngine(decision.host)) {
+        page.searchParams.set("engines", usableEngines((engine) => evaluateUrl(engine, current).allowed));
+    }
+    return page.toString();
 }
 async function mustHidePictures(url, wait) {
     const current = await policy;
