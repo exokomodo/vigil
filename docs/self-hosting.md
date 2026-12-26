@@ -574,15 +574,14 @@ ended: it stops with `policy is outside its validity window`, and leaves an entr
 as missing. The lists of sites also grow old. So the moderator publishes new rules at least every 90 days, better every
 month:
 
-1. Open `rules-next.json` in a text editor. Besides anything you want to change, change these two:
-   - `policy_id`: any name that was never used before, such as `"pol_ben_2027_03"`. The server refuses an ID that it
-     has seen, with `a policy with this ID was already published`.
-   - `expires_at`: the new end. On Linux, `date -d '+90 days' +%s` prints the number to write.
-2. Fetch the lists again, which also raises `policy_version` by one, as it has to be:
+1. To change something, edit `rules-next.json` in a text editor. To only renew the rules, leave it as it is.
+2. Fetch the lists again. This also gives the rules the next version, a new ID, and an end 90 days from now:
 
    ```sh
-   vigilctl fetch-lists --policy rules-next.json --policy-out rules-new.json --out lists.blk
+   vigilctl fetch-lists --policy rules-next.json --policy-out rules-new.json --out lists.blk --ttl-days 90
    ```
+
+   Without `--ttl-days` the rules end when the old ones do, and the command says when that is.
 
 3. Sign the result. `--replaces` shows first what the new rules loosen and tighten:
 

@@ -1192,6 +1192,17 @@ fn cli_fetch_lists_compiles_a_checked_list_and_prepares_the_policy() {
     let prepared: Value = serde_json::from_slice(&fs::read(&next).expect("next")).expect("json");
     let version = policy["policy_version"].as_u64().expect("version");
     assert_eq!(prepared["policy_version"], version + 1);
+    let id = prepared["policy_id"].as_str().expect("id");
+    assert_ne!(policy["policy_id"], id);
+    assert!(
+        warnings.contains(&format!("the new policy_id {id}")),
+        "{warnings}"
+    );
+    assert_eq!(prepared["expires_at"], policy["expires_at"]);
+    assert!(
+        warnings.contains("ends in 90 days. Its end was not changed"),
+        "{warnings}"
+    );
     assert_eq!(
         prepared["categories"]["list_bundle_sha256"],
         summary["payload_sha256"]

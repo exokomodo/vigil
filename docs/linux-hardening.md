@@ -167,7 +167,7 @@ sudo chattr +i /etc/resolv.conf
 
    It leaves out [places to get help](#recommended-lists) and names them in `help_sites_kept_open`. It refuses a rule such as `*.org` that would block one of them.
 
-2. **Put the digest in the policy**, raise `policy_version` and sign it. `fetch-lists` has done the first two in `policy-next.json`. If you published this policy before, also give it a new `policy_id`, because the server refuses one that it has seen. For a list of your own, use the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
+2. **Put the digest in the policy**, raise `policy_version`, give it a new `policy_id` and sign it. `fetch-lists` has done all but the signing in `policy-next.json`. It leaves the end of the policy as it was, and says when that is. `--ttl-days 90` sets a new end, 90 days from now. For a list of your own, make these changes yourself. The server refuses a `policy_id` that it has seen. Use the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
 
    ```toml
    [categories]
