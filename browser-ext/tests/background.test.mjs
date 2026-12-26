@@ -458,6 +458,48 @@ test("pictures come back on an open page when a newer policy allows them", async
   assert.deepEqual(browser.frameMessages.map(({ message }) => message.hidePictures), [true, false]);
 });
 
+const FOUND = "https://finder.example/find?q=lighthouse";
+/** What content.ts says about a page of `url` with pictures from many websites. */
+const grid = (url) => ({
+  type: "vigil:check_pictures",
+  page: { url, searched: false, pictures: Array.from({ length: 20 }, (_, at) => [`www.site${at}.example`]) },
+});
+const look = async (browser, url = FOUND) => (await browser.ask(grid(url), { url })).hidePictures;
+const isWatched = async (browser, url = FOUND) =>
+  (await browser.ask({ type: "vigil:must_watch_pictures" }, { url })).watchPictures;
+
+test("the pictures of an unknown image search are hidden only while image search is off", async () => {
+  const browser = await startBackground();
+  await browser.answer({ block_image_search: true });
+  assert.equal(await isWatched(browser), true);
+  assert.equal(await look(browser), true);
+  assert.equal(await look(browser, "https://finder.example/"), false, "nobody searched");
+  assert.equal(await isWatched(browser, "https://www.google.com/maps"), false, "its addresses are known");
+  assert.equal(await look(browser, "https://www.google.com/maps?q=lighthouse"), false);
+
+  const open = await startBackground();
+  await open.answer({ block_video_search: true });
+  assert.equal(await isWatched(open), false);
+  assert.equal(await look(open), false);
+});
+
+test("the signed policy turns this on too, and an ally can open one website", async () => {
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  let isAnswered = false;
+  const early = isWatched(browser).finally(() => (isAnswered = true));
+  await settled();
+  assert.equal(isAnswered, false, "it waits for the daemon");
+  await sendPolicy(browser, ally.signRules({ block_image_search: true }));
+  assert.equal(await early, true);
+  assert.equal(await look(browser), true);
+
+  await sendFromDaemon(browser, [signedGrant({ type: "allow_domain", value: "other.example" })]);
+  assert.equal(await look(browser), true);
+  await sendFromDaemon(browser, [signedGrant({ type: "allow_domain", value: "finder.example" })]);
+  assert.equal(await look(browser), false);
+});
+
 test("a policy cannot turn off what the managed settings block, and a pause opens both", async () => {
   const browser = await startBackground();
   await browser.answer(RULES);
@@ -743,7 +785,8 @@ function startDocument({ isTop = false } = {}) {
     sendMessage: (message, cb) => frame.sent.push({ message, cb }),
     onMessage: frame.onMessage,
   });
-  vm.runInNewContext(fs.readFileSync(new URL("../dist/content.js", import.meta.url), "utf8"), {
+  frame.script = {
+    URL,
     window,
     document: { documentElement: new HTMLElement(), readyState: "loading", addEventListener() {} },
     HTMLElement,
@@ -751,7 +794,9 @@ function startDocument({ isTop = false } = {}) {
     HTMLInputElement: Field,
     HTMLTextAreaElement: class {},
     chrome: { runtime: frame.runtime },
-  });
+  };
+  // Its functions become properties of `script`.
+  vm.runInNewContext(fs.readFileSync(new URL("../dist/content.js", import.meta.url), "utf8"), frame.script);
   return frame;
 }
 
@@ -782,6 +827,43 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   const unanswered = startDocument({ isTop });
   unanswered.sent[0].cb(undefined);
   assert.equal(unanswered.style.get("visibility"), "hidden");
+});
+
+test("a page is watched only after it is allowed, and only when image search is off", () => {
+  const page = startDocument();
+  const asked = () => page.sent.filter(({ message }) => message.type === "vigil:must_watch_pictures");
+  assert.equal(asked().length, 0);
+  page.sent[0].cb({ blockedUrl: null });
+  assert.equal(asked().length, 1);
+  // The stand-in has no MutationObserver, so watching would fail here.
+  asked()[0].cb({ watchPictures: false });
+  asked()[0].cb(undefined);
+
+  const blocked = startDocument();
+  blocked.sent[0].cb({ blockedUrl: "blocked" });
+  assert.equal(blocked.sent.length, 1);
+});
+
+test("the website of a picture is found in an address, also inside another one", () => {
+  const { hostsIn } = startDocument().script;
+  const [inner, outer] = ["www.lighthouse.example", "finder.example"];
+  const address = `https://${inner}/a.jpg`;
+  const once = encodeURIComponent(address);
+  for (const [name, passedOn] of Object.entries({
+    plain: address,
+    "encoded once": once,
+    "encoded twice": encodeURIComponent(once),
+    "encoded in lowercase": once.replaceAll("%3A", "%3a").replaceAll("%2F", "%2f"),
+    "after a stray percent sign": `100%&from=${once}`,
+    "before a stray percent sign": `${once}&size=100%`,
+  })) {
+    assert.deepEqual([...hostsIn(`https://${outer}/view?from=${passedOn}`)], [inner, outer], name);
+  }
+  assert.deepEqual([...hostsIn(`https://${outer}/proxy/${address}`)], [inner, outer]);
+  assert.deepEqual([...hostsIn(address)], [inner]);
+  for (const none of ["", "data:image/gif;base64,R0lG", "javascript:void 0", "not an address"]) {
+    assert.deepEqual([...hostsIn(none)], [], none);
+  }
 });
 
 test("a search form waits until its words are allowed", () => {

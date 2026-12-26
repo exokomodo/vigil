@@ -5,10 +5,15 @@
 // Privacy invariant: inspects configured safe-mode CSS selectors strictly in local browser
 // RAM to hide blocked containers/iframes — NEVER captures, serializes, or uploads page content.
 // The words of a search go to background.ts of this extension to be judged, and nowhere else. Nothing keeps them.
+// The same holds for the hosts that the pictures of a page come from.
 // Only an HTML document has a style to hide it by. The block page replaces any kind.
 const root = document.documentElement instanceof HTMLElement ? document.documentElement : null;
 function hide() {
     root?.style.setProperty("visibility", "hidden", "important");
+}
+/** For pictures.css. */
+function hidePictures(on) {
+    root?.toggleAttribute("data-vigil-hide-pictures", on);
 }
 function block(blockedUrl) {
     hide();
@@ -23,8 +28,6 @@ function block(blockedUrl) {
  * starts can take seconds.
  */
 function guardDocument() {
-    // For pictures.css.
-    const hidePictures = (on) => void root?.toggleAttribute("data-vigil-hide-pictures", on);
     hide();
     chrome.runtime.sendMessage({ type: "vigil:check_document" }, (resp) => {
         if (chrome.runtime.lastError || resp?.blockedUrl === undefined)
@@ -33,6 +36,7 @@ function guardDocument() {
             // Before anything is shown.
             hidePictures(resp.hidePictures === true);
             root?.style.removeProperty("visibility");
+            watchPictures();
         }
         else {
             block(resp.blockedUrl);
@@ -175,6 +179,116 @@ function guardSearches() {
     }, true);
     // Somebody typed and then went on to something else, such as a button that searches.
     window.addEventListener("change", judgeBox, true);
+}
+const PICTURES = 'img, [style*="url("]';
+/** Smaller ones are icons, such as those of the websites beside ordinary results. In CSS pixels. */
+const MIN_PICTURE_SIZE = 60;
+/** Enough to judge a page by, also a very long one. */
+const MAX_PICTURES = 200;
+/** How many levels above a picture its caption, with a link to where it comes from, may begin. */
+const MAX_TILE_LEVELS = 4;
+const MAX_TILE_LINKS = 6;
+const MAX_TILE_ELEMENTS = 40;
+const LOOK_EVERY_MS = 300;
+/** An address inside an address, such as /proxy/https://example.com */
+const INNER_ADDRESS = /https?(?::|%(?:25)*3a)(?:\/|%(?:25)*2f){2}([a-z0-9.-]+)/gi;
+/** The hosts in `address`: those that it passes on in its path or parameters, and then the one that it leads to. */
+function hostsIn(address) {
+    if (!URL.canParse(address))
+        return [];
+    const { protocol, hostname } = new URL(address);
+    if (!/^https?:$/.test(protocol))
+        return [];
+    // Plain or percent-encoded any number of times, and never decoded.
+    const inner = address.slice(8).matchAll(INNER_ADDRESS);
+    return [...Array.from(inner, ([, host]) => host ?? ""), hostname];
+}
+const HOST_NAME = /^(?:https?:\/\/)?((?:[a-z0-9-]+\.)+[a-z]{2,})\/?$/;
+const FILE_NAME = /\.(?:avif|bmp|gif|heic|html?|jpe?g|js|mov|mp4|pdf|php|png|svg|tiff?|webm|webp|zip)$/;
+/** The names of websites that a caption consists of. Nothing else of its text is kept. */
+function hostsNamedIn(tile) {
+    return Array.from(tile.querySelectorAll("*"))
+        .slice(0, MAX_TILE_ELEMENTS)
+        .filter((part) => part.childElementCount === 0)
+        .map((part) => HOST_NAME.exec(part.textContent?.trim() ?? "")?.[1] ?? "")
+        .filter((host) => host !== "" && !FILE_NAME.test(host));
+}
+/** The hosts that each larger picture may come from: where it leads, then its caption, then its own address. */
+function picturesOfPage() {
+    const pictures = Array.from(document.querySelectorAll(PICTURES))
+        .slice(0, MAX_PICTURES)
+        .filter((picture) => {
+        const { width, height } = picture.getBoundingClientRect();
+        return width >= MIN_PICTURE_SIZE && height >= MIN_PICTURE_SIZE;
+    });
+    return pictures.map((picture, at) => {
+        const neighbours = [pictures[at - 1], pictures[at + 1]].filter((other) => other !== undefined);
+        let tile = picture;
+        for (let level = 0; level < MAX_TILE_LEVELS; level++) {
+            const parent = tile.parentElement;
+            if (!parent || neighbours.some((other) => parent.contains(other)))
+                break;
+            tile = parent;
+        }
+        const link = picture.closest("a[href]");
+        const others = Array.from(tile.querySelectorAll("a[href]")).slice(0, MAX_TILE_LINKS);
+        const own = picture instanceof HTMLImageElement ? picture.currentSrc || picture.src : "";
+        return [
+            ...new Set([
+                // The address of a link inside an SVG image is not text.
+                ...[link, ...others].flatMap((anchor) => (typeof anchor?.href === "string" ? hostsIn(anchor.href) : [])),
+                ...hostsNamedIn(tile),
+                ...hostsIn(own),
+            ]),
+        ];
+    });
+}
+/**
+ * Look at how the page is built while it loads, if image search is off, and hide its pictures once they turn out to be
+ * the results of an image search. They stay hidden until the page is loaded again, because its next search replaces
+ * them in place.
+ */
+function watchPictures() {
+    chrome.runtime.sendMessage({ type: "vigil:must_watch_pictures" }, (resp) => {
+        if (chrome.runtime.lastError || resp?.watchPictures !== true)
+            return;
+        let timer;
+        let judged = "";
+        const look = () => {
+            timer = undefined;
+            const boxes = document.querySelectorAll("input, textarea");
+            const page = {
+                url: window.location.href,
+                searched: Array.from(boxes).some((box) => isSearchBox(box) && box.value.trim() !== ""),
+                pictures: picturesOfPage(),
+            };
+            const key = JSON.stringify(page);
+            if (key === judged)
+                return;
+            judged = key;
+            chrome.runtime.sendMessage({ type: "vigil:check_pictures", page }, (answer) => {
+                if (chrome.runtime.lastError || answer?.hidePictures === undefined) {
+                    // Without an answer, the next change of the page asks again.
+                    judged = "";
+                    return;
+                }
+                if (!answer.hidePictures)
+                    return;
+                hidePictures(true);
+                observer.disconnect();
+                document.removeEventListener("load", lookSoon, true);
+                window.clearTimeout(timer);
+            });
+        };
+        const lookSoon = () => {
+            timer ??= window.setTimeout(look, LOOK_EVERY_MS);
+        };
+        const observer = new MutationObserver(lookSoon);
+        observer.observe(document, { childList: true, subtree: true });
+        // A picture has no size before it is there.
+        document.addEventListener("load", lookSoon, true);
+        lookSoon();
+    });
 }
 guardDocument();
 guardSearches();

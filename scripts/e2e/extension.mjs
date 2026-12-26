@@ -197,6 +197,34 @@ const CHECKS = {
     assert.equal(await other.eval(visibility), "visible");
   },
 
+  async "an image search on an unknown website is recognised, and its pictures are hidden"(browser) {
+    const shown = `[...document.querySelectorAll(".tile img")]
+      .map((picture) => getComputedStyle(picture).visibility).join(" ")`;
+    const state = (visibility) => Array(12).fill(visibility).join(" ");
+    const open = async (page) => {
+      const tab = await browser.open(page);
+      await tab.assertShown(page);
+      return tab;
+    };
+    const assertRecognised = async (kind) => {
+      const tab = await open(`http://finder.test/${kind}?q=lighthouse`);
+      await until(`the pictures of ${kind} are hidden`, async () => (await tab.eval(shown)) === state("hidden"));
+    };
+    for (const kind of ["linked", "passed-on", "named"]) await assertRecognised(kind);
+    // The search is only in the box, and the pictures come later.
+    const late = await open("http://finder.test/empty");
+    await late.eval("document.querySelector('[type=search]').value = 'lighthouse'");
+    await late.eval(`void document.body.insertAdjacentHTML("beforeend", ${JSON.stringify(tiles("linked"))})`);
+    await until("the late pictures are hidden", async () => (await late.eval(shown)) === state("hidden"));
+
+    // Nothing says that a page was judged and left alone. A page that is opened after it is judged after it.
+    const others = ["linked", "shop?q=lighthouse", "files?q=lighthouse", "icons?q=lighthouse"];
+    const tabs = [];
+    for (const path of others) tabs.push(await open(`http://finder.test/${path}`));
+    await assertRecognised("linked");
+    for (const [at, tab] of tabs.entries()) assert.equal(await tab.eval(shown), state("visible"), others[at]);
+  },
+
   async "video search is blocked, because a policy that the ally signed says so"(browser) {
     const engine = "http://search.yahoo.co.jp";
     await (await browser.open(`${engine}/video/search?p=lighthouse`)).assertBlocked("video_search_deny");
@@ -248,6 +276,23 @@ const CHECKS = {
   },
 };
 
+/** Twelve pictures as different websites show them. */
+function tiles(kind) {
+  const picture = (size) =>
+    `<img alt="" width="${size}" height="${size}" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">`;
+  const tile = {
+    // Where an image search says that a picture comes from: its link, an address in its link, or its caption.
+    linked: (at) => `<a href="http://www.site${at}.test/page">${picture(100)}</a>`,
+    "passed-on": (at) => `<a href="/view?from=http%3A%2F%2Fwww.site${at}.test%2Fa.jpg&size=100%">${picture(100)}</a>`,
+    named: (at) => `<a href="/view/${at}">${picture(100)}</a><p><span>A lighthouse</span> <span>site${at}.test</span></p>`,
+    // Pages that are no image search.
+    shop: (at) => `<a href="/lamp/${at}">${picture(100)}</a><p>Lamp ${at}</p>`,
+    files: (at) => `<a href="/file/${at}">${picture(100)}</a><p>lighthouse${at}.jpg</p>`,
+    icons: (at) => `<a href="http://www.site${at}.test/page">${picture(16)} A result</a>`,
+  }[kind];
+  return Array.from({ length: 12 }, (_, at) => `<div class="tile">${tile(at)}</div>`).join("");
+}
+
 /** What each page has besides. Every other path is a plain page. */
 const CONTENTS = new Map([
   [
@@ -256,6 +301,8 @@ const CONTENTS = new Map([
   ],
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
   ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
+  ...["linked", "passed-on", "named", "shop", "files", "icons"].map((kind) => [`/${kind}`, tiles(kind)]),
+  ["/empty", '<input type="search">'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
