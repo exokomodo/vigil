@@ -17,8 +17,13 @@ use crate::usage::{
 /// The app ID reported in place of a sensitive app, which is reported by its category only.
 pub const SENSITIVE_APP_ID: &str = "vigil.sensitive";
 
+/// The app ID for time that only the browser extension knows of, because the device could not read which app was in
+/// front. It does not say which browser. `BROWSER_APP_ID` in `browser-ext/src/usage.ts` is the same.
+pub const UNNAMED_BROWSER_APP_ID: &str = "web-browser";
+
 /// Web browsers, matched as [`matches_any_pattern`] does.
 const BROWSERS: &[&str] = &[
+    UNNAMED_BROWSER_APP_ID,
     "firefox",
     "chrome",
     "chromium",
@@ -653,6 +658,26 @@ mod tests {
         assert_eq!(seconds_of(&report, "firefox", None), []);
         assert_eq!(seconds_of(&report, "chromium", Some("example.net")), []);
         assert_valid(&report, T0 + 300);
+    }
+
+    #[test]
+    fn a_browser_without_a_name_is_a_browser() {
+        let mut usage = UsageAggregator::default();
+        let unnamed = app(UNNAMED_BROWSER_APP_ID);
+        assert_eq!(categorize_app(&unnamed), (AppCategory::Browsers, false));
+        usage.record_browsing(T0 + 100, 0, 100, &unnamed, AppCategory::Video);
+        usage.record_unread(T0 + 130, Some(0), 30);
+        let report = usage.report(T0 + 130);
+        assert_eq!(
+            seconds_of(&report, UNNAMED_BROWSER_APP_ID, None),
+            [(T0, 100)]
+        );
+        assert_eq!(
+            report.records[0].attributes.app_category,
+            Some(AppCategory::Video)
+        );
+        assert_eq!(report.hours[0].unread_seconds, 30);
+        assert_valid(&report, T0 + 130);
     }
 
     #[test]

@@ -555,8 +555,9 @@ This has effects that are not faults:
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
 `crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
-Linux daemon sends it, with time in apps only from X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions ([platforms](./platforms.md#linux)). Android, iOS, macOS,
-Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
+Linux daemon sends it, with time in apps only from X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions ([platforms](./platforms.md#linux)). In other
+sessions it sends the time that a connected browser extension knows of, by category, with the app ID `web-browser`. Android, iOS, macOS
+and Windows do not send any (#31, #32, #33), no client sends a website (#38), and nothing enforces a limit yet. The Linux daemon also sends
 two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only:
 
 - `vigil.limit.reached`: a rule of a limit was reached, or the app was in use during blocked hours or a curfew. Sent

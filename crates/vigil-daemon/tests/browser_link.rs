@@ -207,6 +207,33 @@ async fn the_extension_gets_the_policy_in_force_as_the_ally_signed_it() {
 }
 
 #[tokio::test]
+async fn a_browser_that_names_a_website_is_cut_off() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let agent = world.enroll(&tmp.path().join("state")).await;
+    let socket = tmp.path().join("browser.sock");
+    let link = serve(browser_link::listen(&socket).expect("listen"), &agent);
+    for front in [
+        json!("example.com"),
+        json!("https://example.com/"),
+        json!({ "video": 60 }),
+    ] {
+        let (mut helper, mut messages) = start_helper(&socket);
+        next_message(&mut messages).await;
+        let request = json!({ "front": front }).to_string();
+        let length = u32::try_from(request.len()).expect("short");
+        let message = [&length.to_ne_bytes()[..], request.as_bytes()].concat();
+        let to_daemon = helper.stdin.as_mut().expect("standard input");
+        to_daemon.write_all(&message).await.expect("write");
+        let mut rest = Vec::new();
+        let ended = timeout(PATIENCE, messages.read_to_end(&mut rest)).await;
+        ended.expect("the end in time").expect("read");
+        assert_eq!(rest.len(), 0);
+    }
+    link.abort();
+}
+
+#[tokio::test]
 async fn a_use_that_the_extension_begins_is_recorded_once_and_reaches_every_browser() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");

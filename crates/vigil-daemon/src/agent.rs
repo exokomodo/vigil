@@ -26,10 +26,10 @@ use vigil_core::{
     HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction,
     OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
     PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
-    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
-    UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant, check_release_holders,
-    device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
-    verify_policy, verify_server_time,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UNNAMED_BROWSER_APP_ID,
+    UnlockGrant, UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant,
+    check_release_holders, device_short_id, heartbeat_may_be_recorded, records_use,
+    sign_device_request, sign_heartbeat, verify_policy, verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -1006,9 +1006,8 @@ impl DaemonAgent {
 
     /// As [`Self::record_usage`]. `browsing` is what the page is for that the user looks at, if a browser says that
     /// they look at it. Time that `sample` finds in a browser counts for that category. Where there is no `sample`,
-    /// a report says that the time could not be read, and only [`Self::usage_today`] and the limits that include
-    /// websites count it. `utc_offset_min` is how many minutes local time is ahead of UTC, if
-    /// that is known.
+    /// the time counts for that category in a browser without a name. `utc_offset_min` is how many minutes local
+    /// time is ahead of UTC, if that is known.
     pub fn record_usage_beside(
         &mut self,
         sample: Option<&ForegroundSample>,
@@ -1028,11 +1027,7 @@ impl DaemonAgent {
             self.usage_unread = true;
         }
         let Some(sample) = sample else {
-            let elapsed_secs = u32::try_from(elapsed).unwrap_or(u32::MAX);
-            self.usage
-                .record_unread(wall_unix_ts, utc_offset_min, elapsed_secs);
-            self.usage_unread |= elapsed > 0;
-            self.usage_unsaved = true;
+            self.count_without_sample(browsing, utc_offset_min, elapsed, wall_unix_ts);
             match utc_offset_min.filter(|_| browsing.is_some()) {
                 Some(offset) => self.usage_day.note(browsing, elapsed, wall_unix_ts, offset),
                 None => self.usage_day.note_unknown(elapsed),
@@ -1085,6 +1080,35 @@ impl DaemonAgent {
             monotonic_secs,
             wall_unix_ts,
         );
+    }
+
+    /// Count `elapsed_secs` in which the foreground could not be read for `browsing`, if a browser says that the user
+    /// looks at it, and otherwise as unread.
+    ///
+    /// A server from before [`UsageReport::hours`] could not show that the rest of the day is unknown, and the day
+    /// would look fully measured. For such a server, and until one has answered, all of it is unread.
+    fn count_without_sample(
+        &mut self,
+        browsing: Option<AppCategory>,
+        utc_offset_min: Option<i32>,
+        elapsed_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        let secs = u32::try_from(elapsed_secs).unwrap_or(u32::MAX);
+        let browser = AppId::try_from(UNNAMED_BROWSER_APP_ID.to_owned()).ok();
+        let told = browser.zip(browsing).zip(utc_offset_min);
+        if let Some(((browser, category), offset)) =
+            told.filter(|_| elapsed_secs > 0 && self.server_usage_version >= 2)
+        {
+            self.usage
+                .record_browsing(wall_unix_ts, offset, secs, &browser, category);
+            self.usage_measured = true;
+            self.usage_unjournaled = true;
+        } else {
+            self.usage.record_unread(wall_unix_ts, utc_offset_min, secs);
+            self.usage_unread |= elapsed_secs > 0;
+        }
+        self.usage_unsaved = true;
     }
 
     /// What the user may see about today at their own desktop, or `None` if the local day is unknown.

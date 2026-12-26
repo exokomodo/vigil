@@ -207,4 +207,6 @@ pub use usage::{
     AppCategory, AppId, USAGE_SCHEMA_VERSION, UsageAttributes, UsageEvent, UsageEventId,
     UsageEventName, UsageHour, UsagePeriod, UsageRecord, UsageReport, read_usage_report,
 };
-pub use usage_collect::{SENSITIVE_APP_ID, UsageAggregator, categorize_app, reported_attributes};
+pub use usage_collect::{
+    SENSITIVE_APP_ID, UNNAMED_BROWSER_APP_ID, UsageAggregator, categorize_app, reported_attributes,
+};

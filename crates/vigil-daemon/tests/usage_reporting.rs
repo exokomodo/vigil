@@ -124,33 +124,40 @@ fn today(world: &World, now: u64) -> (Option<u64>, bool) {
     (today.unread_seconds, today.unread_not_stated)
 }
 
+fn unnamed(category: &str, seconds: u64) -> (String, String, u64) {
+    ("web-browser".to_owned(), category.to_owned(), seconds)
+}
+
+const VIDEO: Option<AppCategory> = Some(AppCategory::Video);
+
 #[tokio::test]
-async fn what_a_browser_says_fills_in_the_day_of_the_user_and_nothing_else() {
+async fn what_a_browser_says_counts_where_the_foreground_cannot_be_read() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(tmp.path()).await;
     beat(&world, &mut agent, 10).await;
-    agent.record_usage_beside(
-        None,
-        Some(AppCategory::Video),
-        Some(0),
-        UPTIME + 20,
-        T0 + 20,
-    );
+    agent.record_usage_beside(None, VIDEO, Some(0), UPTIME + 20, T0 + 20);
     agent.record_usage_beside(None, None, Some(0), UPTIME + 25, T0 + 25);
     beat(&world, &mut agent, 30).await;
-    assert_eq!(apps(&usage(&world, T0 + 30)), []);
+    // No website, and not which browser it was.
+    let summary = usage(&world, T0 + 30);
+    assert_eq!(apps(&summary), [unnamed("video", 20)]);
+    assert!(summary.apps.iter().all(|app| app.domain.is_none()));
+    // To the ally, the rest is time that could not be read.
+    assert_eq!(today(&world, T0 + 30), (Some(5), false));
+
     // Where the foreground can be read, that decides.
     let editor = sample("editor");
     let games = Some(AppCategory::Games);
     agent.record_usage_beside(Some(&editor), games, Some(0), UPTIME + 32, T0 + 32);
     beat(&world, &mut agent, 40).await;
-    let reported = apps(&usage(&world, T0 + 40));
-    let expected = ("editor".to_owned(), "uncategorized".to_owned(), 7);
-    assert_eq!(reported, [expected]);
-    // To the ally, the time that only the browser knows of is time that could not be read.
-    assert_eq!(today(&world, T0 + 40), (Some(25), false));
+    let mut reported = apps(&usage(&world, T0 + 40));
+    reported.sort();
+    let editor = ("editor".to_owned(), "uncategorized".to_owned(), 7);
+    assert_eq!(reported, [editor, unnamed("video", 20)]);
+    assert_eq!(today(&world, T0 + 40), (Some(5), false));
 
+    // The user sees the same.
     let shown = agent.usage_today(Some(0), UPTIME + 40, T0 + 40);
     let shown = shown.expect("the day is known");
     let times = shown.categories.iter();
@@ -160,6 +167,47 @@ async fn what_a_browser_says_fills_in_the_day_of_the_user_and_nothing_else() {
         [(AppCategory::Video, 20), (AppCategory::Uncategorized, 7)]
     );
     assert_eq!(shown.unknown_secs, 5);
+}
+
+#[tokio::test]
+async fn a_browser_cannot_add_time_that_did_not_pass() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    beat(&world, &mut agent, 10).await;
+    agent.record_usage_beside(None, VIDEO, Some(0), UPTIME + 20, T0 + 20);
+    // The same moment again.
+    agent.record_usage_beside(None, VIDEO, Some(0), UPTIME + 20, T0 + 20);
+    // The daemon was held up: of 100 seconds, only the last 30 count for what is said now.
+    agent.record_usage_beside(None, VIDEO, Some(0), UPTIME + 120, T0 + 120);
+    // Which local hour it is must be known.
+    agent.record_usage_beside(None, VIDEO, None, UPTIME + 130, T0 + 130);
+    beat(&world, &mut agent, 140).await;
+    assert_eq!(apps(&usage(&world, T0 + 140)), [unnamed("video", 50)]);
+    assert_eq!(today(&world, T0 + 140), (Some(80), false));
+}
+
+#[tokio::test]
+async fn a_restart_neither_loses_nor_doubles_what_a_browser_said() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    beat(&world, &mut agent, 10).await;
+    agent.record_usage_beside(None, VIDEO, Some(0), UPTIME + 20, T0 + 20);
+    beat(&world, &mut agent, 30).await;
+    agent.record_usage_beside(None, VIDEO, Some(0), UPTIME + 40, T0 + 40);
+    agent.checkpoint();
+    drop(agent);
+
+    let mut agent = world.restart(tmp.path(), T0 + 50).await.expect("restart");
+    // This process does not know yet whether the server can show that time is unknown. Until then all of it is.
+    agent.record_usage_beside(None, VIDEO, Some(0), 5, T0 + 55);
+    beat(&world, &mut agent, 60).await;
+    agent.record_usage_beside(None, VIDEO, Some(0), 20, T0 + 70);
+    beat(&world, &mut agent, 80).await;
+    beat(&world, &mut agent, 90).await;
+    assert_eq!(apps(&usage(&world, T0 + 90)), [unnamed("video", 55)]);
+    assert_eq!(today(&world, T0 + 90), (Some(5), false));
 }
 
 #[tokio::test]

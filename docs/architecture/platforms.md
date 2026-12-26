@@ -202,8 +202,8 @@ Fetching over the network, storing, and the time between two heartbeats are left
   counts for nothing. A session that says it is idle or locked is so only once the X server has had no input for a
   minute (`x_idle.rs`). If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
   `xhost +si:localuser:_vigil`. Otherwise the foreground is unknown, and the usage report only says for how long. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
-  banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
-  they are known. Nothing reports websites yet.
+  banking and health apps as `vigil.sensitive` with their category only, and could move browser time to websites. No
+  client names a website: the names stay in the browser until the operator cannot read usage (#38).
 - With `--foreground-socket` or `VIGIL_FOREGROUND_SOCKET`, a local socket for Wayland sessions (`session_link.rs`). There
   the daemon cannot ask, so `vigil-daemon report-foreground` runs in the session, as the user. Every 5 seconds it asks
   Hyprland or sway for the focused window and sends its process and class (`wayland.rs`). These compositors answer with
@@ -228,8 +228,11 @@ Fetching over the network, storing, and the time between two heartbeats are left
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
   Where the foreground cannot be read, as in a Wayland session that does not report it, the [browser extension](#browser-extension) says when
-  the active tab has the user's attention, and that time counts for browsers. The daemon never learns the website. This
-  time is shown here and counts toward limits that include websites. A report says that it could not be read.
+  the active tab has the user's attention, and what the page is for. That time counts for that category here, toward limits that include
+  websites, and in the usage report under the app ID `web-browser`. That ID says that only the browser's word stands
+  behind it. All other time there is reported as time that could not be read. The daemon never learns the website. A
+  server that does not read [`hours`](./protocol.md#old-and-new-versions) could not show how much is unknown. For such a
+  server, and after a start until the first answer, the report counts all of that time as unread.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
   [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
   mark.
@@ -781,7 +784,8 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
-  and video search come from the signed policy too. The extension does not contact the server or report events. The usage it keeps per website is therefore never sent (#32). The Linux daemon
+  and video search come from the signed policy too. The extension does not contact the server or report events. The names of websites, and the time on each,
+  never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit
   counts that time if it [includes websites](./protocol.md#app-limits).
