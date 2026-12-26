@@ -28,3 +28,10 @@ name = "Ways around the filter"
 categories = ["proxy-bypass", "anonymizer"]
 covers = "Websites of proxies, VPN services, Tor and other DNS servers. That includes VPN services that some people need for work, which have to be allowed by name."
 leaves_open = "A service that is on no list yet."
+
+[[choices]]
+id = "search-engines"
+name = "Search engines other than Google and DuckDuckGo"
+categories = ["search-engines"]
+covers = "Bing, Yahoo, Yandex, Brave Search, Startpage and about 60 more, with search for images and faces. Vigil turns SafeSearch on for the two that stay open. Another one can be allowed by name."
+leaves_open = "Search inside other websites, AI assistants, and search engines that are on no list yet."

@@ -158,3 +158,22 @@ must_have = [
     "proxysite.com",
     "torproject.org",
 ]
+
+# Vigil's own list, data/search-engines.txt. It says itself which entries cover subdomains.
+[[sources]]
+id = "vigil-search-engines"
+categories = ["search-engines"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/search-engines.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 80
+must_have = [
+    "images.search.yahoo.com",
+    "search.brave.com",
+    "searx.be",
+    "tineye.com",
+    "www.bing.com",
+    "www.startpage.com",
+    "yandex.com",
+]

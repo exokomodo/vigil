@@ -1,0 +1,123 @@
+# Search engines that are blocked when a policy denies the category `search-engines`.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# Google and DuckDuckGo are not here: Vigil forces their SafeSearch through DNS. Another engine stays open when
+# `domains.allow` of the policy names it.
+#
+# One name per line. `*.example.com` stands for example.com and everything below it, and `example.com` for that name
+# only. Where a company does more than search, only the names of its search are here. `vigilctl fetch-lists` downloads
+# this file from the main branch, so a change reaches people who fetch their lists again.
+
+# Bing. bing.com only leads to www.bing.com.
+www.bing.com
+cn.bing.com
+# Yahoo, with its country and image search. AOL search and others lead there.
+*.search.yahoo.com
+*.search.yahoo.co.jp
+*.search.aol.com
+*.onesearch.com
+# Yandex. Mail and other services have names of their own.
+yandex.by
+www.yandex.by
+yandex.com
+www.yandex.com
+yandex.com.tr
+www.yandex.com.tr
+yandex.eu
+www.yandex.eu
+yandex.kz
+www.yandex.kz
+yandex.ru
+www.yandex.ru
+yandex.uz
+www.yandex.uz
+ya.ru
+www.ya.ru
+images.yandex.com
+images.yandex.ru
+video.yandex.ru
+# China
+baidu.com
+www.baidu.com
+m.baidu.com
+image.baidu.com
+so.com
+www.so.com
+m.so.com
+image.so.com
+video.so.com
+sogou.com
+www.sogou.com
+m.sogou.com
+pic.sogou.com
+v.sogou.com
+# Other countries
+*.search.daum.net
+*.search.naver.com
+*.search.rambler.ru
+*.nova.rambler.ru
+*.search.sapo.pt
+*.search.seznam.cz
+*.search.walla.co.il
+*.suche.gmx.net
+*.search.gmx.com
+*.suche.t-online.de
+*.suche.web.de
+# Independent engines, and engines with results from others
+*.search.avira.com
+*.search.brave.com
+*.search.norton.com
+*.dogpile.com
+ecosia.org
+www.ecosia.org
+*.fireball.com
+*.fireball.de
+*.freespoke.com
+*.gibiru.com
+*.info.com
+*.infinitysearch.co
+*.izito.com
+*.kagi.com
+*.karmasearch.org
+*.lilo.org
+*.luxxle.com
+*.marginalia-search.com
+*.search.marginalia.nu
+*.metager.de
+*.metager.org
+*.mojeek.co.uk
+*.mojeek.com
+*.mwmbl.org
+*.okeano.com
+*.oscobo.com
+*.presearch.com
+*.presearch.io
+*.qwant.com
+*.rightdao.com
+*.searchencrypt.com
+*.startpage.com
+*.swisscows.com
+*.webcrawler.com
+*.wiby.me
+*.yep.com
+*.zapmeta.com
+# Search for images and faces
+*.copyseeker.net
+*.lenso.ai
+*.picsearch.com
+*.pimeyes.com
+*.tineye.com
+# Public servers of SearXNG and 4get, which pass a search on to other engines, and the page that lists them.
+# Anybody can start another one.
+*.4get.ca
+*.baresearch.org
+*.opnxng.com
+*.paulgo.io
+*.priv.au
+*.search.disroot.org
+*.search.hbubli.cc
+*.search.inetol.net
+*.search.rhscz.eu
+*.searx.be
+*.searx.space
+*.searx.tiekoetter.com
