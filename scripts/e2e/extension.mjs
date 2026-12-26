@@ -1,167 +1,27 @@
-// Runs the extension in a real Chromium with managed settings. extension.bash starts this inside a mount
-// namespace where POLICIES is what the browser reads as its machine policies.
+// Runs the extension in a real browser with managed settings: Chromium, or Firefox if DRIVER says so.
+// extension.bash starts this inside a mount namespace where SETTINGS_DIR is what the browser reads as the settings
+// of this machine.
 //
-// Every name resolves to the web server in this file, so no page comes from the network.
+// Every name leads to the web server in this file, so no page comes from the network.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
-import { createHash } from "node:crypto";
-import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { readFile, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
-import { setTimeout as sleep } from "node:timers/promises";
 
 import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
+import { until } from "./extension.shared.mjs";
 
-const { CHROMIUM, EXTENSION, NATIVE_HOSTS, POLICIES, WORK } = process.env;
+const { DRIVER, WORK } = process.env;
+const { Browser } = await import(`./extension.${DRIVER}.mjs`);
 const REQUESTS = join(WORK, "requests");
-const TIMEOUT_MS = 20_000;
-// The first start on a fresh CI machine reads the whole browser from a slow disk, which took up to 19 seconds.
-const START_TIMEOUT_MS = 60_000;
-
-// Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
-const extensionId = createHash("sha256")
-  .update(EXTENSION)
-  .digest("hex")
-  .slice(0, 32)
-  .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
-const BLOCK_PAGE = `chrome-extension://${extensionId}/blocked.html`;
-
-/** Calls `probe` until it returns something, and fails with `what` when it never does. */
-async function until(what, probe, timeout = TIMEOUT_MS) {
-  const deadline = Date.now() + timeout;
-  while (Date.now() < deadline) {
-    const found = await probe();
-    if (found) return found;
-    await sleep(100);
-  }
-  throw new Error(`timed out: ${what}`);
-}
-
-/** A browser whose extension has `settings` as its managed settings. */
-class Browser {
-  static async start(settings, port) {
-    await writeFile(
-      join(POLICIES, "vigil.json"),
-      JSON.stringify({ "3rdparty": { extensions: { [extensionId]: settings } } }),
-    );
-    const browser = new Browser();
-    browser.profile = await mkdtemp(join(WORK, "profile-"));
-    browser.log = "";
-    browser.process = spawn(
-      CHROMIUM,
-      [
-        "--headless=new",
-        // The browser runs in a namespace of the test, where its own sandbox cannot start.
-        "--no-sandbox",
-        "--no-first-run",
-        "--disable-gpu",
-        "--disable-background-networking",
-        // The web server of this test has no certificates.
-        "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
-        "--remote-debugging-port=0",
-        `--user-data-dir=${browser.profile}`,
-        `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
-        `--load-extension=${EXTENSION}`,
-        "about:blank",
-      ],
-      { stdio: ["ignore", "ignore", "pipe"] },
-    );
-    browser.exited = new Promise((resolve) => browser.process.once("close", resolve));
-    browser.process.stderr.on("data", (chunk) => (browser.log += chunk));
-    const devTools = async () => {
-      if (browser.process.exitCode) throw new Error("it has ended");
-      const file = await readFile(join(browser.profile, "DevToolsActivePort"), "utf8").catch(() => "");
-      return file.includes("\n") && file.split("\n");
-    };
-    const [debugPort, path] = await until("the browser starts", devTools, START_TIMEOUT_MS).catch((error) => {
-      const exit = browser.process.exitCode ?? browser.process.signalCode ?? "still running";
-      browser.process.kill("SIGKILL");
-      throw new Error(`the browser did not start (${exit})\n${browser.log}`, { cause: error });
-    });
-    browser.socket = new WebSocket(`ws://127.0.0.1:${debugPort}${path}`);
-    browser.calls = new Map();
-    await new Promise((resolve, reject) => {
-      browser.socket.onopen = resolve;
-      browser.socket.onerror = reject;
-    });
-    browser.socket.onmessage = ({ data }) => {
-      const { id, result, error } = JSON.parse(data);
-      const call = browser.calls.get(id);
-      browser.calls.delete(id);
-      if (error) call?.reject(new Error(error.message));
-      else call?.resolve(result);
-    };
-    return browser;
-  }
-
-  send(method, params = {}, sessionId = undefined) {
-    const id = (this.nextId = (this.nextId ?? 0) + 1);
-    this.socket.send(JSON.stringify({ id, method, params, sessionId }));
-    return new Promise((resolve, reject) => this.calls.set(id, { resolve, reject }));
-  }
-
-  async target(type, urlPrefix) {
-    const { targetInfos } = await this.send("Target.getTargets");
-    return targetInfos.find((target) => target.type === type && target.url.startsWith(urlPrefix));
-  }
-
-  worker() {
-    return this.target("service_worker", `chrome-extension://${extensionId}/`);
-  }
-
-  async open(url) {
-    const { targetId } = await this.send("Target.createTarget", { url });
-    const { sessionId } = await this.send("Target.attachToTarget", { targetId, flatten: true });
-    return new Tab(this, sessionId);
-  }
-
-  async stop() {
-    this.socket.close();
-    this.process.kill();
-    await this.exited;
-    await rm(this.profile, { recursive: true, force: true });
-  }
-}
-
-class Tab {
-  constructor(browser, sessionId) {
-    Object.assign(this, { browser, sessionId });
-  }
-
-  /** The value of an expression in the page, or undefined while the page is being replaced. */
-  async eval(expression) {
-    const answer = await this.browser
-      .send("Runtime.evaluate", { expression, returnByValue: true, awaitPromise: true }, this.sessionId)
-      .catch(() => undefined);
-    return answer?.result.value;
-  }
-
-  /** Fails unless the tab ends up on the block page for `reason`. */
-  async assertBlocked(reason) {
-    const url = await until(`the block page for ${reason}`, async () => {
-      const current = await this.eval("location.href");
-      return current?.startsWith(BLOCK_PAGE) && current;
-    });
-    assert.equal(new URL(url).searchParams.get("reason"), reason);
-  }
-
-  /** Fails unless the page at `url` is shown, and still is a moment later. */
-  async assertShown(url) {
-    const state = () =>
-      this.eval("[location.href, getComputedStyle(document.getElementById('page')).visibility].join(' ')");
-    await until(`${url} is shown`, async () => (await state()) === `${url} visible`);
-    await sleep(500);
-    assert.equal(await state(), `${url} visible`);
-  }
-}
 
 const DEVICE = "dev_e2e";
 const [ally, timekeeper, stranger] = [newSigner(), newSigner(), newSigner()];
 
 /** Stands in for `vigil-browser-helper` and the daemon behind it: sends one message, and writes down what the
- * extension says. */
-async function installHelper() {
+ * extension says. Returns what the browser has to know about it. */
+async function writeHelper() {
   const now = Math.floor(Date.now() / 1000);
   const grant = (site, { signer = ally, expires_at = now + 600, single_use = false } = {}) =>
     signer.signGrantText(
@@ -186,17 +46,7 @@ async function installHelper() {
   const [helper, message] = [join(WORK, "helper"), join(WORK, "message")];
   await writeFile(message, Buffer.concat([length, json]));
   await writeFile(helper, `#!/bin/sh\ncat '${message}'\ncat >>'${REQUESTS}'\n`, { mode: 0o755 });
-  await mkdir(NATIVE_HOSTS, { recursive: true });
-  await writeFile(
-    join(NATIVE_HOSTS, "org.exokomodo.vigil.json"),
-    JSON.stringify({
-      name: "org.exokomodo.vigil",
-      description: "Test",
-      path: helper,
-      type: "stdio",
-      allowed_origins: [`chrome-extension://${extensionId}/`],
-    }),
-  );
+  return { name: "org.exokomodo.vigil", description: "Test", path: helper, type: "stdio" };
 }
 
 const SETTINGS = {
@@ -308,48 +158,35 @@ const CHECKS = {
     for (const path of ["/with-denied-frame", "/with-sandboxed-frame"]) {
       const page = `http://fine.test${path}`;
       const tab = await browser.open(page);
-      const { targetId } = await until(`the frame in ${path} shows the block page`, () =>
-        browser.target("iframe", BLOCK_PAGE));
-      const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
-      const frame = new Tab(browser, sessionId);
+      const frame = await until(`the frame in ${path} shows the block page`, () => tab.frame(tab.blockPage));
       // Written by the script of the block page, which a sandboxed frame loads as a stranger to the extension.
       await until(`the block page in ${path} names the website`, async () =>
         (await frame.eval("document.getElementById('blocked-host').textContent")) === "denied.test");
       await tab.assertShown(page);
       await tab.eval("document.querySelector('iframe').remove()");
-      await until("the frame is gone", async () => !(await browser.target("iframe", BLOCK_PAGE)));
+      await until("the frame is gone", async () => !(await tab.frame(tab.blockPage)));
     }
   },
 
   async "an address that a frame gives itself is judged"(browser) {
-    // A frame from another website, which is a target of its own.
     const page = "http://fine.test/with-other-frame";
     const tab = await browser.open(page);
-    const { targetId } = await until("the frame loads", () => browser.target("iframe", "http://route.test/"));
-    const { sessionId } = await browser.send("Target.attachToTarget", { targetId, flatten: true });
-    const frame = new Tab(browser, sessionId);
+    const frame = await until("the frame loads", () => tab.frame("http://route.test/"));
     await frame.assertShown("http://route.test/");
     await frame.eval("history.pushState(null, '', '/blocked-path/')");
-    await until("the frame is no longer shown", () =>
-      browser.target("iframe", "http://route.test/").then((target) => !target),
-    );
+    await until("the frame is no longer shown", async () => !(await tab.frame("http://route.test/")));
     await tab.assertShown(page);
   },
 
-  async "the first page after the service worker has stopped is judged"(browser) {
+  async "the first page after the background script has stopped is judged"(browser) {
     for (const check of [
       async () => (await browser.open("http://denied.test/")).assertBlocked("domain_deny"),
       async () => (await browser.open("http://fine.test/")).assertShown("http://fine.test/"),
     ]) {
-      await until("the service worker runs", () => browser.worker());
-      // A late event of the page before starts it again, so it may have to be stopped more than once.
-      await until("the service worker has stopped", async () => {
-        const worker = await browser.worker();
-        if (worker) await browser.send("Target.closeTarget", { targetId: worker.targetId });
-        return !worker;
-      });
+      await until("the background script runs", () => browser.backgroundRuns());
+      await browser.stopBackground();
       await check();
-      assert.ok(await browser.worker(), "the page started the service worker again");
+      assert.ok(await browser.backgroundRuns(), "the page started the background script again");
     }
   },
 };
@@ -363,12 +200,11 @@ const FRAMES = new Map([
 
 const server = createServer((request, response) => {
   response.setHeader("content-type", "text/html");
-  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${FRAMES.get(request.url) ?? ""}`);
+  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${FRAMES.get(new URL(request.url, "http://page.test").pathname) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
-await installHelper();
-const browser = await Browser.start(SETTINGS, server.address().port);
+const browser = await Browser.start(SETTINGS, await writeHelper(), server.address().port);
 try {
   for (const [name, check] of Object.entries(CHECKS)) {
     await check(browser).catch((error) => {

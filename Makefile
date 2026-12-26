@@ -25,6 +25,7 @@ EXE ?= ./target/$(PROFILE)/vigilctl
 SITE_PORT ?= 8000
 UNAME_S := $(shell uname -s)
 CHROMIUM ?= chromium
+FIREFOX ?= firefox
 CHROME ?= google-chrome
 
 ##@ Setup
@@ -185,9 +186,14 @@ test/e2e/linux: ## Run server, daemon and vigilctl with real nftables in a names
 	$(SUDO) scripts/e2e/linux.bash "$${CARGO_TARGET_DIR:-target}/debug"
 
 # SUDO=sudo is for machines that do not let an ordinary account create a user namespace.
-.PHONY: test/e2e/browser-ext
-test/e2e/browser-ext: ## Run the extension in a real Chromium with managed settings (Linux only, CHROMIUM=path, SUDO=sudo)
-	$(SUDO) scripts/e2e/extension.bash "$(CHROMIUM)" browser-ext
+.PHONY: test/e2e/browser-ext test/e2e/browser-ext/chromium test/e2e/browser-ext/firefox
+test/e2e/browser-ext: test/e2e/browser-ext/chromium test/e2e/browser-ext/firefox ## Run the extension in real browsers with managed settings (Linux only, SUDO=sudo)
+
+test/e2e/browser-ext/chromium: ## The same in Chromium only (CHROMIUM=path)
+	$(SUDO) scripts/e2e/extension.bash chromium "$(CHROMIUM)" browser-ext
+
+test/e2e/browser-ext/firefox: ## The same in Firefox only (FIREFOX=path)
+	$(SUDO) scripts/e2e/extension.bash firefox "$(FIREFOX)" browser-ext
 
 # SUDO=sudo runs only the test as root, not the build. Needs debootstrap and systemd-nspawn, so `test` leaves it out.
 .PHONY: test/deb
