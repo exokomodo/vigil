@@ -243,7 +243,8 @@ should leave the other headers as they are, because a second policy makes the fi
 
 ### Key setup page
 
-`/key-setup` lets a moderator create their [signing key](./trust-and-keys.md#moderator-signing-key) in their own
+`/key-setup` lets a moderator, or anybody else who will be one of the
+[key holders of a device](./trust-and-keys.md#who-can-release-a-device), create their [signing key](./trust-and-keys.md#moderator-signing-key) in their own
 browser, without an account. It shows the key once, offers to copy or print it, puts it in a username and
 password form so that a password manager can save it, and then asks for it back. Only when the saved key
 matches does the page show the public key, which goes into the registration request.

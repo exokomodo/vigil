@@ -27,7 +27,8 @@
     <div id="key-steps">
       <section id="step-name" class="card" hidden>
         <h2 tabindex="-1">1. Name the key</h2>
-        <p>A moderator's signing key approves the rules, pauses and releases of the devices that trust it. Create it yourself, on your own device, so that nobody else ever sees it.</p>
+        <p>You need a signing key if you set the rules for someone, or if you are one of the people who can release their devices. Create it yourself, on your own device, so that nobody else ever sees it. Everyone needs their own key.</p>
+        <p>Do not create it on a device that Vigil protects, or together with the person it protects.</p>
         <p>The key is created in this browser and is never sent to the server. If you do not trust the people who run this server, create your key with <code>vigilctl</code> on your own computer instead, because they control this page.</p>
         <form id="name-form" method="post" class="form-stack">
           <label>What is this key for? <input id="key-label" name="key_label" type="text" autocomplete="off" maxlength="60" required placeholder="Sam's devices" /></label>
@@ -69,7 +70,7 @@
 
       <section id="step-done" class="card" hidden>
         <h2 tabindex="-1">4. Your key is ready</h2>
-        <p>You have a working copy of your key. Send the <strong>public key</strong> below to the person who creates your moderator account. It is safe to share, and it cannot sign anything.</p>
+        <p>You have a working copy of your key. Send the <strong>public key</strong> below to the person who creates your moderator account, and to the one who sets up the devices that you can help to release. It is safe to share, and it cannot sign anything.</p>
         <p id="public-key-label" class="field-label">Public key</p>
         <code id="public-key" class="key-text" aria-labelledby="public-key-label"></code>
         <p id="key-id-label" class="field-label">Key ID</p>
@@ -94,7 +95,7 @@
       <dt>Signing key</dt>
       <dd id="sheet-key" class="sheet-key"></dd>
     </dl>
-    <p>Whoever holds this sheet can change the rules on the devices that trust this key, or release them. Keep it where you keep other important papers, and never in the care of the person whose devices it protects. Do not photograph it.</p>
+    <p>Whoever holds this sheet can sign with this key. That can change the rules of devices, and counts as one of the signatures that release a device. Keep it where you keep other important papers, and never in the care of the person whose devices it protects. Do not photograph it.</p>
     <p>To use the key, type all of it into a text file, with <code>vigil_mod_v1_</code> at the start. Spaces, line breaks and capital letters do not matter. The key never contains the letters I, L, O or U, so what looks like I or L is a 1, and what looks like O is a 0. Vigil tells you if a character is wrong or missing.</p>
   </article>
 
