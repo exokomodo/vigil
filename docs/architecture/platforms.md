@@ -256,6 +256,20 @@ Fetching over the network, storing, and the time between two heartbeats are left
   `fail_closed_on_clock_tamper` a limit reached then is reported only once the server has confirmed the time, and
   blocked hours that passed meanwhile are not reported.
 
+### App limits before the server confirms the time
+
+After a start, a new day begins only once the server has confirmed the time.
+
+- Until then the counters of the saved day go on, and the limits are held against them. If the clock says that it is another
+  day, `usage-today` shows what is left of a daily limit as unknown. No limit event is sent.
+- What is counted meanwhile is also kept by itself, from the start on and from each midnight of the device's own clock on.
+  It is saved with the rest, so another restart loses nothing.
+- When the server confirms the time and it is still the saved day, that day has all that was counted. If it is a later
+  day, only what was used since its midnight counts, and only the limit events that follow from it are sent. If the clock was
+  wrong, use that may lie before midnight counts as well, up to the time since midnight.
+- A device that never reaches the server keeps counting on the saved day. A single-use grant may then begin because of
+  what was used on an earlier day.
+
 ### Category lists
 
 `category_list.rs` reads a compiled list from the path in `--category-list`, `/etc/vigil/lists.blk` by default.

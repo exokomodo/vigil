@@ -47,6 +47,7 @@ pub mod health;
 pub mod journal;
 pub mod macos;
 pub mod outbox;
+mod send_order;
 #[cfg(target_os = "linux")]
 pub mod session_bus;
 #[cfg(target_os = "linux")]

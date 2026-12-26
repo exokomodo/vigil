@@ -314,7 +314,8 @@ pub struct HeartbeatPayload {
     pub protection_tier: ProtectionTier,
     /// Component health flags.
     pub health_flags: HealthFlags,
-    /// Delta counters since the last heartbeat.
+    /// What was counted since the last heartbeat, and what went out before without an answer that acknowledged it.
+    /// While the clock of the device refuses the server's time, only the first, and the rest once more after that.
     pub counters_since_last: TelemetryCounters,
     /// Tamper/bypass/audit events queued since the last heartbeat.
     #[serde(default)]

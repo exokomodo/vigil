@@ -4,16 +4,22 @@
 //! `vigil-core` decides. This keeps what the decision needs: foreground seconds, opens and the end of
 //! the last session for each app since local midnight, kept across restarts so that a restart does not
 //! hand out a new budget.
+//!
+//! Only time that the server confirmed since the daemon started begins a new day. Until then the counters of the saved
+//! day go on, and what is counted meanwhile is also kept by itself, by the days of the device's own clock. Once the
+//! server confirms the time, the counters that are right for the day stay.
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use crate::send_order::{SendOrder, take_out};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use vigil_core::usage::local_day;
+use vigil_core::usage::{MAX_USAGE_EVENTS, local_day};
 use vigil_core::usage_collect::{categorize_app, reported_attributes};
 use vigil_core::{
-    AppCategory, AppId, AppLimit, ClockHealth, Decision, DecisionReason, LimitKind, LimitUsage,
-    LocalTimeContext, PolicyEvaluator, UsageAttributes, UsageEvent, UsageEventId, UsageEventName,
+    AppCategory, AppId, AppLimit, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
+    DecisionReason, LimitKind, LimitUsage, LocalTimeContext, PolicyEvaluator, UsageAttributes,
+    UsageEvent, UsageEventId, UsageEventName,
 };
 
 /// Most events that are kept for the server. Past it the oldest is dropped and logged.
@@ -70,6 +76,30 @@ struct WebsiteSession {
 /// Counters for the local day, and the limit events that are still to be sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppLimitTracker {
+    /// The day that the limits are held against.
+    #[serde(flatten)]
+    today: DayCounters,
+    /// The same counters, but only from a later moment on, the earliest first. The first ones began with the
+    /// first look at the time that the server had not confirmed, the others at a midnight of the device's own
+    /// clock. Empty once the server has confirmed the time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    // ponytail: one more for each day without the server. Merge the oldest if devices run offline for years.
+    since: Vec<Since>,
+}
+
+/// Counters that began at a moment of time that the server had not confirmed.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct Since {
+    began: u64,
+    counters: DayCounters,
+    /// What denied an app by these counters, until the caller says whether the app runs all the same.
+    #[serde(skip)]
+    denied: Option<Decision>,
+}
+
+/// Counters for one local day, with the limit events that go with them.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+struct DayCounters {
     /// The local day the counters are for, in days since 1970-01-01.
     day: Option<i64>,
     /// How many minutes local time was ahead of UTC when that day began here. Files from before it was kept do not have
@@ -86,6 +116,9 @@ pub struct AppLimitTracker {
     /// Limits reached today, as `<limit>:<kind>` or `<curfew>:curfew`, so that each is reported once a day.
     reported: BTreeSet<String>,
     pending: Vec<UsageEvent>,
+    /// How far they went out. Not saved: a restart begins with the oldest again.
+    #[serde(skip)]
+    order: SendOrder,
 }
 
 /// When something happens: the trusted time and how far local time is ahead of UTC.
@@ -96,6 +129,8 @@ pub struct Moment {
     /// Minutes that local time is ahead of UTC, or `None` if the device does not know. Without it,
     /// no limit that depends on the day or the hour can be shown to be unmet.
     pub utc_offset_min: Option<i32>,
+    /// Whether the server has confirmed the time since the daemon started. Only then can a new day begin.
+    pub confirmed: bool,
 }
 
 impl Moment {
@@ -139,22 +174,29 @@ impl AppLimitTracker {
         categories: &[&str],
         at: Moment,
     ) -> Decision {
-        let now = at.now();
-        self.roll(at);
-        let decision = self.decide(
-            evaluator,
-            single_use_grant,
-            app,
-            categories,
-            at,
-            Check::Launch,
-        );
-        if let Decision::Allow(_) = decision {
-            let day = self.apps.entry(app.as_str().to_owned()).or_default();
-            day.begin(categories, now);
-            day.denied_by = None;
+        self.follow_day(at);
+        let mut grant = None;
+        let ask = || {
+            grant = single_use_grant();
+            grant.clone()
+        };
+        let decision = self
+            .today
+            .decide(evaluator, ask, app, categories, at, Check::Launch);
+        if decision.is_allowed() {
+            self.today.start(&decision, app, categories, at);
         }
-        self.report(&decision, app, categories, at);
+        self.today.report(&decision, app, categories, at);
+        for since in &mut self.since {
+            let counters = &mut since.counters;
+            let grant = || grant.clone();
+            let own = counters.decide(evaluator, grant, app, categories, at, Check::Launch);
+            if decision.is_allowed() {
+                counters.start(&own, app, categories, at);
+            }
+            counters.report(&own, app, categories, at);
+            since.denied = decision.is_denied().then_some(own);
+        }
         decision
     }
 
@@ -167,35 +209,27 @@ impl AppLimitTracker {
         categories: &[&str],
         at: Moment,
     ) {
-        self.roll(at);
-        let day = self.apps.entry(app.as_str().to_owned()).or_default();
-        day.begin(categories, at.now());
-        day.denied_by = rule_that_denied(decision);
+        self.follow_day(at);
+        self.today.start(decision, app, categories, at);
+        for since in &mut self.since {
+            let own = since.denied.take();
+            let own = own.as_ref().unwrap_or(decision);
+            since.counters.start(own, app, categories, at);
+        }
     }
 
     /// The apps with an open session.
     #[must_use]
     pub fn open_apps(&self) -> Vec<AppId> {
-        self.apps
-            .iter()
-            .filter(|(_, day)| day.open_since.is_some())
-            .filter_map(|(id, _)| AppId::try_from(id.clone()).ok())
-            .collect()
+        self.today.open_apps()
     }
 
     /// Count `secs` of foreground time for the open session of `app`, up to now. The rest of the time
     /// since it was last counted was not seen, and is left out.
     pub fn add_time(&mut self, app: &AppId, secs: u64, at: Moment) {
-        self.roll(at);
-        let now = at.now();
-        let today = at
-            .offset()
-            .map_or(secs, |offset| secs.min(since_midnight(now, offset)));
-        if let Some(day) = self.apps.get_mut(app.as_str())
-            && day.open_since.is_some()
-        {
-            day.foreground_secs = day.foreground_secs.saturating_add(today);
-            day.open_since = Some(now);
+        self.follow_day(at);
+        for counters in self.all() {
+            counters.add_time(app, secs, at);
         }
     }
 
@@ -211,18 +245,241 @@ impl AppLimitTracker {
         secs: u64,
         at: Moment,
     ) {
-        self.roll(at);
+        self.follow_day(at);
+        for counters in self.all() {
+            counters.follow_websites(evaluator, browser, category, secs, at);
+        }
+    }
+
+    /// Follow trusted time, which was set back by `secs` to `now`. An open session goes on counting, a
+    /// session that ended by the old time ended that much sooner, as did its events, and the counters are for
+    /// the day that it is now. What they count stays.
+    pub fn set_back(&mut self, secs: u64, now: u64) {
+        for counters in self.all() {
+            counters.set_back(secs, now);
+        }
+    }
+
+    /// The server confirmed for the first time since the daemon started that it is `now`, where the device's own clock
+    /// said `own_clock`. On the saved day its counters stay. On a later day, those stay that began last before
+    /// midnight, or the earliest if all began after it, so that nothing counted since midnight is lost.
+    pub fn confirm_time(&mut self, now: u64, own_clock: u64) {
+        let mut since = std::mem::take(&mut self.since);
+        let Some(offset) = since.last().and_then(|last| last.counters.day_offset_min) else {
+            return;
+        };
+        let today = local_day(now, offset);
+        if self.today.day.is_some_and(|day| day >= today) {
+            return;
+        }
+        // A clock that was behind put each beginning too early. One that was ahead put it too late, which can only
+        // count more. A small difference is the time that the answer took.
+        let behind = now.saturating_sub(own_clock);
+        let behind = if behind > DEFAULT_MAX_WALL_DRIFT_SECS {
+            behind
+        } else {
+            0
+        };
+        let midnight = now.saturating_sub(since_midnight(now, offset));
+        let right = since
+            .iter()
+            .rposition(|since| since.began.saturating_add(behind) <= midnight)
+            .unwrap_or(0);
+        let mut counters = since.swap_remove(right).counters;
+        counters.day = Some(today);
+        counters.day_offset_min = Some(offset);
+        for day in counters.apps.values_mut() {
+            day.foreground_secs = day.foreground_secs.min(now - midnight);
+            day.open_since = day.open_since.map(|at| at.max(midnight));
+        }
+        self.today = counters;
+    }
+
+    /// End the session of `app` at the time that [`Self::add_time`] last counted, or when it began.
+    pub fn end_where_counted(&mut self, app: &AppId) {
+        for counters in self.all() {
+            counters.end_where_counted(app);
+        }
+    }
+
+    /// End the session of `app`.
+    pub fn close(&mut self, app: &AppId, at: Moment) {
+        self.follow_day(at);
+        for counters in self.all() {
+            counters.close(app, at);
+        }
+    }
+
+    /// Decide again for every open session, with the time it has run so far. Returns the apps that are now
+    /// denied, for a caller that can stop them. Their sessions go on, and count, until they are closed. A
+    /// session that was denied before and still runs is reported once as overriding the limit. The opens and
+    /// the cool-down are checked only when an app opens, so they never deny a session that is running.
+    pub fn recheck(
+        &mut self,
+        evaluator: &PolicyEvaluator,
+        mut single_use_grant: impl FnMut(&AppId) -> Option<String>,
+        at: Moment,
+    ) -> Vec<(AppId, Decision)> {
+        self.follow_day(at);
+        let mut grants = BTreeMap::new();
+        let ask = |app: &AppId| {
+            let grant = single_use_grant(app);
+            grants.insert(app.as_str().to_owned(), grant.clone());
+            grant
+        };
+        let stopped = self.today.recheck(evaluator, ask, at);
+        for since in &mut self.since {
+            let used = |app: &AppId| grants.get(app.as_str()).cloned().flatten();
+            since.counters.recheck(evaluator, used, at);
+        }
+        stopped
+    }
+
+    /// The events that wait for an answer that counts, oldest first. None before the server has confirmed the time,
+    /// because the events depend on which day it is.
+    #[must_use]
+    pub fn pending_events(&self) -> &[UsageEvent] {
+        if !self.since.is_empty() {
+            return &[];
+        }
+        &self.today.pending
+    }
+
+    /// The events for the next heartbeat, as many as it may carry: the oldest, or after a refused answer
+    /// first those that never went out.
+    #[must_use]
+    pub fn events_to_send(&self) -> Vec<UsageEvent> {
+        let pending = self.pending_events();
+        let places = self.today.order.next(pending.len(), MAX_USAGE_EVENTS);
+        places.iter().map(|&at| pending[at].clone()).collect()
+    }
+
+    /// Whether some event never went out.
+    #[must_use]
+    pub fn has_never_sent(&self) -> bool {
+        let waiting = self.pending_events().len();
+        self.today.order.has_never_sent(waiting)
+    }
+
+    /// The clock refused the time of the answer to a heartbeat with [`Self::events_to_send`], which therefore stay.
+    pub fn keep_after_refusal(&mut self) {
+        let waiting = self.pending_events().len();
+        self.today.order.keep(waiting, MAX_USAGE_EVENTS);
+    }
+
+    /// Forget the events in `sent`, which the server stored.
+    pub fn acknowledge(&mut self, sent: &[UsageEvent]) {
+        let sent: BTreeSet<&str> = sent.iter().map(|event| event.event_id.as_str()).collect();
+        let DayCounters { pending, order, .. } = &mut self.today;
+        let places: Vec<usize> = (0..pending.len())
+            .filter(|&at| sent.contains(pending[at].event_id.as_str()))
+            .collect();
+        take_out(pending, order, &places);
+    }
+
+    /// Seconds that count against the daily budget of `limit` on the local day of `at`, or `None` if they are
+    /// unknown, as on a day that has not begun here because the server has not confirmed the time. Unlike everything
+    /// else here it starts no new day, because looking must not change what is reported.
+    #[must_use]
+    pub fn used_on_day(&self, limit: &AppLimit, at: Moment) -> Option<u64> {
+        let today = local_day(at.now(), at.offset()?);
+        match self.today.day {
+            Some(day) if day > today => None,
+            Some(day) if day == today => Some(self.today.counted_secs(limit)),
+            _ => at.confirmed.then_some(0),
+        }
+    }
+
+    fn all(&mut self) -> impl Iterator<Item = &mut DayCounters> {
+        let since = self.since.iter_mut().map(|since| &mut since.counters);
+        std::iter::once(&mut self.today).chain(since)
+    }
+
+    /// Start a new day's counters once the local day moves on by time that the server confirmed. By other time, keep
+    /// the counters of the day and begin others beside them.
+    fn follow_day(&mut self, at: Moment) {
+        if at.confirmed || self.today.day.is_none() {
+            self.today.roll(at);
+        }
+        let Some(offset) = at.offset().filter(|_| !at.confirmed) else {
+            return;
+        };
+        let now = at.now();
+        let day = local_day(now, offset);
+        if self.since.is_empty() {
+            let counters = self.today.beginning(day, offset, now);
+            self.since.push(Since::new(now, counters));
+        }
+        // The ones that are right if the device's own clock is.
+        let latest = match self.since.as_slice() {
+            [.., last] if last.counters.day != self.today.day => &last.counters,
+            _ => &self.today,
+        };
+        if latest.day.is_some_and(|latest| latest < day) {
+            let midnight = now.saturating_sub(since_midnight(now, offset));
+            let counters = latest.beginning(day, offset, midnight);
+            self.since.push(Since::new(midnight, counters));
+        }
+    }
+}
+
+impl Since {
+    const fn new(began: u64, counters: DayCounters) -> Self {
+        Self {
+            began,
+            counters,
+            denied: None,
+        }
+    }
+}
+
+impl DayCounters {
+    /// Start the session of `app`, which opens because `decision` allows it, or although it denies it.
+    fn start(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
+        let day = self.apps.entry(app.as_str().to_owned()).or_default();
+        day.begin(categories, at.now());
+        day.denied_by = rule_that_denied(decision);
+    }
+
+    fn open_apps(&self) -> Vec<AppId> {
+        self.apps
+            .iter()
+            .filter(|(_, day)| day.open_since.is_some())
+            .filter_map(|(id, _)| AppId::try_from(id.clone()).ok())
+            .collect()
+    }
+
+    fn add_time(&mut self, app: &AppId, secs: u64, at: Moment) {
+        let now = at.now();
+        let today = self.of_this_day(secs, at);
+        if let Some(day) = self.apps.get_mut(app.as_str())
+            && day.open_since.is_some()
+        {
+            day.foreground_secs = day.foreground_secs.saturating_add(today);
+            day.open_since = Some(now);
+        }
+    }
+
+    fn follow_websites(
+        &mut self,
+        evaluator: &PolicyEvaluator,
+        browser: Option<&AppId>,
+        category: Option<AppCategory>,
+        secs: u64,
+        at: Moment,
+    ) {
         let Some(category) = category.filter(|c| *c != AppCategory::Browsers) else {
             self.website_session = None;
             return;
         };
-        let Some(offset) = at.offset() else {
+        if at.offset().is_none() {
             return;
-        };
+        }
+        let secs = self.of_this_day(secs, at);
         let browser = browser.map(AppId::as_str);
         let key = browser.unwrap_or_default().to_owned();
         let of_browser = self.websites.entry(key).or_default();
-        *of_browser.entry(category).or_default() += secs.min(since_midnight(at.now(), offset));
+        *of_browser.entry(category).or_default() += secs;
 
         // An app may have been in front last, and nobody knows for how long. Only counted time decides here.
         let usage = |limit: &AppLimit| {
@@ -259,9 +516,7 @@ impl AppLimitTracker {
         self.website_session = Some(session);
     }
 
-    /// Follow trusted time, which was set back by `secs` to `now`. An open session goes on counting, a session that ended
-    /// by the old time ended that much sooner, as did its events, and the counters are for the day that it is now. What they count stays.
-    pub fn set_back(&mut self, secs: u64, now: u64) {
+    fn set_back(&mut self, secs: u64, now: u64) {
         for day in self.apps.values_mut() {
             day.open_since = day.open_since.map(|at| at.saturating_sub(secs));
             day.last_ended_at = day.last_ended_at.map(|at| {
@@ -284,8 +539,7 @@ impl AppLimitTracker {
         self.day = self.day.map(|day| day.min(today));
     }
 
-    /// End the session of `app` at the time that [`Self::add_time`] last counted, or when it began.
-    pub fn end_where_counted(&mut self, app: &AppId) {
+    fn end_where_counted(&mut self, app: &AppId) {
         if let Some(day) = self.apps.get_mut(app.as_str())
             && let Some(counted_until) = day.open_since
         {
@@ -293,25 +547,18 @@ impl AppLimitTracker {
         }
     }
 
-    /// End the session of `app`.
-    pub fn close(&mut self, app: &AppId, at: Moment) {
-        self.roll(at);
+    fn close(&mut self, app: &AppId, at: Moment) {
         if let Some(day) = self.apps.get_mut(app.as_str()) {
             end_session(day, at.now());
         }
     }
 
-    /// Decide again for every open session, with the time it has run so far. Returns the apps that are now
-    /// denied, for a caller that can stop them. Their sessions go on, and count, until they are closed. A
-    /// session that was denied before and still runs is reported once as overriding the limit. The opens and
-    /// the cool-down are checked only when an app opens, so they never deny a session that is running.
-    pub fn recheck(
+    fn recheck(
         &mut self,
         evaluator: &PolicyEvaluator,
         mut single_use_grant: impl FnMut(&AppId) -> Option<String>,
         at: Moment,
     ) -> Vec<(AppId, Decision)> {
-        self.roll(at);
         let open: Vec<(String, Vec<String>)> = self
             .apps
             .iter()
@@ -352,15 +599,17 @@ impl AppLimitTracker {
         stopped
     }
 
-    /// The events to send next, oldest first.
-    #[must_use]
-    pub fn pending_events(&self) -> &[UsageEvent] {
-        &self.pending[..self.pending.len().min(vigil_core::usage::MAX_USAGE_EVENTS)]
-    }
-
-    /// Forget the first `count` events, which the server stored.
-    pub fn acknowledge(&mut self, count: usize) {
-        self.pending.drain(..count.min(self.pending.len()));
+    /// How many of the `secs` up to now these counters count. Those from before midnight belong to the day
+    /// before, which goes on here until the server has confirmed the time.
+    fn of_this_day(&self, secs: u64, at: Moment) -> u64 {
+        let Some(offset) = at.offset() else {
+            return secs;
+        };
+        let now = at.now();
+        if self.day.is_some_and(|day| day < local_day(now, offset)) {
+            return secs;
+        }
+        secs.min(since_midnight(now, offset))
     }
 
     fn decide(
@@ -429,18 +678,6 @@ impl AppLimitTracker {
         counted.map(|(_, secs)| secs).sum()
     }
 
-    /// Seconds that count against the daily budget of `limit` on the local day of `at`, or `None` if they are
-    /// unknown. Unlike everything else here it starts no new day, because looking must not change what is reported.
-    #[must_use]
-    pub fn used_on_day(&self, limit: &AppLimit, at: Moment) -> Option<u64> {
-        let today = local_day(at.now(), at.offset()?);
-        match self.day {
-            Some(day) if day > today => None,
-            Some(day) if day == today => Some(self.counted_secs(limit)),
-            _ => Some(0),
-        }
-    }
-
     /// Record the events that `decision` about `app` calls for.
     fn report(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
         let attributes = attributes_of(app, categories);
@@ -501,6 +738,7 @@ impl AppLimitTracker {
         // one event, as the outbox does for tamper events, if devices stay offline that long.
         if self.pending.len() > MAX_PENDING_USAGE_EVENTS {
             self.pending.remove(0);
+            self.order.remove(0);
             tracing::error!("a limit event was dropped because too many were waiting to be sent");
         }
     }
@@ -517,22 +755,33 @@ impl AppLimitTracker {
             return;
         }
         let midnight = now.saturating_sub(since_midnight(now, offset));
-        self.day = Some(today);
-        self.day_offset_min = Some(offset);
-        self.reported.clear();
-        self.websites.clear();
-        if let Some(session) = &mut self.website_session {
-            session.denied_by = None;
-        }
-        self.apps.retain(|_, day| day.open_since.is_some());
-        for day in self.apps.values_mut() {
-            *day = AppDay {
-                categories: std::mem::take(&mut day.categories),
+        *self = self.beginning(today, offset, midnight);
+    }
+
+    /// The counters for `day`, which begins here at `from`. Only open sessions go on, and the events wait as before.
+    fn beginning(&self, day: i64, utc_offset_min: i32, from: u64) -> Self {
+        let open = self.apps.iter().filter(|(_, app)| app.open_since.is_some());
+        let apps = open.map(|(id, app)| {
+            let app = AppDay {
+                categories: app.categories.clone(),
                 opens: 1,
-                open_since: day.open_since.map(|since| since.max(midnight)),
-                overridden: std::mem::take(&mut day.overridden),
+                open_since: app.open_since.map(|since| since.max(from)),
+                overridden: app.overridden.clone(),
                 ..AppDay::default()
             };
+            (id.clone(), app)
+        });
+        Self {
+            day: Some(day),
+            day_offset_min: Some(utc_offset_min),
+            apps: apps.collect(),
+            website_session: self.website_session.clone().map(|session| WebsiteSession {
+                denied_by: None,
+                ..session
+            }),
+            pending: self.pending.clone(),
+            order: self.order.clone(),
+            ..Self::default()
         }
     }
 }
@@ -605,6 +854,7 @@ mod tests {
         Moment {
             clock: ClockHealth::Verified { trusted_now: ts },
             utc_offset_min: Some(0),
+            confirmed: true,
         }
     }
 
@@ -672,10 +922,10 @@ mod tests {
 
             // A file from before the offset was kept.
             let mut old = tracker.clone();
-            old.day = Some(local_day(noon + days * day, 0));
-            old.day_offset_min = None;
+            old.today.day = Some(local_day(noon + days * day, 0));
+            old.today.day_offset_min = None;
             old.set_back(days * day, noon);
-            assert!(old.day <= Some(local_day(noon + day, 0)));
+            assert!(old.today.day <= Some(local_day(noon + day, 0)));
         }
     }
 
@@ -1098,8 +1348,40 @@ mod tests {
                 "vigil.limit.overridden"
             ]
         );
-        tracker.acknowledge(2);
+        let first_two = tracker.pending_events()[..2].to_vec();
+        tracker.acknowledge(&first_two);
         assert_eq!(names(&tracker), ["vigil.limit.overridden"]);
+    }
+
+    #[test]
+    fn after_a_refused_answer_the_events_that_never_went_out_come_first() {
+        let rules = evaluator(
+            vec![AppLimit {
+                daily_budget_minutes: Some(1),
+                ..limit(LimitMode::Soft)
+            }],
+            Vec::new(),
+        );
+        let mut tracker = AppLimitTracker::default();
+        // One event for the limit, and one for each session after it.
+        for minute in (0..320).step_by(2) {
+            let now = MIDNIGHT + minute * MIN;
+            open(&mut tracker, &rules, GAME, now);
+            tracker.close(&app(GAME), at(now + 2 * MIN));
+        }
+        let all = tracker.pending_events().to_vec();
+        assert_eq!(all.len(), 160);
+        assert_eq!(tracker.events_to_send(), all[..MAX_USAGE_EVENTS]);
+        tracker.keep_after_refusal();
+        assert!(tracker.has_never_sent());
+        let second = tracker.events_to_send();
+        assert_eq!(second, [&all[..40], &all[100..]].concat());
+        tracker.keep_after_refusal();
+        assert!(!tracker.has_never_sent());
+        assert_eq!(tracker.pending_events(), all);
+
+        tracker.acknowledge(&second);
+        assert_eq!(tracker.pending_events(), &all[40..100]);
     }
 
     #[test]
@@ -1225,5 +1507,134 @@ mod tests {
         let mut restored: AppLimitTracker = serde_json::from_str(&json).expect("read");
         assert_eq!(restored, tracker);
         assert!(open(&mut restored, &rules, GAME, MIDNIGHT + 12 * MIN).is_denied());
+    }
+
+    /// As [`at`], before the server has confirmed the time.
+    fn unconfirmed(ts: u64) -> Moment {
+        Moment {
+            confirmed: false,
+            ..at(ts)
+        }
+    }
+
+    /// Two minutes of the game that end at `until`, as samples find it.
+    fn play(tracker: &mut AppLimitTracker, rules: &PolicyEvaluator, until: Moment) {
+        let decision = tracker.launch(rules, || None, &app(GAME), &["games"], until);
+        if decision.is_denied() {
+            tracker.launch_denied(&decision, &app(GAME), &["games"], until);
+        }
+        tracker.add_time(&app(GAME), 2 * MIN, until);
+        tracker.recheck(rules, |_| None, until);
+        tracker.end_where_counted(&app(GAME));
+    }
+
+    fn a_budget() -> AppLimit {
+        AppLimit {
+            daily_budget_minutes: Some(5),
+            ..limit(LimitMode::Strict)
+        }
+    }
+
+    /// The device stopped at 20:00, after four minutes of the game that day.
+    fn at_eight() -> (AppLimitTracker, PolicyEvaluator, u64) {
+        let rules = evaluator(vec![a_budget()], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        let eight = MIDNIGHT + 1_200 * MIN;
+        play(&mut tracker, &rules, at(eight - 60 * MIN));
+        play(&mut tracker, &rules, at(eight));
+        (tracker, rules, eight)
+    }
+
+    #[test]
+    fn a_new_day_waits_until_the_server_confirms_the_time() {
+        let (mut tracker, rules, _) = at_eight();
+        let morning = MIDNIGHT + 1_920 * MIN;
+        play(&mut tracker, &rules, unconfirmed(morning));
+        let games = a_budget();
+        assert_eq!(tracker.used_on_day(&games, unconfirmed(morning)), None);
+        let decision = tracker.launch(
+            &rules,
+            || None,
+            &app(GAME),
+            &["games"],
+            unconfirmed(morning + MIN),
+        );
+        assert!(decision.is_denied(), "the saved day goes on until then");
+        assert_eq!(tracker.pending_events(), []);
+
+        // It was a new day, and only what was used on it counts.
+        let now = morning + 5 * MIN;
+        tracker.confirm_time(now + 2, now);
+        assert_eq!(tracker.used_on_day(&games, at(now + 2)), Some(2 * MIN));
+        assert_eq!(tracker.pending_events(), [], "no limit was reached");
+        play(&mut tracker, &rules, at(now + 10 * MIN));
+        assert_eq!(
+            tracker.used_on_day(&games, at(now + 10 * MIN)),
+            Some(4 * MIN)
+        );
+    }
+
+    #[test]
+    fn a_clock_that_was_ahead_leaves_the_saved_day_with_all_that_was_used() {
+        let (mut tracker, rules, eight) = at_eight();
+        let ahead = eight + 3 * 1_440 * MIN;
+        play(&mut tracker, &rules, unconfirmed(ahead));
+        let now = eight + 10 * MIN;
+        tracker.set_back(ahead - now, now);
+        tracker.confirm_time(now, ahead);
+        assert_eq!(tracker.used_on_day(&a_budget(), at(now)), Some(6 * MIN));
+        let reached = tracker.pending_events();
+        assert_eq!(reached.len(), 1);
+        assert!(reached[0].ts <= now);
+    }
+
+    #[test]
+    fn midnight_without_the_server_splits_what_was_used() {
+        let (mut tracker, rules, _) = at_eight();
+        let midnight = MIDNIGHT + 1_440 * MIN;
+        play(&mut tracker, &rules, unconfirmed(midnight - 5 * MIN));
+        // Half of these two minutes were before midnight.
+        play(&mut tracker, &rules, unconfirmed(midnight + MIN));
+        // A restart without the server changes nothing.
+        let saved = serde_json::to_string(&tracker).expect("json");
+        let mut tracker: AppLimitTracker = serde_json::from_str(&saved).expect("tracker");
+        play(&mut tracker, &rules, unconfirmed(midnight + 10 * MIN));
+        let now = midnight + 11 * MIN;
+        tracker.confirm_time(now, now);
+        assert_eq!(tracker.used_on_day(&a_budget(), at(now)), Some(3 * MIN));
+        // The limit was reached before midnight, on the day that this belongs to.
+        assert_eq!(tracker.pending_events().len(), 1);
+        assert!(tracker.pending_events()[0].ts < midnight);
+    }
+
+    #[test]
+    fn a_clock_that_was_behind_loses_nothing_that_was_used() {
+        let (mut tracker, rules, eight) = at_eight();
+        // The clock said 23:50 to 00:20 while it was 06:50 to 07:20 on the next day.
+        let start = eight + 230 * MIN;
+        play(&mut tracker, &rules, unconfirmed(start));
+        play(&mut tracker, &rules, unconfirmed(start + 30 * MIN));
+        tracker.confirm_time(start + 450 * MIN, start + 30 * MIN);
+        let now = at(start + 450 * MIN);
+        assert_eq!(tracker.used_on_day(&a_budget(), now), Some(4 * MIN));
+    }
+
+    #[test]
+    fn days_without_the_server_end_on_the_right_one() {
+        let (mut tracker, rules, eight) = at_eight();
+        for day in 1..=4 {
+            play(&mut tracker, &rules, unconfirmed(eight + day * 1_440 * MIN));
+        }
+        let last = eight + 4 * 1_440 * MIN + MIN;
+        let mut held_up = tracker.clone();
+        tracker.confirm_time(last, last);
+        assert_eq!(tracker.used_on_day(&a_budget(), at(last)), Some(2 * MIN));
+
+        // The clock was a day ahead, so the last two of these may have been today.
+        let day_before = last - 1_440 * MIN;
+        held_up.set_back(last - day_before, day_before);
+        held_up.confirm_time(day_before, last);
+        let used = held_up.used_on_day(&a_budget(), at(day_before));
+        assert_eq!(used, Some(4 * MIN));
     }
 }

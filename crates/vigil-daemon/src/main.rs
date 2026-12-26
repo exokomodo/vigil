@@ -42,9 +42,9 @@ use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
 use vigil_daemon::usage_today::{ask_usage, offer_usage, render_usage_lines};
 use vigil_daemon::{
-    DaemonAgent, DaemonError, EnrollOptions, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport,
-    MacosWatchdogBackend, NftablesBackend, NftablesConfig, StateStore, SystemMacosBackend,
-    UdpUpstreamResolver, build_macos_status_report, heartbeat_interval,
+    DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, MACOS_LAUNCHDAEMON_LABEL,
+    MacosStatusReport, MacosWatchdogBackend, NftablesBackend, NftablesConfig, StateStore,
+    SystemMacosBackend, UdpUpstreamResolver, build_macos_status_report, heartbeat_interval,
     render_macos_chrome_doh_plist, render_macos_firefox_doh_plist,
     render_macos_safari_restrictions_plist, retry_delay, try_render_launchdaemon_plist,
     try_render_macos_install_script, try_render_nftables_ruleset,
@@ -673,12 +673,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         let delay = match result {
             Ok(report) => {
                 failures = 0;
-                tracing::info!(
-                    seq = report.seq,
-                    policy_updated = report.policy_updated,
-                    tamper = report.firewall_tamper_remediated,
-                    "heartbeat acknowledged"
-                );
+                log_heartbeat(&report);
                 write_status(&agent);
                 if report.more_to_report {
                     FOLLOW_UP_DELAY
@@ -701,6 +696,22 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+fn log_heartbeat(report: &HeartbeatTickReport) {
+    if report.acknowledged {
+        tracing::info!(
+            seq = report.seq,
+            policy_updated = report.policy_updated,
+            tamper = report.firewall_tamper_remediated,
+            "heartbeat acknowledged"
+        );
+    } else {
+        tracing::warn!(
+            seq = report.seq,
+            "the answer has a time from before the heartbeat; its events are kept"
+        );
+    }
 }
 
 /// How long to wait after `failures` heartbeats failed in a row, the last one with `err`.

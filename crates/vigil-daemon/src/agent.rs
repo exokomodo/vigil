@@ -45,7 +45,7 @@ use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, Nftables
 use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
-use crate::outbox::Outbox;
+use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, UsageDay, UsageToday};
@@ -229,8 +229,12 @@ pub struct HeartbeatTickReport {
     pub clock_tamper_detected: bool,
     /// Whether a release signed by enough key holders ended enforcement.
     pub unenrolled: bool,
-    /// Whether the next heartbeat should follow at once: the queue holds more events than one heartbeat
-    /// can carry, or the clock was reported as unverified and the answer has just verified it.
+    /// Whether the answer is from after the heartbeat was sent, by the server's signed time. Otherwise
+    /// everything that the heartbeat carried is kept and sent again.
+    pub acknowledged: bool,
+    /// Whether the next heartbeat should follow at once: the queue holds more events than one heartbeat can
+    /// carry (after a refused answer, only those that never went out count), or the clock was reported as
+    /// unverified and the answer has just verified it.
     pub more_to_report: bool,
     /// When the server would like the next heartbeat. [`vigil_core::next_heartbeat_wait`] limits it.
     pub next_heartbeat_sec: Option<u64>,
@@ -599,7 +603,7 @@ impl DaemonAgent {
             firewall_backend,
             upstream_resolver,
         );
-        let clock_health = agent.anchor_clock(
+        agent.anchor_clock(
             enrolled.server_unix_ts,
             monotonic_now_secs,
             answered_after,
@@ -617,7 +621,7 @@ impl DaemonAgent {
             .map_err(|e| setup_unfinished(e.into(), NEEDS_NEW_TOKEN))?;
 
         if let Some(env) = enrolled.initial_policy {
-            let now = clock_health.trusted_now();
+            let now = agent.clock.high_water_unix_ts();
             let verified = agent.check_policy(&env, Some(now)).map_err(|err| {
                 agent.report_refused_policy(&env, &err, now);
                 setup_unfinished(err.into(), NEEDS_NEW_RULES)
@@ -778,14 +782,17 @@ impl DaemonAgent {
     }
 
     /// Set trusted time to `server_unix_ts`, which answers a request made at `asked_at` after
-    /// `answered_after`.
+    /// `answered_after`. Returns whether the time was accepted. One from before the request is not: the clock
+    /// then counts as tampered with, and nothing else in the answer says what the server knows now.
     fn anchor_clock(
         &mut self,
         server_unix_ts: u64,
         asked_at: u64,
         answered_after: Duration,
         wall_unix_ts: u64,
-    ) -> ClockHealth {
+    ) -> bool {
+        let was_confirmed = self.clock.is_confirmed();
+        let own_clock = self.clock.clone().check(asked_at, wall_unix_ts);
         let anchored = self.clock.anchor(
             server_unix_ts,
             asked_at,
@@ -797,12 +804,19 @@ impl DaemonAgent {
         if anchored.set_back_secs > 0 {
             self.shorten_what_runs(anchored.set_back_secs, anchored.health.trusted_now());
         }
-        self.note_server_time(server_unix_ts);
-        anchored.health
+        if !was_confirmed && self.clock.is_confirmed() {
+            self.app_limits
+                .confirm_time(anchored.health.trusted_now(), own_clock.trusted_now());
+        }
+        let accepted = server_unix_ts >= anchored.health.trusted_now();
+        if accepted {
+            self.note_server_time(server_unix_ts);
+        }
+        accepted
     }
 
-    /// Trusted time was set back by `secs` to `now`. Whatever was begun by it ends that much sooner, so that it does not last
-    /// longer than it would have.
+    /// Trusted time was set back by `secs` to `now`. Whatever was begun by it ends that much sooner, so that
+    /// it does not last longer than it would have.
     fn shorten_what_runs(&mut self, secs: u64, now: u64) {
         self.dns_proxy.grant_ledger().set_back(secs);
         self.app_limits.set_back(secs, now);
@@ -1070,6 +1084,7 @@ impl DaemonAgent {
         let at = Moment {
             clock: self.clock.peek(monotonic_secs, wall_unix_ts),
             utc_offset_min,
+            confirmed: self.clock.is_confirmed(),
         };
         // The limits go by the trusted time, which stands still while the computer sleeps. Until it is corrected
         // they may still be at yesterday.
@@ -1106,6 +1121,7 @@ impl DaemonAgent {
         let at = Moment {
             clock: self.clock.peek(monotonic_secs, wall_unix_ts),
             utc_offset_min: Some(sample.utc_offset_min),
+            confirmed: self.clock.is_confirmed(),
         };
         let (evaluator, single_use) = self.app_evaluators();
         let ledger = self.dns_proxy.grant_ledger();
@@ -1136,6 +1152,7 @@ impl DaemonAgent {
         let at = Moment {
             clock: self.clock.peek(monotonic_secs, wall_unix_ts),
             utc_offset_min,
+            confirmed: self.clock.is_confirmed(),
         };
         let (evaluator, _) = self.app_evaluators();
         self.app_limits
@@ -1205,6 +1222,12 @@ impl DaemonAgent {
     pub fn has_unsent_events(&self) -> bool {
         !self.pending_events.is_empty()
             || (self.server_usage_version > 0 && !self.app_limits.pending_events().is_empty())
+    }
+
+    /// Whether something waits that no heartbeat has carried.
+    fn has_never_sent_events(&self) -> bool {
+        self.pending_events.has_never_sent()
+            || (self.server_usage_version > 0 && self.app_limits.has_never_sent())
     }
 
     /// Enrolled device identifier (`dev_...`).
@@ -1343,6 +1366,7 @@ impl DaemonAgent {
         Moment {
             clock: self.check_clock(monotonic_secs, wall_unix_ts),
             utc_offset_min,
+            confirmed: self.clock.is_confirmed(),
         }
     }
 
@@ -1480,16 +1504,17 @@ impl DaemonAgent {
     /// Execute one full signed heartbeat cycle:
     /// 1. Check monotonic clock integrity & reconcile `nftables` drift.
     /// 2. Queue DNS telemetry behind the events that wait already, and save.
-    /// 3. Measure the health flags. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST `/api/v1/heartbeat`.
-    /// 4. Verify server-signed timestamp anchor & resync `ClockGuard`. Only now are the events and
-    ///    counters that were sent forgotten.
+    /// 3. Measure the health flags. Increment monotonic `seq`, sign heartbeat with device Ed25519 key, POST
+    ///    `/api/v1/heartbeat`.
+    /// 4. Verify server-signed timestamp anchor & resync `ClockGuard`. Only if the clock accepts that time
+    ///    are the events, counters and usage that were sent forgotten, and the journal sent.
     /// 5. Pull newer signed policies and active signed `UnlockGrant`s.
     /// 6. Ask for a release or a change of the release key holders.
     ///
     /// # Errors
     ///
-    /// Returns [`DaemonError`] on HTTP, signature, or enforcement errors. Nothing is lost: the caller
-    /// sends the next heartbeat after [`retry_delay`], and it carries whatever was not acknowledged.
+    /// Returns [`DaemonError`] on HTTP, signature, or enforcement errors. Nothing is lost: the caller sends
+    /// the next heartbeat after [`retry_delay`], and it carries whatever was not acknowledged.
     pub async fn send_heartbeat(
         &mut self,
         monotonic_secs: u64,
@@ -1531,7 +1556,7 @@ impl DaemonAgent {
             client_version: env!("CARGO_PKG_VERSION").to_owned(),
             protection_tier: self.protection_tier,
             health_flags,
-            counters_since_last: self.pending_events.counters().clone(),
+            counters_since_last: self.pending_events.counters_to_send(),
             events: batch.events.clone(),
             usage: usage.clone(),
         };
@@ -1549,35 +1574,38 @@ impl DaemonAgent {
                 return Err(failure.error);
             }
         };
-        self.pending_events.acknowledge(&batch);
-        self.pending_events.acknowledge_counters();
-        self.last_heartbeat_ack_at = Some(wall_unix_ts);
-        self.acknowledge_usage(&hb_resp, usage.as_ref(), records_sent, wall_unix_ts);
-        self.anchor_clock(
+        // First, because only an answer to this heartbeat acknowledges what it carried.
+        let acknowledged = self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,
             asked.elapsed(),
             wall_unix_ts,
         );
+        if acknowledged {
+            self.acknowledge_events(&hb_resp, &batch, wall_unix_ts);
+            self.acknowledge_usage(&hb_resp, usage.as_ref(), records_sent, wall_unix_ts);
+        } else {
+            self.keep_after_refusal(usage.is_some());
+        }
         self.save(false);
-        if let Err(err) = self.upload_journal(wall_unix_ts).await {
+        if acknowledged && let Err(err) = self.upload_journal(wall_unix_ts).await {
             tracing::warn!(error = %err, "could not send the journal; it stays on disk");
         }
+
+        // These carry signatures of their own, and a clock that is wrong must not hold back a release. Trusted time is
+        // the server's, or later if that was not accepted, so that nothing that has expired is taken.
+        let now = self.clock.high_water_unix_ts();
 
         // A policy that cannot be applied must not hold back the grants, so its error waits.
         let policy_updated =
             if hb_resp.latest_policy_version > self.policy_guard.last_applied_version() {
-                self.poll_and_apply_latest_policy(hb_resp.server_unix_ts)
-                    .await
+                self.poll_and_apply_latest_policy(now).await
             } else {
                 Ok(false)
             };
 
         let unenrolled = self
-            .sync_grants_and_release(
-                !hb_resp.pending_grant_ids.is_empty(),
-                hb_resp.server_unix_ts,
-            )
+            .sync_grants_and_release(!hb_resp.pending_grant_ids.is_empty(), now)
             .await?;
 
         Ok(HeartbeatTickReport {
@@ -1593,10 +1621,32 @@ impl DaemonAgent {
             firewall_tamper_remediated,
             clock_tamper_detected,
             unenrolled,
-            more_to_report: self.has_unsent_events()
-                || (clock_was_unknown && self.clock.is_confirmed()),
-            next_heartbeat_sec: hb_resp.next_heartbeat_sec,
+            acknowledged,
+            more_to_report: if acknowledged {
+                self.has_unsent_events() || clock_was_unknown
+            } else {
+                self.has_never_sent_events()
+            },
+            next_heartbeat_sec: hb_resp.next_heartbeat_sec.filter(|_| acknowledged),
         })
+    }
+
+    /// Forget the events in `sent` and the counters, which `answer` acknowledges, and note when that was.
+    fn acknowledge_events(&mut self, answer: &HeartbeatResponse, sent: &Batch, now: u64) {
+        self.pending_events.acknowledge(sent);
+        self.pending_events.acknowledge_counters();
+        self.last_heartbeat_ack_at = Some(now);
+        self.browser_state
+            .send_modify(|state| state.set_time(answer));
+    }
+
+    /// The clock refused the time of the answer. What the heartbeat carried stays, and the next one begins with what
+    /// never went out. `usage_sent` says whether it carried usage.
+    fn keep_after_refusal(&mut self, usage_sent: bool) {
+        self.pending_events.keep_after_refusal();
+        if usage_sent {
+            self.app_limits.keep_after_refusal();
+        }
     }
 
     /// Repair the firewall rules if they were changed, and return whether they were. Rules that cannot be read
@@ -1614,8 +1664,8 @@ impl DaemonAgent {
         }
     }
 
-    /// Note what the server reads, and forget the usage in `sent` if `answer` confirms that it stored it. `records_sent` says
-    /// whether `sent` carried the foreground time.
+    /// Note what the server reads, and forget the usage in `sent` if `answer` confirms that it stored it.
+    /// `records_sent` says whether `sent` carried the foreground time.
     fn acknowledge_usage(
         &mut self,
         answer: &HeartbeatResponse,
@@ -1636,7 +1686,7 @@ impl DaemonAgent {
                 self.usage_measured = false;
                 self.usage_unread &= self.server_usage_version < 2;
             }
-            self.app_limits.acknowledge(sent.events.len());
+            self.app_limits.acknowledge(&sent.events);
         }
     }
 
@@ -1650,7 +1700,7 @@ impl DaemonAgent {
     /// the limit events waiting. Nothing when neither is there, because an empty report would say that the
     /// device measured usage and nothing was used.
     fn usage_to_send(&self, now: u64) -> Option<UsageReport> {
-        let events = self.app_limits.pending_events();
+        let events = self.app_limits.events_to_send();
         if self.server_usage_version == 0 || (!self.has_measurements() && events.is_empty()) {
             return None;
         }
@@ -1660,7 +1710,7 @@ impl DaemonAgent {
             UsageReport::default()
         };
         Some(UsageReport {
-            events: events.to_vec(),
+            events,
             ..report.readable_by(self.server_usage_version)
         })
     }
@@ -1819,8 +1869,6 @@ impl DaemonAgent {
             &hb_resp.server_time_sig_ed25519,
         )
         .map_err(DaemonError::from)?;
-        self.browser_state
-            .send_modify(|state| state.set_time(&hb_resp));
         Ok(hb_resp)
     }
 

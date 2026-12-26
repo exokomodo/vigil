@@ -237,6 +237,72 @@ async fn the_day_counter_follows_a_clock_that_the_server_sets_right() {
 }
 
 #[tokio::test]
+async fn before_the_server_answers_a_clock_that_is_ahead_gives_no_new_budget() {
+    const DAY: u64 = 1_440 * MIN;
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let budget = AppLimit {
+        daily_budget_minutes: Some(1),
+        ..limit(LimitMode::Strict)
+    };
+    let mut agent = daemon_with(&world, tmp.path(), budget).await;
+    open(&mut agent, UPTIME + 10, T0 + 10);
+    close(&mut agent, UPTIME + 2 * MIN, T0 + 2 * MIN);
+    drop(agent);
+
+    let spent = Decision::Deny(reached(LimitKind::DailyBudget));
+    let mut agent = world.restart(tmp.path(), T0 + DAY).await.expect("restart");
+    assert_eq!(open(&mut agent, 1, T0 + DAY + 1), spent);
+    beat(&world, &mut agent, 10, T0 + 3 * MIN).await;
+    assert_eq!(open(&mut agent, 11, T0 + 3 * MIN + 1), spent);
+}
+
+#[tokio::test]
+async fn a_device_that_starts_without_the_server_on_a_new_day_counts_that_day_alone() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = daemon_with(&world, tmp.path(), sampled_budget()).await;
+    beat(&world, &mut agent, UPTIME, T0).await;
+    let play = |agent: &mut DaemonAgent, samples: std::ops::RangeInclusive<u64>, start: u64| {
+        for passed in samples.map(|sample| sample * 15) {
+            agent.record_usage(Some(&focused()), passed, start + passed);
+        }
+        agent.checkpoint();
+    };
+    for passed in (15..=90).step_by(15) {
+        agent.record_usage(Some(&focused()), UPTIME + passed, T0 + passed);
+    }
+    let idle = ForegroundSample {
+        idle: true,
+        ..focused()
+    };
+    agent.record_usage(Some(&idle), UPTIME + 95, T0 + 95);
+    beat(&world, &mut agent, UPTIME + 100, T0 + 100).await;
+    let both = ["vigil.limit.overridden", "vigil.limit.reached"];
+    assert_eq!(stored_events(&world), both);
+    drop(agent);
+
+    // 08:00 on the next day.
+    let start = T0 + 1_120 * MIN;
+    let used = |agent: &mut DaemonAgent, uptime: u64| {
+        let today = agent.usage_today(UTC, uptime, start + uptime);
+        today.expect("the local day is known").budgets[0].used_secs
+    };
+    let mut agent = world.restart(tmp.path(), start).await.expect("restart");
+    play(&mut agent, 1..=2, start);
+    assert_eq!(used(&mut agent, 30), None, "unknown, and not zero");
+    beat(&world, &mut agent, 31, start + 31).await;
+    assert_eq!(used(&mut agent, 32), Some(30));
+    beat(&world, &mut agent, 33, start + 33).await;
+    assert_eq!(stored_events(&world), both, "nothing was reached today");
+
+    play(&mut agent, 3..=6, start);
+    assert_eq!(used(&mut agent, 90), Some(90));
+    beat(&world, &mut agent, 91, start + 91).await;
+    assert_eq!(stored_events(&world).len(), 4);
+}
+
+#[tokio::test]
 async fn a_limit_covers_an_app_by_the_class_of_its_window() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");

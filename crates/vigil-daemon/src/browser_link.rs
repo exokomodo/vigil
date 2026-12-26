@@ -74,7 +74,7 @@ pub struct BrowserState {
 }
 
 impl BrowserState {
-    /// Take over the time in `answer`, whose signature was checked.
+    /// Take over the time in `answer`, whose signature was checked and whose time the clock accepted.
     pub(crate) fn set_time(&mut self, answer: &HeartbeatResponse) {
         self.time = Some(SignedTime {
             server_unix_ts: answer.server_unix_ts,

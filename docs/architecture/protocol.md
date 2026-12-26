@@ -143,7 +143,8 @@ cool-down.
 The Linux daemon applies limits to app sessions (`crates/vigil-daemon/src/app_limits.rs`). Opens and the cool-down
 are checked when an app opens. The daily budget, blocked hours and grants are checked again while it runs. A
 session that is denied goes on, and counts, until the app leaves the foreground. A day starts at local midnight, and a day earlier than the one counted,
-as after a change of time zone, keeps the counts. [Platforms](./platforms.md#policy-sections-by-client) says
+as after a change of time zone, keeps the counts. Only time that the server confirmed since the daemon started
+[begins a new day](./platforms.md#app-limits-before-the-server-confirms-the-time). [Platforms](./platforms.md#policy-sections-by-client) says
 what feeds it.
 
 ### Unlisted sites
@@ -482,9 +483,24 @@ answer was lost would therefore be recorded as a replay.
 
 ### Unacknowledged events
 
-The daemon forgets events and counters only when a heartbeat that carried them is answered with a valid server
-time signature. Until then they are sent again, with the same event IDs, so the server stores each event once.
-Counters have no ID, so if only the answer was lost, they are counted twice.
+The daemon forgets events, counters, usage and limit events only when a heartbeat that carried them is answered with a valid
+server time signature, and its clock [accepts that time](#server-time-anchor). Until then they are sent again, with the same
+event IDs, so the server stores each event once. Counters have no ID. Each time the server takes a heartbeat and its
+answer is lost, they are therefore counted once more.
+
+An answer with a time that the clock refuses acknowledges nothing. The time of the last acknowledged heartbeat stays, the
+journal is not sent, and neither the capabilities in the answer nor its time for the browser extension or its wish for a
+sooner heartbeat are used. That lasts, for example, while the server's clock is behind the device's trusted time, until it has caught
+up or the daemon starts again. Each heartbeat meanwhile reports `clock_verified` as false and brings a `CLOCK_TAMPER` event.
+Reports go out all the same:
+
+- **Events and limit events** that never went out come first, and follow at once if they need more than one heartbeat. The
+  room that is left is for the others in turn. An accepted answer makes the daemon forget those of its own heartbeat only.
+- **Counters** are those since the last heartbeat. The ones that went out before stay on the device and go out once more after
+  an accepted answer or a restart. So none is lost, and a refused time makes the server count each one twice at most.
+
+A policy, grants and a release are still fetched, because each carries
+signatures of its own, and are checked against trusted time.
 
 After a failure the daemon waits 5 seconds before the next heartbeat, then twice as long each time, up to 5
 minutes or the normal interval if that is shorter. One heartbeat carries up to 250 queued events, and the rest
@@ -749,8 +765,8 @@ server, and reports tampering if that clock is behind the saved value.
 A wall clock that is ahead after a restart must not make the server's time look old. The device therefore also saves
 the highest trusted time that goes back to an answer of the server, and compares the first answer with only that. An
 older time is still refused. If the first answer sets trusted time back, running single-use grants, pauses from
-offline codes and app sessions move back by as much, so that none of them lasts longer. The day that the app limits
-count for follows the corrected clock, and keeps what was counted.
+offline codes and app sessions move back by as much, so that none of them lasts longer. The app limits then
+[count for the day that it is](./platforms.md#app-limits-before-the-server-confirms-the-time).
 
 Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding and the
 time the request took never put trusted time ahead of the server's.
