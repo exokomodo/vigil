@@ -475,13 +475,13 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   are off unless set. With image search blocked, `pictures.css` also hides the pictures among ordinary results, harmless
   ones included. For Google, Bing and Yandex that is below `/search`, and for the others on every page of the engine.
 - `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
-  list. They are among the `help_sites` in `data/list-sources.toml`. Time on them is kept as `health`, or without a
-  category of its own, and never by name.
+  list. They are among the `help_sites` in `data/list-sources.toml`.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
   tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
   nothing, so a closed browser or a sleeping computer adds no time. Banking, health and password manager sites are
-  kept by category only. The records stay in local storage.
+  kept by category only, and so are all `help_sites`. Those with a country ending such as `.org.uk` count as browser
+  time without a site, like every site with one. The records stay in local storage.
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
 `crates/vigil-core/src/url_filter.rs`, and `usage.ts` reimplements `RegistrableDomain::from_host`, so a change to

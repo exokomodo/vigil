@@ -3,9 +3,14 @@
 
 import test from "node:test";
 import assert from "node:assert/strict";
+import fs from "node:fs";
 
 import * as distUsage from "../dist/usage.js";
 import * as tsUsage from "../src/usage.ts";
+
+/** `help_sites` in data/list-sources.toml. */
+const listSources = fs.readFileSync(new URL("../../data/list-sources.toml", import.meta.url), "utf8");
+const helpSites = [.../^help_sites = \[\n([^\]]*)^\]/m.exec(listSources)[1].matchAll(/^ +"([^"]+)"/gm)].map(([, site]) => site);
 
 const MIN = 60_000;
 const HOUR = 60 * MIN;
@@ -154,6 +159,33 @@ for (const [label, mod] of [
       mod.usageReport(state).records.map((r) => r.attributes["url.registered_domain"]),
       ["example.com"],
     );
+  });
+
+  test(`[${label}] never names a place to get help`, () => {
+    assert.ok(helpSites.length > 30);
+    for (const site of helpSites) {
+      for (const url of [`https://${site}/meetings`, `https://www.${site}/`]) {
+        const attributes = mod.subjectOf(url);
+        assert.ok(!("url.registered_domain" in attributes), url);
+        // Of a name such as example.org.uk the extension keeps nothing, whatever the site is.
+        const category = mod.registrableDomain(site) ? "health" : "browsers";
+        assert.equal(attributes["vigil.app.category"], category, url);
+      }
+    }
+  });
+
+  test(`[${label}] takes such a name out of what an earlier version stored`, () => {
+    const named = (domain) => ({ ...mod.subjectOf("https://example.com/"), "url.registered_domain": domain });
+    const record = (attributes) => ({ start_ms: T0, utc_offset_min: 0, foreground_ms: 2 * MIN, attributes });
+    const health = mod.subjectOf("https://www.webmd.com/");
+    const state = mod.readUsageState({
+      active: { attributes: named("samaritans.org"), since: T0 },
+      records: [record(named("aa.org")), record(named("example.com")), record(health), record(named("rainn.org"))],
+    });
+    assert.deepEqual(state, {
+      active: { attributes: health, since: T0 },
+      records: [{ ...record(health), foreground_ms: 6 * MIN }, record(named("example.com"))],
+    });
   });
 
   test(`[${label}] reads back only a state it wrote`, () => {
