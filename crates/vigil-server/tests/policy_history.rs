@@ -1,4 +1,4 @@
-//! A user sees what each published version of their rules changed, and nobody else does through this route.
+//! A user and their moderators see what each published version of the user's rules changed, and nobody else does.
 
 use std::sync::Arc;
 
@@ -356,7 +356,45 @@ async fn a_loosened_version_can_be_found_after_many_later_ones() {
 }
 
 #[tokio::test]
-async fn only_the_user_can_read_what_changed_in_their_rules() {
+async fn an_assigned_moderator_sees_the_same_list_and_the_view_is_recorded() {
+    let h = harness();
+    h.enroll(PAT).await;
+    h.store(&policy(1, None), PAT);
+    h.store(&looser(2, None), PAT);
+    let own = h.versions().await;
+    let path = format!("/api/v1/mod/users/{SAM}/policy-changes");
+    let views = || {
+        let views = h.state.db.list_moderator_views(SAM, h.now());
+        let views = views.expect("views");
+        let viewed = views.iter().filter(|view| view.last_viewed_day.is_some());
+        viewed.count()
+    };
+    for (token, expected) in [
+        (None, StatusCode::UNAUTHORIZED),
+        (Some(SAM), StatusCode::UNAUTHORIZED),
+        (Some(STRANGER), StatusCode::FORBIDDEN),
+    ] {
+        let token = token.map(session);
+        let (status, body) = h.get(&path, token.as_deref()).await;
+        assert_eq!(status, expected);
+        assert_eq!(body.get("versions"), None);
+    }
+    // Having a role for one user gives no access to another.
+    let of_alex = format!("/api/v1/mod/users/{ALEX}/policy-changes");
+    let (status, _) = h.get(&of_alex, Some(&session(PAT))).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    assert_eq!(views(), 0);
+
+    for (count, moderator) in [(1, PAT), (2, VIEWER)] {
+        let (status, page) = h.get(&path, Some(&session(moderator))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["versions"], json!(own));
+        assert_eq!(views(), count);
+    }
+}
+
+#[tokio::test]
+async fn only_the_user_can_read_the_page_of_the_user() {
     let h = harness();
     let (device, keypair) = h.enroll(PAT).await;
     h.store(&policy(1, None), PAT);

@@ -99,11 +99,17 @@ const WORDINGS = {
             429: "Your request was not sent, because there were too many in the last hour. Try again later.",
         },
     },
-    load_rule_changes: {
+    mod_rule_changes: {
+        failed: "What changed in this person's rules is unknown, because it could not be loaded.",
+    },
+    mod_older_rule_changes: {
+        failed: "The older versions of the rules could not be loaded, so what they changed is unknown.",
+    },
+    user_rule_changes: {
         failed: "What changed in your rules is unknown, because it could not be loaded.",
         view: "user",
     },
-    older_rule_changes: {
+    user_older_rule_changes: {
         failed: "The older versions of your rules could not be loaded, so what they changed is unknown.",
         view: "user",
     },

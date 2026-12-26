@@ -53,6 +53,7 @@ use crate::notify::{
     AlertDetails, AlertDispatcher, AlertMessage, NoticeKind, build_notifier_from_channel,
 };
 use crate::pauses::PauseSummary;
+use crate::policy_alert::announce_policy;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
@@ -973,6 +974,8 @@ async fn mod_publish_policy(
     };
 
     state.db.insert_policy(&record)?;
+    // The policy is in force from here on, also if the audit log cannot be written.
+    announce_policy(&state, &record, &moderator.id);
     state.db.append_audit_log(
         "moderator",
         &moderator.id,
