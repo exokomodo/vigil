@@ -720,8 +720,7 @@ async fn checkpoint(
         (sample, offset)
     };
     let (sample, utc_offset_min) = tokio::task::spawn_blocking(look).await.unwrap_or_default();
-    let front = utc_offset_min.filter(|_| front);
-    agent.record_usage_beside(sample.as_ref(), front, uptime, unix_now());
+    agent.record_usage_beside(sample.as_ref(), front, utc_offset_min, uptime, unix_now());
     if cfg!(target_os = "linux") {
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());

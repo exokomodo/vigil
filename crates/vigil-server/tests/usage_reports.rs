@@ -233,7 +233,7 @@ impl Harness {
         let usage = json!({ "records": records, "events": events });
         let (status, answer) = self.heartbeat(device, seq, &[], Some(usage)).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["usage_schema_version"], 1);
+        assert_eq!(answer["usage_schema_version"], 2);
     }
 
     async fn get(&self, token: Option<&str>, path: &str) -> (StatusCode, Value) {
@@ -432,7 +432,7 @@ async fn bad_usage_never_costs_the_heartbeat_or_its_events() {
         let stored = h.event_kinds().len();
         let (status, answer) = h.heartbeat(LAPTOP, seq, events, Some(usage)).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
-        assert_eq!(answer["usage_schema_version"], 1);
+        assert_eq!(answer["usage_schema_version"], 2);
         assert_eq!(h.event_kinds().len(), stored + events.len());
         refused += bad;
         assert_eq!(h.refused().await, refused);
@@ -570,23 +570,32 @@ async fn usage_is_deleted_after_the_retention_period_and_nothing_else_is() {
         .map(|day| record(T0 - day * DAY - HOUR, 0, "games", "chess", 60))
         .collect();
     let events = [limit_event('a', T0 - 7 * DAY), limit_event('b', T0)];
+    let hours = [0, 7].map(|day| {
+        json!({
+            "start_unix_ts": T0 - day * DAY - HOUR,
+            "utc_offset_min": 0,
+            "unread_seconds": 5,
+        })
+    });
     let tamper = [tamper_event("evt_1", "FIREWALL_RULE_TAMPER")];
-    let usage = json!({ "records": records, "events": events });
+    let usage = json!({ "records": records, "events": events, "hours": hours });
     h.heartbeat(LAPTOP, 1, &tamper, Some(usage)).await;
     // Today and the seven days before it. The two older ones were refused.
     assert_eq!(h.count("usage_records"), 8);
+    assert_eq!(h.count("usage_hours"), 2);
     assert_eq!(h.refused().await, 2);
     assert_eq!(prune_usage(&h.state).expect("prune"), 0);
 
     h.clock.advance(DAY);
     let kept = ["tamper_events", "audit_log", "heartbeats", "usage_status"];
     let before = kept.map(|table| h.count(table));
-    assert_eq!(prune_usage(&h.state).expect("prune"), 2);
+    assert_eq!(prune_usage(&h.state).expect("prune"), 3);
+    assert_eq!(h.count("usage_hours"), 1);
     assert_eq!(h.count("usage_records"), 7);
     assert_eq!(h.count("usage_events"), 1);
 
     h.clock.advance(400 * DAY);
-    assert_eq!(prune_usage(&h.state).expect("prune"), 8);
+    assert_eq!(prune_usage(&h.state).expect("prune"), 9);
     assert_eq!(kept.map(|table| h.count(table)), before);
 }
 

@@ -10,8 +10,8 @@ use crate::sensitive_apps::{
     BASELINE_PASSWORD_MANAGERS, matches_any_pattern,
 };
 use crate::usage::{
-    AppCategory, AppId, MAX_USAGE_AGE_DAYS, MAX_USAGE_RECORDS, USAGE_BUCKET_SECS, UsageAttributes,
-    UsagePeriod, UsageRecord, UsageReport,
+    AppCategory, AppId, MAX_USAGE_AGE_DAYS, MAX_USAGE_HOURS, MAX_USAGE_RECORDS, USAGE_BUCKET_SECS,
+    UsageAttributes, UsageHour, UsagePeriod, UsageRecord, UsageReport,
 };
 
 /// The app ID reported in place of a sensitive app, which is reported by its category only.
@@ -116,7 +116,7 @@ impl Tally {
     }
 
     fn end(&self) -> u64 {
-        self.start_unix_ts + u64::from(USAGE_BUCKET_SECS)
+        end_of(self.start_unix_ts)
     }
 }
 
@@ -127,11 +127,18 @@ impl Tally {
 pub struct UsageAggregator {
     // ponytail: linear search, a map keyed by bucket if a device ever holds thousands of entries.
     tallies: Vec<Tally>,
+    /// Every hour with a sample, and how much of it could not be read.
+    #[serde(default)]
+    hours: Vec<UsageHour>,
+}
+
+fn end_of(start_unix_ts: u64) -> u64 {
+    start_unix_ts + u64::from(USAGE_BUCKET_SECS)
 }
 
 impl UsageAggregator {
     /// Count the `elapsed_secs` before `now` for `app`. Idle time, and time with no known app, count for
-    /// nothing.
+    /// no app.
     pub fn record(
         &mut self,
         now: u64,
@@ -140,10 +147,42 @@ impl UsageAggregator {
         app: Option<&AppId>,
         idle: bool,
     ) {
+        self.note_hours(now, utc_offset_min, elapsed_secs, false);
         if let (Some(app), false) = (app, idle) {
             self.add(now, utc_offset_min, elapsed_secs, &reported_attributes(app));
         }
         self.forget_old(now);
+    }
+
+    /// Count the `elapsed_secs` before `now` as time for which the foreground could not be read. Without the
+    /// UTC offset, the one of the latest hour is used, or zero.
+    pub fn record_unread(&mut self, now: u64, utc_offset_min: Option<i32>, elapsed_secs: u32) {
+        let latest = self.hours.iter().max_by_key(|hour| hour.start_unix_ts);
+        let latest = latest.map_or(0, |hour| hour.utc_offset_min);
+        self.note_hours(now, utc_offset_min.unwrap_or(latest), elapsed_secs, true);
+        self.forget_old(now);
+    }
+
+    /// An hour that already has time in apps without an entry in `hours` was begun by an older version, which did
+    /// not note what it could not read. It stays without one.
+    fn note_hours(&mut self, now: u64, utc_offset_min: i32, elapsed_secs: u32, unread: bool) {
+        for (start, utc_offset_min, seconds) in self.buckets(now, utc_offset_min, elapsed_secs) {
+            let unread = if unread { seconds } else { 0 };
+            match self.hours.iter_mut().find(|h| h.start_unix_ts == start) {
+                Some(hour) => {
+                    hour.unread_seconds = (hour.unread_seconds + unread).min(USAGE_BUCKET_SECS);
+                }
+                None if self
+                    .tallies
+                    .iter()
+                    .any(|t| t.start_unix_ts == start && t.attributes.domain.is_none()) => {}
+                None => self.hours.push(UsageHour {
+                    start_unix_ts: start,
+                    utc_offset_min,
+                    unread_seconds: unread,
+                }),
+            }
+        }
     }
 
     /// Count the `elapsed_secs` before `now` for a website shown in `browser`. Only browsers have sites;
@@ -171,28 +210,11 @@ impl UsageAggregator {
         elapsed_secs: u32,
         attributes: &UsageAttributes,
     ) {
-        let bucket = u64::from(USAGE_BUCKET_SECS);
-        let offset_secs = i64::from(utc_offset_min) * 60;
-        let mut from = now.saturating_sub(u64::from(elapsed_secs));
-        while from < now {
-            // A bucket keeps its start and offset until it ends, also when the offset changes.
-            let open = self
-                .tallies
-                .iter()
-                .find(|t| t.start_unix_ts <= from && from < t.end())
-                .map(|t| (t.start_unix_ts, t.utc_offset_min));
-            let (start, utc_offset_min) = open.unwrap_or_else(|| {
-                let local = i64::try_from(from).unwrap_or(i64::MAX) + offset_secs;
-                let start = local - local.rem_euclid(i64::from(USAGE_BUCKET_SECS));
-                (
-                    u64::try_from(start - offset_secs).unwrap_or(0),
-                    utc_offset_min,
-                )
-            });
-            let until = now.min(start + bucket);
-            let seconds = u32::try_from(until - from).unwrap_or(USAGE_BUCKET_SECS);
+        for (start_unix_ts, utc_offset_min, seconds) in
+            self.buckets(now, utc_offset_min, elapsed_secs)
+        {
             let added = Tally {
-                start_unix_ts: start,
+                start_unix_ts,
                 utc_offset_min,
                 attributes: attributes.clone(),
                 seconds,
@@ -207,17 +229,53 @@ impl UsageAggregator {
                 }
                 None => self.tallies.push(added),
             }
+        }
+    }
+
+    /// The buckets that the `elapsed_secs` before `now` fall in: the start, the UTC offset and the seconds of
+    /// each. A bucket keeps its start and offset until it ends, also when the offset changes.
+    fn buckets(&self, now: u64, utc_offset_min: i32, elapsed_secs: u32) -> Vec<(u64, i32, u32)> {
+        let offset_secs = i64::from(utc_offset_min) * 60;
+        let mut from = now.saturating_sub(u64::from(elapsed_secs));
+        let mut buckets = Vec::new();
+        while from < now {
+            let known = self
+                .tallies
+                .iter()
+                .map(|t| (t.start_unix_ts, t.utc_offset_min))
+                .chain(
+                    self.hours
+                        .iter()
+                        .map(|h| (h.start_unix_ts, h.utc_offset_min)),
+                )
+                .find(|&(start, _)| start <= from && from < end_of(start));
+            let (start, utc_offset_min) = known.unwrap_or_else(|| {
+                let local = i64::try_from(from).unwrap_or(i64::MAX) + offset_secs;
+                let start = local - local.rem_euclid(i64::from(USAGE_BUCKET_SECS));
+                (
+                    u64::try_from(start - offset_secs).unwrap_or(0),
+                    utc_offset_min,
+                )
+            });
+            let until = now.min(end_of(start));
+            let seconds = u32::try_from(until - from).unwrap_or(USAGE_BUCKET_SECS);
+            buckets.push((start, utc_offset_min, seconds));
             from = until;
         }
+        buckets
     }
 
     fn forget_old(&mut self, now: u64) {
         let oldest = crate::usage::local_day(now, 0) - i64::from(MAX_USAGE_AGE_DAYS);
+        let recent = |start, offset| crate::usage::local_day(start, offset) >= oldest;
         self.tallies
-            .retain(|t| crate::usage::local_day(t.start_unix_ts, t.utc_offset_min) >= oldest);
+            .retain(|t| recent(t.start_unix_ts, t.utc_offset_min));
+        self.hours
+            .retain(|h| recent(h.start_unix_ts, h.utc_offset_min));
     }
 
-    /// The report to send at `now`, oldest buckets first and at most [`MAX_USAGE_RECORDS`] records.
+    /// The report to send at `now`, oldest buckets first and at most [`MAX_USAGE_RECORDS`] records and
+    /// [`MAX_USAGE_HOURS`] hours.
     ///
     /// Time in a browser that is known to belong to a website is reported for the website and taken off
     /// the browser's own record, so it is never counted twice. A website never gets more time than its
@@ -252,9 +310,14 @@ impl UsageAggregator {
         records.retain(|r| r.foreground_seconds > 0 && r.check(period).is_ok());
         records.sort_by_key(|r| r.start_unix_ts);
         records.truncate(MAX_USAGE_RECORDS);
+        let mut hours = self.hours.clone();
+        hours.retain(|h| h.check(period).is_ok());
+        hours.sort_by_key(|h| h.start_unix_ts);
+        hours.truncate(MAX_USAGE_HOURS);
         UsageReport {
             records,
             events: Vec::new(),
+            hours,
         }
     }
 
@@ -276,6 +339,13 @@ impl UsageAggregator {
                 None => false,
             };
             !(t.end() <= now && carried)
+        });
+        self.hours.retain(|h| {
+            end_of(h.start_unix_ts) > now
+                || !sent
+                    .hours
+                    .iter()
+                    .any(|s| s.start_unix_ts == h.start_unix_ts)
         });
         self.forget_old(now);
     }
@@ -396,6 +466,50 @@ mod tests {
     }
 
     #[test]
+    fn a_report_says_how_much_of_each_hour_could_not_be_read() {
+        let hours = |report: &UsageReport| -> Vec<_> {
+            let hours = report.hours.iter();
+            hours
+                .map(|h| (h.start_unix_ts, h.utc_offset_min, h.unread_seconds))
+                .collect()
+        };
+        let mut usage = UsageAggregator::default();
+        let firefox = app("firefox");
+        // At +05:30 the local hour turns at half past the UTC hour.
+        usage.record(T0 + 1_700, 330, 60, Some(&firefox), true);
+        let sent = usage.report(T0 + 1_700);
+        assert_eq!(hours(&sent), [(T0 - 1_800, 330, 0)], "idle, but read");
+        usage.record_unread(T0 + 1_860, Some(330), 120);
+        usage.record(T0 + 1_880, 330, 20, Some(&firefox), false);
+        usage.record_unread(T0 + 1_890, None, 10);
+        let report = usage.report(T0 + 1_890);
+        let expected = [(T0 - 1_800, 330, 60), (T0 + 1_800, 330, 70)];
+        assert_eq!(hours(&report), expected);
+        assert_eq!(
+            seconds_of(&report, "firefox", None),
+            [(T0 + 1_800, 20)],
+            "unread time is no app's"
+        );
+
+        usage.acknowledge(&report.clone().readable_by(1), T0 + 1_890);
+        assert_eq!(hours(&usage.report(T0 + 1_890)), expected, "not sent yet");
+        usage.acknowledge(&report, T0 + 1_890);
+        assert_eq!(hours(&usage.report(T0 + 1_890)), expected[1..]);
+        // An older version saved time in apps and said nothing about the rest of the hour.
+        let mut older = serde_json::to_value(&usage).expect("state");
+        older.as_object_mut().expect("object").remove("hours");
+        let mut older: UsageAggregator = serde_json::from_value(older).expect("older state");
+        older.record(T0 + 1_900, 330, 10, Some(&firefox), false);
+        assert_eq!(hours(&older.report(T0 + 1_900)), []);
+        older.record(T0 + 5_460, 330, 60, Some(&firefox), false);
+        assert_eq!(hours(&older.report(T0 + 5_460)), [(T0 + 5_400, 330, 0)]);
+        // Without a known offset, the hour goes by the one before it.
+        usage.record_unread(T0 + 5_460, None, 30);
+        let last = usage.report(T0 + 5_460);
+        assert_eq!(hours(&last).last(), Some(&(T0 + 5_400, 330, 30)));
+    }
+
+    #[test]
     fn buckets_follow_the_local_hour() {
         let mut usage = UsageAggregator::default();
         // At +05:30 the local hour turns at half past the UTC hour.
@@ -432,7 +546,7 @@ mod tests {
         usage.record(T0 + 60, 0, 60, Some(&app("firefox")), true);
         usage.record(T0 + 120, 0, 60, None, false);
         usage.record(T0 + 120, 0, 0, Some(&app("firefox")), false);
-        assert_eq!(usage.report(T0 + 120), UsageReport::default());
+        assert_eq!(usage.report(T0 + 120).records, []);
     }
 
     #[test]

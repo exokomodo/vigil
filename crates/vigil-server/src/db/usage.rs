@@ -1,6 +1,6 @@
 //! Tables and queries for reported usage.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use rusqlite::{Connection, OptionalExtension, Row, ToSql, params};
 use serde::Serialize;
@@ -8,7 +8,7 @@ use vigil_core::content::RegistrableDomain;
 use vigil_core::usage::{USAGE_BUCKET_SECS, local_day};
 use vigil_core::{
     AppCategory, AppId, AppLimit, PolicyBundle, UsageAttributes, UsageEvent, UsageEventName,
-    UsageRecord, UsageReport,
+    UsageHour, UsageRecord, UsageReport,
 };
 
 use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
@@ -50,6 +50,17 @@ pub(super) const SCHEMA: &str = "
     ) WITHOUT ROWID;
 
     CREATE INDEX IF NOT EXISTS idx_usage_records_day ON usage_records (day);
+
+    CREATE TABLE IF NOT EXISTS usage_hours (
+        device_id      TEXT NOT NULL REFERENCES devices(id),
+        bucket_start   INTEGER NOT NULL,
+        utc_offset_min INTEGER NOT NULL,
+        day            INTEGER NOT NULL,
+        unread_seconds INTEGER NOT NULL,
+        PRIMARY KEY (device_id, bucket_start)
+    ) WITHOUT ROWID;
+
+    CREATE INDEX IF NOT EXISTS idx_usage_hours_day ON usage_hours (day);
 
     CREATE TABLE IF NOT EXISTS usage_events (
         device_id      TEXT NOT NULL REFERENCES devices(id),
@@ -213,6 +224,12 @@ pub struct TimeUseDay {
     /// Seconds by category over all of the user's devices, or null if no device reported usage that day.
     /// A category missing from a day that has some is zero for the devices that reported.
     pub categories: Option<BTreeMap<String, u64>>,
+    /// Seconds for which devices ran and could not tell which app was in front, over all of the user's devices,
+    /// or null if no device said so for any hour of the day.
+    pub unread_seconds: Option<u64>,
+    /// Whether usage was reported for an hour of the day without saying how much of it could not be read, as
+    /// older clients do. `unread_seconds` then leaves something out.
+    pub unread_not_stated: bool,
     /// Whether a gap in the ledger overlaps the day, so that a device may have used time it never reported.
     pub incomplete: bool,
 }
@@ -301,6 +318,9 @@ impl WriteTransaction<'_> {
         for record in &report.records {
             refused += u64::from(!store_record(&self.0, device_id, record)?);
         }
+        for hour in &report.hours {
+            store_hour(&self.0, device_id, hour)?;
+        }
         for event in &report.events {
             refused += u64::from(!store_event(&self.0, device_id, event)?);
         }
@@ -365,6 +385,23 @@ fn store_record(conn: &Connection, device_id: &str, record: &UsageRecord) -> Res
         ],
     )?;
     Ok(true)
+}
+
+fn store_hour(conn: &Connection, device_id: &str, hour: &UsageHour) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO usage_hours (device_id, bucket_start, utc_offset_min, day, unread_seconds)
+         VALUES (?1, ?2, ?3, ?4, ?5)
+         ON CONFLICT (device_id, bucket_start) DO UPDATE SET unread_seconds = excluded.unread_seconds
+         WHERE excluded.unread_seconds > unread_seconds",
+        params![
+            device_id,
+            to_i64(hour.start_unix_ts),
+            hour.utc_offset_min,
+            local_day(hour.start_unix_ts, hour.utc_offset_min),
+            hour.unread_seconds,
+        ],
+    )?;
+    Ok(())
 }
 
 /// Returns whether the event is stored, now or already.
@@ -638,15 +675,15 @@ impl Database {
     /// Returns [`DbError::Sqlite`] on failure.
     pub fn delete_usage_before(&self, oldest_day: i64) -> Result<usize, DbError> {
         self.in_transaction(|tx| {
-            let records = tx.0.execute(
+            let mut deleted = 0;
+            for statement in [
                 "DELETE FROM usage_records WHERE day < ?1",
-                params![oldest_day],
-            )?;
-            let events = tx.0.execute(
+                "DELETE FROM usage_hours WHERE day < ?1",
                 "DELETE FROM usage_events WHERE day < ?1",
-                params![oldest_day],
-            )?;
-            Ok(records + events)
+            ] {
+                deleted += tx.0.execute(statement, params![oldest_day])?;
+            }
+            Ok(deleted)
         })
     }
 }
@@ -777,8 +814,10 @@ fn current_day(conn: &Connection, user_id: &str, now: u64) -> Result<i64, DbErro
 fn utc_offset(conn: &Connection, user_id: &str) -> Result<i32, DbError> {
     let offset: Option<i32> = conn
         .query_row(
-            "SELECT u.utc_offset_min
-             FROM usage_records u JOIN devices d ON d.id = u.device_id
+            "SELECT u.utc_offset_min FROM (
+                SELECT device_id, bucket_start, utc_offset_min FROM usage_records
+                UNION ALL SELECT device_id, bucket_start, utc_offset_min FROM usage_hours
+             ) u JOIN devices d ON d.id = u.device_id
              WHERE d.user_id = ?1 ORDER BY u.bucket_start DESC LIMIT 1",
             params![user_id],
             |r| r.get(0),
@@ -790,6 +829,37 @@ fn utc_offset(conn: &Connection, user_id: &str) -> Result<i32, DbError> {
 /// When `day` begins on a calendar with the UTC offset `utc_offset_min`.
 fn day_start(day: i64, utc_offset_min: i32) -> u64 {
     u64::try_from(day * 86_400 - i64::from(utc_offset_min) * 60).unwrap_or(0)
+}
+
+/// The seconds that could not be read on each day, and the days with usage in an hour for which the device did
+/// not say.
+fn read_unread(
+    conn: &Connection,
+    user_id: &str,
+    start: i64,
+    end: i64,
+) -> Result<(BTreeMap<i64, u64>, BTreeSet<i64>), DbError> {
+    let filter = params![user_id, start, end];
+    let unread = read_rows(
+        conn,
+        "SELECT h.day, SUM(h.unread_seconds) FROM usage_hours h JOIN devices d ON d.id = h.device_id
+         WHERE d.user_id = ?1 AND h.day BETWEEN ?2 AND ?3 GROUP BY h.day",
+        filter,
+        |r| Ok((r.get(0)?, from_i64(r.get(1)?))),
+    )?;
+    let not_stated = read_rows(
+        conn,
+        "SELECT DISTINCT u.day FROM usage_records u JOIN devices d ON d.id = u.device_id
+         WHERE d.user_id = ?1 AND u.day BETWEEN ?2 AND ?3 AND NOT EXISTS (
+            SELECT 1 FROM usage_hours h
+            WHERE h.device_id = u.device_id AND h.bucket_start = u.bucket_start)",
+        filter,
+        |r| r.get(0),
+    )?;
+    Ok((
+        unread.into_iter().collect(),
+        not_stated.into_iter().collect(),
+    ))
 }
 
 /// The usage part of a [`WeeklyTimeUse`], and the first day of the week. Silence and pauses are left
@@ -842,6 +912,7 @@ fn read_week(
             ))
         },
     )?;
+    let (unread, not_stated) = read_unread(conn, user_id, start, end)?;
     let mut days = Vec::with_capacity(week.len());
     for (day, totals) in &week {
         let (from, to) = (
@@ -852,6 +923,8 @@ fn read_week(
             date: format_day(conn, *day)?,
             weekday: crate::time_use::weekday_name(*day).to_owned(),
             categories: totals.clone(),
+            unread_seconds: unread.get(day).copied(),
+            unread_not_stated: not_stated.contains(day),
             incomplete: gaps.iter().any(|&(s, e)| s < to && e > from),
         });
     }

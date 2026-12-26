@@ -112,6 +112,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
+| `usage_hours` | How much of an hour one device could not measure |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
 | `usage_status` | When each device last reported usage, and how much of it was refused |
 | `record_views` | [Which moderator opened which part of a user's record](#who-opened-a-record), by UTC day |
@@ -991,7 +992,10 @@ request and is not sent on a schedule. Time use has [a route and a weekly alert 
 by the UTC offset of their latest usage.
 
 - **Days.** Seconds per category over all of the user's devices. A day on which no device reported usage is `null`,
-  shown as unknown, never as zero. A day that a [gap](#gap-ledger) overlaps is marked `incomplete`.
+  shown as unknown, never as zero. A day that a [gap](#gap-ledger) overlaps is marked `incomplete`. `unread_seconds` is
+  the time for which devices ran but could not tell which app was in front, summed over them, or `null` if none said. The
+  text and the console show it from one minute. `unread_not_stated` marks a day with usage from a device that did not
+  say it, as older clients do not.
 - **Outliers.** The usual for a category is its mean per day over the days with usage in the 28 days before the week.
   With fewer than 7 such days there is no usual and no outlier. A day is called out when a category reaches an hour
   and at least twice its usual, or two hours in a category with no usual, as in "Tuesday: 7h 12m social, about four
