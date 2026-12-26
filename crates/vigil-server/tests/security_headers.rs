@@ -46,6 +46,7 @@ async fn every_kind_of_response_has_the_headers() {
     for (path, expected) in [
         ("/", StatusCode::OK),
         ("/key-setup", StatusCode::OK),
+        ("/request/req_1", StatusCode::OK),
         ("/assets/app.js", StatusCode::OK),
         ("/assets/styles.css", StatusCode::OK),
         ("/assets/favicon.svg", StatusCode::OK),
@@ -77,25 +78,52 @@ async fn every_kind_of_response_has_the_headers() {
 
 #[tokio::test]
 async fn the_console_may_use_this_server_only() {
-    let (_, headers, page) = get("/").await;
-    assert_eq!(
-        directives(&headers),
-        [
-            "default-src 'none'",
-            "script-src 'self'",
-            "style-src 'self'",
-            "img-src 'self'",
-            "connect-src 'self'",
-            "form-action 'self'",
-            "base-uri 'none'",
-            "frame-ancestors 'none'",
-        ]
-    );
-    // The policy blocks inline code and styles, so the page must not depend on any.
-    let app = include_str!("../../../web/dist/app.js");
-    for text in [page.as_str(), app] {
-        for inline in ["<style", " style=\"", " onclick=\"", "<script>"] {
-            assert!(!text.contains(inline), "{inline}");
+    for (path, script) in [
+        ("/", include_str!("../../../web/dist/app.js")),
+        (
+            "/request/req_1",
+            include_str!("../../../web/dist/request-page.js"),
+        ),
+    ] {
+        let (_, headers, page) = get(path).await;
+        assert_eq!(
+            directives(&headers),
+            [
+                "default-src 'none'",
+                "script-src 'self'",
+                "style-src 'self'",
+                "img-src 'self'",
+                "connect-src 'self'",
+                "form-action 'self'",
+                "base-uri 'none'",
+                "frame-ancestors 'none'",
+            ]
+        );
+        // The policy blocks inline code and styles, so the page must not depend on any.
+        for text in [page.as_str(), script] {
+            for inline in ["<style", " style=\"", " onclick=\"", "<script>"] {
+                assert!(!text.contains(inline), "{path}: {inline}");
+            }
+        }
+    }
+}
+
+// The text on the page comes from the person who asks, and the page holds the moderator's session.
+#[test]
+fn the_page_for_one_request_never_reads_text_as_html() {
+    for script in [
+        include_str!("../../../web/dist/request-page.js"),
+        include_str!("../../../web/dist/request-details.js"),
+        include_str!("../../../web/dist/approve-panel.js"),
+        include_str!("../../../web/dist/elements.js"),
+    ] {
+        for name in [
+            "innerHTML",
+            "outerHTML",
+            "insertAdjacentHTML",
+            "document.write",
+        ] {
+            assert!(!script.contains(name), "{name}");
         }
     }
 }

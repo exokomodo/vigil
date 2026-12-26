@@ -118,6 +118,7 @@ StateDirectory=vigil-server
 StateDirectoryMode=0700
 ExecStart=/usr/local/bin/vigil-server \
   --listen 127.0.0.1:8080 \
+  --public-address https://vigil.example.org \
   --db /var/lib/vigil-server/vigil.db \
   --bootstrap-token-file /etc/vigil-server/bootstrap-token \
   --metrics-token-file /etc/vigil-server/metrics-token
@@ -446,8 +447,11 @@ echo "$TOPIC"
 
 Subscribe to that topic in the app. An alert
 [says that something happened, not what](./architecture/server.md#what-an-alert-says). `INFO` also sends access
-requests and difficult check-ins. Use `WARN` for problems only. [Alerts](./architecture/server.md#alerts) lists the
-other kinds of channel with their settings, and which addresses are refused.
+requests and difficult check-ins. With `--public-address`, a tap on the alert for a request opens [its
+page](./architecture/server.md#the-page-for-one-request). If your service file has no `--public-address` yet, add it as
+[above](#start-it-with-the-computer), then restart the server. Use `WARN` for problems only.
+[Alerts](./architecture/server.md#alerts) lists the other kinds of channel with their settings, and which addresses are
+refused.
 
 **Test the channel** with the `id` in the answer above:
 

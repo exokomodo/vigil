@@ -12,6 +12,7 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
 | `--mail-account-file` | None | JSON file with the [mail account](#email-from-the-servers-account) that alerts by email are sent from |
+| `--public-address` | None | Where moderators open this server, such as `https://vigil.example.org`. The alert for an access request then [links to its page](#the-page-for-one-request). `https` only, or `http` for a loopback address, and nothing after the host and port. The server does not start with another value |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 | `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650 |
 
@@ -35,6 +36,8 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `main.rs`, `lib.rs` | Startup and shared state |
 | `api.rs` | Router, handlers and authentication |
 | `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
+| `request_page.rs`, `db/assigned_request.rs` | One request, for [the page that an alert links to](#the-page-for-one-request) |
+| `public_address.rs` | The address that links in alerts start with |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
@@ -131,7 +134,7 @@ All routes are registered in `build_router` in `api.rs`.
 
 | Group | Routes | Authentication |
 | --- | --- | --- |
-| Console | `/`, `/key-setup`, `/assets/*`, `/favicon.ico` | None |
+| Console | `/`, `/request/{id}`, `/key-setup`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
@@ -193,7 +196,7 @@ go only to the server's log, without user content. `tests/rejected_input.rs` che
 
 | Response | What the policy allows |
 | --- | --- |
-| `/` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
+| `/`, `/request/{id}` | Scripts, styles, images, requests and form submissions, all to this server only. No inline script or style |
 | `/key-setup` | Its own script and style, and no requests or form submissions |
 | Everything else | Nothing |
 
@@ -314,6 +317,23 @@ characters out of the reason that a shell or a terminal could act on, and shows 
 it sends a pasted grant it checks that it fits the device and scope of the request and has not expired. It refuses
 text that looks like a private key without sending or repeating it. It does not approve a request to unenroll.
 
+#### The page for one request
+
+`/request/{id}` shows one access request on a page made for a phone. The alert for a request links to it if the operator
+set `--public-address`.
+
+- **The link gives no access.** It holds only the request ID. The page asks for a sign-in, or uses the session that the
+  console has in this browser, and then gets the request from `GET /api/v1/mod/requests/{id}`. A session lasts as long
+  as any other.
+- **A request of somebody else's user looks like one that does not exist.** Both get the same 404. Without a session both
+  get the same 401. Opening a request counts as [a view of the record](#who-opened-a-record).
+- **It shows** who asks, on which device, for what, for how long and why, and marks a whole site differently from a single
+  name. After an answer it shows what the grant allowed and until when, which can be less than was asked. The server does
+  not record whether the device has the grant, and the page says so.
+- **Answering is the same as in the console**, with the same route. Deny needs a confirmation. Approve needs a grant that
+  was signed with `vigilctl` on a computer and pasted into the page. No key is used or stored on the phone (#270).
+- A `viewer` can read the request and gets no buttons.
+
 #### Console errors
 
 `web/src/failure-messages.ts` picks what the console says about a failed request, from what the person was doing and
@@ -384,9 +404,9 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
 | `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
-| None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
+| None | None of the above. A route for one user or device returns 403, the one for a single access request 404, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
 still sends the former `auto_assign_primary` option has it ignored.
@@ -960,8 +980,9 @@ STARTTLS or TLS, and `smtp` for email without encryption. No route can change th
 
 Channels are third-party services, so an alert only says that something happened. It carries the kind,
 the severity, the time, the device ID (`portal` for a check-in), the user ID and a line telling the
-moderator to sign in to the console. The server has no configured public address, so that line is not a
-link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
+moderator to sign in to the console. For an access request, the link to
+[its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
+gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`.

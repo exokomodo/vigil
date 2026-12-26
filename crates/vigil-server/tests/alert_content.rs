@@ -56,6 +56,11 @@ impl Drop for Harness {
 }
 
 async fn harness() -> Harness {
+    harness_at(None).await
+}
+
+/// A server whose operator set `public_address`.
+async fn harness_at(public_address: Option<&str>) -> Harness {
     let typed = random("typed");
     let db = Database::open_in_memory(generate_master_key()).expect("db");
     let clock = Arc::new(ManualServerClock::new(T0));
@@ -97,12 +102,12 @@ async fn harness() -> Harness {
     })
     .expect("device");
 
-    let state = Arc::new(AppState::with_components(
-        db,
-        ServerKeypair::generate(),
-        clock.clone(),
-        dispatcher,
-    ));
+    let mut state =
+        AppState::with_components(db, ServerKeypair::generate(), clock.clone(), dispatcher);
+    if let Some(address) = public_address {
+        state = state.with_public_address(address.parse().expect("address"));
+    }
+    let state = Arc::new(state);
     let (addr, server) =
         spawn_http_server(Arc::clone(&state), "127.0.0.1:0".parse().expect("addr"))
             .await
@@ -283,22 +288,40 @@ async fn check_in_alerts_carry_no_note_and_say_they_are_check_ins() {
 
 #[tokio::test]
 async fn access_request_alert_carries_no_reason_or_scope() {
-    let h = harness().await;
-    let body = serde_json::to_vec(&serde_json::json!({
-        "requested_scope": h.typed,
-        "requested_ttl_s": 600,
-        "user_reason": h.typed,
-    }))
-    .expect("body");
-    assert_eq!(
-        h.post_signed("/api/v1/access-requests", body).await,
-        StatusCode::CREATED
-    );
+    let address = "https://vigil.example.test";
+    for public_address in [None, Some(address)] {
+        let h = harness_at(public_address).await;
+        let body = serde_json::to_vec(&serde_json::json!({
+            "requested_scope": h.typed,
+            "requested_ttl_s": 600,
+            "user_reason": h.typed,
+        }))
+        .expect("body");
+        assert_eq!(
+            h.post_signed("/api/v1/access-requests", body).await,
+            StatusCode::CREATED
+        );
 
-    let alerts = h.take_alerts();
-    assert_eq!(kinds(&alerts), ["ACCESS_REQUEST_SUBMITTED"]);
-    assert_eq!(alerts[0].device_id, DEVICE);
-    assert_eq!(metadata_keys(&alerts[0]), ["request_id"]);
+        let alerts = h.take_alerts();
+        assert_eq!(kinds(&alerts), ["ACCESS_REQUEST_SUBMITTED"]);
+        assert_eq!(alerts[0].device_id, DEVICE);
+        assert_eq!(metadata_keys(&alerts[0]), ["request_id"]);
+
+        let request_id = alerts[0].metadata["request_id"].as_str().expect("ID");
+        let link = public_address.map(|address| format!("{address}/request/{request_id}"));
+        assert_eq!(alerts[0].link, link);
+        for text in [
+            ntfy_body(&alerts[0]),
+            smtp_body(&alerts[0]),
+            signal_message(&alerts[0]),
+            matrix_payload(&alerts[0]).to_string(),
+        ] {
+            match &link {
+                Some(link) => assert!(text.contains(link)),
+                None => assert!(!text.contains("://")),
+            }
+        }
+    }
 }
 
 #[tokio::test]

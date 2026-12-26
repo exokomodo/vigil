@@ -609,6 +609,8 @@ fn remaining_calls() -> Vec<Call> {
     .map(|list| call(Method::GET, format!("mod/{list}"), Value::Null))
     .collect();
     calls.extend([
+        // It answers 404, not 403, without an assignment. `request_page.rs` tests that.
+        call(Method::GET, format!("mod/requests/{REQUEST}"), Value::Null),
         call(Method::POST, "mod/logout", json!({})),
         call(Method::POST, "mod/logout-all", json!({})),
         call(Method::POST, "mod/users", json!({ "display_name": "New" })),
@@ -775,7 +777,8 @@ async fn every_route_that_shows_a_record_records_the_view() {
     for call in reads.filter(|c| c.method == Method::GET) {
         let h = harness().await;
         assert_eq!(send(&h, Some(OTHER), &call).await.is_success(), {
-            !call.path.contains(SAM) && !call.path.contains(DEVICE) && !call.path.contains(UDID)
+            let of_sam = [SAM, DEVICE, UDID, REQUEST];
+            !of_sam.iter().any(|id| call.path.contains(id))
         });
         assert!(recorded_views(&h).iter().all(|(user, ..)| user == ALEX));
 

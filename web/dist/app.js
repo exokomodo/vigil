@@ -6,7 +6,7 @@ import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
 import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
-import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
+import { HttpError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { looksLikeVigilKey } from "./key-text.js";
@@ -14,6 +14,7 @@ import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
 import { setupTableScroll } from "./table-scroll.js";
@@ -86,22 +87,7 @@ function triageBadgeClass(severity) {
     return "badge badge-info";
 }
 async function apiFetch(path, init = {}, token = sessionToken) {
-    const headers = new Headers(init.headers);
-    headers.set("Content-Type", init.body instanceof Blob ? "application/octet-stream" : "application/json");
-    if (token) {
-        headers.set("Authorization", `Bearer ${token}`);
-    }
-    const resp = await fetch(path, { ...init, headers }).catch(() => {
-        throw new NoAnswerError();
-    });
-    if (!resp.ok) {
-        const body = await resp.text().catch(() => "");
-        throw new HttpError(resp.status, body);
-    }
-    // The parser's own error repeats part of the answer, which can hold a token.
-    return (await resp.json().catch(() => {
-        throw new NoAnswerError("the answer could not be read");
-    }));
+    return serverRequest(path, init, token);
 }
 // Every request of the user view goes through here, so that nothing of a session stays once it has ended.
 async function userFetch(path, init = {}) {

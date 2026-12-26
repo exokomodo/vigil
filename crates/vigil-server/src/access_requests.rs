@@ -159,6 +159,10 @@ pub(crate) async fn submit(
                 now,
                 &AlertDetails::AccessRequest {
                     request_id: record.id.clone(),
+                    link: state
+                        .public_address
+                        .as_ref()
+                        .map(|address| address.request_page(&record.id)),
                 },
             ),
         )

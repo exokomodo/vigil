@@ -18,7 +18,7 @@ export async function denyRequest(asked, page) {
         });
     }
     catch (err) {
-        page.setStatus(reportFailure("deny_request", err), true);
+        page.setStatus((page.explain ?? reportFailure)("deny_request", err), true);
         return;
     }
     await page.reload(`Denied the request for ${asked.requested_scope}`);
@@ -44,7 +44,7 @@ export async function approveRequest(asked, pasted, page) {
         });
     }
     catch (err) {
-        page.setStatus(reportFailure("approve_request", err), true);
+        page.setStatus((page.explain ?? reportFailure)("approve_request", err), true);
         return "failed";
     }
     await page.reload(`${checked.onlyName === null ? `Approved the request for ${asked.requested_scope}` : `Approved only ${checked.onlyName}`} until ${localTime(checked.expiresAt)}. The device gets it at its next check-in`);

@@ -231,6 +231,11 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/key-setup", get(web::key_setup))
         .route("/assets/key-setup.js", get(web::key_setup_js))
         .route("/assets/key-text.js", get(web::key_text_js))
+        .route("/request/{id}", get(web::request_page))
+        .route("/assets/request-page.js", get(web::request_page_js))
+        .route("/assets/request-details.js", get(web::request_details_js))
+        .route("/assets/server-request.js", get(web::server_request_js))
+        .route("/assets/elements.js", get(web::elements_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
         .route("/api/v1/health/ready", get(health_ready))
@@ -378,6 +383,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::policy_compare::routes())
         .merge(held_passcodes::routes())
         .merge(release::routes())
+        .merge(crate::request_page::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
         .with_state(state)
 }

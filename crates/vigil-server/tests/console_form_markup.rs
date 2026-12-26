@@ -3,6 +3,7 @@
 
 const CONSOLE_PAGE: &str = include_str!("../../../web/dist/index.html");
 const KEY_SETUP_PAGE: &str = include_str!("../../../web/dist/key-setup.html");
+const REQUEST_PAGE: &str = include_str!("../../../web/dist/request.html");
 
 fn opening_tags_in<'a>(page: &'a str, element: &str) -> Vec<&'a str> {
     page.split(&format!("<{element} "))
@@ -210,4 +211,22 @@ fn key_setup_page_labels_controls_code_blocks_and_live_regions() {
     }
     assert!(KEY_SETUP_PAGE.contains("<div role=\"status\">"));
     assert!(KEY_SETUP_PAGE.contains("<div role=\"alert\">"));
+}
+
+#[test]
+fn the_page_for_one_request_has_the_sign_in_form_of_the_console() {
+    let sign_in = |page| -> Vec<[&str; 4]> {
+        opening_tags_in(page, "input")
+            .into_iter()
+            .map(|tag| ["id", "name", "type", "autocomplete"].map(|name| attribute(tag, name)))
+            .collect()
+    };
+    let inputs = sign_in(REQUEST_PAGE);
+    assert_eq!(inputs, sign_in(CONSOLE_PAGE)[..2]);
+    assert_eq!(REQUEST_PAGE.matches("<label>").count(), inputs.len());
+    for form in opening_tags_in(REQUEST_PAGE, "form") {
+        assert_eq!(attribute(form, "method"), "post", "<form {form}>");
+    }
+    assert!(REQUEST_PAGE.contains("<div role=\"status\">"));
+    assert!(REQUEST_PAGE.contains("<div role=\"alert\">"));
 }

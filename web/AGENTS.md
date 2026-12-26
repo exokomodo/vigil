@@ -9,7 +9,7 @@ not part of the homepage.
 
 | | Console | Homepage |
 | --- | --- | --- |
-| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/key-setup.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
+| Source | `web/src/*.ts`, `web/dist/index.html`, `web/dist/request.html`, `web/dist/key-setup.html`, `web/dist/styles.css`, `web/dist/favicon.svg` | `site/index.html`, with its CSS inside |
 | Build step | `make build/web`, then rebuild the server | None |
 | Served by | `vigil-server`, which embeds the files in `web/dist/` | nginx, after a merge to `main` ([how](../docs/site-deployment.md)) |
 | Look at it with | `make demo` | `make serve/site` |
@@ -80,6 +80,13 @@ before you add anything, and reuse what is there.
 - **Say plainly what happened.** The reader may be a pastor or a parent, not an engineer. Word every failed request
   with `reportFailure` from `web/src/failure-messages.ts`, and never put an error or the server's text on the page. It
   sends the technical part to the browser console, without the server's text where a password or a code is involved.
+
+## Page for one request
+
+`web/src/request-page.ts` is the page that an alert links to, at `/request/{id}`. It is made for a phone and loads only
+what it needs, so do not import `app.ts` or a module of a console section. Everything on it is set as plain text with
+`textEl` from `web/src/elements.ts`, and a test refuses `innerHTML` in its scripts. It has no **Refresh Dashboard**
+button, so its failures have wordings of their own in `failure-messages.ts`.
 
 ## Key setup page
 

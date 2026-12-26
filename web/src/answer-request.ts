@@ -10,6 +10,8 @@ export interface AnswerConsole {
   setStatus: (message: string, isError?: boolean) => void;
   // Loads the dashboard and shows the notice once it is loaded, so the result stays visible.
   reload: (notice: string) => Promise<void>;
+  // Words a failed answer, for a page on which the advice of the dashboard does not fit.
+  explain?: (action: "deny_request" | "approve_request", err: unknown) => string;
 }
 
 function resolvePath(id: string): string {
@@ -28,7 +30,7 @@ export async function denyRequest(asked: RequestedAccess, page: AnswerConsole): 
       body: JSON.stringify({ approve: false }),
     });
   } catch (err) {
-    page.setStatus(reportFailure("deny_request", err), true);
+    page.setStatus((page.explain ?? reportFailure)("deny_request", err), true);
     return;
   }
   await page.reload(`Denied the request for ${asked.requested_scope}`);
@@ -65,7 +67,7 @@ export async function approveRequest(
       body: JSON.stringify({ approve: true, grant_envelope: checked.envelope }),
     });
   } catch (err) {
-    page.setStatus(reportFailure("approve_request", err), true);
+    page.setStatus((page.explain ?? reportFailure)("approve_request", err), true);
     return "failed";
   }
   await page.reload(

@@ -2,6 +2,7 @@
 // The passcode is only in memory and in one element of the page. Never put it in a request, a URL,
 // storage, a log or an input: a password manager could offer a saved input value at sign-in.
 
+import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { createPasscode, type PasscodeKind } from "./passcode.js";
 import { isoTime, localDay, timeTitle } from "./readable.js";
@@ -641,35 +642,9 @@ function find<T extends HTMLElement>(id: string): T {
   return el as T;
 }
 
-export function textEl<K extends keyof HTMLElementTagNameMap>(
-  tag: K,
-  text: string,
-  className = ""
-): HTMLElementTagNameMap[K] {
-  const el = document.createElement(tag);
-  el.textContent = text;
-  el.className = className;
-  return el;
-}
-
 function bulletList(items: string[]): HTMLElement {
   const el = document.createElement("ul");
   el.append(...items.map((item) => textEl("li", item)));
-  return el;
-}
-
-export function button(
-  label: string,
-  action: () => void | Promise<void>,
-  isPrimary = false
-): HTMLButtonElement {
-  const el = textEl("button", label, isPrimary ? "btn btn-primary" : "btn");
-  el.type = "button";
-  el.addEventListener("click", () => {
-    if (el.getAttribute("aria-busy") === "true") return;
-    el.setAttribute("aria-busy", "true");
-    void Promise.resolve(action()).finally(() => el.removeAttribute("aria-busy"));
-  });
   return el;
 }
 

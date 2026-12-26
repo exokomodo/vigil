@@ -118,6 +118,35 @@ const WORDINGS = {
             409: "The request was not approved. It was already answered, this grant was used before, or the device only takes grants from another moderator. Press Refresh Dashboard to see if it is still open.",
         },
     },
+    load_request: {
+        failed: "Could not load this request.",
+        view: "mod",
+        byStatus: {
+            401: "Sign in to see this request.",
+            404: "There is no request here that you can open. Check that the link is complete, and that you signed in with the right account.",
+        },
+    },
+    deny_opened_request: {
+        failed: "The request was not denied.",
+        view: "mod",
+        unsure: "the request was denied",
+        byStatus: {
+            401: "The request was not denied, because your session has ended. Sign in, then answer again.",
+            404: "The request was not denied, because it no longer exists.",
+            409: "Your answer was not saved, because this request was already answered.",
+        },
+    },
+    approve_opened_request: {
+        failed: "The request was not approved.",
+        view: "mod",
+        unsure: "the request was approved",
+        byStatus: {
+            400: "The request was not approved. The grant has to be signed with your own key, still be valid, and not last longer than Vigil allows. Sign a new one.",
+            401: "The request was not approved, because your session has ended. Sign in, then paste the grant again.",
+            404: "The request was not approved, because it no longer exists.",
+            409: "The request was not approved. It was already answered, this grant was used before, or the device only takes grants from another moderator.",
+        },
+    },
     upload_list: {
         failed: "The list of sites was not uploaded, and the rules were not published.",
         view: "mod",

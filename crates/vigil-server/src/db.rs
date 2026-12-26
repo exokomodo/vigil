@@ -1,5 +1,6 @@
 //! `SQLite` WAL persistence layer implementing Design 0001 Section 4.4 schema.
 
+mod assigned_request;
 mod category_lists;
 mod cross_check;
 mod gaps;
@@ -31,6 +32,7 @@ mod held_passcodes;
 mod journal;
 mod log_chain;
 
+pub use assigned_request::AssignedRequest;
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
