@@ -1,8 +1,30 @@
-//! One access request with the names that its page shows.
+//! Access requests as the moderators of their users see them, with what became of the grant.
 
-use rusqlite::{OptionalExtension, params};
+use rusqlite::{OptionalExtension, Row, params};
 
-use super::{AccessRequestRecord, Database, DbError, from_i64, map_access_request};
+use super::{AccessRequestRecord, Database, DbError, from_i64, map_access_request, to_i64};
+
+/// A stored grant that approved a request.
+#[derive(Debug)]
+pub struct StoredApproval {
+    /// Scope as stored.
+    pub scope_json: String,
+    /// When the grant ends.
+    pub expires_at: u64,
+    /// When the device first fetched the grant, if this server saw it.
+    pub fetched_at: Option<u64>,
+    /// When the device reported that it does not apply the grant.
+    pub refused_at: Option<u64>,
+}
+
+/// An approved request with its grant.
+#[derive(Debug)]
+pub struct ApprovedRequest {
+    /// The request.
+    pub request: AccessRequestRecord,
+    /// The grant that approved it.
+    pub granted: StoredApproval,
+}
 
 /// An access request as one of the user's moderators sees it.
 #[derive(Debug)]
@@ -13,10 +35,26 @@ pub struct AssignedRequest {
     pub user_name: String,
     /// Name of the device that the request is for.
     pub device_name: String,
+    /// When the device last sent a heartbeat.
+    pub device_last_seen: Option<u64>,
     /// Role of the moderator for this user.
     pub role: String,
-    /// Stored scope and end of the grant that approved the request.
-    pub granted: Option<(String, u64)>,
+    /// The grant that approved the request.
+    pub granted: Option<StoredApproval>,
+}
+
+/// Read the columns `scope_json`, `expires_at`, `fetched_at` and `refused_at`, starting at `first`.
+fn map_approval(r: &Row<'_>, first: usize) -> rusqlite::Result<Option<StoredApproval>> {
+    let Some(scope_json) = r.get(first)? else {
+        return Ok(None);
+    };
+    let time = |column| Ok::<_, rusqlite::Error>(r.get::<_, Option<i64>>(column)?.map(from_i64));
+    Ok(Some(StoredApproval {
+        scope_json,
+        expires_at: from_i64(r.get(first + 1)?),
+        fetched_at: time(first + 2)?,
+        refused_at: time(first + 3)?,
+    }))
 }
 
 impl Database {
@@ -36,27 +74,61 @@ impl Database {
         conn.query_row(
             "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
-                    ar.resolved_at, u.display_name, d.name, a.role, g.scope_json, g.expires_at
+                    ar.resolved_at, u.display_name, d.name, a.role, d.last_heartbeat_at,
+                    g.scope_json, g.expires_at, p.fetched_at, p.refused_at
                FROM access_requests ar
                JOIN moderator_assignments a ON a.user_id = ar.user_id AND a.moderator_id = ?2
                JOIN users u ON u.id = ar.user_id
                JOIN devices d ON d.id = ar.device_id
                LEFT JOIN unlock_grants g ON g.id = ar.grant_id
+               LEFT JOIN grant_pickups p ON p.grant_id = g.id
               WHERE ar.id = ?1",
             params![request_id, moderator_id],
             |r| {
-                let scope: Option<String> = r.get(14)?;
-                let expires_at: Option<i64> = r.get(15)?;
                 Ok(AssignedRequest {
                     request: map_access_request(r)?,
                     user_name: r.get(11)?,
                     device_name: r.get(12)?,
                     role: r.get(13)?,
-                    granted: scope.zip(expires_at.map(from_i64)),
+                    device_last_seen: r.get::<_, Option<i64>>(14)?.map(from_i64),
+                    granted: map_approval(r, 15)?,
                 })
             },
         )
         .optional()
         .map_err(DbError::from)
+    }
+
+    /// Approved requests of the users that `moderator_id` is assigned to in any role, whose grant has not
+    /// ended at `now`. The newest approval comes first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_running_approvals(
+        &self,
+        moderator_id: &str,
+        now: u64,
+    ) -> Result<Vec<ApprovedRequest>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
+                    ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
+                    ar.resolved_at, g.scope_json, g.expires_at, p.fetched_at, p.refused_at
+               FROM access_requests ar
+               JOIN moderator_assignments a ON a.user_id = ar.user_id AND a.moderator_id = ?1
+               JOIN unlock_grants g ON g.id = ar.grant_id
+               LEFT JOIN grant_pickups p ON p.grant_id = g.id
+              WHERE ar.status = 'approved' AND g.expires_at > ?2
+              ORDER BY ar.resolved_at DESC, ar.id",
+        )?;
+        let rows = stmt.query_map(params![moderator_id, to_i64(now)], |r| {
+            let request = map_access_request(r)?;
+            Ok(map_approval(r, 11)?.map(|granted| ApprovedRequest { request, granted }))
+        })?;
+        rows.filter_map(Result::transpose)
+            .collect::<Result<_, _>>()
+            .map_err(DbError::from)
     }
 }

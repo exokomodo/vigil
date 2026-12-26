@@ -1,6 +1,7 @@
 // Puts one access request and its answer into words. Names, sites and reasons come from the person who asks,
 // so the page shows everything here as plain text.
 
+import { type GrantedAccess, pickup } from "./grant-pickup.js";
 import { type RequestedAccess, readScope, wholeSiteName } from "./grant-text.js";
 import { localTime, scopeText } from "./readable.js";
 
@@ -15,8 +16,9 @@ export interface OpenedRequest {
   device_name: string;
   moderator_id: string;
   may_answer: boolean;
-  // What an approval allowed. `scope` is null if the server cannot read it.
-  granted: { scope: { type: string; value?: string } | null; expires_at: number } | null;
+  // When the device last checked in, or null if it never did.
+  device_last_seen: number | null;
+  granted: GrantedAccess | null;
 }
 
 export interface AskedFor {
@@ -52,7 +54,7 @@ export function askedFor(requested: string): AskedFor {
   return { name, reach: "This is about the whole device, not one site.", label: "Whole device", tone: "badge-bad" };
 }
 
-function grantedText(granted: NonNullable<OpenedRequest["granted"]>): string {
+function grantedText(granted: GrantedAccess): string {
   if (granted.scope === null) return "It is unknown what was allowed.";
   const { type, value } = granted.scope;
   const { name, reach } = askedFor(value === undefined ? type : `${type}:${value}`);
@@ -78,13 +80,11 @@ export function answerLines(opened: OpenedRequest, nowSecs: number): string[] {
   if (request.status === "denied") return ["Denied.", answered];
   if (request.status !== "approved") return [`Vigil does not know the state "${request.status}" of this request.`, answered];
   if (granted === null) return ["Approved. It is unknown for how long.", answered];
-  if (granted.expires_at <= nowSecs) {
-    return [`Approved until ${localTime(granted.expires_at)}. That time is over.`, grantedText(granted), answered];
-  }
+  const over = granted.expires_at <= nowSecs ? " That time is over." : "";
   return [
-    `Approved until ${localTime(granted.expires_at)}.`,
+    `Approved until ${localTime(granted.expires_at)}.${over}`,
     grantedText(granted),
-    "The device gets it at its next check-in. This page cannot see whether it already has.",
+    pickup(granted, opened.device_last_seen, nowSecs).text,
     answered,
   ];
 }

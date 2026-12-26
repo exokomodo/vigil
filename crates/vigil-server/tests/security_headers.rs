@@ -114,6 +114,7 @@ fn the_page_for_one_request_never_reads_text_as_html() {
     for script in [
         include_str!("../../../web/dist/request-page.js"),
         include_str!("../../../web/dist/request-details.js"),
+        include_str!("../../../web/dist/grant-pickup.js"),
         include_str!("../../../web/dist/approve-panel.js"),
         include_str!("../../../web/dist/elements.js"),
     ] {

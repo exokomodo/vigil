@@ -9,6 +9,7 @@ import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
+import { runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { looksLikeVigilKey } from "./key-text.js";
@@ -202,6 +203,7 @@ async function loadDashboard(notice) {
         syncOfflineRoleControls(users);
         renderDevices(data.devices, data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? []);
         renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
+        byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, data.devices, Date.now() / 1000);
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
         publishRules.show(data.moderator_id, users, data.devices);
@@ -259,6 +261,7 @@ function renderModeratorUnavailable() {
     renderTimeUse("mod", undefined, "The week of time use is unknown, because the console could not load.");
     byId("devices-tbody").innerHTML = mutedRow(6, "Could not load devices.");
     byId("requests-list").innerHTML = mutedText("Could not load access requests.");
+    byId("approvals-list").innerHTML = mutedText("Could not load approvals, so it is unknown whether the devices have them.");
     byId("events-tbody").innerHTML = mutedRow(5, "Could not load tamper events.");
 }
 function userRoles(users) {

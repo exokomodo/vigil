@@ -13,7 +13,7 @@ use tokio::sync::watch;
 use tokio::task::JoinSet;
 use vigil_core::{
     MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
-    refuse_unlisted_sites, render_mobileconfig,
+    next_heartbeat_wait, refuse_unlisted_sites, render_mobileconfig,
 };
 #[cfg(unix)]
 use vigil_daemon::browser_link;
@@ -683,7 +683,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 if report.more_to_report {
                     FOLLOW_UP_DELAY
                 } else {
-                    interval
+                    next_heartbeat_wait(interval, report.next_heartbeat_sec)
                 }
             }
             Err(err) => {

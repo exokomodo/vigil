@@ -30,6 +30,7 @@ const REQUEST_PAGE_HTML: &str = include_str!("../../../web/dist/request.html");
 const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
 const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
 const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
+const GRANT_PICKUP_JS: &str = include_str!("../../../web/dist/grant-pickup.js");
 const ELEMENTS_JS: &str = include_str!("../../../web/dist/elements.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
@@ -269,6 +270,11 @@ pub async fn request_details_js() -> Response {
 /// Serve the module that sends requests to this server.
 pub async fn server_request_js() -> Response {
     script(SERVER_REQUEST_JS)
+}
+
+/// Serve the module that says whether a device has a grant.
+pub async fn grant_pickup_js() -> Response {
+    script(GRANT_PICKUP_JS)
 }
 
 /// Serve the module that creates elements from plain text.

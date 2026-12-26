@@ -498,6 +498,7 @@ fn a_heartbeat_answer_needs_the_pinned_server_and_a_time_from_after_the_request(
         "answered_after_secs": 0,
         "wall_unix_ts": NOW + 600,
         "active_policy_version": 3,
+        "heartbeat_interval_sec": 900,
         "grant_uses": {},
     });
     let data = accept(vigil_ffi_verify_heartbeat_answer, &request);
@@ -510,6 +511,16 @@ fn a_heartbeat_answer_needs_the_pinned_server_and_a_time_from_after_the_request(
     let current = with(&request, "active_policy_version", 4);
     let data = accept(vigil_ffi_verify_heartbeat_answer, &current);
     assert_eq!(data["fetch_policy"], false);
+    assert_eq!(data["next_heartbeat_sec"], 900);
+    // The server can ask for a shorter wait only, and not for one below a minute.
+    for (asked, wait) in [(60, 60), (0, 60), (86_400, 900)] {
+        let answer = with(&request["answer"], "next_heartbeat_sec", asked);
+        let data = accept(
+            vigil_ffi_verify_heartbeat_answer,
+            &with(&request, "answer", answer),
+        );
+        assert_eq!(data["next_heartbeat_sec"], wait, "{asked}");
+    }
 
     let stranger = ServerKeypair::generate();
     let good = &request["answer"];
@@ -563,6 +574,7 @@ fn answered(server: &ServerKeypair, clock: &Value, asked_at: u64, server_unix_ts
         "answered_after_secs": 5,
         "wall_unix_ts": server_unix_ts,
         "active_policy_version": 4,
+        "heartbeat_interval_sec": 900,
         "grant_uses": {},
     })
 }
@@ -846,11 +858,16 @@ fn a_grant_needs_the_pinned_moderator_this_device_and_its_time() {
                 false,
             ),
         ] {
-            let refusal = refuse(function, &with(&request, field, value), code);
+            let refusal = refuse(function, &with(&request, field, value.clone()), code);
             if reported {
                 assert_eq!(refusal["tamper_kind"], "POLICY_ROLLBACK_ATTEMPT");
                 assert_eq!(refusal["tamper_severity"], "HIGH_TAMPER");
                 assert_eq!(refusal["tamper_metadata"]["reason"], "grant_not_applied");
+                let digest = &refusal["tamper_metadata"]["grant_payload_sha256"];
+                assert_eq!(digest.is_string(), value.get("payload_jcs").is_some());
+                if value["payload_jcs"] == request["envelope"]["payload_jcs"] {
+                    assert_eq!(digest, &data["payload_sha256_hex"]);
+                }
             } else {
                 assert_eq!(refusal.get("tamper_kind"), None, "{code}");
             }
