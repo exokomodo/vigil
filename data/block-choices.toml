@@ -20,7 +20,7 @@ id = "gambling"
 name = "Gambling and sports betting"
 categories = ["gambling"]
 covers = "Websites for sports betting, casinos, poker, lotteries, bingo and paid fantasy sports."
-leaves_open = "Betting apps, games with paid chances, trading apps, and bets made in a chat or in person."
+leaves_open = "Betting apps, games with paid chances, trading apps, and bets made in a chat or in person. Searches for a place to bet as well, unless the browser extension is set to block them."
 
 [[choices]]
 id = "filter-bypass"

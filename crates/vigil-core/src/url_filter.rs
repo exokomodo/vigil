@@ -683,6 +683,38 @@ mod tests {
         );
     }
 
+    #[derive(Deserialize)]
+    struct SearchCases {
+        list: String,
+        blocked: Vec<String>,
+        open: Vec<String>,
+    }
+
+    /// `browser-ext/tests/filter.test.mjs` reads the same cases.
+    #[test]
+    fn gambling_terms_block_looking_for_a_bet_and_leave_sports_and_help_open() {
+        let cases: SearchCases =
+            serde_json::from_str(include_str!("../testdata/gambling_searches.json"))
+                .expect("cases");
+        let mut policy = sample_policy();
+        policy.keywords.search_query_deny_lists = vec![cases.list];
+        let eval = UrlFilterEvaluator::new(policy);
+        let clock = ClockHealth::Verified { trusted_now: 1_000 };
+        let allowed = |search: &str| {
+            let search = search.replace(' ', "+");
+            eval.evaluate_url(&format!("https://www.google.com/search?q={search}"), clock)
+                .is_allowed()
+        };
+
+        assert!(!cases.blocked.is_empty() && !cases.open.is_empty());
+        for search in &cases.blocked {
+            assert!(!allowed(search), "left open: {search}");
+        }
+        for search in &cases.open {
+            assert!(allowed(search), "blocked: {search}");
+        }
+    }
+
     #[test]
     fn honors_active_grants_and_fails_closed_on_clock_tamper() {
         let allow_reddit = UnlockGrant {

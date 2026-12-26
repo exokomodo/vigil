@@ -18,10 +18,49 @@ const samplePolicy = {
   dom_safe_mode_selectors: [".custom-explicit-banner"],
 };
 
+const readJson = (path) => JSON.parse(fs.readFileSync(new URL(path, import.meta.url), "utf8"));
+
+// crates/vigil-core/src/url_filter.rs reads the same cases.
+const gamblingSearches = readJson("../../crates/vigil-core/testdata/gambling_searches.json");
+
+/** The lists in data/explicit-terms.toml, which holds one term per line. */
+function termsInDataFile() {
+  const file = new URL("../../data/explicit-terms.toml", import.meta.url);
+  const lists = {};
+  let terms = null;
+  for (const line of fs.readFileSync(file, "utf8").split("\n")) {
+    const header = /^\[lists\.([a-z0-9-]+)\]$/.exec(line);
+    if (header) {
+      terms = lists[header[1]] = [];
+    } else if (/^ +"/.test(line)) {
+      terms.push(JSON.parse(line.trim().replace(/,$/, "")));
+    }
+  }
+  return lists;
+}
+
 for (const [label, mod] of [
   ["dist/filter.js", distFilter],
   ["src/filter.ts", tsFilter],
 ]) {
+  test(`[${label}] has the search terms of data/explicit-terms.toml`, () => {
+    assert.deepEqual(mod.BUILTIN_KEYWORD_LISTS, termsInDataFile());
+  });
+
+  test(`[${label}] blocks looking for a bet and leaves sports and help open`, () => {
+    const { list, blocked, open } = gamblingSearches;
+    const policy = { search_query_deny_lists: [list] };
+    const clock = { trustedNow: 1_500, clockTampered: false };
+    const allowed = (search) => {
+      const url = new URL("https://www.google.com/search");
+      url.searchParams.set("q", search);
+      return mod.evaluateUrl(url.href, policy, [], clock).allowed;
+    };
+    assert.ok(blocked.length > 0 && open.length > 0);
+    assert.deepEqual(blocked.filter(allowed), []);
+    assert.deepEqual(open.filter((search) => !allowed(search)), []);
+  });
+
   test(`[${label}] blocks URL paths including percent-encoding and case variants`, () => {
     const clock = { trustedNow: 1_500, clockTampered: false };
 

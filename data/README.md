@@ -3,8 +3,8 @@
 This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 
 - `safesearch.toml` — DNS SafeSearch and Restricted Mode rewrite targets (Google, YouTube, Bing, DuckDuckGo, Pixabay).
-- `explicit-terms.toml` — Baseline `CC0-1.0` search-query keyword deny lists (`cc0-explicit-terms-v1`, `cc0-bypass-terms-v1`).
-- `content-categories.toml` — What a finding of on-device content analysis can be about. Every keyword list names one of these categories. They are not categories of apps.
+- `explicit-terms.toml` — Baseline `CC0-1.0` search-query keyword deny lists (`cc0-explicit-terms-v1`, `cc0-bypass-terms-v1`, `cc0-gambling-terms-v1`).
+- `content-categories.toml` — What a finding of on-device content analysis can be about. A keyword list names one of these categories, unless none fits. They are not categories of apps.
 - `app-categories.toml` — Categories of foreground apps for usage reports. No client reports usage yet.
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.
 - `shared-domains.toml` — Hosting domains under which anybody can have a site. A request for everything under one is refused.

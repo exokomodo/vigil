@@ -661,9 +661,13 @@ mod tests {
         let keywords: KeywordLists =
             toml::from_str(include_str!("../../../data/explicit-terms.toml")).expect("keywords");
         assert!(!keywords.lists.is_empty());
-        for (name, list) in keywords.lists {
-            assert!(list.category.is_some(), "{name}");
-        }
+        let without_category: Vec<String> = keywords
+            .lists
+            .into_iter()
+            .filter(|(_, list)| list.category.is_none())
+            .map(|(name, _)| name)
+            .collect();
+        assert_eq!(without_category, ["cc0-gambling-terms-v1"]);
     }
 
     const STATES: [ContentAnalysisState; 5] = [

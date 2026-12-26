@@ -28,7 +28,7 @@
     "search_query_deny_lists": {
       "type": "array",
       "items": { "type": "string" },
-      "description": "Named CC0 keyword deny lists (e.g., cc0-explicit-terms-v1)."
+      "description": "Named CC0 keyword deny lists: cc0-explicit-terms-v1, cc0-bypass-terms-v1, cc0-gambling-terms-v1. Setting this replaces the default, cc0-explicit-terms-v1."
     },
     "custom_search_terms": {
       "type": "array",
