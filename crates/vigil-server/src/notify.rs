@@ -31,6 +31,7 @@ use crate::db::{AlertChannelRecord, Database};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
 };
+use crate::email_alerts::{MailAccount, SERVER_EMAIL, read_config};
 
 type HmacSha256 = Hmac<Sha256>;
 
@@ -653,6 +654,11 @@ impl SmtpNotifier {
         })
     }
 
+    /// The mail server that this sends through.
+    pub(crate) const fn mail_server(&self) -> &Destination {
+        &self.destination
+    }
+
     /// TLS settings that check the certificate against the configured host, not the address used.
     fn tls(&self) -> Result<Tls, NotifyError> {
         let parameters = || TlsParameters::new(self.destination.host().to_owned());
@@ -664,19 +670,9 @@ impl SmtpNotifier {
             Tls::None
         })
     }
-}
 
-#[async_trait]
-impl Notifier for SmtpNotifier {
-    fn name(&self) -> &'static str {
-        "smtp"
-    }
-
-    fn destination(&self) -> Option<&Destination> {
-        Some(&self.destination)
-    }
-
-    async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
+    /// Send one plain-text email.
+    pub(crate) async fn send_text(&self, subject: String, body: String) -> Result<(), NotifyError> {
         let email = Message::builder()
             .from(
                 self.config
@@ -689,9 +685,9 @@ impl Notifier for SmtpNotifier {
                 .to
                 .parse()
                 .map_err(|_| NotifyError::Smtp("invalid to address".to_owned()))?)
-            .subject(smtp_subject(alert))
+            .subject(subject)
             .header(ContentType::TEXT_PLAIN)
-            .body(smtp_body(alert))
+            .body(body)
             .map_err(|_| NotifyError::Smtp("failed to build email".to_owned()))?;
         let tls = self.tls()?;
 
@@ -714,6 +710,21 @@ impl Notifier for SmtpNotifier {
             }
         }
         result
+    }
+}
+
+#[async_trait]
+impl Notifier for SmtpNotifier {
+    fn name(&self) -> &'static str {
+        "smtp"
+    }
+
+    fn destination(&self) -> Option<&Destination> {
+        Some(&self.destination)
+    }
+
+    async fn send(&self, alert: &AlertMessage) -> Result<(), NotifyError> {
+        self.send_text(smtp_subject(alert), smtp_body(alert)).await
     }
 }
 
@@ -1223,6 +1234,7 @@ impl Deliveries {
 pub struct AlertDispatcher {
     sinks: Arc<Mutex<Vec<NotifierSink>>>,
     destinations: Arc<DestinationPolicy>,
+    mail: Option<Arc<MailAccount>>,
     queue: Arc<DeliveryQueue>,
 }
 
@@ -1244,6 +1256,38 @@ impl AlertDispatcher {
     #[must_use]
     pub const fn destinations(&self) -> &Arc<DestinationPolicy> {
         &self.destinations
+    }
+
+    /// Let moderators get alerts from the operator's mail account.
+    #[must_use]
+    pub fn with_mail_account(mut self, mail: Option<MailAccount>) -> Self {
+        self.mail = mail.map(Arc::new);
+        self
+    }
+
+    /// The operator's mail account, if they gave one.
+    pub(crate) fn mail_account(&self) -> Option<&MailAccount> {
+        self.mail.as_deref()
+    }
+
+    /// Build the [`Notifier`] of a stored channel, which may use the operator's mail account.
+    ///
+    /// # Errors
+    ///
+    /// As [`build_notifier_from_channel`], and if the channel needs a mail account and the server has none.
+    pub(crate) fn notifier(
+        &self,
+        channel: &AlertChannelRecord,
+    ) -> Result<Arc<dyn Notifier>, String> {
+        if channel.kind != SERVER_EMAIL {
+            return build_notifier_from_channel(channel, &self.destinations);
+        }
+        let mail = self
+            .mail_account()
+            .ok_or("this server has no mail account")?;
+        let config = read_config(channel).ok_or("the stored settings cannot be read")?;
+        let notifier = mail.notifier(config.to).map_err(|err| err.to_string())?;
+        Ok(Arc::new(notifier))
     }
 
     /// Register a notifier with a minimum [`TelemetrySeverity`] threshold.
@@ -1443,7 +1487,7 @@ impl AlertDispatcher {
         channel: AlertChannelRecord,
         alert: &AlertMessage,
     ) -> Result<JoinHandle<Result<(), NotifyError>>, &'static str> {
-        let Ok(notifier) = build_notifier_from_channel(&channel, &self.destinations) else {
+        let Ok(notifier) = self.notifier(&channel) else {
             // The reason can quote the configuration, which holds secrets.
             tracing::warn!(
                 moderator_id = channel.moderator_id,

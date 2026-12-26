@@ -120,6 +120,10 @@ impl Destination {
         })
     }
 
+    pub(crate) const fn is_encrypted(&self) -> bool {
+        self.scheme.is_encrypted()
+    }
+
     /// The host without the brackets that an IPv6 address has in a URL.
     pub(crate) fn host(&self) -> &str {
         self.host

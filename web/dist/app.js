@@ -1103,6 +1103,8 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(addDevice.personForm, addDevice.submitPerson);
     onSubmit(addDevice.deviceForm, addDevice.submitDevice);
     onSubmit(alertChannels.form, alertChannels.submit);
+    onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
+    onSubmit(alertChannels.codeForm, alertChannels.submitCode);
     byId("mod-login-code-btn").addEventListener("click", () => void handleCreateLoginCode());
     onSubmit(byId("user-portal-form"), handleUserSummary);
     onSubmit(byId("mod-checkin-form"), handleModCheckIn);

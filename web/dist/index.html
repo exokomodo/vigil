@@ -129,7 +129,7 @@
         <p class="muted">Vigil can tell you when a device goes silent or protection stops, without this page being open. These settings are yours alone. Another moderator has their own.</p>
         <div id="alerts-list"><p class="muted">Sign in to see where your alerts go.</p></div>
         <h3>Get Alerts on Your Phone</h3>
-        <p class="muted">This uses ntfy, a free app for notifications. The people who run the ntfy server can see what kind of alert was sent, when, and the IDs of the device and the person, but no names, sites or notes. If you choose everything, they can also read the weekly summary: hours by category, unusual days, limits reached, silent periods, pauses and findings. Email, Matrix, Signal and webhooks are set up on the command line.</p>
+        <p class="muted">This uses ntfy, a free app for notifications. The people who run the ntfy server can see what kind of alert was sent, when, and the IDs of the device and the person, but no names, sites or notes. If you choose everything, they can also read the weekly summary: hours by category, unusual days, limits reached, silent periods, pauses and findings. Matrix, Signal, webhooks and email from an account of your own are set up on the command line.</p>
         <form id="alerts-form" method="post" class="form-stack">
           <label>What to be told about
             <select id="alerts-level">
@@ -143,6 +143,27 @@
           <button id="alerts-submit-btn" type="submit" class="btn btn-primary" disabled>Set Up Phone Alerts</button>
         </form>
         <div id="alerts-subscription" class="held-flow" hidden></div>
+        <h3>Get Alerts by Email</h3>
+        <p class="muted">Vigil sends a code to your address first, so that nobody can send your alerts to someone else. The companies that carry your email can read what the notification on a phone would say.</p>
+        <p id="alerts-email-unavailable" class="muted" hidden></p>
+        <form id="alerts-email-form" method="post" class="form-stack">
+          <label>What to be told about
+            <select id="alerts-email-level">
+              <option value="WARN">Problems only, without check-ins, access requests or the weekly summary</option>
+              <option value="INFO">Everything, with difficult check-ins, access requests and the weekly summary</option>
+            </select>
+          </label>
+          <label>Your email address
+            <input id="alerts-email" name="alert_email" type="email" autocomplete="email" maxlength="254" required>
+          </label>
+          <button id="alerts-email-btn" type="submit" class="btn btn-primary" disabled>Send Me a Code</button>
+        </form>
+        <form id="alerts-code-form" method="post" class="form-stack" hidden>
+          <label>Code from the email
+            <input id="alerts-code" name="email_code" type="text" inputmode="numeric" autocomplete="one-time-code" maxlength="20" required>
+          </label>
+          <button type="submit" class="btn btn-primary">Start Alerts by Email</button>
+        </form>
       </div>
 
       <div class="card">

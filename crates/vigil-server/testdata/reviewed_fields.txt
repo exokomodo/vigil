@@ -275,6 +275,7 @@ field CheckInRecord.user_id: String
 field CompileListsSummary.categories: Vec<String>
 field CompileListsSummary.out: String
 field CompileListsSummary.payload_sha256: String
+field ConfirmAddressReq.code: String
 field CosignedEnvelope.payload_jcs: String
 field CreateAccessRequestReq.requested_scope: String
 field CreateAccessRequestReq.user_reason: String
@@ -463,6 +464,10 @@ field MacosStatusReport.operational: crate::status::OperationalStatus
 field MacosStatusReport.platform: String
 field MacosStatusReport.portal_url: Option<String>
 field MacosStatusReport.summary: String
+field MailAccountFile.from: String
+field MailAccountFile.host: String
+field MailAccountFile.password: Option<String>
+field MailAccountFile.username: Option<String>
 field MatrixConfig.access_token: String
 field MatrixConfig.homeserver_url: String
 field MatrixConfig.room_id: String
@@ -607,6 +612,8 @@ field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
 field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
+field SendCodeReq.address: String
+field ServerEmailConfig.to: String
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
 field SharedDomains.domains: Vec<String>

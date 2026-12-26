@@ -1,5 +1,5 @@
-// Shows where a moderator's alerts go, tests that, and sets up notifications on their phone through ntfy.
-// Other kinds of channel need a password, which this page never takes.
+// Shows where a moderator's alerts go, tests that, and sets up notifications on their phone through ntfy, or email from
+// the server's own mail account. Other kinds of channel need a password, which this page never takes.
 
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { escapeHtml } from "./readable.js";
@@ -25,6 +25,9 @@ export interface Subscription {
 }
 
 const CHANNELS = "/api/v1/mod/alerts/channels";
+const EMAIL = "/api/v1/mod/alerts/email";
+/** Email from the mail account of the server. */
+const SERVER_EMAIL = "server_email";
 
 const NOT_A_SERVER = "That is not the address of an ntfy server. It starts with https://, for example https://ntfy.sh.";
 
@@ -32,6 +35,7 @@ const KINDS: Record<string, string> = {
   ntfy: "Notifications through ntfy",
   email: "Email",
   smtp: "Email",
+  [SERVER_EMAIL]: "Email",
   matrix: "Matrix",
   signal: "Signal",
   webhook: "Webhook",
@@ -50,9 +54,15 @@ const NOBODY_IS_TOLD =
 const ON_IS_NO_PROOF =
   "On means that Vigil sends alerts there, not that they arrive. Send a test and look at your phone or inbox.";
 
+const UNREADABLE = "The server cannot read its settings, so it gets no alerts. Set it up again, then turn this one off.";
+
+const NO_MAIL_NOW =
+  "The server cannot send this email now, so no alerts come this way. Set it up again and turn this one off, or ask the person who runs the server.";
+
 export function channelName(channel: AlertChannel): string {
   const kind = KINDS[channel.kind] ?? channel.kind;
-  return channel.destination === null ? kind : `${kind}, ${channel.destination}`;
+  // The mail server is the operator's, so its name says nothing to the reader.
+  return channel.destination === null || channel.kind === SERVER_EMAIL ? kind : `${kind}, ${channel.destination}`;
 }
 
 function badgeHtml(channel: AlertChannel): string {
@@ -71,7 +81,7 @@ function channelHtml(channel: AlertChannel, failedTest: boolean): string {
         <div>
           <strong>${escapeHtml(channelName(channel))}</strong>
           <p class="muted">${escapeHtml(level)}</p>
-          ${usable ? "" : `<p>The server cannot read its settings, so it gets no alerts. Set it up again, then turn this one off.</p>`}
+          ${usable ? "" : `<p>${channel.kind === SERVER_EMAIL ? NO_MAIL_NOW : UNREADABLE}</p>`}
           ${failedTest ? `<p>The last test did not arrive.</p>` : ""}
           ${channel.enabled && usable ? `<button type="button" class="btn" data-test-channel="${id}">Send a Test</button>` : ""}
           <button type="button" class="btn" data-switch-channel="${id}">${channel.enabled ? "Turn Off" : "Turn On"}</button>
@@ -154,6 +164,51 @@ export async function addPhoneAlerts(
   return { server, topic };
 }
 
+/** What the page says about email, or `null` if the server can send it. */
+export async function emailNote(page: AlertsConsole): Promise<string | null> {
+  try {
+    const { available } = await page.request<{ available: boolean }>(EMAIL);
+    return available === true
+      ? null
+      : "This server is not set up to send email. The person who runs it can change that. Until then, get alerts on your phone.";
+  } catch (err) {
+    return reportFailure("load_email_alerts", err);
+  }
+}
+
+/** Whether a code is on its way to `address`. */
+export async function sendEmailCode(address: string, minSeverity: string, page: AlertsConsole): Promise<boolean> {
+  page.setStatus("Sending a code");
+  try {
+    const { sent } = await page.request<{ sent: boolean }>(EMAIL, {
+      method: "POST",
+      body: JSON.stringify({ address: address.trim(), min_severity: minSeverity }),
+    });
+    if (sent === true) {
+      page.setStatus("A code was sent. Enter it below to start the alerts");
+    } else {
+      page.setStatus("The email could not be sent. Check the address, or try again later.", true);
+    }
+    return sent === true;
+  } catch (err) {
+    page.setStatus(reportFailure("send_email_code", err), true);
+    // The code may be on its way all the same.
+    return err instanceof NoAnswerError;
+  }
+}
+
+/** Whether the alerts by email are set up. */
+export async function confirmEmail(code: string, page: AlertsConsole): Promise<boolean> {
+  try {
+    await page.request(`${EMAIL}/confirm`, { method: "POST", body: JSON.stringify({ code }) });
+  } catch (err) {
+    page.setStatus(reportFailure("confirm_email", err), true);
+    return false;
+  }
+  page.setStatus("Alerts by email are on");
+  return true;
+}
+
 /** Whether the test was delivered, or `null` if none was sent or that is not known. */
 export async function testChannel(channel: AlertChannel, page: AlertsConsole): Promise<boolean | null> {
   const name = channelName(channel);
@@ -204,6 +259,13 @@ export function setupAlertChannels(page: AlertsConsole) {
   const submitButton = find<HTMLButtonElement>("alerts-submit-btn");
   const list = find<HTMLDivElement>("alerts-list");
   const subscription = find<HTMLDivElement>("alerts-subscription");
+  const emailForm = find<HTMLFormElement>("alerts-email-form");
+  const email = find<HTMLInputElement>("alerts-email");
+  const emailLevel = find<HTMLSelectElement>("alerts-email-level");
+  const emailButton = find<HTMLButtonElement>("alerts-email-btn");
+  const emailUnavailable = find<HTMLParagraphElement>("alerts-email-unavailable");
+  const codeForm = find<HTMLFormElement>("alerts-code-form");
+  const code = find<HTMLInputElement>("alerts-code");
   let channels: AlertChannel[] = [];
   let moderatorId: string | null = null;
   // Changes with the session, so that an answer to the last one shows nothing in the next.
@@ -234,10 +296,17 @@ export function setupAlertChannels(page: AlertsConsole) {
     subscription.hidden = true;
   }
 
+  function hideCode(): void {
+    codeForm.reset();
+    codeForm.hidden = true;
+  }
+
   function clear(): void {
     session++;
     moderatorId = null;
     form.reset();
+    emailForm.reset();
+    hideCode();
     failedTests.clear();
     hideTopic();
   }
@@ -262,13 +331,24 @@ export function setupAlertChannels(page: AlertsConsole) {
     if (moderatorId !== null && moderatorId !== signedInId) clear();
     moderatorId = signedInId;
     submitButton.disabled = false;
-    await reload();
+    await Promise.all([reload(), loadEmail()]);
+  }
+
+  async function loadEmail(): Promise<void> {
+    const askedIn = session;
+    const note = await emailNote(thisSession());
+    if (askedIn !== session) return;
+    emailButton.disabled = false;
+    emailForm.hidden = note !== null;
+    emailUnavailable.hidden = note === null;
+    emailUnavailable.textContent = note;
   }
 
   function showUnavailable(): void {
     latestLoad++;
     channels = [];
     submitButton.disabled = true;
+    emailButton.disabled = true;
     list.innerHTML = `<p class="muted">Not loaded, so it is not known whether alerts reach you.</p>`;
   }
 
@@ -282,6 +362,27 @@ export function setupAlertChannels(page: AlertsConsole) {
       subscription.innerHTML = subscriptionHtml(added);
       subscription.hidden = false;
     }
+    await reload();
+  }
+
+  async function submitEmail(): Promise<void> {
+    const askedIn = session;
+    emailButton.disabled = true;
+    const sent = await sendEmailCode(email.value, emailLevel.value, thisSession());
+    if (askedIn !== session) return;
+    emailButton.disabled = false;
+    // The form for an earlier code stays, because that code may still work.
+    if (!sent) return;
+    codeForm.hidden = false;
+    code.focus();
+  }
+
+  async function submitCode(): Promise<void> {
+    const askedIn = session;
+    const confirmed = await confirmEmail(code.value, thisSession());
+    if (askedIn !== session || !confirmed) return;
+    hideCode();
+    emailForm.reset();
     await reload();
   }
 
@@ -310,5 +411,5 @@ export function setupAlertChannels(page: AlertsConsole) {
   subscription.addEventListener("click", (event) => {
     if (event.target instanceof HTMLElement && event.target.closest("[data-subscribed]")) hideTopic();
   });
-  return { form, show, showUnavailable, clear, submit };
+  return { form, emailForm, codeForm, show, showUnavailable, clear, submit, submitEmail, submitCode };
 }

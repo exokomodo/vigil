@@ -15,6 +15,7 @@ pub mod db;
 pub mod deadman;
 pub mod destination;
 pub mod dns_gateway;
+pub mod email_alerts;
 pub mod gaps;
 pub mod grant_limits;
 pub mod held_passcodes;
@@ -46,6 +47,7 @@ use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
 use crate::dns_gateway::{DEFAULT_QUERIES_PER_MINUTE, DnsGateway, query_limiter};
+use crate::email_alerts::EmailCodes;
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
 use crate::notify::AlertDispatcher;
@@ -71,6 +73,8 @@ pub struct AppState {
     pub dns_limiter: SharedCounters,
     /// Counters for enrollment attempts from each source address.
     pub enroll_limiter: SharedCounters,
+    /// Email addresses that wait for the code that was sent there.
+    pub email_codes: EmailCodes,
     /// Bounded records of refused requests from callers who are not signed in.
     pub refusals: RefusalLog,
     /// Limits and checks moderator sign-ins.
@@ -117,6 +121,7 @@ impl AppState {
             rate_limiter: RateLimiter::default(),
             dns_limiter: query_limiter(DEFAULT_QUERIES_PER_MINUTE),
             enroll_limiter: SharedCounters::new(api::ENROLL_SOURCE_LIMIT),
+            email_codes: EmailCodes::default(),
             refusals: RefusalLog::default(),
             password_checker: PasswordChecker::default(),
             bootstrap_token: None,

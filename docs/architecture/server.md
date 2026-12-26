@@ -11,11 +11,12 @@ delivery, DNS-over-HTTPS endpoint, Apple MDM endpoints and the embedded web cons
 | `--key-file` | The `--db` path followed by `.keys` | File holding the [server's keys](./trust-and-keys.md#server-key-and-master-key), created for a new database |
 | `--bootstrap-token-file` | None | File holding the token that registers the [first moderator](./trust-and-keys.md#first-moderator) |
 | `--allow-alert-destination` | None | A local, private or unencrypted [alert destination](#where-alerts-may-go) that channels may use. Can be repeated |
+| `--mail-account-file` | None | JSON file with the [mail account](#email-from-the-servers-account) that alerts by email are sent from |
 | `--dns-queries-per-minute` | `3000` | DNS queries answered per minute for [one source address](#query-limit). 0 answers none |
 | `--usage-retention-days` | `90` | Days that [usage](#usage) is kept, from 1 to 3650 |
 
-The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file, and
-`VIGIL_SERVER_KEYS` can hold the contents of the key file.
+The `VIGIL_BOOTSTRAP_TOKEN` environment variable can hold that token instead of a file,
+`VIGIL_SERVER_KEYS` the contents of the key file, and `VIGIL_MAIL_ACCOUNT` those of the mail account file.
 
 Two commands do their work and exit instead of starting the server. Both take `--db` and `--key-file`, and
 refuse a database that no server has used:
@@ -48,6 +49,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
 | `notify.rs` | Alert channels and delivery |
 | `destination.rs` | Where alert channels may connect |
+| `email_alerts.rs` | [Alerts by email](#email-from-the-servers-account) to an address that got a code |
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
@@ -323,8 +325,8 @@ known.
 
 Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup` does), a bootstrap token or the password or token of an alert channel. It sets up ntfy
-only, with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
+takes a signing key (`/key-setup` does), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
+with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer
 hold an enrollment token. They are hidden at sign-out, when the dashboard finds that the session has ended, and when the
 token expires. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
@@ -884,6 +886,7 @@ moderator assigned to the user, in any role, if the alert meets the channel's `m
 | `webhook` | JSON POST with an HMAC-SHA256 `X-Vigil-Signature` header | `url`, `secret` |
 | `ntfy` | HTTP push, with priority based on severity | `topic`, [`base_url`], [`bearer_token`] |
 | `email` or `smtp` | Plain-text email over STARTTLS, or over TLS on port 465 | `host`, `port` as a number, `from`, `to`, [`username`], [`password`], [`starttls`] |
+| `server_email` | The same email, from the [mail account of the server](#email-from-the-servers-account) | None. A code creates it |
 | `matrix` | Room message through the client-server API | `homeserver_url`, `room_id`, `access_token` |
 | `signal` | Message through a self-hosted `signal-cli-rest-api` | `api_url`, `sender_number`, `recipients` as a list, [`bearer_token`] |
 
@@ -895,6 +898,27 @@ reported events at `WARN` or above, releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
 `tempted` or `struggled`, and [a held passcode that is due for a check](#held-passcodes). Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level.
+
+### Email from the server's account
+
+The operator can give the server one mail account, so that a moderator only types an address. It is a JSON object with
+`host`, `port` as a number and `from`, and if needed `username` with `password`, and `starttls`. The server reads it once,
+at startup, and does not start with one that it cannot use. The message names the line and never quotes the file. It
+connects to that mail server wherever it is, also on a private network, and refuses to send the password without
+encryption. Channels that moderators set up cannot use this exception.
+
+| Route | Does |
+| --- | --- |
+| `GET /api/v1/mod/alerts/email` | Says in `available` whether there is a mail account |
+| `POST /api/v1/mod/alerts/email` with `address` and `min_severity` | Sends a code of eight digits to the address. `sent` says whether the mail server took it. 409 without a mail account |
+| `POST /api/v1/mod/alerts/email/confirm` with `code` | Creates a channel of the kind `server_email` for the address, or turns on the one that the moderator already has for it |
+
+- **Only a code starts the alerts**, so nobody can point them at a stranger's inbox. `PUT` on the channel list refuses
+  this kind. A code works once, for 15 minutes, for the moderator who asked for it, and not after five wrong ones. A new
+  code replaces the last one. The server keeps codes in memory as hashes, so a restart ends them.
+- **A moderator can ask for 5 codes an hour, and an address gets 5 a day** whoever asks. Further requests get 429.
+- **Without the mail account the channel is `unusable`**, and each alert it did not get is
+  [recorded](#delivery-and-failures).
 
 ### Where alerts may go
 
@@ -1199,6 +1223,8 @@ ID, kind, minimum severity and whether it is enabled, and never its destination 
 `ALERT_CHANNEL_TESTED` before it is sent. One that fails is logged [like any other alert](#delivery-and-failures), but with
 the same reason for every destination that cannot be used.
 
+A request for a code to an email address is logged as `ALERT_EMAIL_CODE_REQUESTED`, without the address.
+
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
 `MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
 `MODERATOR_REGISTERED` entry names the moderator whose session was used, or for the first moderator the new account
@@ -1250,6 +1276,7 @@ restored from a backup that is older than the checkpoint.
 
 A backup is the database and its key file (`vigil.db.keys`, or `VIGIL_SERVER_KEYS`), taken together. Neither
 is any use without the other: the server refuses a database without its own keys, and the keys alone hold no data.
+The [mail account](#email-from-the-servers-account) is a file of its own that the operator sets up again.
 
 1. Copy the database with SQLite's online backup, for example `sqlite3 vigil.db ".backup vigil-backup.db"`, while
    the server runs. It includes what is still only in the `-wal` file. Copying `vigil.db` on its own does not.

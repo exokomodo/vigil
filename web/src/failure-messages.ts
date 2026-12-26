@@ -181,6 +181,30 @@ const WORDINGS = {
       400: "The alerts were not set up. The server cannot send to that address. Check it, or ask the person who runs the server to allow it.",
     },
   },
+  load_email_alerts: {
+    failed: "It is not known whether this server can send email.",
+    view: "mod",
+  },
+  send_email_code: {
+    failed: "No code was sent.",
+    view: "mod",
+    unsure: "a code was sent",
+    secret: true,
+    byStatus: {
+      400: "No code was sent. That is not an email address.",
+      409: "No code was sent, because this server is not set up to send email.",
+      429: "No code was sent, because there were too many to you or to this address. Try again later.",
+    },
+  },
+  confirm_email: {
+    failed: "The alerts were not set up.",
+    view: "mod",
+    unsure: "the alerts were set up",
+    secret: true,
+    byStatus: {
+      400: "That code is not right, or it no longer works. Check it, or ask for a new one.",
+    },
+  },
   test_alerts: {
     failed: "No test was sent.",
     view: "mod",

@@ -35,8 +35,9 @@ use crate::db::{
     TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
-use crate::destination::{DestinationError, DestinationPolicy};
+use crate::destination::DestinationError;
 use crate::dns_gateway;
+use crate::email_alerts;
 use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
@@ -44,7 +45,9 @@ use crate::journal;
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
-use crate::notify::{AlertDetails, AlertMessage, NoticeKind, build_notifier_from_channel};
+use crate::notify::{
+    AlertDetails, AlertDispatcher, AlertMessage, NoticeKind, build_notifier_from_channel,
+};
 use crate::pauses::PauseSummary;
 use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
@@ -370,6 +373,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
         .merge(access_requests::routes())
+        .merge(email_alerts::routes())
         .merge(category_lists::routes())
         .merge(held_passcodes::routes())
         .merge(release::routes())
@@ -1521,7 +1525,7 @@ fn default_warn() -> String {
 /// An alert channel as its owner sees it. The settings hold credentials, so they are never returned;
 /// the owner replaces them by saving the channel again.
 #[derive(Debug, Serialize)]
-struct AlertChannelEntry {
+pub(crate) struct AlertChannelEntry {
     id: String,
     moderator_id: String,
     kind: String,
@@ -1536,8 +1540,8 @@ struct AlertChannelEntry {
 }
 
 impl AlertChannelEntry {
-    fn new(channel: AlertChannelRecord, policy: &Arc<DestinationPolicy>) -> Self {
-        let notifier = build_notifier_from_channel(&channel, policy).ok();
+    pub(crate) fn new(channel: AlertChannelRecord, dispatcher: &AlertDispatcher) -> Self {
+        let notifier = dispatcher.notifier(&channel).ok();
         Self {
             destination: notifier
                 .as_ref()
@@ -1562,12 +1566,11 @@ async fn mod_list_alert_channels(
     headers: HeaderMap,
 ) -> Result<Json<Vec<AlertChannelEntry>>, ApiError> {
     let moderator = authenticate_moderator_to_read(&state, &headers)?;
-    let policy = state.dispatcher.destinations();
     let entries = state
         .db
         .list_alert_channels(&moderator.id)?
         .into_iter()
-        .map(|channel| AlertChannelEntry::new(channel, policy))
+        .map(|channel| AlertChannelEntry::new(channel, &state.dispatcher))
         .collect();
     Ok(Json(entries))
 }
@@ -1618,7 +1621,7 @@ async fn mod_upsert_alert_channel(
         alert_channel_update_action(&record)
     };
     audit_alert_channel(&state, action, &record)?;
-    Ok(Json(AlertChannelEntry::new(record, policy)))
+    Ok(Json(AlertChannelEntry::new(record, &state.dispatcher)))
 }
 
 const fn alert_channel_update_action(channel: &AlertChannelRecord) -> &'static str {
@@ -1631,7 +1634,7 @@ const fn alert_channel_update_action(channel: &AlertChannelRecord) -> &'static s
 
 /// Record what a moderator did to a channel, without its settings, which hold the destination and its
 /// credentials.
-fn audit_alert_channel(
+pub(crate) fn audit_alert_channel(
     state: &AppState,
     action: &str,
     channel: &AlertChannelRecord,
@@ -1676,8 +1679,7 @@ async fn mod_change_alert_channel(
     )?;
     let channel = own_alert_channel(&state, &moderator.id, &id)?;
     audit_alert_channel(&state, alert_channel_update_action(&channel), &channel)?;
-    let policy = state.dispatcher.destinations();
-    Ok(Json(AlertChannelEntry::new(channel, policy)))
+    Ok(Json(AlertChannelEntry::new(channel, &state.dispatcher)))
 }
 
 /// The channel `id` of this moderator. Someone else's channel is not found.
