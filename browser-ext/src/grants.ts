@@ -1,0 +1,255 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// Checks an ally's grant and the server's time inside the extension, so that whoever hands them over can neither
+// make nor change one. They can still hold one back: a signature does not say that a time is recent. These are `verify_grant` in crates/vigil-core/src/crypto.rs and `verify_server_time` in
+// protocol.rs. Both sides are tested with crates/vigil-core/testdata/browser_grants_kat.json.
+
+import type { UnlockGrant, UnlockGrantScope } from "./filter.js";
+
+const GRANT_DOMAIN_PREFIX = "exokomodo-vigil:grant:v1\n";
+const SERVER_TIME_DOMAIN_PREFIX = "exokomodo-vigil:server-time:v1\n";
+/** How long a signed time is good for. */
+const MAX_TIME_AGE_SECS = 3600;
+/** `DEFAULT_MAX_WALL_DRIFT_SECS` in crates/vigil-core/src/clock.rs. */
+const MAX_DRIFT_SECS = 300;
+
+const SCOPES_WITH_VALUE: ReadonlySet<unknown> = new Set(["allow_domain", "allow_app"]);
+const SCOPES_WITHOUT_VALUE: ReadonlySet<unknown> = new Set([
+  "captive_portal_bypass",
+  "pause_filtering",
+  "travel_window",
+  "unenroll",
+]);
+
+export interface VerifiedGrant extends UnlockGrant {
+  /** Nothing in the extension enforces this. */
+  single_use: boolean;
+}
+
+type JsonObject = Record<string, unknown>;
+
+function isObject(value: unknown): value is JsonObject {
+  return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+function isCount(value: unknown): value is number {
+  return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
+}
+
+function toBase64Url(bytes: Uint8Array): string {
+  return btoa(String.fromCharCode(...bytes))
+    .replaceAll("+", "-")
+    .replaceAll("/", "_")
+    .replaceAll("=", "");
+}
+
+/** Reads unpadded base64url of exactly `length` bytes, in its only spelling. */
+function fromBase64Url(text: unknown, length: number): Uint8Array<ArrayBuffer> | null {
+  if (typeof text !== "string" || text.length !== Math.ceil((length * 4) / 3) || !/^[\w-]+$/.test(text)) {
+    return null;
+  }
+  const bytes = Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (char) =>
+    char.charCodeAt(0),
+  );
+  return toBase64Url(bytes) === text ? bytes : null;
+}
+
+/**
+ * Whether everybody can make signatures for this key. The browser may accept such a key. It is a point of small
+ * order: y is 0, 1, -1 or one of two others, in any spelling, and the top bit is the sign of x.
+ */
+function isWeakKey(key: Uint8Array): boolean {
+  const y = Array.from(key, (byte, i) => (i === 31 ? byte & 0x7f : byte).toString(16).padStart(2, "0")).join("");
+  return (
+    /^0[01](00){31}$/.test(y) ||
+    /^e[c-e](ff){30}7f$/.test(y) ||
+    y === "26e8958fc2b227b045c3f489f2ef98f0d5dfac05d3c63339b13802886d53fc05" ||
+    y === "c7176a703d4dd84fba3c0b760d10670f2a2053fa2c39ccc64ec7fd7792ac037a"
+  );
+}
+
+/** Canonical JSON (RFC 8785). Throws on text that is not well-formed Unicode, which Rust does not read either. */
+function canonicalJson(value: unknown): string {
+  if (Array.isArray(value)) {
+    return `[${value.map(canonicalJson).join(",")}]`;
+  }
+  if (isObject(value)) {
+    const fields = Object.keys(value)
+      .sort()
+      .map((key) => `${canonicalJson(key)}:${canonicalJson(value[key])}`);
+    return `{${fields.join(",")}}`;
+  }
+  if (typeof value === "string" && /\p{Surrogate}/u.test(value)) {
+    throw new TypeError("text is not well-formed");
+  }
+  return JSON.stringify(value);
+}
+
+async function isSignedBy(
+  key: Uint8Array<ArrayBuffer>,
+  signature: unknown,
+  message: Uint8Array<ArrayBuffer>,
+): Promise<boolean> {
+  const signatureBytes = fromBase64Url(signature, 64);
+  // The first half of a signature is a point too, and `verify_strict` refuses the same ones there.
+  if (!signatureBytes || isWeakKey(key) || isWeakKey(signatureBytes.subarray(0, 32))) {
+    return false;
+  }
+  const publicKey = await crypto.subtle.importKey("raw", key, "Ed25519", false, ["verify"]);
+  return crypto.subtle.verify("Ed25519", publicKey, signatureBytes, message);
+}
+
+async function sha256(bytes: Uint8Array<ArrayBuffer>): Promise<Uint8Array<ArrayBuffer>> {
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+}
+
+function parseScope(scope: unknown): UnlockGrantScope | null {
+  if (!isObject(scope)) {
+    return null;
+  }
+  const type = scope.type as UnlockGrantScope["type"];
+  if (SCOPES_WITH_VALUE.has(type) && typeof scope.value === "string") {
+    return { type, value: scope.value };
+  }
+  return SCOPES_WITHOUT_VALUE.has(type) && (scope.value ?? null) === null ? { type } : null;
+}
+
+function parseGrant(grant: unknown): VerifiedGrant | null {
+  if (!isObject(grant)) {
+    return null;
+  }
+  const { grant_id, device_id, issued_by_moderator_id, reason, not_before, expires_at } = grant;
+  const single_use = grant.single_use === undefined ? false : grant.single_use;
+  const scope = parseScope(grant.scope);
+  if (
+    !scope ||
+    typeof grant_id !== "string" ||
+    typeof device_id !== "string" ||
+    typeof issued_by_moderator_id !== "string" ||
+    typeof reason !== "string" ||
+    typeof single_use !== "boolean" ||
+    !isCount(not_before) ||
+    !isCount(expires_at)
+  ) {
+    return null;
+  }
+  return { grant_id, device_id, scope, not_before, expires_at, single_use };
+}
+
+/**
+ * The grant in a signed envelope, or `null` unless the ally with the key `allyPublicKey` signed it for this
+ * device. It says nothing about time: `evaluateUrl` compares that with the time of a `SignedClock`.
+ */
+export async function verifyGrant(
+  envelope: unknown,
+  allyPublicKey: string,
+  deviceId: string,
+): Promise<VerifiedGrant | null> {
+  try {
+    const key = fromBase64Url(allyPublicKey, 32);
+    if (!key || !isObject(envelope) || typeof envelope.payload_jcs !== "string") {
+      return null;
+    }
+    const keyId = `modkey_${toBase64Url((await sha256(key)).subarray(0, 12))}`;
+    if (envelope.moderator_key_id !== keyId) {
+      return null;
+    }
+    const text = envelope.payload_jcs;
+    const payload: unknown = JSON.parse(text);
+    if (canonicalJson(payload) !== text) {
+      return null;
+    }
+    const encoder = new TextEncoder();
+    const message = new Uint8Array([
+      ...encoder.encode(GRANT_DOMAIN_PREFIX),
+      ...(await sha256(encoder.encode(text))),
+    ]);
+    if (!(await isSignedBy(key, envelope.signature_ed25519, message))) {
+      return null;
+    }
+    const grant = parseGrant(payload);
+    return grant?.device_id === deviceId ? grant : null;
+  } catch {
+    // Not JSON, or a browser without Ed25519.
+    return null;
+  }
+}
+
+/** The time in `signed`, or `null` unless the server with the key `serverPublicKey` signed it for this device. */
+export async function verifyServerTime(
+  signed: unknown,
+  serverPublicKey: string,
+  deviceId: string,
+): Promise<number | null> {
+  try {
+    const key = fromBase64Url(serverPublicKey, 32);
+    if (!key || !isObject(signed)) {
+      return null;
+    }
+    const { server_unix_ts: time, latest_policy_version: version } = signed;
+    if (!isCount(time) || !isCount(version)) {
+      return null;
+    }
+    const message = new TextEncoder().encode(`${SERVER_TIME_DOMAIN_PREFIX}${deviceId}\n${time}\n${version}`);
+    return (await isSignedBy(key, signed.server_time_sig_ed25519, message)) ? time : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Tells the time from what the server signed, because the user can set the clock of the computer. */
+export class SignedClock {
+  /** `time` was reached when `steadySecs` read `at`. Only a signed time makes it `signed`. */
+  #anchor: { time: number; at: number; signed: boolean };
+  readonly #steadySecs: () => number;
+  readonly #wallSecs: () => number;
+
+  /** `reached` is what another `SignedClock` had reached before, or 0. The time never goes back behind it. */
+  constructor(
+    reached = 0,
+    steadySecs: () => number = () => performance.now() / 1000,
+    wallSecs: () => number = () => Date.now() / 1000,
+  ) {
+    if (!isCount(reached)) {
+      throw new RangeError("not a time");
+    }
+    this.#steadySecs = steadySecs;
+    this.#wallSecs = wallSecs;
+    this.#anchor = { time: reached, at: steadySecs(), signed: false };
+  }
+
+  #elapsed(): number {
+    return Math.max(0, this.#steadySecs() - this.#anchor.at);
+  }
+
+  /** The latest time that was reached, to save for the next `SignedClock`. */
+  reached(): number {
+    return Math.floor(this.#anchor.time + (this.#anchor.signed ? this.#elapsed() : 0));
+  }
+
+  /**
+   * Takes over a time that `verifyServerTime` returned. Returns `false` for one that is well behind the time
+   * already reached. One that is a little behind only took longer to arrive, and does not turn the time back.
+   */
+  accept(time: number): boolean {
+    const reached = this.reached();
+    if (!isCount(time) || time < reached - MAX_DRIFT_SECS) {
+      return false;
+    }
+    this.#anchor = { time: Math.max(time, reached), at: this.#steadySecs(), signed: true };
+    return true;
+  }
+
+  /**
+   * The time now, or `null` when it is not known: no signed time in the last hour, or the clock of the computer
+   * says something else. No grant counts then.
+   */
+  now(): number | null {
+    const time = this.reached();
+    const isKnown =
+      this.#anchor.signed &&
+      this.#elapsed() <= MAX_TIME_AGE_SECS &&
+      Math.abs(this.#wallSecs() - time) <= MAX_DRIFT_SECS;
+    return isKnown ? time : null;
+  }
+}

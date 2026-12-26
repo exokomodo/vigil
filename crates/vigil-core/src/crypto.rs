@@ -867,4 +867,144 @@ mod tests {
         let rewritten = to_canonical_string(&verified.policy).expect("canonical");
         assert!(!rewritten.contains("limits"), "{rewritten}");
     }
+
+    // `browser-ext/src/grants.ts` checks grants and the server's time itself, and is tested with the same file.
+    // To write it again after adding a case, take what this test prints when it fails.
+    #[test]
+    #[allow(clippy::too_many_lines)]
+    fn the_examples_for_the_browser_extension_are_judged_the_same_here() {
+        use crate::protocol::{DeviceKeypair, sign_server_time, verify_server_time};
+        use serde_json::{Value, json};
+
+        const NOW: u64 = 1_797_533_700;
+        let ally = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let stranger = ModeratorKeypair::from_secret_bytes(&[0x12; 32]);
+        let server = DeviceKeypair::from_secret_bytes(&[0x33; 32]);
+        let grant = |scope: Value| {
+            json!({
+                "device_id": "dev_01TEST", "expires_at": NOW + 3_600, "grant_id": "grt_01TEST",
+                "issued_by_moderator_id": "mod_01TEST", "not_before": NOW - 60, "reason": "Work",
+                "scope": scope, "single_use": false,
+            })
+        };
+        let site = || grant(json!({ "type": "allow_domain", "value": "docs.example.com" }));
+        let with = |field: &str, value: Value| {
+            let mut changed = site();
+            changed[field] = value;
+            changed
+        };
+        let canonical = |value: &Value| to_canonical_string(value).expect("canonical");
+        let envelope = |payload_jcs: &str, prefix: &[u8], key: &ModeratorKeypair| {
+            json!({
+                "payload_jcs": payload_jcs,
+                "moderator_key_id": key.key_id(),
+                "signature_ed25519": sign_domain_separated(prefix, payload_jcs, key),
+            })
+        };
+        let signed = |value: &Value| envelope(&canonical(value), GRANT_DOMAIN_PREFIX, &ally);
+        let replace = |mut value: Value, field: &str, new: Value| {
+            value[field] = new;
+            value
+        };
+        let signed_text = |text: &str| envelope(text, GRANT_DOMAIN_PREFIX, &ally);
+        let text = canonical(&site());
+
+        let accepted = json!({
+            "a site": signed(&site()),
+            "a pause": signed(&grant(json!({ "type": "pause_filtering" }))),
+            "a reason with other letters and signs":
+                signed(&with("reason", json!("Schüler \"Büro\" \\ \n\u{1} 学校 \u{1F600} \u{2028}"))),
+            "a field that is not known": signed(&with("added_later", json!([1, { "b": null, "a": 0.5 }]))),
+            "no word on single use": signed_text(&text.replace(",\"single_use\":false", "")),
+        });
+        let by_stranger = envelope(&text, GRANT_DOMAIN_PREFIX, &stranger);
+        let refused = json!({
+            "signed by a stranger": by_stranger.clone(),
+            "signed by a stranger under the name of the ally":
+                replace(by_stranger, "moderator_key_id", json!(ally.key_id())),
+            "changed after signing":
+                replace(signed(&site()), "payload_jcs", json!(text.replace("docs", "evil"))),
+            "a signature that is cut short": replace(signed(&site()), "signature_ed25519", json!("AAAA")),
+            "signed as a policy": envelope(&text, POLICY_DOMAIN_PREFIX, &ally),
+            "signed with a space in it": signed_text(&text.replace(":false", ": false")),
+            "signed with its fields in another order":
+                signed_text(&format!("{{\"single_use\":false,{}", text[1..].replace(",\"single_use\":false", ""))),
+            "signed with a field twice":
+                signed_text(&text.replace("\"single_use\"", "\"scope\":{\"type\":\"pause_filtering\"},\"single_use\"")),
+            "signed, but not JSON": signed_text("pause_filtering"),
+            "signed, but not a grant": signed(&json!({})),
+            "a kind that is not known": signed(&grant(json!({ "type": "allow_everything" }))),
+            "a site without a name": signed(&grant(json!({ "type": "allow_domain" }))),
+            "a time that is text": signed(&with("expires_at", json!("never"))),
+            "a time before zero": signed(&with("not_before", json!(-1))),
+        });
+        let not_now = json!({
+            "for another device": signed(&with("device_id", json!("dev_02TEST"))),
+            "ended": signed(&with("expires_at", json!(NOW - 1))),
+            "not begun": signed(&with("not_before", json!(NOW + 1))),
+        });
+
+        let time = |device: &str, at: u64, signed_at: u64, key: &DeviceKeypair| {
+            json!({
+                "server_unix_ts": at,
+                "latest_policy_version": 42,
+                "server_time_sig_ed25519": sign_server_time(key, device, signed_at, 42),
+            })
+        };
+        let other_key = DeviceKeypair::from_secret_bytes(&[0x34; 32]);
+        let examples = json!({
+            "ally_public_key": ally.public_key().to_base64url(),
+            "server_public_key": server.public_key().to_base64url(),
+            "device_id": "dev_01TEST",
+            "now": NOW,
+            "accepted": accepted,
+            "refused": refused,
+            "not_now": not_now,
+            "time_accepted": time("dev_01TEST", NOW, NOW, &server),
+            "time_refused": {
+                "for another device": time("dev_02TEST", NOW, NOW, &server),
+                "changed after signing": time("dev_01TEST", NOW - 60, NOW, &server),
+                "signed by a stranger": time("dev_01TEST", NOW, NOW, &other_key),
+            },
+        });
+
+        let path = concat!(
+            env!("CARGO_MANIFEST_DIR"),
+            "/testdata/browser_grants_kat.json"
+        );
+        let stored: Value =
+            serde_json::from_str(&std::fs::read_to_string(path).unwrap_or_default())
+                .unwrap_or_default();
+        assert_eq!(stored["examples"], examples, "{examples}");
+
+        let judge = |envelope: &Value| {
+            let envelope = serde_json::from_value(envelope.clone()).expect("envelope");
+            verify_grant(&envelope, ally.public_key())
+        };
+        let cases = |kind: &str| examples[kind].as_object().expect("cases").clone();
+        let is_usable = |grant: &UnlockGrant| grant.is_active_at(Some("dev_01TEST"), NOW);
+        for (name, envelope) in cases("accepted") {
+            assert!(is_usable(&judge(&envelope).expect(&name).grant), "{name}");
+        }
+        for (name, envelope) in cases("not_now") {
+            assert!(!is_usable(&judge(&envelope).expect(&name).grant), "{name}");
+        }
+        for (name, envelope) in cases("refused") {
+            assert!(judge(&envelope).is_err(), "{name}");
+        }
+        let judge_time = |time: &Value| {
+            let signature = time["server_time_sig_ed25519"].as_str().expect("signature");
+            let at = time["server_unix_ts"].as_u64().expect("time");
+            verify_server_time(server.public_key(), "dev_01TEST", at, 42, signature)
+        };
+        assert!(judge_time(&examples["time_accepted"]).is_ok());
+        for (name, time) in cases("time_refused") {
+            assert!(judge_time(&time).is_err(), "{name}");
+        }
+        // Keys for which everybody can make a signature.
+        for key in stored["weak_keys"].as_array().expect("weak keys") {
+            let key = key.as_str().expect("text");
+            assert!(ModeratorPublicKey::from_base64url(key).is_err(), "{key}");
+        }
+    }
 }
