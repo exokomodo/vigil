@@ -97,8 +97,12 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
                 return
             }
 
-            // Any other answer that is not "allow" is dropped, including a block without a reply.
-            guard decision.action == "allow" else {
+            // Any other answer that is not "allow" is dropped, including a block without a reply. So is
+            // an allowed packet that Rust gives nothing to send for.
+            guard decision.action == "allow",
+                  let forwardB64 = decision.forwardPacketB64,
+                  let toSend = Data(base64Encoded: forwardB64)
+            else {
                 return
             }
 
@@ -106,6 +110,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
             // back through `ffi.evaluateDNSPacket` for CNAME-cloaking and ECH stripping.
             forwardToUpstreamAndFilterResponse(
                 queryPacket: packet,
+                toSend: toSend,
                 remoteEndpoint: remoteEndpoint,
                 snap: snap,
                 flow: flow
@@ -118,6 +123,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
 
     private func forwardToUpstreamAndFilterResponse(
         queryPacket: Data,
+        toSend: Data,
         remoteEndpoint: NWEndpoint,
         snap: VigilPolicyStore.Snapshot,
         flow: NEAppProxyUDPFlow
@@ -132,9 +138,15 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
             self.upstreamFailures.report(outcome)
             // Without an answer the client gets none either. Its flow stays open for its other queries.
             guard case .answered(let response) = outcome else { return }
-            self.filterResponse(response, remoteEndpoint: remoteEndpoint, snap: snap, flow: flow)
+            self.filterResponse(
+                response,
+                to: queryPacket,
+                remoteEndpoint: remoteEndpoint,
+                snap: snap,
+                flow: flow
+            )
         }
-        session.writeDatagram(queryPacket) { writeError in
+        session.writeDatagram(toSend) { writeError in
             if let writeError {
                 exchange.end(with: .failed(writeError.localizedDescription))
                 return
@@ -153,6 +165,7 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
 
     private func filterResponse(
         _ response: Data,
+        to query: Data,
         remoteEndpoint: NWEndpoint,
         snap: VigilPolicyStore.Snapshot,
         flow: NEAppProxyUDPFlow
@@ -161,17 +174,17 @@ public final class VigilDNSProxyProvider: NEDNSProxyProvider {
             let filtered = try ffi.evaluateDNSPacket(
                 policyJSON: snap.policyJSON,
                 packet: response,
+                query: query,
                 listsBlkB64: snap.listsBlkB64,
                 trustedNow: snap.trustedNow,
                 clockTampered: snap.clockTampered
             )
             findings.report(kind: filtered.tamperKind, detail: filtered.reason, to: onTamperSignal)
-            if let rewrittenB64 = filtered.responsePacketB64,
-               let rewritten = Data(base64Encoded: rewrittenB64)
+            // Rust gives no answer for a packet that does not answer the query. The client then gets none.
+            if let answerB64 = filtered.responsePacketB64,
+               let answer = Data(base64Encoded: answerB64)
             {
-                flow.writeDatagrams([rewritten], sentBy: [remoteEndpoint]) { _ in }
-            } else if filtered.action == "allow" {
-                flow.writeDatagrams([response], sentBy: [remoteEndpoint]) { _ in }
+                flow.writeDatagrams([answer], sentBy: [remoteEndpoint]) { _ in }
             }
         } catch {
             // Fail closed: the client gets no answer.

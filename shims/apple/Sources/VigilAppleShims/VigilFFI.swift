@@ -31,6 +31,8 @@ public struct VigilDNSDecision: Decodable, Sendable {
     public let queriedDomain: String?
     public let reason: String
     public let responsePacketB64: String?
+    /// What to send to a DNS server. Without it, nothing may be sent.
+    public let forwardPacketB64: String?
     public let echStripped: Bool
     public let tamperKind: String?
     public let tamperSeverity: String?
@@ -42,6 +44,7 @@ public struct VigilDNSDecision: Decodable, Sendable {
         case queriedDomain = "queried_domain"
         case reason
         case responsePacketB64 = "response_packet_b64"
+        case forwardPacketB64 = "forward_packet_b64"
         case echStripped = "ech_stripped"
         case tamperKind = "tamper_kind"
         case tamperSeverity = "tamper_severity"
@@ -143,11 +146,13 @@ public final class VigilFFI: Sendable {
         return try invokeDecoded(req, fn: vigil_ffi_validate_moderator_key)
     }
 
+    /// With `query`, `packet` is what came back for that query, and `responsePacketB64` is the whole answer to give.
     public func evaluateDNSPacket(
         policyJSON: String,
         grantsJSON: String = "[]",
         grantUsesJSON: String? = nil,
         packet: Data,
+        query: Data? = nil,
         listsBlkB64: String? = nil,
         trustedNow: UInt64,
         clockTampered: Bool = false
@@ -164,6 +169,9 @@ public final class VigilFFI: Sendable {
         }
         if let grantUsesJSON {
             fields.append("\"grant_uses\":\(grantUsesJSON)")
+        }
+        if let query {
+            fields.append("\"query_b64\":\"\(query.base64EncodedString())\"")
         }
         let req = "{\(fields.joined(separator: ","))}"
         return try invokeDecoded(req, fn: vigil_ffi_evaluate_dns_packet)

@@ -46,8 +46,12 @@ pub const CLASS_IN: u16 = 1;
 
 /// DNS RCODE `NOERROR` (0).
 pub const RCODE_NOERROR: u16 = 0;
+/// DNS RCODE `FORMERR` (1): the server cannot read the query.
+pub const RCODE_FORMERR: u16 = 1;
 /// DNS RCODE `NXDOMAIN` (3).
 pub const RCODE_NXDOMAIN: u16 = 3;
+/// DNS RCODE `NOTIMP` (4): the server does not support this kind of query.
+pub const RCODE_NOTIMP: u16 = 4;
 
 /// RFC 9460 `SvcParamKey` for Encrypted Client Hello (`ech`).
 pub const SVCB_PARAM_ECH: u16 = 5;
@@ -81,6 +85,10 @@ pub enum DnsError {
     /// Query packet had no question records.
     #[error("DNS packet contains no question section")]
     MissingQuestion,
+
+    /// The packet is a response where a query was expected.
+    #[error("DNS packet is a response, not a query")]
+    NotAQuery,
 
     /// Malformed `SVCB`/`HTTPS` resource record data.
     #[error("malformed SVCB/HTTPS rdata: {0}")]
@@ -249,11 +257,18 @@ impl DnsMessage {
     }
 
     /// Whether this is a response with the ID and the questions of `query`.
+    ///
+    /// An error may also come as a header alone, which is how BIND and Unbound say that they cannot read a query.
     #[must_use]
     pub fn is_response_to(&self, query: &Self) -> bool {
+        let is_bare_error = self.header.rcode() != RCODE_NOERROR
+            && self.questions.is_empty()
+            && self.answers.is_empty()
+            && self.authorities.is_empty()
+            && self.additionals.is_empty();
         self.header.is_response()
             && self.header.id == query.header.id
-            && self.questions == query.questions
+            && (self.questions == query.questions || is_bare_error)
     }
 
     /// Encode this [`DnsMessage`] into standard uncompressed wire-format bytes.
@@ -311,19 +326,88 @@ pub fn parse_query(packet: &[u8]) -> Result<DnsQuestion, DnsError> {
         .ok_or(DnsError::MissingQuestion)
 }
 
-/// Extract all `CNAME` targets from a parsed DNS response for CNAME-cloaking inspection.
+/// What a client sent to a DNS proxy.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ClientQuery {
+    /// A plain query, as [`DnsMessage::is_plain_query`] defines it, with its question.
+    Plain(DnsQuestion),
+    /// Anything else. The proxy sends this answer back and forwards nothing.
+    Refused(Vec<u8>),
+}
+
+/// Read a packet that a client sent to a DNS proxy.
+///
+/// The refusal is a header alone: `NOTIMP` for another kind of query, and `FORMERR` for the rest.
+///
+/// # Errors
+///
+/// Returns [`DnsError`] for a packet that must get no answer: one without a whole header, and a response, because two
+/// servers could otherwise answer each other for ever.
+pub fn read_client_query(packet: &[u8]) -> Result<ClientQuery, DnsError> {
+    if packet.len() < DNS_HEADER_LEN {
+        return Err(DnsError::Truncated("packet shorter than 12-byte header"));
+    }
+    let id = read_u16(packet, 0)?;
+    let flags = read_u16(packet, 2)?;
+    if flags & 0x8000 != 0 {
+        return Err(DnsError::NotAQuery);
+    }
+    if let Ok(mut message) = DnsMessage::parse(packet)
+        && message.is_plain_query()
+        && let Some(question) = message.questions.pop()
+    {
+        return Ok(ClientQuery::Plain(question));
+    }
+    let opcode = flags & 0x7800;
+    let rcode = if opcode == 0 {
+        RCODE_FORMERR
+    } else {
+        RCODE_NOTIMP
+    };
+    let mut refusal = Vec::with_capacity(DNS_HEADER_LEN);
+    refusal.extend_from_slice(&id.to_be_bytes());
+    // QR=1, the opcode and RD of the query, RA=1.
+    refusal.extend_from_slice(&(0x8080 | opcode | (flags & 0x0100) | rcode).to_be_bytes());
+    refusal.resize(DNS_HEADER_LEN, 0);
+    Ok(ClientQuery::Refused(refusal))
+}
+
+/// Whether `packet` is a response with the ID of `query`. A receive loop passes over anything else.
+///
+/// This looks at the header only. [`DnsMessage::is_response_to`] says whether it answers the question.
 #[must_use]
-pub fn extract_cname_targets(msg: &DnsMessage) -> Vec<String> {
+pub fn is_reply_packet(query: &[u8], packet: &[u8]) -> bool {
+    packet.len() >= DNS_HEADER_LEN && query.get(..2) == packet.get(..2) && packet[2] & 0x80 != 0
+}
+
+/// Extract every name that a parsed DNS response leads to, for CNAME-cloaking inspection: the targets of `CNAME`,
+/// `HTTPS` and `SVCB` records in all sections.
+///
+/// # Errors
+///
+/// Returns [`DnsError`] if a target cannot be read, so that the caller does not pass on a name it has not checked.
+pub fn extract_alias_targets(msg: &DnsMessage) -> Result<Vec<String>, DnsError> {
     let mut targets = Vec::new();
-    for rr in &msg.answers {
-        if rr.rtype == TYPE_CNAME
-            && let Ok((target, _)) = read_name(&rr.rdata, 0)
-            && !target.is_empty()
-        {
+    for rr in msg
+        .answers
+        .iter()
+        .chain(&msg.authorities)
+        .chain(&msg.additionals)
+    {
+        let target = match rr.rtype {
+            TYPE_CNAME => read_name(&rr.rdata, 0)?.0,
+            TYPE_HTTPS | TYPE_SVCB => {
+                let end = svcb_target_end(&rr.rdata)?;
+                read_name(&rr.rdata[..end], 2)?.0
+            }
+            _ => continue,
+        };
+        // The root stands for the owner of an SVCB record.
+        if !target.is_empty() {
             targets.push(target);
         }
     }
-    targets
+    Ok(targets)
 }
 
 /// Build a DNS `NXDOMAIN` block response matching the incoming query's ID and question.
@@ -568,38 +652,9 @@ pub fn strip_ech_from_response(response_packet: &[u8]) -> Result<(Vec<u8>, bool)
 /// Strip `SvcParamKey = 5` (`ech`) from a single `SVCB`/`HTTPS` rdata payload while
 /// preserving `SvcPriority`, `TargetName`, and all other `SvcParam`s (e.g., `alpn`, `ipv4hint`).
 fn strip_ech_from_svcb_rdata(rdata: &[u8]) -> Result<(Vec<u8>, bool), DnsError> {
-    if rdata.len() < 3 {
-        return Err(DnsError::MalformedSvcb(
-            "rdata shorter than priority + root target",
-        ));
-    }
-
+    let mut offset = svcb_target_end(rdata)?;
     // SvcPriority (2 bytes)
     let priority = &rdata[0..2];
-
-    // TargetName (uncompressed wire domain name per RFC 9460 Section 2.2)
-    let mut offset = 2;
-    loop {
-        if offset >= rdata.len() {
-            return Err(DnsError::MalformedSvcb("unterminated SVCB target name"));
-        }
-        let label_len = rdata[offset];
-        offset += 1;
-        if label_len == 0 {
-            break;
-        }
-        if (label_len & 0xC0) != 0 {
-            return Err(DnsError::MalformedSvcb(
-                "compression pointer not permitted in SVCB target name",
-            ));
-        }
-        let step = usize::from(label_len);
-        if offset + step > rdata.len() {
-            return Err(DnsError::MalformedSvcb("truncated SVCB target label"));
-        }
-        offset += step;
-    }
-
     let target_name_bytes = &rdata[2..offset];
 
     // AliasMode (priority == 0) has no SvcParams.
@@ -636,6 +691,39 @@ fn strip_ech_from_svcb_rdata(rdata: &[u8]) -> Result<(Vec<u8>, bool), DnsError> 
     }
 
     Ok((out, stripped))
+}
+
+/// Where the `TargetName` of an `SVCB`/`HTTPS` rdata payload ends. It starts at the third byte and is not
+/// compressed (RFC 9460 Section 2.2).
+fn svcb_target_end(rdata: &[u8]) -> Result<usize, DnsError> {
+    if rdata.len() < 3 {
+        return Err(DnsError::MalformedSvcb(
+            "rdata shorter than priority + root target",
+        ));
+    }
+
+    let mut offset = 2;
+    loop {
+        if offset >= rdata.len() {
+            return Err(DnsError::MalformedSvcb("unterminated SVCB target name"));
+        }
+        let label_len = rdata[offset];
+        offset += 1;
+        if label_len == 0 {
+            break;
+        }
+        if (label_len & 0xC0) != 0 {
+            return Err(DnsError::MalformedSvcb(
+                "compression pointer not permitted in SVCB target name",
+            ));
+        }
+        let step = usize::from(label_len);
+        if offset + step > rdata.len() {
+            return Err(DnsError::MalformedSvcb("truncated SVCB target label"));
+        }
+        offset += step;
+    }
+    Ok(offset)
 }
 
 /// Provider rule loaded from `data/safesearch.toml`.
@@ -1053,7 +1141,7 @@ mod tests {
         assert_eq!(msg.answers.len(), 1);
         assert_eq!(msg.answers[0].rtype, TYPE_CNAME);
         assert_eq!(
-            extract_cname_targets(&msg),
+            extract_alias_targets(&msg).expect("targets"),
             vec!["forcesafesearch.google.com".to_owned()]
         );
     }
@@ -1154,7 +1242,7 @@ mod tests {
         let msg = DnsMessage::parse(&pkt).expect("parse compressed cname");
         assert_eq!(msg.answers[0].name, "a.example.test");
         assert_eq!(
-            extract_cname_targets(&msg),
+            extract_alias_targets(&msg).expect("targets"),
             vec!["bad.example.test".to_owned()]
         );
 
@@ -1191,5 +1279,114 @@ mod tests {
             DnsMessage::parse(&excessive_an),
             Err(DnsError::LimitExceeded(_))
         ));
+    }
+
+    fn message(packet: &[u8]) -> DnsMessage {
+        DnsMessage::parse(packet).expect("message")
+    }
+
+    #[test]
+    fn a_plain_query_is_read_and_anything_else_is_refused_with_a_header() {
+        let packet = build_query(7, "example.org", TYPE_A).expect("query");
+        let query = message(&packet);
+        let read = read_client_query(&packet).expect("read");
+        assert_eq!(read, ClientQuery::Plain(query.questions[0].clone()));
+
+        let refused = |packet: &[u8]| match read_client_query(packet) {
+            Ok(ClientQuery::Refused(refusal)) => {
+                assert_eq!(refusal.len(), DNS_HEADER_LEN);
+                assert!(is_reply_packet(packet, &refusal));
+                message(&refusal).header
+            }
+            other => panic!("not refused: {other:?}"),
+        };
+        let mut two = query.clone();
+        two.questions.extend(query.questions.clone());
+        for packet in [
+            two.to_bytes().expect("bytes"),
+            packet[..packet.len() - 1].to_vec(),
+            packet[..DNS_HEADER_LEN].to_vec(),
+            [packet.clone(), vec![0; MAX_DNS_MESSAGE_LEN]].concat()[..].to_vec(),
+        ] {
+            assert_eq!(refused(&packet).flags, 0x8180 | RCODE_FORMERR);
+        }
+        for opcode in [1, 2, 4, 5, 15] {
+            let mut other = query.clone();
+            other.header.flags = opcode << 11;
+            let header = refused(&other.to_bytes().expect("bytes"));
+            assert_eq!(header.flags, 0x8080 | (opcode << 11) | RCODE_NOTIMP);
+        }
+
+        let mut response = query;
+        response.header.flags |= 0x8000;
+        assert_eq!(
+            read_client_query(&response.to_bytes().expect("bytes")),
+            Err(DnsError::NotAQuery)
+        );
+        assert!(read_client_query(&packet[..DNS_HEADER_LEN - 1]).is_err());
+        assert!(read_client_query(&[]).is_err());
+    }
+
+    #[test]
+    fn a_response_has_the_id_and_the_question_or_is_an_error_alone() {
+        let packet = build_query(7, "example.org", TYPE_A).expect("query");
+        let query = message(&packet);
+        let mut response = query.clone();
+        response.header.flags = 0x8180;
+        assert!(response.is_response_to(&query));
+        response.questions.clear();
+        assert!(!response.is_response_to(&query));
+        response.header.flags |= RCODE_FORMERR;
+        assert!(response.is_response_to(&query));
+        response.header.id = 8;
+        assert!(!response.is_response_to(&query));
+
+        assert!(!is_reply_packet(&packet, &packet));
+        assert!(is_reply_packet(
+            &packet,
+            &[&[0, 7, 0x80][..], &[0; 9]].concat()
+        ));
+        assert!(!is_reply_packet(
+            &packet,
+            &[&[0, 8, 0x80][..], &[0; 9]].concat()
+        ));
+        assert!(!is_reply_packet(&packet, &[0, 7, 0x80]));
+    }
+
+    #[test]
+    fn every_name_that_a_response_leads_to_is_found() {
+        let mut response = message(&build_query(7, "example.org", TYPE_HTTPS).expect("query"));
+        let record = |rtype, rdata| DnsRecord {
+            name: "example.org".to_owned(),
+            rtype,
+            rclass: CLASS_IN,
+            ttl: 60,
+            rdata,
+        };
+        let mut cname = Vec::new();
+        write_name("a.test", &mut cname).expect("name");
+        response.answers = vec![
+            record(TYPE_CNAME, cname),
+            record(TYPE_HTTPS, build_svcb_rdata(0, "b.test", &[])),
+            record(TYPE_HTTPS, build_svcb_rdata(1, "", &[(1, b"\x02h2")])),
+            record(TYPE_A, vec![192, 0, 2, 1]),
+        ];
+        response.authorities = vec![record(TYPE_SVCB, build_svcb_rdata(1, "c.test", &[]))];
+        response.additionals = vec![record(TYPE_HTTPS, build_svcb_rdata(1, "d.test", &[]))];
+        assert_eq!(
+            extract_alias_targets(&response).expect("targets"),
+            ["a.test", "b.test", "c.test", "d.test"]
+        );
+
+        // Cut, without an end, compressed, and not text.
+        for rdata in [
+            vec![0],
+            vec![0, 1, 3, b'a'],
+            vec![0, 1, 0xC0, 12],
+            vec![0, 1, 1, 0xFF, 0],
+        ] {
+            response.answers = vec![record(TYPE_HTTPS, rdata)];
+            assert!(extract_alias_targets(&response).is_err());
+        }
     }
 }

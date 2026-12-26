@@ -32,7 +32,9 @@ struct Echo;
 #[async_trait]
 impl GatewayUpstreamResolver for Echo {
     async fn forward(&self, query: &[u8]) -> Result<Vec<u8>, DnsGatewayError> {
-        Ok(query.to_vec())
+        let mut answer = query.to_vec();
+        answer[2] |= 0x80;
+        Ok(answer)
     }
 }
 

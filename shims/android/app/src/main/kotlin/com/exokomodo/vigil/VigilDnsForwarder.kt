@@ -124,7 +124,7 @@ internal class VigilDnsForwarder(
         val decision = decisions.dns(now, query) ?: return health.failed()
         val toSend = decision.packet("forward_packet_b64")
         if (toSend == null) {
-            // Not a query that a server answers if it is not blocked. It gets nothing, and says nothing about the filter.
+            // If it is not blocked or refused, it is no query. It gets nothing, and says nothing about the filter.
             if (decision.optString("action") == "block") finish(decision.packet("response_packet_b64"), reply)
             return
         }

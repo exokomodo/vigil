@@ -24,7 +24,7 @@ use vigil_core::{
     DomainsConfig, EnforcementConfig, GrantScope, KeywordsConfig, LocalAiConfig, ModeratorKeypair,
     OfflineAction, PolicyBundle, ProtectionTier, RCODE_NOERROR, RCODE_NXDOMAIN, SafeSearchConfig,
     SafeSearchLevel, ServerKeypair, TYPE_A, TamperEventKind, TelemetrySeverity, UnlockGrant,
-    build_query, extract_cname_targets, parse_query, sign_grant, sign_policy,
+    build_query, extract_alias_targets, parse_query, sign_grant, sign_policy,
 };
 use vigil_daemon::{
     DaemonAgent, DnsProxyError, EnrollOptions, InMemoryFirewallBackend, NftablesConfig,
@@ -398,7 +398,7 @@ async fn full_phase1_control_plane_and_daemon_lifecycle() {
     let google_r = udp_dns_round_trip(dns_addr, &google_q).await;
     assert_eq!(google_r.header.rcode(), RCODE_NOERROR);
     assert_eq!(
-        extract_cname_targets(&google_r),
+        extract_alias_targets(&google_r).expect("targets"),
         vec!["forcesafesearch.google.com".to_owned()]
     );
 
