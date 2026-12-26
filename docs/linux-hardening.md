@@ -150,7 +150,7 @@ sudo chattr +i /etc/resolv.conf
 
 ### Content Categories
 
-`categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Vigil ships no list. Without a digest in the policy, the denied categories block nothing, and the console names them as "not blocked" to the Moderator and the user.
+`categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Without a digest in the policy, the denied categories block nothing, and the console names them as "not blocked" to the Moderator and the user.
 
 1. **Get the list** on the Moderator's machine. This downloads a recommended list for each category that the policy denies, checks them, and compiles them into one. It also writes the next version of the policy with the digest of the list, so step 2 is only reading and signing:
 
@@ -207,15 +207,17 @@ sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 | `adult`, `explicit-video` | [OISD NSFW](https://oisd.nl) | about 506,000 | GPL-3.0 |
 | `gambling`, sports betting included | [HaGeZi gambling, mini](https://github.com/hagezi/dns-blocklists) | about 78,000 | GPL-3.0 |
 | `proxy-bypass`, `anonymizer` | [HaGeZi DoH/VPN/Tor/proxy bypass](https://github.com/hagezi/dns-blocklists) | about 15,000 | GPL-3.0 |
+| `search-engines` | [Vigil's own list](../data/search-engines.txt) | about 100 | CC0-1.0 |
 
-Their maintainers change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
+The maintainers of the first three change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
 
 - **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page.
 - **Places to get help stay open**: crisis lines, recovery groups and sex education. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them.
 - **`proxy-bypass` blocks VPN services**, some of which people use for work. Allow such a site by name in `domains.allow`.
 - **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else. [What blocking gambling covers](./architecture/platforms.md#what-blocking-gambling-covers) has the details, and what to use beside Vigil.
+- **`search-engines` leaves Google and DuckDuckGo open**, because Vigil can force their SafeSearch. To keep another engine, name it in `domains.allow`, for example `www.bing.com`, for which `safesearch.bing` forces it too. Vigil cannot force SafeSearch for the others on the list. To block one of the first two, name it in `domains.deny`. The `strict` starter profile denies this category.
 - **Other sources**: copy `data/list-sources.toml`, change it, and pass it with `--sources`. Only `https` addresses are fetched, except on the same machine.
-- Vigil does not contain these lists and does not relicense them. If you pass a compiled list on to others, the licence of each list in it applies.
+- Vigil does not contain the first three lists and does not relicense them. If you pass a compiled list on to others, the licence of each list in it applies.
 
 ### Managed Browser Policies
 

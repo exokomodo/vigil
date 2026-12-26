@@ -330,12 +330,46 @@ mod tests {
             assert!(source.min_entries > 0 && !source.must_have.is_empty());
             assert_ne!(source.licence, "");
         }
-        for category in ["adult", "explicit-video", "proxy-bypass", "gambling"] {
+        for category in [
+            "adult",
+            "explicit-video",
+            "proxy-bypass",
+            "gambling",
+            "search-engines",
+        ] {
             let wanted = BTreeSet::from([category.to_owned()]);
             assert_eq!(bundled.for_categories(&wanted).len(), 1, "{category}");
         }
         let unknown = BTreeSet::from(["dating-hookup".to_owned()]);
         assert_eq!(bundled.for_categories(&unknown), Vec::<&ListSource>::new());
+    }
+
+    #[test]
+    fn the_list_of_search_engines_passes_its_own_checks_and_leaves_other_services_open() {
+        let bundled = ListSources::bundled().expect("valid");
+        let wanted = BTreeSet::from(["search-engines".to_owned()]);
+        let source = bundled.for_categories(&wanted)[0];
+        assert!(source.url.ends_with("/main/data/search-engines.txt"));
+        let text = include_str!("../../../data/search-engines.txt").to_owned();
+        let (bytes, summaries) = bundled.compile(&[(source, text)]).expect("compile");
+        assert_eq!(summaries[0].unreadable_lines, 0);
+        assert_eq!(summaries[0].help_sites_kept_open, Vec::<String>::new());
+
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        for open in [
+            "www.google.com",
+            "www.google.co.uk",
+            "duckduckgo.com",
+            "html.duckduckgo.com",
+            "mail.yahoo.com",
+            "mail.yandex.com",
+            "maps.baidu.com",
+            "mail.naver.com",
+            "brave.com",
+            "strict.bing.com",
+        ] {
+            assert_eq!(list.lookup_mask(open), 0, "{open}");
+        }
     }
 
     #[test]

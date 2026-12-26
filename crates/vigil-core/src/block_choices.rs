@@ -134,6 +134,9 @@ mod tests {
             .filter(|choice| choice.has_list(&sources))
             .map(|choice| choice.id)
             .collect();
-        assert_eq!(with_list, ["adult", "gambling", "filter-bypass"]);
+        assert_eq!(
+            with_list,
+            ["adult", "gambling", "filter-bypass", "search-engines"]
+        );
     }
 }

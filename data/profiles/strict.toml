@@ -29,7 +29,7 @@ bing = "strict"
 duckduckgo = "strict"
 
 [categories]
-deny = ["adult", "explicit-video", "proxy-bypass", "anonymizer"]
+deny = ["adult", "explicit-video", "proxy-bypass", "anonymizer", "search-engines"]
 
 [domains]
 allow = []

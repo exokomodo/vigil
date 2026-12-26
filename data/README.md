@@ -8,7 +8,8 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 - `app-categories.toml` — Categories of foreground apps for usage reports. No client reports usage yet.
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.
 - `shared-domains.toml` — Hosting domains under which anybody can have a site. A request for everything under one is refused.
-- `list-sources.toml` — Where `vigilctl fetch-lists` downloads lists of sites, how it checks them, and places to get help that no list may block. The lists themselves are not here.
+- `list-sources.toml` — Where `vigilctl fetch-lists` downloads lists of sites, how it checks them, and places to get help that no list may block. The lists themselves are not here, except the next one.
+- `search-engines.txt` — Search engines for the category `search-engines`, which `vigilctl fetch-lists` downloads like the other lists.
 - `block-choices.toml` — What an ally can choose to block, in plain words, and the category names that each choice stands for.
 - `profiles/` — Built-in daily accountability starter policy templates (`standard.toml`, `strict.toml`, `focus.toml`) aligned with `vigilctl init-policy`.
 - Future curated domain/keyword taxonomies and starter policy templates authored directly by ExoKomodo contributors.
