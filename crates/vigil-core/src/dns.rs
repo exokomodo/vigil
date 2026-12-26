@@ -121,6 +121,12 @@ impl DnsHeader {
         (self.flags & 0x0100) != 0
     }
 
+    /// Returns `true` if the `TC` bit is set (the message was cut to fit).
+    #[must_use]
+    pub const fn is_truncated(&self) -> bool {
+        (self.flags & 0x0200) != 0
+    }
+
     /// Returns the 4-bit `RCODE` value.
     #[must_use]
     pub const fn rcode(&self) -> u16 {
@@ -231,6 +237,23 @@ impl DnsMessage {
             authorities,
             additionals,
         })
+    }
+
+    /// Whether this is a standard query with one question and no records but additional ones.
+    #[must_use]
+    pub const fn is_plain_query(&self) -> bool {
+        (self.header.flags & 0xF800) == 0
+            && self.questions.len() == 1
+            && self.answers.is_empty()
+            && self.authorities.is_empty()
+    }
+
+    /// Whether this is a response with the ID and the questions of `query`.
+    #[must_use]
+    pub fn is_response_to(&self, query: &Self) -> bool {
+        self.header.is_response()
+            && self.header.id == query.header.id
+            && self.questions == query.questions
     }
 
     /// Encode this [`DnsMessage`] into standard uncompressed wire-format bytes.
@@ -433,6 +456,49 @@ pub fn build_safesearch_cname_response(
         authorities: Vec::new(),
         additionals: Vec::new(),
     };
+    response.to_bytes()
+}
+
+/// Build the query that finds the addresses of `target_cname`, for a query whose name `SafeSearch` rewrites to it.
+///
+/// Everything but the name stays as in `query_packet`.
+///
+/// # Errors
+///
+/// Returns [`DnsError`] if the query packet or target domain name is invalid.
+pub fn build_safesearch_query(
+    query_packet: &[u8],
+    target_cname: &str,
+) -> Result<Vec<u8>, DnsError> {
+    let mut query = DnsMessage::parse(query_packet)?;
+    query
+        .questions
+        .first_mut()
+        .ok_or(DnsError::MissingQuestion)?
+        .name = normalize_domain(target_cname);
+    query.to_bytes()
+}
+
+/// Build the whole answer to a query that `SafeSearch` rewrites: the alias, and what `target_response` says about it.
+///
+/// `target_response` answers the query of [`build_safesearch_query`]. A resolver that does not follow an alias
+/// itself, such as the one in Android, needs this instead of [`build_safesearch_cname_response`].
+///
+/// # Errors
+///
+/// Returns [`DnsError`] if the query packet or target domain name is invalid.
+pub fn build_safesearch_answer(
+    query_packet: &[u8],
+    target_cname: &str,
+    ttl: u32,
+    target_response: &DnsMessage,
+) -> Result<Vec<u8>, DnsError> {
+    let alias = build_safesearch_cname_response(query_packet, target_cname, ttl)?;
+    let mut response = DnsMessage::parse(&alias)?;
+    response.header.flags |= target_response.header.rcode();
+    response
+        .answers
+        .extend(target_response.answers.iter().cloned());
     response.to_bytes()
 }
 

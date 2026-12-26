@@ -5,6 +5,7 @@
 package com.exokomodo.vigil
 
 import android.content.SharedPreferences
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
@@ -138,7 +139,7 @@ private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA
 internal class TestFacts : VigilDeviceFacts {
     var monotonic = 1_000L
     var wall = Kat.now
-    var measured = VigilMeasuredHealth(tunnelRunning = true, lockedDown = true, deviceOwnerLocks = true)
+    var measured = VigilMeasuredHealth(tunnelRunning = true, lockedDown = true, deviceOwnerLocks = true, dnsAnswers = true)
 
     fun pass(secs: Long) {
         monotonic += secs
@@ -275,3 +276,18 @@ internal class TestPreferences : SharedPreferences {
         }
     }
 }
+
+/** A name as it is in a DNS message. */
+internal fun dnsName(domain: String): ByteArray {
+    val name = ByteArrayOutputStream()
+    for (label in domain.split('.')) {
+        name.write(label.length)
+        name.write(label.toByteArray())
+    }
+    name.write(0)
+    return name.toByteArray()
+}
+
+/** A query for an IPv4 address, or for another [type]. */
+internal fun dnsQuery(domain: String, type: Int = 1): ByteArray =
+    byteArrayOf(0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0) + dnsName(domain) + byteArrayOf(0, type.toByte(), 0, 1)

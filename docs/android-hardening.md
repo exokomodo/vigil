@@ -74,7 +74,7 @@ phone.
 5. Android downloads and verifies the APK signature, grants **Device Owner** to `com.exokomodo.vigil/.VigilDeviceAdminReceiver`, delivers `EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE` to `VigilProvisioning.complete`, and immediately activates `VigilDeviceAdminReceiver.applyTier2HardeningLocks`.
 6. The app enrolls with the token and sends its first heartbeat. The token lasts 30 minutes by default, so scan the code soon after you made it. Nobody has gone through these steps on a phone yet.
 
-> **Do not set up a phone that you need.** The app does not forward allowed traffic yet, so the phone has no internet afterwards, and only a factory reset removes the locks.
+> **Do not set up a phone that you need.** The app finds the addresses of sites but does not forward other traffic yet, so the phone has no internet afterwards, and only a factory reset removes the locks.
 
 ---
 

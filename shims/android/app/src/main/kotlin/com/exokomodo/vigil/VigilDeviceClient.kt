@@ -66,6 +66,8 @@ internal class VigilMeasuredHealth(
     val lockedDown: Boolean?,
     /** Whether this app is Device Owner and each of its locks is in place. */
     val deviceOwnerLocks: Boolean?,
+    /** Whether the DNS queries of the apps get answers. */
+    val dnsAnswers: Boolean?,
 ) {
     fun toFlags(hasPolicy: Boolean): JSONObject {
         val filters = when {
@@ -73,8 +75,11 @@ internal class VigilMeasuredHealth(
             tunnelRunning == null || lockedDown == null -> null
             else -> true
         }
-        // Whether a DNS query gets an answer is not measured. Without a filter it certainly gets none from it.
-        val dns = if (tunnelRunning == false || !hasPolicy) false else null
+        val dns = when {
+            tunnelRunning == false || !hasPolicy -> false
+            tunnelRunning == null -> null
+            else -> dnsAnswers
+        }
         return JSONObject()
             .putOpt("network_filter_active", filters)
             .putOpt("dns_proxy_active", dns)

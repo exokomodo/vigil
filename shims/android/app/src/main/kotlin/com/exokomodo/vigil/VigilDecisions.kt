@@ -9,6 +9,7 @@ import org.json.JSONObject
 /** The calls whose errors make the VPN service drop traffic. */
 internal enum class VigilFfiOperation(val label: String) {
     DNS_QUERY("a DNS query"),
+    DNS_ANSWER("a DNS answer"),
     CONNECTION("a connection"),
     CLOCK("a packet"),
 }
@@ -42,6 +43,24 @@ internal class VigilDecisions(
             )
         }
     }
+
+    /**
+     * The decision on a [packet] that a DNS server sent back for [query], or `null` when there is none. The query was
+     * counted already.
+     */
+    fun dnsAnswer(now: VigilRuntimeState.Snapshot, query: ByteArray, packet: ByteArray): JSONObject? =
+        decide(VigilFfiOperation.DNS_ANSWER, now, VigilCounts.DNS_BLOCKED, "dns_bypass_blocked") {
+            VigilNative.evaluateDnsPacket(
+                policyJson = it.policyJson,
+                grantsJson = it.grantsJson,
+                grantUsesJson = it.grantUsesJson,
+                packet = packet,
+                query = query,
+                listPath = it.listPath,
+                trustedNow = it.trustedNowUnixSecs,
+                clockTampered = it.clockTampered,
+            )
+        }
 
     /** The decision on a packet of a connection, or `null` when there is none and the packet has to be dropped. */
     fun connection(

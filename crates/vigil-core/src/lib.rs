@@ -93,8 +93,8 @@ pub use dns::{
     MAX_DNS_MESSAGE_LEN, MAX_DNS_QUESTIONS, MAX_DNS_RECORDS_PER_SECTION, RCODE_NOERROR,
     RCODE_NXDOMAIN, SVCB_PARAM_ECH, SafeSearchMap, SafeSearchProvider, TYPE_A, TYPE_AAAA,
     TYPE_CNAME, TYPE_HTTPS, TYPE_SVCB, build_nxdomain_response, build_query,
-    build_safesearch_cname_response, build_zero_ip_response, extract_cname_targets, parse_query,
-    strip_ech_from_response,
+    build_safesearch_answer, build_safesearch_cname_response, build_safesearch_query,
+    build_zero_ip_response, extract_cname_targets, parse_query, strip_ech_from_response,
 };
 pub use enrollment::{
     Enrollment, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, check_release_holders,

@@ -10,7 +10,6 @@ import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
-import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Before
@@ -471,7 +470,7 @@ class VigilDeviceClientTest {
         val flags = sent.body.getJSONObject("health_flags")
         assertTrue(flags.getBoolean("network_filter_active"))
         assertTrue(flags.getBoolean("clock_verified"))
-        assertFalse("not measured, so left out", flags.has("dns_proxy_active"))
+        assertTrue(flags.getBoolean("dns_proxy_active"))
         assertTrue(events.isEmpty())
     }
 
@@ -648,8 +647,8 @@ class VigilDeviceClientTest {
 
     @Test
     fun `health that was not measured is unknown and never good`() {
-        fun flags(tunnel: Boolean?, locked: Boolean?, policy: Boolean) =
-            VigilMeasuredHealth(tunnel, locked, null).toFlags(policy)
+        fun flags(tunnel: Boolean?, locked: Boolean?, policy: Boolean, dns: Boolean? = null) =
+            VigilMeasuredHealth(tunnel, locked, null, dns).toFlags(policy)
         for (tunnel in listOf(true, false, null)) {
             for (locked in listOf(true, false, null)) {
                 for (policy in listOf(true, false)) {
@@ -657,7 +656,11 @@ class VigilDeviceClientTest {
                     val filters = flags.opt("network_filter_active")
                     assertEquals(tunnel == true && locked == true && policy, filters == true)
                     assertEquals(tunnel == false || locked == false || !policy, filters == false)
-                    assertNotEquals(true, flags.opt("dns_proxy_active"))
+                    for (dns in listOf(true, false, null)) {
+                        val answers = flags(tunnel, locked, policy, dns).opt("dns_proxy_active")
+                        assertEquals(tunnel == true && policy && dns == true, answers == true)
+                        assertEquals(tunnel == false || !policy || (tunnel == true && dns == false), answers == false)
+                    }
                     assertFalse(flags.has("device_owner_or_mdm_active"))
                 }
             }

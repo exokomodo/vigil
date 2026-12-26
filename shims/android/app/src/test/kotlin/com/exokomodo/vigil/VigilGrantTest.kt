@@ -2,7 +2,6 @@
 
 package com.exokomodo.vigil
 
-import java.io.ByteArrayOutputStream
 import java.io.File
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
@@ -71,19 +70,8 @@ class VigilGrantTest {
         client.run()
     }
 
-    private fun query(domain: String): ByteArray {
-        val packet = ByteArrayOutputStream()
-        packet.write(byteArrayOf(0, 1, 1, 0, 0, 1, 0, 0, 0, 0, 0, 0))
-        for (label in domain.split('.')) {
-            packet.write(label.length)
-            packet.write(label.toByteArray())
-        }
-        packet.write(byteArrayOf(0, 0, 1, 0, 1))
-        return packet.toByteArray()
-    }
-
     private fun actionFor(domain: String): String? =
-        decisions.dns(VigilRuntimeState.snapshot()!!, query(domain))?.getString("action")
+        decisions.dns(VigilRuntimeState.snapshot()!!, dnsQuery(domain))?.getString("action")
 
     private fun refusals() = server.heartbeats.flatMap { it.events }
         .filter { it.getString("kind") == "POLICY_ROLLBACK_ATTEMPT" }
@@ -307,7 +295,7 @@ class VigilGrantTest {
         client.run()
         val findings = mutableListOf<VigilFinding>()
         val decisions = VigilDecisions({ false }, { _, _ -> }, { findings += it })
-        repeat(3) { decisions.dns(VigilRuntimeState.snapshot()!!, query("name$it.test")) }
+        repeat(3) { decisions.dns(VigilRuntimeState.snapshot()!!, dnsQuery("name$it.test")) }
         assertEquals(3, findings.size)
         assertEquals("blocklist_missing", findings.toSet().single().reason)
     }

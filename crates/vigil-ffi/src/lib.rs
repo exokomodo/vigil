@@ -29,9 +29,10 @@ use vigil_core::{
     OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
     PolicyVersionGuard, QuicInspectResult, ReleaseGrant, ReleaseKeyHolders, SafeSearchMap,
     SignedEnvelope, SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant,
-    UrlFilterEvaluator, build_nxdomain_response, build_safesearch_cname_response,
-    extract_client_hello_sni, extract_cname_targets, inspect_quic_initial, parse_query,
-    refuse_unlisted_sites, strip_ech_from_response, verify_key_holder_change, verify_release,
+    UrlFilterEvaluator, build_nxdomain_response, build_safesearch_answer,
+    build_safesearch_cname_response, build_safesearch_query, extract_client_hello_sni,
+    extract_cname_targets, inspect_quic_initial, parse_query, refuse_unlisted_sites,
+    strip_ech_from_response, verify_key_holder_change, verify_release,
 };
 
 #[derive(Debug, Serialize)]
@@ -171,6 +172,10 @@ struct EvaluateDnsRequest {
     grant_uses: Option<GrantUses>,
     /// Raw DNS wire-format query or response packet encoded as standard base64.
     packet_b64: String,
+    /// The query that `packet_b64` came back for, before Rust changed it. With it, both are checked, and the answer
+    /// has what to give to whoever asked.
+    #[serde(default)]
+    query_b64: Option<String>,
     #[serde(default)]
     domain_categories: Vec<String>,
     /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
@@ -188,7 +193,8 @@ struct EvaluateDnsRequest {
 /// JSON response data for `vigil_ffi_evaluate_dns_packet`.
 #[derive(Debug, Serialize)]
 struct EvaluateDnsResponse {
-    /// `"allow"`, `"block"`, `"rewrite_safesearch"`, or `"strip_ech"`.
+    /// `"allow"`, `"block"`, `"rewrite_safesearch"`, or `"strip_ech"`. With `query_b64` also `"ignore"` for a packet
+    /// that does not answer the query, and `"retry_tcp"` for an answer that was cut.
     action: String,
     /// Normalized queried domain name (if parsed).
     queried_domain: Option<String>,
@@ -196,6 +202,8 @@ struct EvaluateDnsResponse {
     reason: String,
     /// Optional synthetic or rewritten DNS wire-format response packet (standard base64).
     response_packet_b64: Option<String>,
+    /// What to send to a DNS server to answer this query (standard base64). Nothing else may be sent.
+    forward_packet_b64: Option<String>,
     /// Whether ECH parameters were stripped from an `HTTPS`/`SVCB` DNS response.
     ech_stripped: bool,
     /// Optional tamper/bypass event kind if an anti-bypass rule fired.
@@ -626,8 +634,88 @@ fn handle_validate_moderator_key(
     })
 }
 
+/// Seconds for which an answer from `SafeSearch` may be kept.
+const SAFESEARCH_TTL: u32 = 60;
+
+fn handle_evaluate_dns(mut req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
+    match req.query_b64.take() {
+        Some(query_b64) => evaluate_dns_answer(req, &query_b64),
+        None => evaluate_dns_packet(req),
+    }
+}
+
+/// Decide on what a DNS server sent back for `query_b64`.
+///
+/// The query is decided on again, because the policy, a grant or the time may have changed since it was sent.
+fn evaluate_dns_answer(
+    req: EvaluateDnsRequest,
+    query_b64: &str,
+) -> Result<EvaluateDnsResponse, String> {
+    let asked = evaluate_dns_packet(EvaluateDnsRequest {
+        packet_b64: query_b64.to_owned(),
+        ..req.clone()
+    })?;
+    if asked.action == "block" {
+        return Ok(asked);
+    }
+    let decode = |b64: &str| {
+        BASE64_STANDARD
+            .decode(b64.trim())
+            .map_err(|e| format!("invalid base64 DNS packet: {e}"))
+    };
+    let query = decode(query_b64)?;
+    let sent = decode(
+        asked
+            .forward_packet_b64
+            .as_deref()
+            .ok_or("this query must not be sent to a DNS server")?,
+    )?;
+    let sent = DnsMessage::parse(&sent).map_err(|e| format!("invalid DNS query: {e}"))?;
+    let received = decode(&req.packet_b64)?;
+    let no_answer = |action: &str, reason: &str| EvaluateDnsResponse {
+        action: action.to_owned(),
+        queried_domain: asked.queried_domain.clone(),
+        reason: reason.to_owned(),
+        response_packet_b64: None,
+        forward_packet_b64: None,
+        ech_stripped: false,
+        tamper_kind: None,
+        tamper_severity: None,
+    };
+    let Some(answer) = DnsMessage::parse(&received)
+        .ok()
+        .filter(|answer| answer.is_response_to(&sent))
+    else {
+        return Ok(no_answer("ignore", "not_an_answer_to_the_query"));
+    };
+    if answer.header.is_truncated() {
+        return Ok(no_answer("retry_tcp", "dns_answer_truncated"));
+    }
+
+    let mut decision = evaluate_dns_packet(req)?;
+    decision.queried_domain.clone_from(&asked.queried_domain);
+    let reply = if decision.action == "block" {
+        build_nxdomain_response(&query).map_err(|e| format!("failed to build NXDOMAIN: {e}"))?
+    } else {
+        let checked = match &decision.response_packet_b64 {
+            Some(rewritten) => decode(rewritten)?,
+            None => received,
+        };
+        if asked.action == "rewrite_safesearch" {
+            let target = sent.questions.first().map_or("", |q| q.name.as_str());
+            DnsMessage::parse(&checked)
+                .and_then(|m| build_safesearch_answer(&query, target, SAFESEARCH_TTL, &m))
+                .map_err(|e| format!("failed to build SafeSearch answer: {e}"))?
+        } else {
+            checked
+        }
+    };
+    decision.response_packet_b64 = Some(BASE64_STANDARD.encode(reply));
+    Ok(decision)
+}
+
 #[allow(clippy::too_many_lines)]
-fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
+fn evaluate_dns_packet(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
     let raw_packet = BASE64_STANDARD
         .decode(req.packet_b64.trim())
         .map_err(|e| format!("invalid base64 DNS packet: {e}"))?;
@@ -655,6 +743,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                     queried_domain: queried,
                     reason: format!("cname_cloaking_antibypass:{target}"),
                     response_packet_b64: blocked.map(|b| BASE64_STANDARD.encode(b)),
+                    forward_packet_b64: None,
                     ech_stripped: false,
                     tamper_kind: Some(finding.kind),
                     tamper_severity: Some(finding.severity),
@@ -673,6 +762,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                     queried_domain: queried,
                     reason: format!("cname_cloaking:{target}:{}", decision_reason_label(&reason)),
                     response_packet_b64: blocked.map(|b| BASE64_STANDARD.encode(b)),
+                    forward_packet_b64: None,
                     ech_stripped: false,
                     tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
                     tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
@@ -690,6 +780,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                     queried_domain: queried,
                     reason: "ech_stripped_from_https_svcb".to_owned(),
                     response_packet_b64: Some(BASE64_STANDARD.encode(rewritten)),
+                    forward_packet_b64: None,
                     ech_stripped: true,
                     tamper_kind: None,
                     tamper_severity: None,
@@ -702,6 +793,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
             queried_domain: queried,
             reason: "dns_response_clean".to_owned(),
             response_packet_b64: None,
+            forward_packet_b64: None,
             ech_stripped: false,
             tamper_kind: None,
             tamper_severity: None,
@@ -711,6 +803,8 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     // DNS Query evaluation
     let question = parse_query(&raw_packet).map_err(|e| format!("invalid DNS query: {e}"))?;
     let domain = question.name;
+    let forwardable = msg.is_plain_query();
+    let forward = forwardable.then(|| BASE64_STANDARD.encode(&raw_packet));
 
     // 1. Anti-bypass check (public DoH domains, iCloud Private Relay canaries, VPN domains of browsers)
     if let Some(finding) = antibypass.check_domain(&domain) {
@@ -721,6 +815,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
             queried_domain: Some(domain),
             reason: finding.reason,
             response_packet_b64: Some(BASE64_STANDARD.encode(nx)),
+            forward_packet_b64: None,
             ech_stripped: false,
             tamper_kind: Some(finding.kind),
             tamper_severity: Some(finding.severity),
@@ -742,6 +837,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                 queried_domain: Some(domain),
                 reason: decision_reason_label(&reason),
                 response_packet_b64: Some(BASE64_STANDARD.encode(nx)),
+                forward_packet_b64: None,
                 ech_stripped: false,
                 tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
                 tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
@@ -753,6 +849,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                 queried_domain: Some(domain),
                 reason: format!("active_grant:{grant_id}"),
                 response_packet_b64: None,
+                forward_packet_b64: forward,
                 ech_stripped: false,
                 tamper_kind: None,
                 tamper_severity: None,
@@ -764,6 +861,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                 queried_domain: Some(domain),
                 reason: decision_reason_label(&reason),
                 response_packet_b64: None,
+                forward_packet_b64: forward,
                 ech_stripped: false,
                 tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
                 tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
@@ -775,13 +873,19 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     // 3. SafeSearch / Restricted Mode CNAME rewrite
     let safesearch = SafeSearchMap::bundled();
     if let Some(target_cname) = safesearch.lookup_rewrite(&domain, &req.policy.safesearch) {
-        let rewritten = build_safesearch_cname_response(&raw_packet, target_cname, 60)
+        let rewritten = build_safesearch_cname_response(&raw_packet, target_cname, SAFESEARCH_TTL)
             .map_err(|e| format!("failed to build SafeSearch CNAME: {e}"))?;
+        let forward = forwardable
+            .then(|| build_safesearch_query(&raw_packet, target_cname))
+            .transpose()
+            .map_err(|e| format!("failed to build SafeSearch query: {e}"))?
+            .map(|query| BASE64_STANDARD.encode(query));
         return Ok(EvaluateDnsResponse {
             action: "rewrite_safesearch".to_owned(),
             queried_domain: Some(domain),
             reason: format!("safesearch_cname:{target_cname}"),
             response_packet_b64: Some(BASE64_STANDARD.encode(rewritten)),
+            forward_packet_b64: forward,
             ech_stripped: false,
             tamper_kind: None,
             tamper_severity: None,
@@ -793,6 +897,7 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
         queried_domain: Some(domain),
         reason: "default_allow".to_owned(),
         response_packet_b64: None,
+        forward_packet_b64: forward,
         ech_stripped: false,
         tamper_kind: None,
         tamper_severity: None,
@@ -1373,11 +1478,12 @@ pub mod c_abi_bridge {
 mod tests {
     use super::*;
     use vigil_core::{
-        AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CategoriesConfig,
-        CosignedKind, DomainsConfig, EnforcementConfig, GrantScope, KeyHolderChange,
+        AntiBypassConfig, AppsConfig, BlocklistBuilder, BlocklistRef, CLASS_IN, CategoriesConfig,
+        CosignedKind, DnsRecord, DomainsConfig, EnforcementConfig, GrantScope, KeyHolderChange,
         KeywordsConfig, LocalAiConfig, ModeratorKeypair, OfflineAction, SafeSearchConfig, TYPE_A,
-        build_query, build_test_client_hello_handshake, build_test_quic_initial_packet,
-        compute_response_code, derive_offline_secret, sign_policy, wrap_tls_records,
+        TYPE_CNAME, TYPE_HTTPS, build_query, build_test_client_hello_handshake,
+        build_test_quic_initial_packet, compute_response_code, derive_offline_secret, sign_policy,
+        wrap_tls_records,
     };
 
     #[allow(unsafe_code)]
@@ -1630,6 +1736,182 @@ mod tests {
         ] {
             assert_eq!(verify(example)["ok"], false);
         }
+    }
+
+    /// A response to `query` with these answers.
+    fn dns_response(query: &[u8], answers: Vec<DnsRecord>) -> DnsMessage {
+        let mut message = DnsMessage::parse(query).expect("query");
+        message.header.flags = 0x8180;
+        message.answers = answers;
+        message
+    }
+
+    fn dns_record(name: &str, rtype: u16, rdata: Vec<u8>) -> DnsRecord {
+        DnsRecord {
+            name: name.to_owned(),
+            rtype,
+            rclass: CLASS_IN,
+            ttl: 60,
+            rdata,
+        }
+    }
+
+    fn cname(name: &str, target: &str) -> DnsRecord {
+        let mut rdata = Vec::new();
+        for label in target.split('.') {
+            rdata.push(u8::try_from(label.len()).expect("label"));
+            rdata.extend_from_slice(label.as_bytes());
+        }
+        rdata.push(0);
+        dns_record(name, TYPE_CNAME, rdata)
+    }
+
+    fn decide_dns(packet: &[u8], query: Option<&[u8]>) -> serde_json::Value {
+        let mut request = serde_json::json!({
+            "policy": sample_policy(),
+            "packet_b64": BASE64_STANDARD.encode(packet),
+            "trusted_now": 2_000,
+        });
+        if let Some(query) = query {
+            request["query_b64"] = BASE64_STANDARD.encode(query).into();
+        }
+        call_ffi(vigil_ffi_evaluate_dns_packet, &request)
+    }
+
+    fn packet_in(answer: &serde_json::Value, field: &str) -> Vec<u8> {
+        let b64 = answer["data"][field].as_str().expect(field);
+        BASE64_STANDARD.decode(b64).expect("base64")
+    }
+
+    #[test]
+    fn only_an_allowed_plain_query_is_sent_to_a_dns_server() {
+        let query = build_query(7, "example.org", TYPE_A).expect("query");
+        let allowed = decide_dns(&query, None);
+        assert_eq!(allowed["data"]["action"], "allow");
+        assert_eq!(packet_in(&allowed, "forward_packet_b64"), query);
+
+        let blocked = build_query(7, "blocked.example.test", TYPE_A).expect("query");
+        let plain = DnsMessage::parse(&query).expect("query");
+        let mut two_questions = plain.clone();
+        two_questions
+            .questions
+            .extend(DnsMessage::parse(&blocked).expect("query").questions);
+        let mut update = plain.clone();
+        update.header.flags |= 5 << 11;
+        let mut with_answer = plain.clone();
+        with_answer
+            .answers
+            .push(dns_record("example.org", TYPE_A, vec![1; 4]));
+        let response = dns_response(&query, Vec::new());
+        for (name, packet) in [
+            ("blocked", blocked),
+            ("two questions", two_questions.to_bytes().expect("bytes")),
+            ("update", update.to_bytes().expect("bytes")),
+            ("with an answer", with_answer.to_bytes().expect("bytes")),
+            ("a response", response.to_bytes().expect("bytes")),
+        ] {
+            let decision = decide_dns(&packet, None);
+            assert!(decision["data"]["forward_packet_b64"].is_null(), "{name}");
+            // Nor is an answer to it passed on.
+            let answer = dns_response(&packet, Vec::new()).to_bytes().expect("bytes");
+            let decision = decide_dns(&answer, Some(&packet));
+            assert_ne!(decision["data"]["action"], "allow", "{name}");
+        }
+    }
+
+    #[test]
+    fn only_the_answer_to_the_query_counts() {
+        let query = build_query(7, "example.org", TYPE_A).expect("query");
+        let good = dns_response(
+            &query,
+            vec![dns_record("example.org", TYPE_A, vec![192, 0, 2, 1])],
+        );
+        let bytes = good.to_bytes().expect("bytes");
+        let decision = decide_dns(&bytes, Some(&query));
+        assert_eq!(decision["data"]["action"], "allow");
+        assert_eq!(packet_in(&decision, "response_packet_b64"), bytes);
+
+        let changed = |change: fn(&mut DnsMessage)| {
+            let mut message = good.clone();
+            change(&mut message);
+            message.to_bytes().expect("bytes")
+        };
+        for packet in [
+            changed(|m| m.header.id = 8),
+            changed(|m| m.header.flags = 0x0100),
+            changed(|m| m.questions[0].name = "other.example".to_owned()),
+            changed(|m| m.questions[0].qtype = TYPE_HTTPS),
+            changed(|m| m.questions.clear()),
+            bytes[..bytes.len() - 1].to_vec(),
+            Vec::new(),
+        ] {
+            let decision = decide_dns(&packet, Some(&query));
+            assert_eq!(decision["data"]["action"], "ignore");
+            assert!(decision["data"]["response_packet_b64"].is_null());
+        }
+
+        let cut = decide_dns(&changed(|m| m.header.flags |= 0x0200), Some(&query));
+        assert_eq!(cut["data"]["action"], "retry_tcp");
+        assert!(cut["data"]["response_packet_b64"].is_null());
+    }
+
+    #[test]
+    fn an_answer_that_leads_to_a_blocked_name_is_blocked() {
+        let query = build_query(7, "example.org", TYPE_A).expect("query");
+        for target in ["blocked.example.test", "dns.google"] {
+            let answer = dns_response(&query, vec![cname("example.org", target)]);
+            let decision = decide_dns(&answer.to_bytes().expect("bytes"), Some(&query));
+            assert_eq!(decision["data"]["action"], "block", "{target}");
+            let reply =
+                DnsMessage::parse(&packet_in(&decision, "response_packet_b64")).expect("reply");
+            assert_eq!(reply.header.rcode(), 3);
+            assert_eq!(reply.answers, Vec::new());
+            assert!(reply.is_response_to(&DnsMessage::parse(&query).expect("query")));
+        }
+    }
+
+    #[test]
+    fn an_answer_without_the_key_for_a_hidden_name_is_given() {
+        let query = build_query(7, "example.org", TYPE_HTTPS).expect("query");
+        // Priority 1, the name itself, and `ech` with four bytes.
+        let record = dns_record(
+            "example.org",
+            TYPE_HTTPS,
+            vec![0, 1, 0, 0, 5, 0, 4, 1, 2, 3, 4],
+        );
+        let answer = dns_response(&query, vec![record])
+            .to_bytes()
+            .expect("bytes");
+        let decision = decide_dns(&answer, Some(&query));
+        assert_eq!(decision["data"]["action"], "strip_ech");
+        let reply = DnsMessage::parse(&packet_in(&decision, "response_packet_b64")).expect("reply");
+        assert_eq!(reply.answers[0].rdata, vec![0, 1, 0]);
+    }
+
+    #[test]
+    fn a_safesearch_name_gets_the_addresses_of_the_safe_one() {
+        let query = build_query(7, "www.google.com", TYPE_A).expect("query");
+        let decision = decide_dns(&query, None);
+        assert_eq!(decision["data"]["action"], "rewrite_safesearch");
+        let sent = packet_in(&decision, "forward_packet_b64");
+        let safe = "forcesafesearch.google.com";
+        assert_eq!(parse_query(&sent).expect("query").name, safe);
+
+        let address = dns_record(safe, TYPE_A, vec![192, 0, 2, 9]);
+        let answer = dns_response(&sent, vec![address.clone()]);
+        let decision = decide_dns(&answer.to_bytes().expect("bytes"), Some(&query));
+        assert_eq!(decision["data"]["queried_domain"], "www.google.com");
+        let reply = DnsMessage::parse(&packet_in(&decision, "response_packet_b64")).expect("reply");
+        assert!(reply.is_response_to(&DnsMessage::parse(&query).expect("query")));
+        assert_eq!(reply.answers, vec![cname("www.google.com", safe), address]);
+
+        // An answer about the name itself, for example because the rule is new, is not passed on.
+        let unsafe_answer = dns_response(
+            &query,
+            vec![dns_record("www.google.com", TYPE_A, vec![192, 0, 2, 1])],
+        );
+        let decision = decide_dns(&unsafe_answer.to_bytes().expect("bytes"), Some(&query));
+        assert_eq!(decision["data"]["action"], "ignore");
     }
 
     #[test]
