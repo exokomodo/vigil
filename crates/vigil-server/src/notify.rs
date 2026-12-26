@@ -27,6 +27,7 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
+use crate::alert_retries::{Attempt, RETRIED_KINDS};
 use crate::db::{AlertChannelRecord, Database};
 use crate::destination::{
     CONNECT_TIMEOUT, Destination, DestinationError, DestinationPolicy, HttpEndpoint,
@@ -308,6 +309,11 @@ pub enum AlertDetails {
         /// When the last one was counted.
         to: u64,
     },
+    /// An alert that is sent again, because the channel did not take it when it was raised.
+    Late {
+        /// For a silent device, whether it sent a heartbeat since then.
+        heard_since: Option<bool>,
+    },
     /// Alerts that were not sent one by one, because too many were waiting for the channel.
     NotSentOneByOne {
         /// How many there were.
@@ -384,6 +390,9 @@ impl AlertDetails {
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
+            Self::Late { heard_since } => {
+                serde_json::json!({ "sent_again": true, "heard_since": heard_since })
+            }
             Self::NotSentOneByOne { count } => serde_json::json!({ "alert_count": count }),
             Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
         }
@@ -436,6 +445,14 @@ impl AlertDetails {
                 format!(
                     "{count} more {reports} of this kind within {minutes} {unit} of the first alert. {SIGN_IN}"
                 )
+            }
+            Self::Late { heard_since } => {
+                let since = match heard_since {
+                    Some(true) => " The device has reported again since then.",
+                    Some(false) => " The device has not reported since then.",
+                    None => "",
+                };
+                format!("This alert could not be delivered when it was raised.{since} {SIGN_IN}")
             }
             Self::NotSentOneByOne { count } => {
                 format!("Alerts that were not sent one by one: {count}. {SIGN_IN}")
@@ -600,6 +617,15 @@ pub enum NotifyError {
     #[error("HTTP notification failed: {0}")]
     Http(String),
 
+    /// The destination answered with something other than success.
+    #[error("HTTP notification failed: endpoint returned HTTP {status}")]
+    Refused {
+        /// The status of the answer.
+        status: reqwest::StatusCode,
+        /// The seconds in its `Retry-After`. The form with a date is not read.
+        retry_after: Option<u64>,
+    },
+
     /// SMTP email delivery error.
     #[error("SMTP notification failed: {0}")]
     Smtp(String),
@@ -686,13 +712,18 @@ pub const fn ntfy_priority(severity: TelemetrySeverity) -> &'static str {
 /// Send an alert request, and treat any answer other than success as a failure. That includes a
 /// redirect, which is never followed.
 async fn deliver(request: RequestBuilder) -> Result<(), NotifyError> {
-    let status = request.send().await?.status();
+    let response = request.send().await?;
+    let status = response.status();
     if status.is_success() {
         Ok(())
     } else {
-        Err(NotifyError::Http(format!(
-            "endpoint returned HTTP {status}"
-        )))
+        let retry_after = response.headers().get(reqwest::header::RETRY_AFTER);
+        Err(NotifyError::Refused {
+            status,
+            retry_after: retry_after
+                .and_then(|value| value.to_str().ok())
+                .and_then(|value| value.trim().parse().ok()),
+        })
     }
 }
 
@@ -1757,7 +1788,7 @@ impl AlertDispatcher {
 
     /// The enabled channels of `user_id`'s moderators that `alert` meets the severity of, and for each
     /// list that could not be read, the user or moderator and the error.
-    fn user_channels(
+    pub(crate) fn user_channels(
         db: &Database,
         user_id: &str,
         alert: &AlertMessage,
@@ -1839,6 +1870,36 @@ impl AlertDispatcher {
         channel: AlertChannelRecord,
         alert: &AlertMessage,
     ) -> Result<JoinHandle<Result<(), NotifyError>>, &'static str> {
+        let key = LaneKey::new(&channel.id, alert, origin);
+        // A kind in the key means that the server raised the alert itself.
+        let attempt = (key.kind.is_some() && RETRIED_KINDS.contains(&alert.kind))
+            .then(|| Attempt::first(db, &channel.id, alert))
+            .flatten();
+        self.start_attempt(key, db, channel, alert, attempt)
+    }
+
+    /// Start another attempt to deliver an alert that the server raised.
+    pub(crate) fn start_later_delivery(
+        &self,
+        db: &Database,
+        channel: AlertChannelRecord,
+        alert: &AlertMessage,
+        attempt: Attempt,
+    ) -> Result<JoinHandle<Result<(), NotifyError>>, &'static str> {
+        let key = LaneKey::new(&channel.id, alert, Origin::Server);
+        self.start_attempt(key, db, channel, alert, Some(attempt))
+    }
+
+    /// Failures of a later attempt are not recorded again.
+    fn start_attempt(
+        &self,
+        key: LaneKey,
+        db: &Database,
+        channel: AlertChannelRecord,
+        alert: &AlertMessage,
+        attempt: Option<Attempt>,
+    ) -> Result<JoinHandle<Result<(), NotifyError>>, &'static str> {
+        let record_failure = attempt.is_none_or(Attempt::is_first);
         let Ok(notifier) = self.notifier(&channel) else {
             // The reason can quote the configuration, which holds secrets.
             tracing::warn!(
@@ -1849,11 +1910,12 @@ impl AlertDispatcher {
             );
             let reason = "the channel's settings are unusable";
             self.queue.failed.fetch_add(1, Ordering::Relaxed);
-            let details = undelivered_details(&channel, alert, reason);
-            record_undelivered(db, &channel, "ALERT_CHANNEL_UNUSABLE", &details, alert);
+            if record_failure {
+                let details = undelivered_details(&channel, alert, reason);
+                record_undelivered(db, &channel, "ALERT_CHANNEL_UNUSABLE", &details, alert);
+            }
             return Err(reason);
         };
-        let key = LaneKey::new(&channel.id, alert, origin);
         let Some(place) = self.queue.enter(key, alert) else {
             // A delivery that is under way records how many alerts were refused, and sends their number.
             return Err(LANE_FULL);
@@ -1862,7 +1924,14 @@ impl AlertDispatcher {
         Ok(tokio::spawn(async move {
             let result = place.deliver(notifier.as_ref(), &alert).await;
             if let Err(err) = &result {
-                record_failed_delivery(&db, &channel, notifier.as_ref(), err, &alert);
+                if record_failure {
+                    record_failed_delivery(&db, &channel, notifier.as_ref(), err, &alert);
+                } else {
+                    tracing::warn!(channel_id = channel.id, error = %err, "alert not delivered again");
+                }
+            }
+            if let Some(attempt) = attempt {
+                attempt.ended(&db, &channel.id, &alert, &result);
             }
             let refused = place.take_refused();
             if refused > 0 {

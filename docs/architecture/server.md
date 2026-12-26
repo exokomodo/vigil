@@ -54,6 +54,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `cross_check.rs`, `db/cross_check.rs` | [Cross-checks](#cross-checks) of a device's signals, and the findings they store |
 | `pauses.rs`, `db/pauses.rs` | [How long](#pauses-and-travel-windows) grants and offline codes applied, for the digest and the gaps |
 | `notify.rs` | Alert channels and delivery |
+| `alert_retries.rs`, `db/alert_retries.rs` | [Alerts that are sent again](#alerts-that-are-sent-again) |
 | `alert_groups.rs`, `db/alert_groups.rs` | [Counts of repeated alerts](#repeated-alerts), and the messages that say how many there were |
 | `destination.rs` | Where alert channels may connect |
 | `email_alerts.rs` | [Alerts by email](#email-from-the-servers-account) to an address that got a code |
@@ -109,6 +110,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `server_presence` | One row: when this server first and last said that it runs, and when it will again |
 | `server_outages` | When this server was not running |
 | `alert_channels` | Per-moderator channels, with encrypted settings |
+| `alert_retries` | Which channel lacks which [alert that is sent again](#alerts-that-are-sent-again), and when it is tried next. Never the text |
 | `alert_groups` | [Counts of repeated alerts](#repeated-alerts) by device and kind, until the message about them is sent |
 | `audit_log` | Administrative and security actions |
 | `log_chain` | One row: where the [log chain](#log-chain) starts, how many entries it has and the hash of the last one |
@@ -1198,6 +1200,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Check-in | `check_in_id` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
+| Alerts that are [sent again](#alerts-that-are-sent-again) | `sent_again`, and `heard_since` for a missing device. Not what the first attempt had |
 | Alerts that [did not fit](#delivery-and-failures) | `alert_count` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
 | Reported events, releases, changed release key holders, MDM removal and channel tests | None |
@@ -1235,13 +1238,40 @@ Each delivery runs in a background task. The request or sweep that raised the al
   holds up to 256 alerts, counting those under way. No share and no channel waits for another.
 - **Alerts that do not fit** are counted. A `MORE_ALERTS` alert follows in the same share, with their number and the
   highest severity among them. If it does not arrive, its number counts for the next one, if there is one.
-- **Failures are not retried**, except for the weekly digest and the [count of repeated alerts](#repeated-alerts). Each one is written to the audit log as `ALERT_DELIVERY_FAILED`, with the channel's
+- **Failures are not retried**, except for the weekly digest, the [count of repeated alerts](#repeated-alerts) and
+  [some alerts that are raised only once](#alerts-that-are-sent-again). Each one is written to the audit log as `ALERT_DELIVERY_FAILED`, with the channel's
   ID and kind, the reason, and the alert's kind, severity and device. Alerts that did not fit are
   recorded together, with an `alert_count` and the device. The entry has the time of the alert, not of the failure.
 - **An unusable channel is skipped** and recorded as `ALERT_CHANNEL_UNUSABLE` for each alert it did not get.
 - **When the server is stopped**, deliveries under way get to finish, and alerts still waiting are recorded as failed.
   The queue is only in memory. If the process is killed or crashes, alerts that were waiting or under way are not
-  sent, and no entry says so. The events behind them are already stored and appear in the console.
+  sent, except those that are [sent again](#alerts-that-are-sent-again), and no entry says so. The events behind them are already stored and appear in the console.
+
+#### Alerts that are sent again
+
+`alert_retries.rs` sends an alert again to each channel that did not take it, if nothing else would tell the ally:
+
+- a missing device, and a home device that is silent on the DNS gateway,
+- a removed MDM profile, and an accepted release,
+- a release or a change of key holders that was asked for, a signed release, and changed key holders,
+- new rules that loosen something, or may do so.
+
+The rules are:
+
+- **Each channel for itself.** A row in `alert_retries` is stored before the first attempt and deleted when the channel has
+  the alert, so a channel does not get it twice, and a restart does not lose it. Only a crash between delivery and
+  deletion, or a destination that takes an alert without saying so, can lead to a second copy.
+- **The wait grows.** The first is a minute, and each further one is twice as long, up to an hour. If the destination
+  sends `Retry-After` in seconds, the wait is at least that long, up to an hour. A date in it is not read. The scheduler
+  looks at each sweep, so an attempt can come later by one interval.
+- **The text says that it comes late.** It has the kind, the severity and the time of the first attempt, but not its
+  details. About a missing device, it says whether the device has reported since. A device that is back does not stop it,
+  because nothing else would tell the ally about the silence.
+- **It stops** when the channel is switched off or does not take the severity any more. For the two kinds of silence, it also stops when the device was released. A
+  [reminder](#a-device-that-stays-missing) about the same silence replaces the earlier alert.
+- **It ends after 78 attempts**, which take about three days.
+- **The audit log** has the first failure as `ALERT_DELIVERY_FAILED`, then either `ALERT_DELIVERED_LATE` or
+  `ALERT_GIVEN_UP`, with the number of attempts.
 
 The server log also names the destination of a failed delivery, by scheme and host. It leaves out the rest of the
 address, which can hold a token, and the other server's reply.

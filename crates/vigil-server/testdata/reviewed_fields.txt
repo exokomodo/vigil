@@ -21,6 +21,11 @@ column alert_groups.device_id TEXT
 column alert_groups.held_severity TEXT
 column alert_groups.kind TEXT
 column alert_groups.sent_severity TEXT
+column alert_retries.channel_id TEXT
+column alert_retries.device_id TEXT
+column alert_retries.kind TEXT
+column alert_retries.severity TEXT
+column alert_retries.user_id TEXT
 column analysis_gaps.device_id TEXT
 column analysis_gaps.state TEXT
 column audit_log.action TEXT
