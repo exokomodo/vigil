@@ -17,6 +17,7 @@ use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::blocklist::{Blocklist, BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
 use crate::dns::SafeSearchMap;
+use crate::input_check::validate_sha256_hex;
 use crate::list_sources::is_help_site;
 use crate::unlisted_sites::{UnlistedSites, decide_unopened, section_that_is_there, why_open};
 use crate::usage::AppCategory;
@@ -205,6 +206,15 @@ impl CategoriesConfig {
         self.list_bundle_sha256
             .as_deref()
             .filter(|_| !self.deny.is_empty())
+    }
+
+    /// The digest of [`Self::required_list`] in lowercase, for the address and the name of a file. `None` also if it
+    /// is not a digest, because no list can ever have it.
+    #[must_use]
+    pub fn list_to_fetch(&self) -> Option<String> {
+        let digest = self.required_list()?.trim();
+        validate_sha256_hex(digest).ok()?;
+        Some(digest.to_ascii_lowercase())
     }
 }
 
@@ -1492,6 +1502,22 @@ pub(crate) fn parse_hh_mm(input: &str) -> Option<u16> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_digest_that_is_needed_is_fetched() {
+        let wanted = |digest: &str, deny: &[&str]| {
+            CategoriesConfig {
+                deny: deny.iter().map(|&name| name.to_owned()).collect(),
+                list_bundle_sha256: Some(digest.to_owned()),
+            }
+            .list_to_fetch()
+        };
+        let digest = "AB".repeat(32);
+        assert_eq!(wanted(&digest, &["adult"]), Some("ab".repeat(32)));
+        assert_eq!(wanted(&digest, &[]), None);
+        assert_eq!(wanted("../../state", &["adult"]), None);
+        assert_eq!(wanted(&"ab".repeat(31), &["adult"]), None);
+    }
 
     fn sample_policy() -> PolicyBundle {
         PolicyBundle {

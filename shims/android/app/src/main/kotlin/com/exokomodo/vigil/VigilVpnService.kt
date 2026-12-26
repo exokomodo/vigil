@@ -77,6 +77,7 @@ internal class VigilReportLimiter<K : Any>(
 internal enum class VigilFfiOperation(val label: String) {
     DNS_QUERY("a DNS query"),
     CONNECTION("a connection"),
+    CLOCK("a packet"),
 }
 
 /**
@@ -231,7 +232,10 @@ class VigilVpnService : VpnService() {
     }
 
     private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
-        val snap = VigilRuntimeState.snapshot() ?: run {
+        val snap = runCatching { VigilRuntimeState.snapshot() }.getOrElse {
+            VigilFfiErrorReporter.report(this, VigilFfiOperation.CLOCK, it.javaClass.simpleName)
+            return
+        } ?: run {
             if (missingPolicyReported.compareAndSet(false, true)) {
                 // The nearest kind that `TamperEventKind` knows: the filter's rules are not in place.
                 VigilTelemetryBridge.emit(
@@ -256,7 +260,7 @@ class VigilVpnService : VpnService() {
                 VigilNative.evaluateDnsPacket(
                     policyJson = snap.policyJson,
                     packet = parsed.payload,
-                    listsBlkB64 = snap.listsBlkB64,
+                    listPath = snap.listPath,
                     trustedNow = snap.trustedNowUnixSecs,
                     clockTampered = snap.clockTampered,
                 )
@@ -288,7 +292,7 @@ class VigilVpnService : VpnService() {
                 dstIp = parsed.dstIp,
                 dstPort = parsed.dstPort,
                 isUdp = parsed.isUdp,
-                listsBlkB64 = snap.listsBlkB64,
+                listPath = snap.listPath,
                 trustedNow = snap.trustedNowUnixSecs,
                 clockTampered = snap.clockTampered,
             )

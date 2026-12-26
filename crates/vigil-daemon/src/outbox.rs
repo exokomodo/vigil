@@ -2,10 +2,11 @@
 
 use std::collections::BTreeMap;
 
-use crate::send_order::{SendOrder, take_out};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
-use vigil_core::{TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity};
+use vigil_core::{
+    SendOrder, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, take_out,
+};
 
 /// Most events that are kept. With `MAX_EVENT_BYTES` this keeps the saved queue below 8 MiB.
 pub const MAX_QUEUED_EVENTS: usize = 2_000;

@@ -3,6 +3,7 @@
 package com.exokomodo.vigil
 
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNotEquals
 import org.junit.Assert.assertTrue
 import org.junit.Test
@@ -14,10 +15,10 @@ class VigilEventQueueTest {
     @Test
     fun `an event keeps its ID until the server has it, also after a restart`() {
         queue.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test")
-        val sent = queue.nextBatch().single()
+        val sent = queue.nextBatch().events.single()
         assertTrue(Regex("evt_[0-9a-f]{32}").matches(sent.id))
         val restarted = VigilEventQueue(prefs) { 2_000L }
-        assertEquals(sent.id, restarted.nextBatch().single().id)
+        assertEquals(sent.id, restarted.nextBatch().events.single().id)
         restarted.forget(restarted.nextBatch())
         assertTrue(restarted.isEmpty())
         assertTrue(prefs.values.isEmpty())
@@ -27,12 +28,12 @@ class VigilEventQueueTest {
     fun `a repeat after an entry was sent is an event of its own`() {
         repeat(2) { queue.add("BYPASS_DOH_ATTEMPT", "WARN", "test") }
         val sent = queue.nextBatch()
-        assertEquals(listOf(2L), sent.map { it.count })
+        assertEquals(listOf(2L), sent.events.map { it.count })
         queue.add("BYPASS_DOH_ATTEMPT", "WARN", "test")
         queue.forget(sent)
-        val later = queue.nextBatch().single()
+        val later = queue.nextBatch().events.single()
         assertEquals(1L, later.count)
-        assertNotEquals(sent.single().id, later.id)
+        assertNotEquals(sent.events.single().id, later.id)
     }
 
     @Test
@@ -43,10 +44,10 @@ class VigilEventQueueTest {
         var dropped = 0L
         while (true) {
             val batch = queue.nextBatch()
-            if (batch.isEmpty()) break
-            total += batch.sumOf { it.count }
-            dropped += batch.filter { it.detail == "events_dropped_from_full_queue" }.sumOf { it.count }
-            assertTrue(batch.all { it.kind == "SAFE_MODE_BOOT" || it.severity == "WARN" })
+            if (batch.events.isEmpty()) break
+            total += batch.events.sumOf { it.count }
+            dropped += batch.events.filter { it.detail == "events_dropped_from_full_queue" }.sumOf { it.count }
+            assertTrue(batch.events.all { it.kind == "SAFE_MODE_BOOT" || it.severity == "WARN" })
             queue.forget(batch)
         }
         assertEquals(VigilEventQueue.MAX_ENTRIES + 4L, total)
@@ -56,8 +57,39 @@ class VigilEventQueueTest {
     @Test
     fun `an entry that cannot be read is still reported`() {
         prefs.values["event_1_00000000-0000-0000-0000-000000000000"] = "not JSON"
-        val event = queue.nextBatch().single()
+        val event = queue.nextBatch().events.single()
         assertEquals("HIGH_TAMPER", event.severity)
         assertEquals("FIREWALL_RULE_TAMPER", event.kind)
+    }
+
+    @Test
+    fun `after a refused answer what never went out is next, and nothing is lost or sent twice for good`() {
+        val most = VigilEventQueue.MAX_BATCH
+        repeat(most + 10) { queue.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test $it") }
+        val refused = queue.nextBatch()
+        assertTrue(refused.moreAfterRefusal)
+        queue.keepAfterRefusal(refused)
+        queue.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test ${most + 10}")
+
+        val second = queue.nextBatch()
+        assertFalse(second.moreAfterRefusal)
+        val new = second.events.map { it.id } - refused.events.map { it.id }.toSet()
+        assertEquals(11, new.size)
+        queue.forget(second)
+        val third = queue.nextBatch()
+        assertEquals(11, third.events.size)
+        assertTrue(refused.events.map { it.id }.containsAll(third.events.map { it.id }))
+        queue.forget(third)
+        assertTrue(queue.isEmpty())
+    }
+
+    @Test
+    fun `an entry that makes room in a full queue does not change whose turn it is`() {
+        repeat(VigilEventQueue.MAX_ENTRIES) { queue.add("BYPASS_DOH_ATTEMPT", "WARN", "test $it") }
+        val refused = queue.nextBatch()
+        queue.keepAfterRefusal(refused)
+        queue.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test")
+        val gone = refused.events.map { it.id }.toSet()
+        assertTrue(queue.nextBatch().events.none { it.id in gone })
     }
 }

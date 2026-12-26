@@ -551,9 +551,15 @@ fn a_heartbeat_answer_needs_the_pinned_server_and_a_time_from_after_the_request(
         "answer",
         heartbeat_answer(&server, DEVICE, NOW + 60),
     );
+    let mut earlier = earlier;
+    earlier["answer"]["next_heartbeat_sec"] = json!(60);
     for replayed in [earlier.clone(), with(&earlier, "clock", clock)] {
         let data = accept(vigil_ffi_verify_heartbeat_answer, &replayed);
         assert_eq!(data["acknowledged"], false);
+        assert_eq!(
+            data["next_heartbeat_sec"], 900,
+            "it does not say what is wanted now"
+        );
         assert_eq!(data["clock_tampered"], true);
         assert_eq!(data["clock_verified"], false);
         // The answer to the enrollment took a second, and the anchor lies two after it.
@@ -942,4 +948,23 @@ fn every_function_answers_a_call_without_a_request() {
         };
         assert!(answer.contains("null input pointer"), "{answer}");
     }
+}
+
+#[test]
+fn after_a_refused_answer_the_events_that_never_went_out_are_next() {
+    let choose = |request: &Value| accept(vigil_ffi_choose_reports, request);
+    let first = choose(&json!({ "len": 5, "room": 3 }));
+    assert_eq!(first["places"], json!([0, 1, 2]));
+    assert_eq!(first["more_after_refusal"], true);
+    let acknowledged =
+        json!({ "order": first["order"], "removed": [0, 0, 0], "len": 2, "room": 3 });
+    assert_eq!(choose(&acknowledged)["places"], json!([0, 1]));
+
+    let refused = choose(&json!({ "order": first["order_after_refusal"], "len": 5, "room": 3 }));
+    assert_eq!(refused["places"], json!([0, 3, 4]));
+    assert_eq!(refused["more_after_refusal"], false);
+    // One that had gone out left the full list.
+    let shorter =
+        json!({ "order": first["order_after_refusal"], "removed": [1], "len": 4, "room": 2 });
+    assert_eq!(choose(&shorter)["places"], json!([2, 3]));
 }

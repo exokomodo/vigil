@@ -33,11 +33,14 @@ class VigilDeviceClientTest {
         expectedTier = "TIER_2_HARDENED",
     )
     private val file by lazy { File(folder.root, "device-state.json") }
+    private val ally = TestAlly()
+    private var arrivals = 0
     private lateinit var client: VigilDeviceClient
 
     @Before
     fun startTheApp() {
-        VigilRuntimeState.elapsedRealtimeMs = { facts.monotonic * 1_000L }
+        VigilRuntimeState.monotonicSecs = { facts.monotonic }
+        VigilRuntimeState.wallUnixSecs = { facts.wall }
         VigilRuntimeState.clear()
         VigilLiveCounters.handOver { }
         restart()
@@ -45,12 +48,14 @@ class VigilDeviceClientTest {
 
     private fun restart() {
         VigilRuntimeState.clear()
-        client = VigilDeviceClient({ settings }, VigilStateStore(file), key, server, facts, events) { }
+        // Downloads run at once here, and in the app on a thread of their own.
+        val lists = VigilLists(folder.root, server, { it() }) { arrivals += 1 }
+        client = VigilDeviceClient({ settings }, VigilStateStore(file), key, server, facts, events, lists) { }
     }
 
     private fun state() = JSONObject(file.readText())
 
-    private fun kinds() = events.nextBatch().map { it.kind }
+    private fun kinds() = events.nextBatch().events.map { it.kind }
 
     private fun enroll(policy: JSONObject? = null) {
         server.initialPolicy = policy
@@ -114,14 +119,14 @@ class VigilDeviceClientTest {
     @Test
     fun `it enforces the signed policy, also after a restart without a connection`() {
         enroll(Kat.accepted("image search"))
-        assertEquals(7L, VigilRuntimeState.snapshot()?.version)
+        assertEquals(7L, VigilRuntimeState.policy()?.version)
         restart()
         client.enforceStored()
-        assertEquals(7L, VigilRuntimeState.snapshot()?.version)
+        assertEquals(7L, VigilRuntimeState.policy()?.version)
         assertTrue(server.received.isEmpty())
         server.next += { VigilReply.NotConnected("test") }
         client.run()
-        assertEquals(7L, VigilRuntimeState.snapshot()?.version)
+        assertEquals(7L, VigilRuntimeState.policy()?.version)
         assertEquals(7L, server.heartbeats.last().body.getLong("active_policy_version"))
     }
 
@@ -154,7 +159,7 @@ class VigilDeviceClientTest {
         restart()
         whileTheServerIsSilent {
             client.enforceStored()
-            assertEquals(7L, VigilRuntimeState.snapshot()?.version)
+            assertEquals(7L, VigilRuntimeState.policy()?.version)
         }
         assertEquals(1, server.heartbeats.size)
     }
@@ -167,7 +172,7 @@ class VigilDeviceClientTest {
             assertNull(VigilRuntimeState.snapshot())
         }
         client.run()
-        assertEquals(7L, VigilRuntimeState.snapshot()?.version)
+        assertEquals(7L, VigilRuntimeState.policy()?.version)
     }
 
     @Test
@@ -204,6 +209,238 @@ class VigilDeviceClientTest {
         assertNull(VigilRuntimeState.snapshot())
         val reported = server.heartbeats.flatMap { it.events }.map { it.getString("kind") }
         assertEquals(1, reported.count { it == "POLICY_ROLLBACK_ATTEMPT" })
+    }
+
+    // A newer policy and its list
+
+    private fun enrollWithAlly(policy: JSONObject? = ally.policy(1)) {
+        settings = VigilProvisioningExtras("https://vigil.example.test", "token", ally.publicKey, "TIER_2_HARDENED")
+        server.enrolledModeratorPk = ally.publicKey
+        server.policy = policy
+        enroll(policy)
+    }
+
+    private fun inForce() = VigilRuntimeState.policy()?.version
+
+    /** What the server was told, a line for each event. */
+    private fun reported() = server.heartbeats.flatMap { it.events }
+        .map { it.getString("kind") + " " + it.getJSONObject("metadata").getString("detail") }
+
+    private fun reasonFor(domain: String): String {
+        val now = VigilRuntimeState.snapshot()!!
+        val data = VigilNative.dataOf(
+            VigilNative.evaluateSni(
+                policyJson = now.policyJson,
+                hostname = domain,
+                listPath = now.listPath,
+                trustedNow = now.trustedNowUnixSecs,
+                clockTampered = now.clockTampered,
+            ),
+        )
+        return data.getString("reason")
+    }
+
+    @Test
+    fun `a newer policy is fetched, stored and reported in a second heartbeat`() {
+        enrollWithAlly()
+        server.policy = ally.policy(2, deny = "denied.test")
+        client.run()
+        assertEquals(
+            listOf("/api/v1/heartbeat", "/api/v1/policy/latest", "/api/v1/heartbeat"),
+            server.received.map { it.path },
+        )
+        assertEquals(setOf("X-Device-Id", "X-Device-Timestamp", "X-Device-Signature"), server.received[1].headers.keys)
+        assertEquals(listOf(1L, 2L), server.heartbeats.map { it.body.getLong("active_policy_version") })
+        assertEquals("explicit_deny", reasonFor("denied.test"))
+        restart()
+        client.enforceStored()
+        assertEquals(2L, inForce())
+    }
+
+    @Test
+    fun `a newer policy that Rust refuses changes nothing and is reported once`() {
+        val stranger = TestAlly()
+        val changed = ally.policy(2).apply { put("payload_jcs", getString("payload_jcs").replace("none", "evil")) }
+        for (refused in listOf(ally.policy(2, signedBy = stranger), stranger.policy(2), changed)) {
+            file.delete()
+            restart()
+            enrollWithAlly()
+            val before = state().getJSONObject("policy").toString()
+            server.policy = refused
+            repeat(3) {
+                client.run()
+                facts.pass(900)
+            }
+            assertEquals(1L, inForce())
+            assertEquals(before, state().getJSONObject("policy").toString())
+            assertEquals(1, reported().count { it.startsWith("POLICY_ROLLBACK_ATTEMPT") })
+            server.received.clear()
+        }
+    }
+
+    @Test
+    fun `the server cannot put an older policy in place of the one in force`() {
+        enrollWithAlly(ally.policy(5))
+        // It says that there is a newer one, and hands out an old one.
+        server.policy = ally.policy(6)
+        server.handedOut = ally.policy(4)
+        client.run()
+        assertEquals(5L, inForce())
+        assertTrue(reported().single().startsWith("POLICY_ROLLBACK_ATTEMPT"))
+    }
+
+    @Test
+    fun `a policy that has not begun is not applied before that, and is no tampering`() {
+        enrollWithAlly()
+        server.policy = ally.policy(2, beginsAt = Kat.now + 1_500)
+        client.run()
+        assertEquals(1L, inForce())
+        facts.pass(900)
+        client.run()
+        assertEquals(2L, inForce())
+        assertTrue(reported().isEmpty())
+    }
+
+    @Test
+    fun `without an answer about the policy the one in force stays, and it asks again`() {
+        enrollWithAlly()
+        server.policy = ally.policy(2)
+        for (failure in listOf(VigilReply.NoAnswer("test"), VigilReply.Answer(500, ""), VigilReply.Answer(200, "<"))) {
+            server.next += { server.heartbeatAnswer() }
+            server.next += { failure }
+            assertEquals(900L, client.run())
+            assertEquals(1L, inForce())
+            facts.pass(900)
+        }
+        client.run()
+        assertEquals(2L, inForce())
+    }
+
+    @Test
+    fun `a stored policy whose time is over stays in force after a restart`() {
+        enrollWithAlly()
+        facts.pass(200_000)
+        restart()
+        client.enforceStored()
+        assertEquals(1L, inForce())
+    }
+
+    @Test
+    fun `a new policy waits for its list, and the old one stays meanwhile`() {
+        enrollWithAlly()
+        val list = TestList("listed.test")
+        server.policy = ally.policy(2, list)
+        repeat(3) {
+            client.run()
+            assertEquals(1L, inForce())
+            assertEquals(1L, state().getJSONObject("policy").getLong("version"))
+            facts.pass(900)
+        }
+        // Shown as missing after the second failure, and no more that day.
+        assertEquals(
+            listOf("FIREWALL_RULE_TAMPER blocklist_missing: policy version 2 has no list (not_delivered)"),
+            reported(),
+        )
+
+        server.files[list.path] = list.bytes
+        client.run()
+        assertEquals(1, arrivals)
+        assertEquals(1L, inForce())
+        // As the arrival makes the app do.
+        client.run()
+        assertEquals(2L, inForce())
+        assertEquals("category_deny:adult", reasonFor("listed.test"))
+        assertEquals("default_allow", reasonFor("undecided.test"))
+        assertEquals(2L, server.heartbeats.last().body.getLong("active_policy_version"))
+
+        restart()
+        client.enforceStored()
+        assertEquals("category_deny:adult", reasonFor("listed.test"))
+    }
+
+    @Test
+    fun `a wrong or damaged list is never used`() {
+        enrollWithAlly()
+        val list = TestList("listed.test")
+        server.policy = ally.policy(2, list)
+        val damaged = list.bytes.clone().also { it[it.size - 1] = 'x'.code.toByte() }
+        for ((bytes, problem) in listOf(
+            TestList("other.test").bytes to "different",
+            damaged to "damaged",
+            list.bytes.copyOf(70) to "damaged",
+            ByteArray(0) to "damaged",
+        )) {
+            restart()
+            server.received.clear()
+            server.files[list.path] = bytes
+            repeat(3) {
+                client.run()
+                facts.pass(900)
+            }
+            assertEquals(1L, inForce())
+            assertEquals(0, arrivals)
+            assertTrue(folder.root.list()!!.none { it.startsWith("category-list") })
+            assertEquals(1, reported().count { it.endsWith("blocklist_missing: policy version 2 has no list ($problem)") })
+        }
+    }
+
+    @Test
+    fun `the first policy does not wait, and blocks what only the list can decide`() {
+        val list = TestList("listed.test")
+        enrollWithAlly(ally.policy(1, list))
+        assertEquals(1L, inForce())
+        assertEquals("blocklist_missing", reasonFor("undecided.test"))
+        server.files[list.path] = list.bytes
+        client.run()
+        client.run()
+        assertEquals("default_allow", reasonFor("undecided.test"))
+        assertEquals("category_deny:adult", reasonFor("listed.test"))
+
+        // A file that was damaged later is not used either, and is fetched again.
+        val kept = folder.root.listFiles()!!.single { it.name.startsWith("category-list") }
+        kept.writeBytes(ByteArray(100))
+        restart()
+        client.enforceStored()
+        assertNull(VigilRuntimeState.snapshot()!!.listPath)
+        client.run()
+        client.run()
+        assertEquals("category_deny:adult", reasonFor("listed.test"))
+    }
+
+    @Test
+    fun `while one policy waits the server cannot offer an older one, and a newer one takes its place`() {
+        enrollWithAlly()
+        val list = TestList("listed.test")
+        server.policy = ally.policy(5, list)
+        client.run()
+        server.handedOut = ally.policy(4)
+        client.run()
+        assertEquals(1L, inForce())
+        // The list did not come either, and that has a line of its own.
+        val (refused, missing) = reported().partition { it.startsWith("POLICY_ROLLBACK_ATTEMPT") }
+        assertEquals(1, refused.size)
+        assertEquals(
+            listOf("FIREWALL_RULE_TAMPER blocklist_missing: policy version 5 has no list (not_delivered)"),
+            missing,
+        )
+        server.handedOut = null
+        server.policy = ally.policy(6)
+        client.run()
+        assertEquals(6L, inForce())
+    }
+
+    @Test
+    fun `lists that no policy needs are removed`() {
+        val first = TestList("first.test")
+        val second = TestList("second.test")
+        for (list in listOf(first, second)) server.files[list.path] = list.bytes
+        enrollWithAlly(ally.policy(1, first))
+        client.run()
+        server.policy = ally.policy(2, second)
+        repeat(2) { client.run() }
+        assertEquals(2L, inForce())
+        val kept = folder.root.list()!!.filter { it.startsWith("category-list") }
+        assertEquals(listOf("category-list-${second.digest}.blk"), kept)
     }
 
     // Heartbeats
@@ -294,6 +531,28 @@ class VigilDeviceClientTest {
     }
 
     @Test
+    fun `after such an answer the other events go out, and no counter is added up twice`() {
+        enroll()
+        val most = VigilEventQueue.MAX_BATCH
+        repeat(most + 5) { events.add("SAFE_MODE_BOOT", "HIGH_TAMPER", "test $it") }
+        repeat(3) { VigilLiveCounters.count(VigilCounts.SNI_BLOCKED) }
+        repeat(2) { server.next += { server.heartbeatAnswer(unixSecs = facts.wall - 600) } }
+        assertEquals("nothing is left that never went out", 900L, client.run())
+        val counted = { server.heartbeats.map { it.body.getJSONObject("counters_since_last").getInt("sni_blocked") } }
+        assertEquals(listOf(3, 0), counted())
+        val sent = server.heartbeats.flatMap { it.events }.map { it.getJSONObject("metadata").getString("detail") }.toSet()
+        assertTrue(sent.containsAll((0 until most + 5).map { "test $it" }))
+
+        // Once an answer counts, what the server may not have goes out again, and then it is over.
+        facts.pass(900)
+        VigilLiveCounters.count(VigilCounts.SNI_BLOCKED)
+        client.run()
+        assertTrue(events.isEmpty())
+        assertEquals(listOf(3, 0, 1, 3), counted().take(4))
+        assertEquals(0, state().getJSONObject("counters").getInt("sni_blocked"))
+    }
+
+    @Test
     fun `a changed wall clock is reported in the same heartbeat, and the filter is told`() {
         enroll(Kat.accepted("image search"))
         facts.wall += 86_400
@@ -303,6 +562,21 @@ class VigilDeviceClientTest {
         assertEquals(listOf("CLOCK_TAMPER"), sent.events.map { it.getString("kind") })
         assertFalse(sent.body.getJSONObject("health_flags").getBoolean("clock_verified"))
         assertTrue(VigilRuntimeState.snapshot()!!.clockTampered)
+    }
+
+    @Test
+    fun `each decision looks at the clock, and a heartbeat reports a change that was undone by then`() {
+        enroll(Kat.accepted("image search"))
+        assertFalse(VigilRuntimeState.snapshot()!!.clockTampered)
+        val before = VigilRuntimeState.snapshot()!!.trustedNowUnixSecs
+        facts.wall += 86_400
+        val decision = VigilRuntimeState.snapshot()!!
+        assertTrue(decision.clockTampered)
+        assertEquals(before, decision.trustedNowUnixSecs)
+        facts.wall -= 86_400
+        client.run()
+        assertEquals(listOf("CLOCK_TAMPER"), server.heartbeats.first().events.map { it.getString("kind") })
+        assertFalse(VigilRuntimeState.snapshot()!!.clockTampered)
     }
 
     @Test
@@ -348,7 +622,7 @@ class VigilDeviceClientTest {
         assertEquals(VigilDeviceClient.SHORTEST_WAIT_SECS, client.run())
         assertTrue(server.received.isEmpty())
         assertEquals(damaged, file.readText())
-        val event = events.nextBatch().single()
+        val event = events.nextBatch().events.single()
         assertFalse(event.detail.contains("c2VjcmV0"))
     }
 

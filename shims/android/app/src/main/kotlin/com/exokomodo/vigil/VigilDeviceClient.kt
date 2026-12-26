@@ -8,6 +8,7 @@
 
 package com.exokomodo.vigil
 
+import java.io.File
 import java.io.IOException
 import java.util.Base64
 import org.json.JSONArray
@@ -26,7 +27,11 @@ internal sealed interface VigilReply {
 }
 
 internal interface VigilTransport {
-    fun post(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray): VigilReply
+    /** POST [body], or GET when it is `null`. */
+    fun send(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray?): VigilReply
+
+    /** GET a large file and write it to [into]. The answer has the status and no body. */
+    fun download(serverUrl: String, path: String, headers: Map<String, String>, into: File): VigilReply
 }
 
 /** The device's Ed25519 key. The private half never leaves the key store. */
@@ -90,6 +95,7 @@ internal class VigilDeviceClient(
     private val transport: VigilTransport,
     private val facts: VigilDeviceFacts,
     private val events: VigilEventQueue,
+    private val lists: VigilLists,
     private val log: (String) -> Unit,
 ) {
     /**
@@ -105,8 +111,23 @@ internal class VigilDeviceClient(
     @Volatile
     private var saved: JSONObject? = null
 
-    /** The clock as Rust returned it last. It is never stored: after a restart, `resume_clock` makes a new one. */
-    private var clock = JSONObject()
+    /**
+     * A verified policy that waits for its list. Until that is here, the policy in force stays, with its own list.
+     * It is not stored: after a restart, the server offers it again.
+     */
+    private var waiting: VigilVerifiedPolicy? = null
+
+    /** The last policy that was refused, so that each is reported once. */
+    private var refusedPolicy: String? = null
+
+    /** Which policy lacks its list, and when that was reported. */
+    private var reportedList: Pair<Long, Long>? = null
+
+    /**
+     * Which of the counters went out by now, if the clock refused the time of the last answer. The server may have
+     * them, so they are not sent again until an answer counts. Not stored: after a restart they are.
+     */
+    private var countersGone: VigilCounts? = null
 
     /** Failures since the last good answer. */
     private var failures = 0
@@ -126,7 +147,12 @@ internal class VigilDeviceClient(
     @Synchronized
     fun run(): Long? =
         try {
-            if (saved == null && !start()) null else sendHeartbeats()
+            if (saved == null && !start()) {
+                null
+            } else {
+                takeArrivedList()
+                sendHeartbeats()
+            }
         } catch (failure: VigilNotYet) {
             log(failure.message)
             retrySecs()
@@ -191,7 +217,7 @@ internal class VigilDeviceClient(
     }
 
     private fun resume(state: JSONObject) {
-        val reading = VigilNative.dataOf(
+        val reading = VigilRuntimeState.useClock {
             VigilNative.resumeClock(
                 JSONObject()
                     .put("high_water_unix_ts", state.getLong("high_water_unix_ts"))
@@ -199,11 +225,11 @@ internal class VigilDeviceClient(
                     .put("monotonic_secs", facts.monotonicSecs())
                     .put("wall_unix_ts", facts.wallUnixSecs())
                     .toString(),
-            ),
-        )
+            )
+        }
         saved = state
-        takeOver(reading)
-        enforceStoredPolicy(reading)
+        reportClock(reading)
+        enforceStoredPolicy()
     }
 
     private fun enroll(extras: VigilProvisioningExtras) {
@@ -225,7 +251,7 @@ internal class VigilDeviceClient(
             ),
         )
         val askedAt = facts.monotonicSecs()
-        val reply = transport.post(
+        val reply = transport.send(
             extras.serverUrl,
             prepared.getString("path"),
             emptyMap(),
@@ -239,7 +265,7 @@ internal class VigilDeviceClient(
         if (answer.status !in 200..299) {
             throw VigilRefusal("The server refused the enrollment with status ${answer.status}")
         }
-        val enrolled = VigilNative.dataOf(
+        val enrolled = VigilRuntimeState.useClock {
             VigilNative.verifyEnrollment(
                 JSONObject()
                     .put("answer", JSONObject(answer.body))
@@ -248,8 +274,8 @@ internal class VigilDeviceClient(
                     .put("answered_after_secs", facts.monotonicSecs() - askedAt)
                     .put("wall_unix_ts", facts.wallUnixSecs())
                     .toString(),
-            ),
-        )
+            )
+        }
         val state = JSONObject()
             .put("server_url", extras.serverUrl)
             .put("moderator_pk_b64", extras.moderatorPkB64)
@@ -264,10 +290,8 @@ internal class VigilDeviceClient(
         synchronized(startLock) {
             // The token is used up by now, so this comes before anything else.
             save(state.withTimesOf(enrolled))
-            takeOver(enrolled)
-            enrolled.optJSONObject("initial_policy")?.let { envelope ->
-                applyPolicy(envelope, enrolled)?.let(::reportRefusedPolicy)
-            }
+            reportClock(enrolled)
+            enrolled.optJSONObject("initial_policy")?.let { takePolicy(it, enrolled.getLong("trusted_now")) }
         }
     }
 
@@ -285,31 +309,31 @@ internal class VigilDeviceClient(
     private fun sendHeartbeat(): Long? {
         val askedAt = facts.monotonicSecs()
         val wallUnixSecs = facts.wallUnixSecs()
-        val reading = VigilNative.dataOf(
+        val reading = VigilRuntimeState.useClock { clock ->
             VigilNative.checkClock(
                 JSONObject()
                     .put("clock", clock)
                     .put("monotonic_secs", askedAt)
                     .put("wall_unix_ts", wallUnixSecs)
                     .toString(),
-            ),
-        )
-        takeOver(reading)
-        enforceStoredPolicy(reading)
+            )
+        }
+        reportClock(reading)
+        enforceStoredPolicy()
 
-        val policy = VigilRuntimeState.snapshot()
+        val policy = VigilRuntimeState.policy()
         val batch = events.nextBatch()
+        val gone = countersGone ?: VigilCounts()
         // On disk before the heartbeat goes out, so that a failure loses nothing that was counted.
         VigilLiveCounters.handOver { counted ->
-            val counters = VigilCounts.fromJson(state().getJSONObject("counters")) + counted
-            save(state().with("counters", counters.toJson()).withTimesOf(reading))
+            save(state().with("counters", (counters() + counted).toJson()).withTimesOf(reading))
         }
         val prepared = VigilNative.dataOf(
             VigilNative.prepareHeartbeat(
                 JSONObject()
                     .put("last_seq", state().getLong("last_seq"))
-                    .put("clock", clock)
-                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, batch))
+                    .put("clock", reading.getJSONObject("clock"))
+                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, counters() - gone, batch))
                     .toString(),
             ),
         )
@@ -324,12 +348,12 @@ internal class VigilDeviceClient(
         )
         val path = finished.getString("path")
         val bodyB64 = finished.getString("body_b64")
-        val headers = signedHeaders(path, bodyB64, wallUnixSecs)
+        val headers = signedHeaders("POST", path, bodyB64, wallUnixSecs)
 
         // Saved before it is used. If that fails, nothing is sent, because the number could be used twice.
         val seq = prepared.getLong("seq")
         save(state().with("last_seq", seq))
-        val reply = transport.post(state().getString("server_url"), path, headers, decode(bodyB64))
+        val reply = transport.send(state().getString("server_url"), path, headers, decode(bodyB64))
         val answered = try {
             verifyAnswer(reply, askedAt, policy)
         } catch (failure: Exception) {
@@ -339,25 +363,98 @@ internal class VigilDeviceClient(
 
         val acknowledged = answered.getBoolean("acknowledged")
         var next = state().withTimesOf(answered).with("grant_uses", answered.getJSONObject("grant_uses"))
-        if (acknowledged) next = next.with("counters", VigilCounts().toJson())
+        // The server adds counters up. Those that went out before without an answer that counts go out once more.
+        if (acknowledged) next = next.with("counters", gone.toJson())
         save(next)
-        if (acknowledged) {
+        countersGone = if (acknowledged) null else counters()
+        if (!acknowledged) {
+            events.keepAfterRefusal(batch)
+        } else {
             events.forget(batch)
             reportedProblem = null
             failures = 0
         }
-        takeOver(answered)
+        reportClock(answered)
+
+        // Also after a refused time: a policy has a signature of its own.
+        val policyChanged = answered.getBoolean("fetch_policy") && fetchPolicy(answered.getLong("trusted_now"))
+        fetchMissingList()
 
         val clockWasSettled = !reading.getBoolean("clock_verified") && answered.getBoolean("clock_verified")
-        if (acknowledged && (clockWasSettled || !events.isEmpty())) return null
+        val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
+        if (more) return null
         return answered.getLong("next_heartbeat_sec").coerceAtLeast(SHORTEST_WAIT_SECS)
+    }
+
+    /** Ask the server for the policy that it says is newer. Returns whether another one is in force now. */
+    private fun fetchPolicy(trustedNow: Long): Boolean {
+        val reply = transport.send(
+            state().getString("server_url"),
+            POLICY_PATH,
+            signedHeaders("GET", POLICY_PATH, "", facts.wallUnixSecs()),
+            null,
+        )
+        val envelope = (reply as? VigilReply.Answer)
+            ?.takeIf { it.status == 200 }
+            ?.let { runCatching { JSONObject(it.body) }.getOrNull() }
+        if (envelope == null) {
+            // The next heartbeat says again which policy is in force, and the server that it has a newer one.
+            log("could not fetch the newer policy")
+            return false
+        }
+        return takePolicy(envelope, trustedNow)
+    }
+
+    /** Fetch the list that is missing, for the policy that waits or else for the one in force. */
+    private fun fetchMissingList() {
+        val policy = waiting ?: VigilRuntimeState.policy()?.takeIf { VigilRuntimeState.lacksList() } ?: return
+        val digest = policy.listToFetch ?: return
+        // It can arrive while heartbeats go out. The next run puts it to use.
+        if (lists.pathOf(digest) != null) return
+        reportMissingList(policy, digest)
+        val path = LIST_PATH + digest
+        lists.fetch(
+            digest,
+            state().getString("server_url"),
+            path,
+            signedHeaders("GET", path, "", facts.wallUnixSecs()),
+        )
+    }
+
+    /** Say that a list is missing after the second failure, because the first can be a bad moment, and then daily. */
+    private fun reportMissingList(policy: VigilVerifiedPolicy, digest: String) {
+        val failure = lists.failure(digest) ?: return
+        val now = facts.monotonicSecs()
+        val (version, reportedAt) = reportedList ?: (-1L to 0L)
+        if (failure.attempts < 2 || (version == policy.version && now - reportedAt < DAY_SECS)) return
+        reportedList = policy.version to now
+        // As the Linux daemon does.
+        report(
+            "FIREWALL_RULE_TAMPER",
+            "HIGH_TAMPER",
+            "blocklist_missing: policy version ${policy.version} has no list (${failure.problem})",
+        )
+    }
+
+    /** Put to use a list that arrived since the last call. */
+    private fun takeArrivedList() {
+        val next = waiting
+        if (next != null) {
+            if (next.listToFetch?.let(lists::pathOf) == null) return
+            waiting = null
+            // Checked again, because time has passed.
+            takePolicy(next.envelope, trustedNow = VigilRuntimeState.snapshot()?.trustedNowUnixSecs)
+        } else if (VigilRuntimeState.lacksList()) {
+            VigilRuntimeState.policy()?.let(::enforce)
+        }
     }
 
     private fun heartbeat(
         monotonicSecs: Long,
         wallUnixSecs: Long,
-        policy: VigilRuntimeState.Snapshot?,
-        batch: List<VigilQueuedEvent>,
+        policy: VigilVerifiedPolicy?,
+        counters: VigilCounts,
+        batch: VigilEventBatch,
     ): JSONObject =
         JSONObject()
             .put("device_id", state().getString("device_id"))
@@ -371,8 +468,8 @@ internal class VigilDeviceClient(
             .put("client_version", facts.clientVersion())
             .put("protection_tier", facts.protectionTier())
             .put("health_flags", facts.health().toFlags(hasPolicy = policy != null))
-            .put("counters_since_last", state().getJSONObject("counters"))
-            .put("events", JSONArray(batch.map(::eventJson)))
+            .put("counters_since_last", counters.toJson())
+            .put("events", JSONArray(batch.events.map(::eventJson)))
 
     private fun eventJson(event: VigilQueuedEvent): JSONObject =
         JSONObject()
@@ -382,9 +479,14 @@ internal class VigilDeviceClient(
             .put("kind", event.kind)
             .put("metadata", JSONObject().put("detail", event.detail).put("count", event.count))
 
-    private fun signedHeaders(path: String, bodyB64: String, wallUnixSecs: Long): Map<String, String> {
+    private fun signedHeaders(
+        method: String,
+        path: String,
+        bodyB64: String,
+        wallUnixSecs: Long,
+    ): Map<String, String> {
         val request = JSONObject()
-            .put("method", "POST")
+            .put("method", method)
             .put("path", path)
             .put("timestamp", wallUnixSecs)
             .put("body_b64", bodyB64)
@@ -405,7 +507,7 @@ internal class VigilDeviceClient(
     private fun verifyAnswer(
         reply: VigilReply,
         askedAt: Long,
-        policy: VigilRuntimeState.Snapshot?,
+        policy: VigilVerifiedPolicy?,
     ): JSONObject {
         val answer = when (reply) {
             is VigilReply.NotConnected -> throw VigilNotYet("no connection: ${reply.reason}")
@@ -420,7 +522,7 @@ internal class VigilDeviceClient(
         } catch (_: JSONException) {
             throw VigilNotYet("the answer cannot be read")
         }
-        return VigilNative.dataOf(
+        return VigilRuntimeState.useClock { clock ->
             VigilNative.verifyHeartbeatAnswer(
                 JSONObject()
                     .put("answer", body)
@@ -434,8 +536,8 @@ internal class VigilDeviceClient(
                     .put("heartbeat_interval_sec", policy?.heartbeatIntervalSecs ?: DEFAULT_INTERVAL_SECS)
                     .put("grant_uses", state().getJSONObject("grant_uses"))
                     .toString(),
-            ),
-        )
+            )
+        }
     }
 
     /** Have Rust say which number counts as used after a failure. */
@@ -452,49 +554,78 @@ internal class VigilDeviceClient(
         save(state().with("last_seq", settled.getLong("last_seq")))
     }
 
-    /** Apply the stored policy if none is enforced: after a restart, or when it was refused until now. */
-    private fun enforceStoredPolicy(reading: JSONObject) {
-        if (VigilRuntimeState.snapshot() != null) return
+    /** Enforce the stored policy if none is enforced: after a restart, or when it was refused until now. */
+    private fun enforceStoredPolicy() {
+        if (VigilRuntimeState.policy() != null) return
         val stored = state().optJSONObject("policy") ?: return
-        val refusal = applyPolicy(stored.getJSONObject("envelope"), reading)
-        if (refusal != null && !storedPolicyRefused) reportRefusedPolicy(refusal)
-        storedPolicyRefused = refusal != null
-    }
-
-    private fun reportRefusedPolicy(refusal: String) {
-        report("POLICY_ROLLBACK_ATTEMPT", "HIGH_TAMPER", "Refused a policy: $refusal")
-    }
-
-    /** Returns why Rust refused the policy, or `null` when it is stored and enforced. */
-    private fun applyPolicy(envelope: JSONObject, reading: JSONObject): String? {
-        val state = state()
-        val stored = state.optJSONObject("policy")
-        return VigilRuntimeState.applySignedPolicy(
-            pins = VigilPolicyPins(
-                moderatorPkB64 = state.getString("moderator_pk_b64"),
-                userId = state.getString("user_id"),
-                deviceId = state.getString("device_id"),
-                lastVersion = stored?.getLong("version") ?: 0L,
-                lastSha256Hex = stored?.getString("sha256_hex"),
-            ),
-            envelope = envelope,
-            // Nothing fetches the list yet. If the policy needs one, Rust blocks and flags it.
-            listsBlkB64 = null,
-            trustedNowUnixSecs = reading.getLong("trusted_now"),
-            clockTampered = reading.getBoolean("clock_tampered"),
-        ) { version, sha256Hex ->
-            val policy = JSONObject()
-                .put("envelope", envelope)
-                .put("version", version)
-                .put("sha256_hex", sha256Hex)
-            save(state.with("policy", policy))
+        try {
+            enforce(VigilRuntimeState.verify(pins(), stored.getJSONObject("envelope"), trustedNowUnixSecs = null))
+            storedPolicyRefused = false
+        } catch (refusal: VigilRefusal) {
+            if (!storedPolicyRefused) reportRefusedPolicy(refusal)
+            storedPolicyRefused = true
         }
     }
 
-    /** Go on with the clock that Rust returned, and report what it found. */
-    private fun takeOver(reading: JSONObject) {
-        clock = reading.getJSONObject("clock")
-        VigilRuntimeState.setTrustedTime(reading.getLong("trusted_now"), reading.getBoolean("clock_tampered"))
+    /**
+     * Have Rust check a policy from the server, then store and enforce it. Returns whether that happened.
+     *
+     * It waits instead if its list is not here and the policy in force has all it needs. Otherwise every new
+     * list would block the whole web until it has arrived.
+     */
+    private fun takePolicy(envelope: JSONObject, trustedNow: Long?): Boolean {
+        val policy = try {
+            VigilRuntimeState.verify(pins(), envelope, trustedNow)
+        } catch (refusal: VigilRefusal) {
+            val text = envelope.toString()
+            // A moderator may publish a policy before it begins.
+            if (refusal.code == "not_in_force") {
+                log(refusal.message)
+            } else if (text != refusedPolicy) {
+                refusedPolicy = text
+                reportRefusedPolicy(refusal)
+            }
+            return false
+        }
+        val hasAll = policy.listToFetch == null || lists.pathOf(policy.listToFetch) != null
+        if (!hasAll && VigilRuntimeState.policy() != null && !VigilRuntimeState.lacksList()) {
+            waiting = policy
+            return false
+        }
+        // Stored first. If that fails, the policy before it stays.
+        val stored = JSONObject()
+            .put("envelope", envelope)
+            .put("version", policy.version)
+            .put("sha256_hex", policy.sha256Hex)
+        save(state().with("policy", stored))
+        waiting = null
+        enforce(policy)
+        lists.keepOnly(setOfNotNull(policy.listToFetch))
+        return true
+    }
+
+    private fun enforce(policy: VigilVerifiedPolicy) {
+        VigilRuntimeState.enforce(policy, policy.listToFetch?.let(lists::pathOf))
+    }
+
+    /** What a new policy is checked against. The server may not offer an older one than the one that waits. */
+    private fun pins(): VigilPolicyPins {
+        val stored = state().optJSONObject("policy")
+        return VigilPolicyPins(
+            moderatorPkB64 = state().getString("moderator_pk_b64"),
+            userId = state().getString("user_id"),
+            deviceId = state().getString("device_id"),
+            lastVersion = waiting?.version ?: stored?.getLong("version") ?: 0L,
+            lastSha256Hex = waiting?.sha256Hex ?: stored?.getString("sha256_hex"),
+        )
+    }
+
+    private fun reportRefusedPolicy(refusal: VigilRefusal) {
+        report("POLICY_ROLLBACK_ATTEMPT", "HIGH_TAMPER", "Refused a policy: ${refusal.message}")
+    }
+
+    /** Report what Rust found when it looked at the clock. */
+    private fun reportClock(reading: JSONObject) {
         reading.stringOrNull("tamper_kind")?.let { kind ->
             report(kind, reading.stringOrNull("tamper_severity"), reading.opt("tamper_metadata").toString())
         }
@@ -509,6 +640,9 @@ internal class VigilDeviceClient(
         Base64.getEncoder().encodeToString(key.sign(decode(prepared.getString("message_b64"))))
 
     private fun decode(base64: String): ByteArray = Base64.getDecoder().decode(base64)
+
+    /** What the VPN service counted and no answer confirmed. */
+    private fun counters(): VigilCounts = VigilCounts.fromJson(state().getJSONObject("counters"))
 
     private fun state(): JSONObject = saved ?: throw IOException("no state")
 
@@ -528,6 +662,9 @@ internal class VigilDeviceClient(
 
     companion object {
         private const val PLATFORM = "android"
+        private const val POLICY_PATH = "/api/v1/policy/latest"
+        private const val LIST_PATH = "/api/v1/device/category-lists/"
+        private const val DAY_SECS = 86_400L
 
         /** The interval of a policy that sets none, as in `vigil-core`. Used while there is no policy. */
         internal const val DEFAULT_INTERVAL_SECS = 900L

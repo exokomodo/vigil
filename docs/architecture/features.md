@@ -58,14 +58,14 @@ the crate named in the section heading.
 
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
-| F-040 | C ABI for Swift and Kotlin | Partial | `crates/vigil-ffi/src/lib.rs`. Only the unfinished shims call it. [Enrollment, signed heartbeats, trusted time and grants](platforms.md#enrollment-heartbeats-and-grants-through-the-c-abi) are in `src/device.rs`. The Android app calls them, except those for grants. The Apple shims do not |
+| F-040 | C ABI for Swift and Kotlin | Partial | `crates/vigil-ffi/src/lib.rs`. Only the unfinished shims call it. The check of a list in a file is in `src/lists.rs`. [Enrollment, signed heartbeats, trusted time and grants](platforms.md#enrollment-heartbeats-and-grants-through-the-c-abi) are in `src/device.rs`. The Android app calls them, except those for grants. The Apple shims do not |
 | F-041 | macOS posture status and hardening bundle | Implemented | `crates/vigil-daemon/src/macos.rs` |
 | F-042 | macOS menu bar app | Implemented | `shims/apple/Sources/VigilMenuBar/main.swift` |
 | F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
 | F-044 | Windows filtering | Partial | `crates/vigil-daemon/src/windows.rs`. Native backend is a placeholder |
 | F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. Needs a pinned moderator key, which Rust checks first, and a key in the Android Keystore. No release |
-| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy, and gets the one from the enrollment. No later policy, blocklist, grants or traffic forwarding |
-| F-149 | Android enrollment and heartbeats | Partial | `VigilDeviceClient.kt`, `VigilHeartbeatReceiver.kt`. [Enrolls with the QR code and sends signed heartbeats](platforms.md#android) with measured health and queued events. Tested on a computer against the real `vigil-ffi`, and once by hand in an emulator, never on a phone |
+| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy, and [fetches newer ones and their category lists](platforms.md#android). No grants or traffic forwarding |
+| F-149 | Android enrollment and heartbeats | Partial | `VigilDeviceClient.kt`, `VigilHeartbeatReceiver.kt`, `VigilLists.kt`. [Enrolls with the QR code, sends signed heartbeats](platforms.md#android) with measured health and queued events, and fetches newer policies. Tested on a computer against the real `vigil-ffi`. Tried by hand in an emulator, never on a phone |
 | F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. Only adds shields. No curfews, no release and no app around it |
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`, `content.ts`. Search terms are checked [on every site](platforms.md#browser-extension), in addresses and in search forms. Reads managed settings, not signed policy |

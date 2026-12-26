@@ -239,6 +239,11 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_check_antibypass)
     }
 
+    /// Check a downloaded `lists.blk` file against the digest that the verified policy names, before it is kept.
+    public func verifyBlocklistFile(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_verify_blocklist_file)
+    }
+
     public func verifyOfflineResponse(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_offline_response)
     }
@@ -301,6 +306,11 @@ public final class VigilFFI: Sendable {
     /// Get the last_seq to save after a heartbeat without a verified answer.
     public func settleFailedHeartbeat(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_settle_failed_heartbeat)
+    }
+
+    /// Get which of the events that wait go into the next heartbeat.
+    public func chooseReports(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_choose_reports)
     }
 
     /// Check that the pinned server signed the answer for this device, and take over its time.

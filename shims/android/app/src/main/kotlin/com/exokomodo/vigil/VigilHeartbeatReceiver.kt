@@ -39,6 +39,9 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
     internal companion object {
         private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-client") }
 
+        /** A list can take minutes, longer than a broadcast may run. The VPN service keeps the app alive meanwhile. */
+        private val downloads = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-lists") }
+
         @Volatile
         private var client: VigilDeviceClient? = null
 
@@ -74,15 +77,21 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 
         @Synchronized
         private fun client(app: Context): VigilDeviceClient =
-            client ?: VigilDeviceClient(
+            client ?: newClient(app).also { client = it }
+
+        private fun newClient(app: Context): VigilDeviceClient {
+            val transport = VigilHttpTransport()
+            return VigilDeviceClient(
                 settings = { VigilProvisioning.savedSettings(app) },
                 store = VigilStateStore(File(app.filesDir, "device-state.json")),
                 key = VigilKeystoreKey,
-                transport = VigilHttpTransport(),
+                transport = transport,
                 facts = VigilAndroidFacts(app),
                 events = VigilTelemetryBridge.queue(app),
+                lists = VigilLists(app.filesDir, transport, { downloads.execute(it) }) { runNow(app) },
                 log = { Log.w("VigilClient", it) },
-            ).also { client = it }
+            )
+        }
     }
 }
 

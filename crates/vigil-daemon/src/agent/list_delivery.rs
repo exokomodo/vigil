@@ -8,9 +8,7 @@ use std::time::Duration;
 use reqwest::{Client, StatusCode};
 use tokio::sync::oneshot;
 use tokio::time::Instant;
-use vigil_core::{
-    PolicyBundle, PolicyVersionGuard, SignedEnvelope, sign_device_request, validate_sha256_hex,
-};
+use vigil_core::{PolicyBundle, PolicyVersionGuard, SignedEnvelope, sign_device_request};
 
 use super::{DaemonAgent, DaemonError};
 use crate::category_list::missing_list_event;
@@ -91,7 +89,7 @@ impl DaemonAgent {
         // What names no real digest can never arrive. It is applied, and reported as a missing list.
         let waits = self.active_policy.as_ref().is_some_and(is_ready)
             && !is_ready(policy)
-            && wanted_digest(policy).is_some();
+            && policy.categories.list_to_fetch().is_some();
         let before = self.list_delivery.waiting.take();
         self.list_delivery.waiting = waits.then(|| {
             Box::new(WaitingPolicy {
@@ -121,7 +119,7 @@ impl DaemonAgent {
         {
             return;
         }
-        let Some(digest) = wanted_digest(policy) else {
+        let Some(digest) = policy.categories.list_to_fetch() else {
             return;
         };
         let Some(download) = self.list_download(&digest) else {
@@ -194,7 +192,7 @@ impl DaemonAgent {
                 .is_ready_for(policy, self.store.as_deref())
         };
         let policy = waiting.or(self.active_policy.as_ref()).filter(lacks_list);
-        let Some(digest) = policy.and_then(wanted_digest) else {
+        let Some(digest) = policy.and_then(|policy| policy.categories.list_to_fetch()) else {
             // Somebody installed the list, or no policy needs one any more.
             self.list_delivery.running = None;
             return;
@@ -311,30 +309,4 @@ async fn download(http: Client, request: reqwest::Result<reqwest::Request>) -> D
         bytes.extend_from_slice(&chunk);
     }
     Ok(bytes)
-}
-
-/// The digest of the list that `policy` needs, if it is one. It becomes part of a URL and a file name.
-fn wanted_digest(policy: &PolicyBundle) -> Option<String> {
-    let digest = policy.categories.required_list()?.trim();
-    validate_sha256_hex(digest).ok()?;
-    Some(digest.to_ascii_lowercase())
-}
-
-#[cfg(test)]
-mod tests {
-    use vigil_core::{StarterProfileKind, build_starter_policy};
-
-    use super::*;
-
-    #[test]
-    fn only_a_digest_becomes_part_of_an_address() {
-        let mut policy = build_starter_policy(StarterProfileKind::Standard, "p", "u", None, 0, 1);
-        let mut wanted = |digest: &str| {
-            policy.categories.list_bundle_sha256 = Some(digest.to_owned());
-            wanted_digest(&policy)
-        };
-        assert_eq!(wanted(&"AB".repeat(32)), Some("ab".repeat(32)));
-        assert_eq!(wanted("../../state"), None);
-        assert_eq!(wanted(&"ab".repeat(31)), None);
-    }
 }
