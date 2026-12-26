@@ -28,6 +28,7 @@ use crate::api::{
     ApiError, authenticate_moderator, ensure_moderator_assigned, ensure_moderator_signing_role,
     generate_random_token, moderator_may_act, record_view, refuse_binary_data,
 };
+use crate::closed_setups::note_contact;
 use crate::db::{
     DbError, MdmCommandRecord, MdmEnrollmentRecord, MdmEnrollmentSecretRecord, RecordKind,
     TamperEventRecord,
@@ -269,6 +270,7 @@ fn ensure_mdm_signer(
             .db
             .pin_mdm_signing_certificate(&secret.secret_hash, certificate_sha256, now)?;
     if pinned == certificate_sha256 {
+        note_contact(state, &secret.device_id, now)?;
         return Ok(());
     }
     Err(refuse_mdm_request(

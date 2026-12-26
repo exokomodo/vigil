@@ -354,6 +354,8 @@ pub enum TamperEventKind {
     LocalAiFlagged,
     /// A device journal sent for backfill was missing entries, out of order or did not verify.
     JournalChainBroken,
+    /// A device was heard from after a moderator closed the entry of its unfinished setup.
+    ClosedSetupReported,
 }
 
 impl TamperEventKind {
@@ -387,6 +389,7 @@ impl TamperEventKind {
             Self::GatewayWitnessMissing => "GATEWAY_WITNESS_MISSING",
             Self::LocalAiFlagged => "LOCAL_AI_FLAGGED",
             Self::JournalChainBroken => "JOURNAL_CHAIN_BROKEN",
+            Self::ClosedSetupReported => "CLOSED_SETUP_REPORTED",
         }
     }
 
@@ -425,6 +428,7 @@ impl TamperEventKind {
             Self::GatewayWitnessMissing | Self::JournalChainBroken => {
                 (false, TelemetrySeverity::HighTamper)
             }
+            Self::ClosedSetupReported => (false, TelemetrySeverity::Warn),
             Self::CriticalDeadman => (false, TelemetrySeverity::CriticalDeadman),
         };
         EventReportRule {
@@ -992,6 +996,7 @@ mod tests {
             TamperEventKind::CriticalDeadman,
             TamperEventKind::GatewayWitnessMissing,
             TamperEventKind::JournalChainBroken,
+            TamperEventKind::ClosedSetupReported,
         ] {
             assert!(!kind.report_rule().device_may_report);
         }

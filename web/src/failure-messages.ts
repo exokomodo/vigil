@@ -145,6 +145,15 @@ const WORDINGS = {
       409: "This suggestion was already answered. Press Refresh Dashboard to see the current list.",
     },
   },
+  close_setup: {
+    failed: "The entry was not closed.",
+    view: "mod",
+    unsure: "the entry was closed",
+    byStatus: {
+      403: "The entry was not closed. Your role for this person can only read.",
+      409: "The entry was not closed. Something arrived from this device, or somebody closed the entry already. Press Refresh Dashboard to see how it stands. A device that reported ends with a signed release.",
+    },
+  },
   deny_request: {
     failed: "The request was not denied.",
     view: "mod",

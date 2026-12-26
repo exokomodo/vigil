@@ -30,6 +30,7 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::api::ApiError;
+use crate::closed_setups::note_contact;
 use crate::db::{Database, DbError, GatewayWitnessRecord, TamperEventRecord};
 use crate::notify::{AlertDetails, AlertMessage};
 use crate::rate_limit::{RateLimit, SharedCounters};
@@ -561,6 +562,9 @@ async fn execute_doh_query(
     // Only the profile says which device is asking. A request header would prove nothing.
     if let Some(dev_id) = outcome.matched_device_id.as_deref() {
         let _ = state.db.record_gateway_dns_query(dev_id, now);
+        if let Err(err) = note_contact(state, dev_id, now) {
+            tracing::error!(error = %err, "could not record that a device was heard from");
+        }
     }
 
     let mut resp = (StatusCode::OK, outcome.response_packet).into_response();

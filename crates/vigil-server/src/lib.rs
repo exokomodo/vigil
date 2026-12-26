@@ -10,6 +10,7 @@ pub mod block_suggestions;
 pub mod bootstrap;
 pub mod category_lists;
 pub mod clock;
+pub mod closed_setups;
 pub mod content_reports;
 pub mod cross_check;
 pub mod db;

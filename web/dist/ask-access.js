@@ -1,7 +1,7 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 import { HttpError, reportFailure } from "./failure-messages.js";
-import { deviceLabels, escapeHtml, formatDuration, scopeText, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
+import { deviceLabels, escapeHtml, formatDuration, scopeText, isSetupClosed, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
 const STATUSES = {
     pending: ["Waiting for an answer", "badge-info"],
     approved: ["Approved", "badge-ok"],
@@ -21,7 +21,7 @@ export function readDomain(typed) {
     return /^[a-z0-9-]+(\.[a-z0-9-]+)*\.[a-z][a-z0-9-]+$/.test(host) ? host : null;
 }
 export function usableDevices(devices) {
-    return devices.filter((device) => device.deadman_state !== "unenrolled");
+    return devices.filter((device) => device.deadman_state !== "unenrolled" && !isSetupClosed(device));
 }
 export function deviceOptionsHtml(devices) {
     const label = deviceLabels(devices);

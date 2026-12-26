@@ -10,8 +10,8 @@ import {
 } from "../dist/ask-access.js";
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
 
-const LAPTOP = { id: "dev_1", name: "Laptop", platform: "linux", deadman_state: "missing" };
-const OLD_PHONE = { id: "dev_2", name: "Old phone", platform: "ios", deadman_state: "unenrolled" };
+const LAPTOP = { id: "dev_1", name: "Laptop", platform: "linux", deadman_state: "missing", setup_unfinished: false, setup_closed: null };
+const OLD_PHONE = { id: "dev_2", name: "Old phone", platform: "ios", deadman_state: "unenrolled", setup_unfinished: false, setup_closed: null };
 const ASK = {
   deviceId: "dev_1",
   site: "https://user:pw@Forum.Example.com:8443/private?q=words#part",

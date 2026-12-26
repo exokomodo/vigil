@@ -37,6 +37,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `api.rs` | Router, handlers and authentication |
 | `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
 | `request_page.rs`, `db/assigned_request.rs` | One request, for [the page that an alert links to](#the-page-for-one-request) |
+| `closed_setups.rs`, `db/closed_setups.rs` | [Closing a setup that never finished](#closing-a-setup-that-never-finished), and opening it again |
 | `db/grant_pickups.rs` | [Whether a device has a grant](#whether-the-device-has-the-grant), and when to ask it for the next heartbeat soon |
 | `public_address.rs` | The address that links in alerts start with |
 | `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
@@ -96,6 +97,8 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `grant_pickups` | When a device first [fetched a grant or refused it](#whether-the-device-has-the-grant). No row means that neither was seen |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
+| `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
+| `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are never deleted |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
 | `journal_entries` | The verified chain of each device's [journal](#journal-backfill): sequence number, device time, record type and hashes. Never the record's content |
@@ -719,6 +722,35 @@ no heartbeat, no event from the device and no MDM check-in. The console then sho
 not finish", and the digest says so with the same severity as before. Nothing else depends on it. The sweep, the alerts, the gap
 ledger and the protection score treat the device like any other in its state.
 
+### Closing a setup that never finished
+
+A moderator who may act for the user can close the entry of a device from which nothing at all ever arrived, with
+`POST /api/v1/mod/devices/{id}/close-setup`. One moderator is enough, because there is no reporting that this could
+end. It is not a release:
+
+- **Only the alerts about the silence stop.** The sweep, the protection score and the triage list no longer count the
+  device as missing. Its entry stays, as "Setup did not finish", with who closed it and when. The state,
+  the open period in the [gap ledger](#gap-ledger) and every earlier event stay as they are.
+- **Everyone is told.** All moderators of the user get an `UNFINISHED_SETUP_CLOSED` alert at `WARN`, the audit log has the
+  same action, and the user sees the closed entry in their own list.
+- **The device keeps its key**, so its requests are accepted.
+- **Whatever arrives opens the entry again**, without anyone's help, and for good. The server records a
+  `CLOSED_SETUP_REPORTED` event at `WARN` and a `CLOSED_SETUP_REOPENED` audit entry, and alerts all moderators. The console
+  then says when the entry was closed and when it opened again. From then on, only
+  [a release](./trust-and-keys.md#release) ends it.
+
+"Nothing at all" is stricter than `setup_unfinished`. `device_contacts` holds every device from which the server got a
+request with a valid device signature, a signed MDM request or a DNS query to the device's own gateway profile. That
+includes requests refused for another reason, such as a wrong clock or a body that cannot be read.
+`note_contact` in `closed_setups.rs` records it before the request is handled. For the time before this table
+existed, reported key holders, journal entries and DNS queries count too. `setup_closable` in a device says whether all this holds. The
+transaction that closes the entry checks it again, so a device that begins to report at that moment is either refused
+or opened again.
+
+A server restored from a backup may not know that a device reported, and may let its entry be closed. The next request
+from the device opens it again. A restored server that lost the closing itself shows the entry as it was before, and it can be
+closed again.
+
 During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
 the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
 `tamper_suspected` stay visible while a device travels.
@@ -1100,7 +1132,7 @@ findings with their evidence. A moderator asks for it by setting a channel to `I
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console.
 
@@ -1325,7 +1357,7 @@ memory and start again at 0 when the server starts.
 | --- | --- |
 | `vigil_uptime_seconds` | Seconds since the server started |
 | `vigil_check_ok{check}` | 1 for each readiness check that is `ok`, else 0 |
-| `vigil_devices{deadman_state}` | Devices in each [state](#device-states), every state listed, across all users |
+| `vigil_devices{deadman_state}` | Devices in each [state](#device-states), every state listed, across all users. A device whose [unfinished setup was closed](#closing-a-setup-that-never-finished) counts as `setup_closed` instead |
 | `vigil_heartbeats_accepted_total` | Accepted heartbeats |
 | `vigil_deadman_sweeps_total`, `vigil_deadman_sweep_failures_total` | Sweeps, and those that failed |
 | `vigil_deadman_last_sweep_age_seconds`, `vigil_deadman_last_sweep_duration_microseconds` | When the last sweep ended and how long it took. Absent before the first |

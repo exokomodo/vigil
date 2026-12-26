@@ -7,6 +7,7 @@ import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
 import { type BlockChoice, blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
+import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
@@ -22,6 +23,7 @@ import {
   type CategoryCoverage,
   type LimitEnforcement,
   browserCoverageHtml,
+  type SetupClosure,
   canModeratorAct,
   categoryCoverageHtml,
   codeHtml,
@@ -71,6 +73,8 @@ interface DeviceSummary {
   active_policy_version: number;
   // The server has nothing from the device since it was enrolled.
   setup_unfinished: boolean;
+  setup_closable: boolean;
+  setup_closed: SetupClosure | null;
   last_heartbeat_at: number | null;
   last_heartbeat_seq: number;
 }
@@ -427,6 +431,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     syncOfflineRoleControls(users);
     renderDevices(
       data.devices,
+      userRoles(users),
       data.release_keys ?? [],
       data.browser_coverage ?? [],
       data.category_coverage ?? [],
@@ -763,6 +768,7 @@ function limitsOf(device: DeviceSummary, limits: LimitEnforcement[]): string {
 
 function renderDevices(
   devices: DeviceSummary[],
+  roles: Map<string, string>,
   releaseKeys: ReleaseKeys[],
   coverage: BrowserCoverage[],
   categories: CategoryCoverage[],
@@ -780,13 +786,22 @@ function renderDevices(
         <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
-        <td>${deviceStateHtml(d)}</td>
+        <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
         <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`
     )
     .join("");
+  tbody.querySelectorAll<HTMLButtonElement>("button[data-close-setup-id]").forEach((btn) => {
+    btn.addEventListener("click", async () => {
+      const device = devices.find((d) => d.id === btn.dataset.closeSetupId);
+      if (!device) return;
+      btn.disabled = true;
+      await closeSetup(device, answerConsole);
+      btn.disabled = false;
+    });
+  });
 }
 
 function deviceNames(devices: DeviceSummary[]): Map<string, string> {

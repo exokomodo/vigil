@@ -42,10 +42,13 @@ column check_ins.id TEXT
 column check_ins.mood TEXT
 column check_ins.note TEXT
 column check_ins.user_id TEXT
+column closed_setups.closed_by TEXT
+column closed_setups.device_id TEXT
 column cross_check_findings.confidence TEXT
 column cross_check_findings.device_id TEXT
 column cross_check_findings.evidence_json TEXT
 column cross_check_findings.rule TEXT
+column device_contacts.device_id TEXT
 column device_moderator_pins.device_id TEXT
 column device_moderator_pins.moderator_id TEXT
 column device_moderator_pins.moderator_key_id TEXT
@@ -705,6 +708,8 @@ field SendCodeReq.address: String
 field ServerEmailConfig.to: String
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
+field SetupClosure.closed_by: String
+field SetupClosure.closed_by_name: String
 field SharedDomains.domains: Vec<String>
 field SignalConfig.api_url: String
 field SignalConfig.bearer_token: Option<String>

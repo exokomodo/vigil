@@ -167,6 +167,7 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   GATEWAY_WITNESS_MISSING: "Silent on DNS gateway",
   LOCAL_AI_FLAGGED: "On-device content finding",
   JOURNAL_CHAIN_BROKEN: "Offline journal did not verify",
+  CLOSED_SETUP_REPORTED: "Heard from after its setup was closed",
 };
 
 const SCOPE_LABELS: Record<string, string> = {
@@ -278,11 +279,43 @@ export function stateBadgeHtml(state: string): string {
   return badgeHtml(state, STATE_LABELS, "badge-bad");
 }
 
+export interface SetupClosure {
+  closed_at: number;
+  closed_by_name: string;
+  // When something arrived from the device after all. Null while the entry is closed.
+  reopened_at: number | null;
+}
+
+export interface DeviceState {
+  deadman_state: string;
+  setup_unfinished: boolean;
+  setup_closed: SetupClosure | null;
+}
+
+export function isSetupClosed(device: DeviceState): boolean {
+  return device.setup_closed !== null && device.setup_closed.reopened_at === null && device.deadman_state !== "unenrolled";
+}
+
 /**
  * The state of a device. One that never sent anything is told apart from one that worked and went silent, but never
- * looks better for it. Any other state says more, so it stays.
+ * looks better for it. Any other state says more, so it stays. An entry that an ally closed says who and when, also
+ * after it opened again.
  */
-export function deviceStateHtml(device: { deadman_state: string; setup_unfinished: boolean }): string {
+export function deviceStateHtml(device: DeviceState): string {
+  const closure = device.setup_closed;
+  if (closure === null) return openStateHtml(device);
+  const closed = `closed by ${escapeHtml(closure.closed_by_name)} on ${timeHtml(closure.closed_at)}`;
+  if (isSetupClosed(device)) {
+    return `<span class="badge badge-warn" title="${escapeHtml(device.deadman_state)}">Setup did not finish</span><div class="muted">${closed}</div>`;
+  }
+  const reopened =
+    closure.reopened_at === null
+      ? ""
+      : `, opened again on ${timeHtml(closure.reopened_at)}, because the device was heard from`;
+  return `${openStateHtml(device)}<div class="muted">Setup did not finish, ${closed}${reopened}</div>`;
+}
+
+function openStateHtml(device: DeviceState): string {
   const state = device.deadman_state;
   return device.setup_unfinished && (state === "unknown" || state === "missing")
     ? `<span class="badge badge-bad" title="${state}">Setup did not finish</span>`

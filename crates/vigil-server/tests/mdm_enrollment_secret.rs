@@ -16,7 +16,7 @@ use vigil_core::{
     DeviceKeypair, OfflineSecret, ServerKeypair, TamperEventKind, TelemetrySeverity, xml_unescape,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice};
+use vigil_server::db::{Database, DbError, NewDevice};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::refusals::WINDOW_SECS;
 use vigil_server::{AppState, build_app, generate_master_key};
@@ -712,4 +712,33 @@ async fn profile_without_request_signing_is_refused() {
         .body(Body::empty())
         .expect("request");
     assert_eq!(h.send(request).await.status(), StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_check_in_opens_the_entry_of_a_closed_setup_again() {
+    let h = harness();
+    let close = |device: &str| {
+        let closed: Result<bool, DbError> = h
+            .state
+            .db
+            .in_transaction(|tx| tx.close_unfinished_setup(device, "mod_ally", T0));
+        closed.expect("close")
+    };
+    let closed = |id: &str| {
+        let device = h.state.db.get_device(id).expect("db").expect("device");
+        device.is_setup_closed()
+    };
+    assert!(close(SAM_PHONE));
+    assert!(close(ALEX_PHONE));
+
+    // A request without the certificate of a device proves nothing, and the profile alone is no contact.
+    let profile = h.download_profile(SAM_PHONE).await;
+    assert!(closed(SAM_PHONE));
+    let status = h
+        .checkin(&profile.checkin_url, "Authenticate", SAM_UDID)
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(!closed(SAM_PHONE));
+    assert!(closed(ALEX_PHONE));
+    assert!(!close(SAM_PHONE));
 }

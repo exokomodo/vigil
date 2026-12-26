@@ -25,6 +25,8 @@ const T0: u64 = 1_797_600_000;
 const SAM: &str = "usr_sam";
 const ALEX: &str = "usr_alex";
 const DEVICE: &str = "dev_sam";
+/// Nothing ever arrived from this one.
+const NEVER_HEARD: &str = "dev_never_heard";
 /// A moderator's signing key and session token.
 struct Credentials {
     keypair: ModeratorKeypair,
@@ -126,6 +128,18 @@ fn seed_device(db: &Database, moderators: &HashMap<&'static str, Credentials>) {
         enrolled_at: T0,
     })
     .expect("device");
+    db.create_device(&NewDevice {
+        id: NEVER_HEARD,
+        user_id: SAM,
+        name: "laptop",
+        platform: "linux",
+        device_pk_b64: &DeviceKeypair::generate().public_key().to_base64url(),
+        offline_secret: &OfflineSecret::parse_encoded(&(random() + &random())).expect("secret"),
+        protection_tier: "TIER_2_HARDENED",
+        heartbeat_grace_sec: 3_600,
+        enrolled_at: T0,
+    })
+    .expect("device without a report");
     let enrollment_secret = random();
     db.create_mdm_enrollment_secret(&enrollment_secret, DEVICE, ACTING[0].0, T0)
         .expect("enrollment secret");
@@ -269,6 +283,10 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
         post(
             format!("{device}/grants"),
             signed_grant(key, "grt_issue", GrantScope::PauseFiltering),
+        ),
+        post(
+            format!("mod/devices/{NEVER_HEARD}/close-setup"),
+            Value::Null,
         ),
         post(
             format!("{device}/unenroll-quorum"),

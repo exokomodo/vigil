@@ -27,6 +27,7 @@ use crate::AppState;
 use crate::access_requests::{self, CreateAccessRequestReq};
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::category_lists;
+use crate::closed_setups;
 use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
@@ -215,6 +216,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/key-checks.js", get(web::key_checks_js))
         .route("/assets/failure-messages.js", get(web::failure_messages_js))
         .route("/assets/answer-request.js", get(web::answer_request_js))
+        .route("/assets/close-setup.js", get(web::close_setup_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
         .route("/assets/approve-panel.js", get(web::approve_panel_js))
         .route("/assets/readable.js", get(web::readable_js))
@@ -295,6 +297,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             post(mod_offline_code),
         )
         .route("/api/v1/mod/devices/{id}/grants", post(mod_issue_grant))
+        .route(
+            "/api/v1/mod/devices/{id}/close-setup",
+            post(closed_setups::mod_close_setup),
+        )
         .route("/api/v1/mod/requests", get(mod_list_requests))
         .route(
             "/api/v1/mod/requests/{id}/resolve",
@@ -3256,12 +3262,6 @@ pub(crate) fn authenticate_device_request(
         .ok_or_else(|| ApiError::Unauthorized("missing X-Device-Signature header".to_owned()))?;
 
     let now = state.clock.now_unix_ts();
-    if now.abs_diff(ts) > MAX_DEVICE_HEADER_SKEW_SECS {
-        return Err(ApiError::Unauthorized(
-            "X-Device-Timestamp skew exceeds limit".to_owned(),
-        ));
-    }
-
     let device = state
         .db
         .get_device(device_id)?
@@ -3272,9 +3272,19 @@ pub(crate) fn authenticate_device_request(
     verify_device_request(&device_pk, method, path, ts, body, sig)
         .map_err(|_| ApiError::Unauthorized("invalid X-Device-Signature".to_owned()))?;
 
+    if now.abs_diff(ts) > MAX_DEVICE_HEADER_SKEW_SECS {
+        // Too old or too new to act on, but the device did sign it.
+        if device.unenrolled_at.is_none() {
+            closed_setups::note_contact(state, &device.id, now)?;
+        }
+        return Err(ApiError::Unauthorized(
+            "X-Device-Timestamp skew exceeds limit".to_owned(),
+        ));
+    }
     if device.unenrolled_at.is_some() {
         return Err(refuse_released_device(state, &device.id, now)?);
     }
+    closed_setups::note_contact(state, &device.id, now)?;
     if !state
         .rate_limiter
         .allow("device", &device.id, DEVICE_REQUEST_LIMIT, now)
