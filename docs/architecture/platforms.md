@@ -235,7 +235,11 @@ Vigil does not stop these:
 
 - **Apps.** No client closes a betting app or keeps it from being installed. An app whose servers are on the list may stop
   working, which nobody has measured (#334, and #262 for Linux).
-- **Searches.** The extension has no list of gambling terms (#333).
+- **Searches**, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
+  `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#260). The terms are
+  phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
+  most searches for help stay open. A search for help that contains one of the phrases, such as "online casino
+  addiction", is blocked.
 - **Gambling inside a game**, such as paid chances for a random prize. It looks like the rest of the game to Vigil.
 - **Payments.** Vigil neither sees nor stops one. Some banks can block payments for gambling, and some countries have a
   register with which people exclude themselves from betting sites. Both work where Vigil cannot, so use them as well.

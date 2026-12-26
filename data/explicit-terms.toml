@@ -2,7 +2,8 @@
 # Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
 #
 # Moderators may enable these named lists via `policy.keywords.search_query_deny_lists`
-# or supply custom deployment-specific lists. `category` is one of those in content-categories.toml.
+# or supply custom deployment-specific lists. `category` is one of those in content-categories.toml,
+# if one of them fits.
 
 schema_version = 1
 license = "CC0-1.0"
@@ -44,4 +45,106 @@ terms = [
     "unblock porn",
     "bypass content filter",
     "anonymous proxy site",
+]
+
+# Phrases that somebody types who is about to bet. A phrase does not belong here if people also type it to stop,
+# such as "betting sites" in "how to block betting sites". Names of bookmakers are left out for the same reason: people
+# search for how to close an account, and the list of sites blocks the bookmaker anyway.
+# It has no category, because on-device content analysis has none for gambling.
+[lists.cc0-gambling-terms-v1]
+description = "Baseline CC0-1.0 gambling and sports betting search query filter list"
+terms = [
+    # English
+    "online casino",
+    "best online casinos",
+    "new online casinos",
+    "top online casinos",
+    "crypto casino",
+    "crypto casinos",
+    "bitcoin casino",
+    "real money casino",
+    "casino bonus",
+    "casino bonuses",
+    "casino free spins",
+    "no deposit bonus",
+    "no deposit casino",
+    "free spins no deposit",
+    "play online slots",
+    "best online slots",
+    "real money slots",
+    "slots real money",
+    "real money poker",
+    "poker real money",
+    "online roulette",
+    "online blackjack",
+    "sportsbook promo",
+    "sportsbook promos",
+    "sportsbook bonus",
+    "best sportsbook",
+    "best sportsbooks",
+    "online sportsbook",
+    "free bet",
+    "free bets",
+    "best betting site",
+    "best betting sites",
+    "new betting sites",
+    "best betting app",
+    "best betting apps",
+    "betting promo",
+    "betting bonus",
+    "betting odds",
+    "betting tips",
+    "best bets today",
+    "parlay picks",
+    "accumulator tips",
+    # Ways around a register of people who excluded themselves
+    "casino not on gamstop",
+    "casinos not on gamstop",
+    "betting sites not on gamstop",
+    "non gamstop",
+    "casino ohne oasis",
+    "casinos ohne oasis",
+    "wettanbieter ohne oasis",
+    # Spanish
+    "casino online",
+    "casinos online",
+    "casino en línea",
+    "casino en linea",
+    "bono sin depósito",
+    "bono sin deposito",
+    "apuestas gratis",
+    "mejores casas de apuestas",
+    "pronósticos apuestas",
+    "pronosticos apuestas",
+    # Portuguese
+    "cassino online",
+    "cassinos online",
+    "bônus sem depósito",
+    "bonus sem deposito",
+    "aposta grátis",
+    "apostas grátis",
+    "apostas gratis",
+    "melhores casas de apostas",
+    # French
+    "casino en ligne",
+    "casinos en ligne",
+    "bonus sans dépôt",
+    "bonus sans depot",
+    "pari gratuit",
+    "meilleur site de paris sportifs",
+    "meilleurs sites de paris sportifs",
+    # German
+    "bonus ohne einzahlung",
+    "casino ohne einzahlung",
+    "freispiele ohne einzahlung",
+    "gratiswette",
+    "gratiswetten",
+    "wettbonus",
+    "beste wettanbieter",
+    # Italian
+    "bonus senza deposito",
+    "scommesse gratis",
+    "migliori siti scommesse",
+    "casino non aams",
+    "siti non aams",
 ]
