@@ -931,10 +931,23 @@ fn cli_holders_sign_a_change_of_the_key_holders() {
     let any_key = args(&[&keys[0].0, &begins_like_an_option]);
     run_ok(&any_key.iter().map(String::as_str).collect::<Vec<_>>());
     let accepted = args(&[&keys[0].0, &added]);
+    let (_, shown) = run_shown(&accepted.iter().map(String::as_str).collect::<Vec<_>>());
+    let stays = "The key that signs its rules stays the same";
+    let locks = "nobody can ever release the device";
+    assert!(shown.contains(stays) && shown.contains(locks), "{shown}");
+    let spare = args(&[&keys[0].0, &added, &begins_like_an_option]);
+    let (_, shown) = run_shown(&spare.iter().map(String::as_str).collect::<Vec<_>>());
+    assert!(shown.contains(stays) && !shown.contains(locks), "{shown}");
     run_ok(&accepted.iter().map(String::as_str).collect::<Vec<_>>());
 
     let (both, shown) = run_shown(&["cosign", "--envelope", first, "--key", &keys[1].0]);
-    for said in ["KEY HOLDERS", keys[0].1.key_id(), keys[1].1.key_id()] {
+    for said in [
+        "KEY HOLDERS",
+        keys[0].1.key_id(),
+        keys[1].1.key_id(),
+        stays,
+        locks,
+    ] {
         assert!(shown.contains(said), "{shown}");
     }
     let envelope = serde_json::from_str(&both).expect("envelope");

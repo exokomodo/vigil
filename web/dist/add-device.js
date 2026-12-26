@@ -1,7 +1,10 @@
 // Adds a person to protect, and writes the settings with which a computer of theirs joins Vigil.
 import { reportFailure } from "./failure-messages.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
+import { oneLostKeyLocks } from "./release-keys.js";
 const LONGEST_NAME = 100;
+// The settings name no threshold, so the device uses this one: MIN_RELEASE_THRESHOLD in vigil-core.
+const RELEASE_THRESHOLD = 2;
 const NO_NAME = "Enter a name of at most 100 characters.";
 const NO_PERSON = "Choose who the device belongs to first.";
 const NOT_A_KEY = "Your public key has 43 letters, digits, hyphens or underscores. Copy it from where you keep it.";
@@ -90,8 +93,16 @@ export async function prepareDevice(userId, ownKeyText, otherKeysText, origin, p
             `VIGIL_ENROLLMENT_TOKEN=${token.enrollment_token}`,
         ].join("\n"),
         expiresAt: token.expires_at,
-        hasOtherHolders: others.length > 0,
+        holders: others.length + 1,
     };
+}
+function holdersWarning(holders) {
+    if (holders < RELEASE_THRESHOLD) {
+        return `<p><strong>Nobody else can help to release this device.</strong> It takes two people, so with only your key it cannot be released until another one is added.</p>`;
+    }
+    if (!oneLostKeyLocks(holders, RELEASE_THRESHOLD))
+        return "";
+    return `<p><strong>Only two people can release this device, and it takes both.</strong> If one of them loses their key, nobody can ever release it. To prevent that, add a third person's key to the line that starts with <code>VIGIL_RELEASE_HOLDERS</code>, after a comma, before the device joins.</p>`;
 }
 export function settingsHtml(settings) {
     return `
@@ -106,7 +117,7 @@ export function settingsHtml(settings) {
         <li>Take the line with the token out of the file again.</li>
         <li>Go on with "System Resolver" in the Linux guide. Until then, websites are not filtered.</li>
       </ol>
-      ${settings.hasOtherHolders ? "" : `<p><strong>Nobody else can help to release this device.</strong> It takes two people, so with only your key it cannot be released until another one is added.</p>`}
+      ${holdersWarning(settings.holders)}
       <p>The token works for one device, until ${timeHtml(settings.expiresAt)}. Until then, whoever has it can add a device to this person's record, so do not send it through a chat. Signing out does not cancel it.</p>
       <button type="button" class="btn" data-settings-done>Done, Hide the Settings</button>`;
 }

@@ -339,7 +339,8 @@ commas, and `--release-threshold` says how many have to sign. The threshold is 2
 moderator's own key is always one of the holders. After enrollment these options are ignored.
 
 **Name three people and keep the threshold at 2.** If more holders lose their key than the threshold allows for, the
-device can never be released, and nobody can repair that from outside. The device cannot tell whether two keys
+device can never be released, and nobody can repair that from outside. The console and `vigilctl` warn when there are
+only as many holders as have to sign, because then one lost key is enough. The device cannot tell whether two keys
 belong to two people. That is for the moderators to make sure of.
 
 ### Signing a release
@@ -371,6 +372,10 @@ has been answered.
 - its version is exactly one higher than the present one, so an earlier set can never come back.
 
 A change cancels every release signed before it, because a release names the version it was signed for.
+
+**A change does not replace the key that signs the rules.** The device keeps the moderator key that it pinned at
+enrollment, also when that key is not in the new set. To stop trusting that key, release the device and enroll it
+again. `vigilctl` says so before anybody signs a change, and so does the console beside the list of keys.
 
 The server alerts the moderators when a device reports a new set. If no approved change leads to that set, it
 records a `POLICY_ROLLBACK_ATTEMPT` at `HIGH_TAMPER`.

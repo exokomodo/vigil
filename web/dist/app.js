@@ -17,6 +17,7 @@ import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, stateBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
@@ -68,20 +69,8 @@ function summarizeKnownHtml(values, summarize) {
     return `${escapeHtml(summarize(known))}${note}`;
 }
 function releaseBadge(device, keys) {
-    if (device.deadman_state === "unenrolled")
-        return `<span class="badge badge-info">Released</span>`;
     const known = keys.find((k) => k.device_id === device.id);
-    if (!known || known.holders.length === 0) {
-        return `<span class="badge badge-warn">Release keys not reported</span>`;
-    }
-    if (known.holders.length < known.threshold) {
-        return `<span class="badge badge-bad">Cannot be released: only one key holder</span>`;
-    }
-    const needed = `Release needs ${known.threshold} of ${known.holders.length} key holders`;
-    if (known.release_not_before * 1000 > Date.now()) {
-        return `<span class="badge badge-warn">${needed}, from ${timeHtml(known.release_not_before)}</span>`;
-    }
-    return `<span class="badge badge-ok">${needed}</span>`;
+    return releaseKeysHtml(known, device.deadman_state === "unenrolled");
 }
 function triageBadgeClass(severity) {
     if (severity === "critical" || severity === "high")

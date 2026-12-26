@@ -114,7 +114,7 @@ the crate named in the section heading.
 | ID | Feature | Status | Pointer and notes |
 | --- | --- | --- | --- |
 | F-090 | Reported release checked against an approved one | Implemented | `crates/vigil-server/src/api.rs` (`supporting_release`) |
-| F-091 | Collecting the signatures for a release | Implemented | `crates/vigil-server/src/release.rs`. Counts moderators who still have an acting role. Signing is done with `vigilctl`, not in the console |
+| F-091 | Collecting the signatures for a release | Implemented | `crates/vigil-server/src/release.rs`. Counts moderators who still have an acting role. Signing is done with `vigilctl`, not in the console. Both warn when one lost key would lock a device (`web/src/release-keys.ts`) |
 | F-092 | Several signatures checked by the device | Partial | `crates/vigil-core/src/release.rs`, `crates/vigil-daemon/src/agent/release.rs`. In the daemon. The phone apps cannot release at all, and for a device that only MDM manages the server checks. A device with one key holder cannot be released until another is added |
 | F-093 | Solo exit with a 14-day delay | Planned | #29 |
 | F-094 | Key generation, and policy, grant and release signing | Implemented | `crates/vigil-cli/src/main.rs`, `crates/vigil-cli/src/release.rs`. The key comes from a file or a command (`src/signing_key.rs`, `src/key_command.rs`) |
