@@ -14,6 +14,7 @@ import {
   parseUrlComponents,
   type ExtensionPolicy,
 } from "./filter.js";
+import { areImageResults, type PagePictures } from "./image-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
@@ -46,7 +47,7 @@ declare const chrome: {
     onMessage: {
       addListener(
         cb: (
-          message: { type?: string; host?: string; searches?: string[] },
+          message: { type?: string; host?: string; searches?: string[]; page?: PagePictures },
           sender: { url?: string },
           sendResponse: (resp: unknown) => void,
         ) => boolean | void,
@@ -189,13 +190,15 @@ async function isExcepted(url: string, current: ExtensionPolicy, wait: boolean):
 }
 
 /**
- * Which searches are off on the page at `url`: those that the managed settings turn off, and those that the ally
- * signed. Other pages than those of search engines need not wait to learn that. For `wait`, see `exceptions`.
+ * Which searches are off on the page at `url`. Only the pages of search engines need this before they are shown, so
+ * others need not wait. For `wait`, see `exceptions`.
  */
 async function mediaSearchRules(url: string, current: ExtensionPolicy, wait: boolean): Promise<MediaSearchPolicy> {
-  if (!isSearchEngine(parseUrlComponents(url).host)) {
-    return {};
-  }
+  return isSearchEngine(parseUrlComponents(url).host) ? searchSwitches(current, wait) : {};
+}
+
+/** The searches that the managed settings turn off, and those that the ally signed. */
+async function searchSwitches(current: ExtensionPolicy, wait: boolean): Promise<MediaSearchPolicy> {
   const signed = await linkFor(current)?.signedRules(wait);
   return {
     block_image_search: current.block_image_search === true || signed?.block_image_search === true,
@@ -248,9 +251,34 @@ async function mustHidePictures(url: string, wait: boolean): Promise<boolean> {
   if (!current || !hidesPictures(parseUrlComponents(url), await mediaSearchRules(url, current, wait))) {
     return false;
   }
-  // The page itself is open, so this begins no use.
+  return !(await isAlreadyOpened(url, current, wait));
+}
+
+/** Whether an ally allows everything at `url` now. The page itself is open, so this begins no use of a grant. */
+async function isAlreadyOpened(url: string, current: ExtensionPolicy, wait: boolean): Promise<boolean> {
   const allowed = await exceptions(wait);
-  return !allowed || !isOpenedBy(allowed.grants, url, current, allowed.clock);
+  return allowed !== null && isOpenedBy(allowed.grants, url, current, allowed.clock);
+}
+
+/**
+ * Whether the page at `url` has to say what its pictures are, because image search is off and nothing but the page
+ * itself can tell whether it is one.
+ */
+async function mustWatchPictures(url: string): Promise<boolean> {
+  const current = await policy;
+  if (!current || isSearchEngine(parseUrlComponents(url).host)) {
+    return false;
+  }
+  return (await searchSwitches(current, true)).block_image_search === true;
+}
+
+/** Whether to hide the pictures of `page`, which is the document at `url`. */
+async function mustHideResults(url: string, page: PagePictures): Promise<boolean> {
+  const current = await policy;
+  if (!current || !areImageResults(page) || !(await mustWatchPictures(url))) {
+    return false;
+  }
+  return !(await isAlreadyOpened(url, current, true));
 }
 
 function blockPage(host: string, reason: string, detail: string): string {
@@ -335,6 +363,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
       void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
         sendResponse({ blockedUrl });
       });
+      return true;
+    case "vigil:must_watch_pictures":
+      void mustWatchPictures(sender.url ?? "").then((watchPictures) => sendResponse({ watchPictures }));
+      return true;
+    case "vigil:check_pictures":
+      if (!message.page) return false;
+      void mustHideResults(sender.url ?? "", message.page).then((hidePictures) => sendResponse({ hidePictures }));
       return true;
     case "vigil:get_safe_mode_selectors":
       void Promise.all([policy, exceptions(false)]).then(([current, allowed]) => {

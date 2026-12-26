@@ -7,6 +7,7 @@
 import { DaemonLink } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
+import { areImageResults } from "./image-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { categoryOfSite } from "./site-categories.js";
@@ -93,13 +94,14 @@ async function isExcepted(url, current, wait) {
     return unused !== undefined && allowed.begin(unused);
 }
 /**
- * Which searches are off on the page at `url`: those that the managed settings turn off, and those that the ally
- * signed. Other pages than those of search engines need not wait to learn that. For `wait`, see `exceptions`.
+ * Which searches are off on the page at `url`. Only the pages of search engines need this before they are shown, so
+ * others need not wait. For `wait`, see `exceptions`.
  */
 async function mediaSearchRules(url, current, wait) {
-    if (!isSearchEngine(parseUrlComponents(url).host)) {
-        return {};
-    }
+    return isSearchEngine(parseUrlComponents(url).host) ? searchSwitches(current, wait) : {};
+}
+/** The searches that the managed settings turn off, and those that the ally signed. */
+async function searchSwitches(current, wait) {
     const signed = await linkFor(current)?.signedRules(wait);
     return {
         block_image_search: current.block_image_search === true || signed?.block_image_search === true,
@@ -149,9 +151,31 @@ async function mustHidePictures(url, wait) {
     if (!current || !hidesPictures(parseUrlComponents(url), await mediaSearchRules(url, current, wait))) {
         return false;
     }
-    // The page itself is open, so this begins no use.
+    return !(await isAlreadyOpened(url, current, wait));
+}
+/** Whether an ally allows everything at `url` now. The page itself is open, so this begins no use of a grant. */
+async function isAlreadyOpened(url, current, wait) {
     const allowed = await exceptions(wait);
-    return !allowed || !isOpenedBy(allowed.grants, url, current, allowed.clock);
+    return allowed !== null && isOpenedBy(allowed.grants, url, current, allowed.clock);
+}
+/**
+ * Whether the page at `url` has to say what its pictures are, because image search is off and nothing but the page
+ * itself can tell whether it is one.
+ */
+async function mustWatchPictures(url) {
+    const current = await policy;
+    if (!current || isSearchEngine(parseUrlComponents(url).host)) {
+        return false;
+    }
+    return (await searchSwitches(current, true)).block_image_search === true;
+}
+/** Whether to hide the pictures of `page`, which is the document at `url`. */
+async function mustHideResults(url, page) {
+    const current = await policy;
+    if (!current || !areImageResults(page) || !(await mustWatchPictures(url))) {
+        return false;
+    }
+    return !(await isAlreadyOpened(url, current, true));
 }
 function blockPage(host, reason, detail) {
     const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
@@ -227,6 +251,14 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
                 sendResponse({ blockedUrl });
             });
+            return true;
+        case "vigil:must_watch_pictures":
+            void mustWatchPictures(sender.url ?? "").then((watchPictures) => sendResponse({ watchPictures }));
+            return true;
+        case "vigil:check_pictures":
+            if (!message.page)
+                return false;
+            void mustHideResults(sender.url ?? "", message.page).then((hidePictures) => sendResponse({ hidePictures }));
             return true;
         case "vigil:get_safe_mode_selectors":
             void Promise.all([policy, exceptions(false)]).then(([current, allowed]) => {

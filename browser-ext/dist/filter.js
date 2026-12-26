@@ -425,6 +425,14 @@ function searchesInFragment(rawUrl) {
         ? searchesIn("/", parseQueryParams(fragment))
         : searchesIn(normalizeUrlPath(fragment), []);
 }
+const searchesInUrl = (rawUrl, parsed) => [
+    ...searchesIn(parsed.normalizedPath, parsed.queryParams),
+    ...searchesInFragment(rawUrl),
+];
+/** Whether `rawUrl` is the address of a search for something. */
+export function hasSearch(rawUrl) {
+    return searchesInUrl(rawUrl, parseUrlComponents(rawUrl)).some(([, text]) => normalizeSearchText(text) !== "");
+}
 function domainMatchesPattern(host, rawPattern) {
     const pattern = normalizeDomain(rawPattern);
     if (!pattern)
@@ -545,7 +553,7 @@ export function evaluateUrl(rawUrl, policy, grants = [], clock = { trustedNow: M
             };
         }
     }
-    const searches = [...searchesIn(parsed.normalizedPath, parsed.queryParams), ...searchesInFragment(rawUrl)];
+    const searches = searchesInUrl(rawUrl, parsed);
     const denied = findDeniedTerm(searches.map(([, text]) => text), policy);
     if (denied) {
         return {
