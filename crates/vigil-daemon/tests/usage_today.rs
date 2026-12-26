@@ -1,0 +1,152 @@
+//! What `vigil-daemon usage-today` shows of a daemon's numbers, and to whom.
+#![cfg(unix)]
+
+#[expect(dead_code, reason = "the other tests use the rest")]
+mod common;
+
+use std::os::unix::fs::MetadataExt as _;
+use std::path::Path;
+use std::process::Output;
+
+use common::{T0, UPTIME, World};
+use serde_json::Value;
+use tokio::process::Command;
+use tokio::sync::watch;
+use tokio::task::JoinHandle;
+use vigil_core::AppId;
+use vigil_daemon::browser_link::listen;
+use vigil_daemon::usage::ForegroundSample;
+use vigil_daemon::usage_today::{UsageAnswer, UsageToday, account_id, ask_usage, serve_usage};
+
+async fn usage_today(socket: &Path, options: &[&str]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_vigil-daemon"))
+        .args(["usage-today", "--socket"])
+        .arg(socket)
+        .args(options)
+        .output()
+        .await
+        .expect("run vigil-daemon")
+}
+
+fn error_of(output: &Output) -> String {
+    assert!(!output.status.success());
+    assert_eq!(output.stdout, b"", "nothing that looks like numbers");
+    String::from_utf8(output.stderr.clone()).expect("text")
+}
+
+fn serve(
+    socket: &Path,
+    account: u32,
+    today: Option<UsageToday>,
+) -> (watch::Sender<Option<UsageToday>>, JoinHandle<()>) {
+    let (sender, receiver) = watch::channel(today);
+    let listener = listen(socket).expect("listen");
+    let task = tokio::spawn(serve_usage(listener, account, receiver));
+    (sender, task)
+}
+
+fn sample(app: Option<&str>) -> ForegroundSample {
+    ForegroundSample {
+        window_class: None,
+        app: app.map(|app| AppId::try_from(app.to_owned()).expect("app")),
+        idle: app.is_none(),
+        utc_offset_min: 0,
+    }
+}
+
+fn now() -> u64 {
+    let since = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    since.expect("a clock after 1970").as_secs()
+}
+
+/// Numbers from a real agent, dated now.
+async fn measured(dir: &Path) -> UsageToday {
+    let world = World::new().await;
+    let mut agent = world.enroll(dir).await;
+    agent.record_usage(Some(&sample(Some("firefox"))), UPTIME + 30, T0 + 30);
+    agent.record_usage(Some(&sample(Some("keepassxc"))), UPTIME + 50, T0 + 50);
+    agent.record_usage(Some(&sample(None)), UPTIME + 60, T0 + 60);
+    agent.record_usage(None, UPTIME + 75, T0 + 75);
+    assert_eq!(agent.usage_today(None, UPTIME + 75, T0 + 75), None);
+    let today = agent.usage_today(Some(0), UPTIME + 75, T0 + 75);
+    UsageToday {
+        as_of_unix_ts: now(),
+        ..today.expect("the day is known")
+    }
+}
+
+#[tokio::test]
+async fn the_named_account_gets_the_time_by_category() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = tmp.path().join("usage.sock");
+    let me = std::fs::metadata(tmp.path()).expect("metadata").uid();
+    let (sender, _task) = serve(&socket, me, None);
+    assert!(
+        error_of(&usage_today(&socket, &["--json"]).await).contains("no numbers for today yet")
+    );
+
+    let today = measured(&tmp.path().join("state")).await;
+    sender.send_replace(Some(today.clone()));
+    let output = usage_today(&socket, &["--json"]).await;
+    let json: Value = serde_json::from_slice(&output.stdout).expect("json");
+    assert_eq!(
+        json["categories"],
+        serde_json::json!([
+            {"category": "browsers", "seconds": 30},
+            {"category": "system", "seconds": 20},
+        ])
+    );
+    assert_eq!(json["total_secs"], 50);
+    assert_eq!(json["idle_secs"], 10);
+    assert_eq!(json["unknown_secs"], 15);
+    let text = usage_today(&socket, &[]).await;
+    let text = String::from_utf8(text.stdout).expect("text");
+    assert!(text.starts_with("Measured today: 0 min\n"), "{text}");
+    for output in [json.to_string(), text] {
+        for app in ["firefox", "keepassxc"] {
+            assert!(!output.contains(app), "{output}");
+        }
+    }
+
+    let old = UsageToday {
+        as_of_unix_ts: now() - 600,
+        ..today
+    };
+    sender.send_replace(Some(old));
+    assert!(error_of(&usage_today(&socket, &[]).await).contains("for a while"));
+}
+
+#[tokio::test]
+async fn another_account_gets_no_numbers() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = tmp.path().join("usage.sock");
+    let me = std::fs::metadata(tmp.path()).expect("metadata").uid();
+    let today = measured(&tmp.path().join("state")).await;
+    let (_sender, _task) = serve(&socket, me + 1, Some(today.clone()));
+    let answer = ask_usage(&socket).await.expect("an answer");
+    if me == 0 {
+        assert_eq!(answer, UsageAnswer::Today(today));
+        return;
+    }
+    assert_eq!(answer, UsageAnswer::Refused);
+    let error = error_of(&usage_today(&socket, &["--json"]).await);
+    assert!(error.contains("another account"), "{error}");
+}
+
+#[tokio::test]
+async fn a_daemon_that_does_not_answer_is_an_error() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = tmp.path().join("usage.sock");
+    assert!(error_of(&usage_today(&socket, &[]).await).contains("no answer from the daemon"));
+    // It listens and says nothing.
+    let _listener = listen(&socket).expect("listen");
+    assert!(error_of(&usage_today(&socket, &[]).await).contains("no answer from the daemon"));
+}
+
+#[tokio::test]
+async fn an_account_goes_by_its_name() {
+    assert_eq!(account_id("root").await.expect("root"), 0);
+    for missing in ["no-such-account-of-vigil", "--help", ""] {
+        assert!(account_id(missing).await.is_err(), "{missing}");
+    }
+}

@@ -299,6 +299,25 @@ impl AppLimitTracker {
         Some(usage)
     }
 
+    /// Seconds that count against the daily budget of `limit` on the local day of `at`, or `None` if they are
+    /// unknown. Unlike everything else here it starts no new day, because looking must not change what is reported.
+    #[must_use]
+    pub fn used_on_day(&self, limit: &AppLimit, at: Moment) -> Option<u64> {
+        let today = local_day(at.now(), at.offset()?);
+        match self.day {
+            Some(day) if day > today => None,
+            Some(day) if day == today => {
+                let covered = self.apps.iter().filter(|(id, day)| {
+                    let categories: Vec<&str> = day.categories.iter().map(String::as_str).collect();
+                    limit.applies_to(id, &categories)
+                });
+                // The time since the open session was last seen is not counted yet, and may never be.
+                Some(covered.map(|(_, day)| day.foreground_secs).sum())
+            }
+            _ => Some(0),
+        }
+    }
+
     /// Record the events that `decision` calls for.
     fn report(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
         if let Decision::Deny(DecisionReason::ScheduleCurfew { .. }) = decision
@@ -392,7 +411,7 @@ impl AppLimitTracker {
 }
 
 /// Seconds since local midnight.
-fn since_midnight(now: u64, utc_offset_min: i32) -> u64 {
+pub(crate) fn since_midnight(now: u64, utc_offset_min: i32) -> u64 {
     i64::try_from(now)
         .unwrap_or(i64::MAX)
         .saturating_add(i64::from(utc_offset_min) * 60)
@@ -445,6 +464,31 @@ mod tests {
             clock: ClockHealth::Verified { trusted_now: ts },
             utc_offset_min: Some(0),
         }
+    }
+
+    #[test]
+    fn looking_at_what_is_used_changes_nothing() {
+        let rules = evaluator(vec![limit(LimitMode::Soft)], Vec::new());
+        let games = limit(LimitMode::Soft);
+        let mut tracker = AppLimitTracker::default();
+        let noon = MIDNIGHT + 720 * MIN;
+        assert_eq!(tracker.used_on_day(&games, at(noon)), Some(0));
+        tracker.launch(&rules, || None, &app(GAME), &["games"], at(noon));
+        tracker.launch(&rules, || None, &app(CHAT), &["messaging"], at(noon));
+        tracker.add_time(&app(GAME), 15, at(noon));
+        tracker.add_time(&app(CHAT), 15, at(noon));
+        let before = tracker.clone();
+        // The foreground was unknown for two hours, which are not counted.
+        assert_eq!(tracker.used_on_day(&games, at(noon + 120 * MIN)), Some(15));
+        let tomorrow = at(noon + 1_440 * MIN);
+        assert_eq!(tracker.used_on_day(&games, tomorrow), Some(0));
+        assert_eq!(tracker.used_on_day(&games, at(MIDNIGHT - 1)), None);
+        let no_offset = Moment {
+            utc_offset_min: None,
+            ..at(noon)
+        };
+        assert_eq!(tracker.used_on_day(&games, no_offset), None);
+        assert_eq!(tracker, before);
     }
 
     fn limit(mode: LimitMode) -> AppLimit {

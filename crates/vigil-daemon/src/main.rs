@@ -9,6 +9,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use tokio::sync::watch;
 use tokio::task::JoinSet;
 use vigil_core::{
     MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
@@ -30,13 +31,17 @@ use vigil_daemon::templates::{
     CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine,
     firefox_policy,
 };
-use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, sample_foreground};
+use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground};
+use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
+#[cfg(unix)]
+use vigil_daemon::usage_today::{ask_usage, offer_usage, render_usage_lines};
 use vigil_daemon::{
-    DaemonAgent, EnrollOptions, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport, MacosWatchdogBackend,
-    NftablesBackend, NftablesConfig, StateStore, SystemMacosBackend, UdpUpstreamResolver,
-    build_macos_status_report, heartbeat_interval, render_macos_chrome_doh_plist,
-    render_macos_firefox_doh_plist, render_macos_safari_restrictions_plist, retry_delay,
-    try_render_launchdaemon_plist, try_render_macos_install_script, try_render_nftables_ruleset,
+    DaemonAgent, DaemonError, EnrollOptions, MACOS_LAUNCHDAEMON_LABEL, MacosStatusReport,
+    MacosWatchdogBackend, NftablesBackend, NftablesConfig, StateStore, SystemMacosBackend,
+    UdpUpstreamResolver, build_macos_status_report, heartbeat_interval,
+    render_macos_chrome_doh_plist, render_macos_firefox_doh_plist,
+    render_macos_safari_restrictions_plist, retry_delay, try_render_launchdaemon_plist,
+    try_render_macos_install_script, try_render_nftables_ruleset,
 };
 
 /// How often the foreground is sampled, and events, counters and usage saved between heartbeats.
@@ -203,9 +208,30 @@ enum Commands {
         #[arg(long)]
         browser_socket: Option<PathBuf>,
 
+        /// The account of this computer that may read today's screen time with `vigil-daemon usage-today`. When
+        /// omitted, `VIGIL_USAGE_ACCOUNT` is read from the environment. Without either, nobody can.
+        #[arg(long)]
+        usage_account: Option<String>,
+
+        /// Socket for `vigil-daemon usage-today`.
+        #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
+        usage_socket: PathBuf,
+
         /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
         heartbeat_secs: u64,
+    },
+
+    /// Print today's screen time by category, what is left of each daily limit, and whether protection works. The
+    /// daemon answers only the account that its `--usage-account` names, and root.
+    UsageToday {
+        /// Print JSON, for a widget of the desktop.
+        #[arg(long)]
+        json: bool,
+
+        /// Socket of the running daemon.
+        #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
+        socket: PathBuf,
     },
 
     /// Inspect local posture and the running daemon, and print plain-English next steps.
@@ -390,6 +416,8 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             status_file,
             portal_url,
             browser_socket,
+            usage_account,
+            usage_socket,
             heartbeat_secs,
         } => {
             let pinned_mod_pk = ModeratorPublicKey::from_base64url(&moderator_pk)
@@ -428,6 +456,10 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                         .filter(|path| !path.is_empty())
                         .map(PathBuf::from)
                 }),
+                usage_account: usage_account
+                    .or_else(|| std::env::var("VIGIL_USAGE_ACCOUNT").ok())
+                    .filter(|name| !name.is_empty()),
+                usage_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
             .await
@@ -436,6 +468,9 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
             })
         }
+        Commands::UsageToday { json, socket } => print_usage_today(json, &socket)
+            .await
+            .map(|()| ExitCode::SUCCESS),
         Commands::Status {
             json,
             state_dir,
@@ -501,6 +536,8 @@ struct RunOptions {
     status_file: Option<PathBuf>,
     portal_url: Option<String>,
     browser_socket: Option<PathBuf>,
+    usage_account: Option<String>,
+    usage_socket: PathBuf,
     heartbeat_interval: Duration,
 }
 
@@ -543,6 +580,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent, &links);
     // Looked for even if the socket could not be opened, because the extension does not work then.
     let links = options.browser_socket.as_ref().map(|_| links);
+    let usage_link = link_usage(options.usage_account.as_deref(), &options.usage_socket);
     let write_status = |agent: &DaemonAgent| {
         if let Some(path) = &options.status_file
             && let Err(err) = persist_status_snapshot(path, options.portal_url.as_deref(), agent)
@@ -559,7 +597,11 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         tokio::select! {
             () = &mut stop => break,
             _ = checkpoints.tick() => {
-                checkpoint(&mut agent, started.elapsed().as_secs(), links.as_ref()).await;
+                let uptime = started.elapsed().as_secs();
+                let utc_offset_min = checkpoint(&mut agent, uptime, links.as_ref()).await;
+                if let Some((today, _)) = &usage_link {
+                    today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
+                }
                 continue;
             }
             () = tokio::time::sleep_until(next_heartbeat) => {}
@@ -590,19 +632,12 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             }
             Err(err) => {
                 failures = failures.saturating_add(1);
-                let delay = retry_delay(failures, interval);
-                tracing::warn!(
-                    error = %err,
-                    failures,
-                    retry_in_secs = delay.as_secs(),
-                    "heartbeat failed; its events are kept"
-                );
-                delay
+                delay_after_failure(&err, failures, interval)
             }
         };
         if agent.is_released() {
             dns_task.abort();
-            drop(browser_link);
+            drop((browser_link, usage_link));
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
@@ -610,6 +645,18 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+/// How long to wait after `failures` heartbeats failed in a row, the last one with `err`.
+fn delay_after_failure(err: &DaemonError, failures: u32, interval: Duration) -> Duration {
+    let delay = retry_delay(failures, interval);
+    tracing::warn!(
+        error = %err,
+        failures,
+        retry_in_secs = delay.as_secs(),
+        "heartbeat failed; its events are kept"
+    );
+    delay
 }
 
 /// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
@@ -644,18 +691,72 @@ fn serve_browsers(path: Option<&Path>, _: &DaemonAgent, _: &BrowserLinks) -> Joi
 }
 
 /// Sample the foreground, look for browsers that are not covered, then save what happened since the last heartbeat.
-/// Without `links`, nobody asked for the extension.
-async fn checkpoint(agent: &mut DaemonAgent, uptime: u64, links: Option<&BrowserLinks>) {
-    let sample = tokio::task::spawn_blocking(sample_foreground)
-        .await
-        .ok()
-        .flatten();
+/// Without `links`, nobody asked for the extension. Returns how many minutes local time is ahead of UTC, if that is
+/// known.
+async fn checkpoint(
+    agent: &mut DaemonAgent,
+    uptime: u64,
+    links: Option<&BrowserLinks>,
+) -> Option<i32> {
+    let look = || {
+        let sample = sample_foreground();
+        let offset = sample.as_ref().map(|sample| sample.utc_offset_min);
+        (sample, offset.or_else(local_utc_offset))
+    };
+    let (sample, utc_offset_min) = tokio::task::spawn_blocking(look).await.unwrap_or_default();
     agent.record_usage(sample.as_ref(), uptime, unix_now());
     if cfg!(target_os = "linux") {
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
     }
     agent.checkpoint();
+    utc_offset_min
+}
+
+/// Where to put what one account can read about today, and the task that answers it.
+type UsageLink = (watch::Sender<Option<UsageToday>>, JoinSet<()>);
+
+/// Offer today's usage at `path` to `account`, if one is named, until the returned link is dropped. Everything else
+/// goes on without it.
+#[cfg(unix)]
+fn link_usage(account: Option<&str>, path: &Path) -> Option<UsageLink> {
+    let account = account?.to_owned();
+    let (sender, today) = watch::channel(None);
+    let mut tasks = JoinSet::new();
+    tasks.spawn(offer_usage(path.to_owned(), account, today));
+    Some((sender, tasks))
+}
+
+#[cfg(not(unix))]
+fn link_usage(account: Option<&str>, path: &Path) -> Option<UsageLink> {
+    if account.is_some() {
+        tracing::warn!(
+            socket = %path.display(),
+            "--usage-account is not available on this system"
+        );
+    }
+    None
+}
+
+#[cfg(unix)]
+async fn print_usage_today(json: bool, socket: &Path) -> Result<(), String> {
+    let answer = ask_usage(socket)
+        .await
+        .map_err(|e| format!("no answer from the daemon at {}: {e}", socket.display()))?;
+    let now = unix_now();
+    let today = answer.current(now)?;
+    if json {
+        let json = serde_json::to_string(&today).map_err(|e| e.to_string())?;
+        println!("{json}");
+    } else {
+        println!("{}", render_usage_lines(&today, now).join("\n"));
+    }
+    Ok(())
+}
+
+#[cfg(not(unix))]
+async fn print_usage_today(_: bool, _: &Path) -> Result<(), String> {
+    std::future::ready(Err("this is not available on this system".to_owned())).await
 }
 
 /// See that the server learns of a release, however long that takes. Enforcement has ended.

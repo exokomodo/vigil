@@ -158,6 +158,14 @@ do not notice that the wall clock was changed.
   carry no usage. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
   banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
   they are known. Nothing reports websites yet.
+- With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
+  (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
+  answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
+  firewall rules were in force at the last check, and the last heartbeat that the server confirmed. It names no app,
+  but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
+  and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
+  numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
+  Nothing draws a chart of it yet (#341).
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.

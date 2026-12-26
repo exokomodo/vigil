@@ -15,6 +15,7 @@ use vigil_core::{
 use crate::app_limits::AppLimitTracker;
 use crate::journal::{JOURNAL_FILE, Journal};
 use crate::outbox::Outbox;
+use crate::usage_today::UsageDay;
 
 /// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.
@@ -134,6 +135,9 @@ pub struct DaemonState {
     /// not have them.
     #[serde(default)]
     pub app_limits: AppLimitTracker,
+    /// The time of today by category, for the user's own desktop.
+    #[serde(default)]
+    pub usage_day: UsageDay,
     /// Foreground time the server has not acknowledged. Files from before it was measured do not have it.
     #[serde(default)]
     pub usage: UsageAggregator,
@@ -185,6 +189,7 @@ impl DaemonState {
             refused_releases: BTreeSet::new(),
             last_heartbeat_ack_at: None,
             app_limits: AppLimitTracker::default(),
+            usage_day: UsageDay::default(),
             usage: UsageAggregator::default(),
             browsers_reported: None,
             extension_reported: None,

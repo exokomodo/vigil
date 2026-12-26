@@ -254,6 +254,7 @@ field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
 field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
 field BrowserRequest.begun: String
 field BrowserTime.server_time_sig_ed25519: &'a str
+field BudgetToday.id: String
 field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>
@@ -678,6 +679,7 @@ field UrlDecisionReason::SearchQueryKeywordDeny.list_name: String
 field UrlDecisionReason::SearchQueryKeywordDeny.matched_term: String
 field UrlDecisionReason::SearchQueryKeywordDeny.param: String
 field UrlDecisionReason::UrlPathDeny.pattern: String
+field UsageDay.seconds: BTreeMap<AppCategory, u64>
 field UsageDevice.device_id: String
 field UsageEventId.0: String
 field UsageOfApp.app_category: String

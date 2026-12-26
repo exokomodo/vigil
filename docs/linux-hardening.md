@@ -279,6 +279,15 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
 - **Snap and Flatpak browsers** may not start the helper. Nobody has tried them.
 
+### Today's Screen Time
+
+The user can see how today's screen time is split up without waiting for the weekly report. It is off until an administrator says which account may read it:
+
+1. Set `VIGIL_USAGE_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, and run `sudo systemctl restart vigil-daemon`.
+2. As that user, run `vigil-daemon usage-today`. With `--json` the output suits a widget of the desktop.
+
+The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). In a Wayland session all time is unknown so far (#32).
+
 ---
 
 ## 5. Declarative `nftables` (`inet vigil`) & Drift Watchdog

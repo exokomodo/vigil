@@ -17,7 +17,8 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 use uuid::Uuid;
-use vigil_core::usage_collect::identify_app;
+use vigil_core::usage::local_day;
+use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
     AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockGuard, ClockHealth,
     ContentAnalysisState, CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason,
@@ -46,6 +47,7 @@ use crate::journal::{Journal, MAX_JOURNAL_BYTES};
 use crate::outbox::Outbox;
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
+use crate::usage_today::{BudgetToday, UsageDay, UsageToday};
 
 /// Longest wait for a connection to the server.
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
@@ -293,6 +295,8 @@ pub struct DaemonAgent {
     app_limits: AppLimitTracker,
     /// Foreground time not yet acknowledged.
     usage: UsageAggregator,
+    /// The time of today by category, for the user's own desktop.
+    usage_day: UsageDay,
     /// Whether a sample of the foreground worked since usage was last acknowledged. Without one, no report
     /// is sent, because an empty one would say that nothing happened.
     usage_measured: bool,
@@ -444,6 +448,7 @@ impl DaemonAgent {
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
+        agent.usage_day = state.usage_day;
         agent.browsers_reported = state.browsers_reported;
         agent.extension_reported = state.extension_reported;
         agent.categories_reported = state.categories_reported;
@@ -673,6 +678,7 @@ impl DaemonAgent {
             last_firewall_check: None,
             app_limits: AppLimitTracker::default(),
             usage: UsageAggregator::default(),
+            usage_day: UsageDay::default(),
             usage_measured: false,
             usage_unsaved: false,
             usage_sampled_at: monotonic_now_secs,
@@ -825,6 +831,7 @@ impl DaemonAgent {
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
+        state.usage_day.clone_from(&self.usage_day);
         state.browsers_reported.clone_from(&self.browsers_reported);
         state
             .extension_reported
@@ -935,6 +942,7 @@ impl DaemonAgent {
             .min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
         self.usage_sampled_at = monotonic_secs;
         let Some(sample) = sample else {
+            self.usage_day.note_unknown(elapsed);
             return;
         };
         let nothing_named = AppsConfig::default();
@@ -959,7 +967,44 @@ impl DaemonAgent {
         self.usage_measured = true;
         self.usage_unsaved = true;
         self.usage_unjournaled = true;
+        let app = sample.app.as_ref().filter(|_| !sample.idle);
+        let category = app.map(|app| categorize_app(app).0);
+        self.usage_day
+            .note(category, elapsed, wall_unix_ts, sample.utc_offset_min);
         self.follow_foreground(sample, elapsed, monotonic_secs, wall_unix_ts);
+    }
+
+    /// What the user may see about today at their own desktop, or `None` if the local day is unknown.
+    pub fn usage_today(
+        &mut self,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Option<UsageToday> {
+        let offset = utc_offset_min?;
+        self.usage_day.start(wall_unix_ts, offset);
+        let at = Moment {
+            clock: self.peek_clock(monotonic_secs, wall_unix_ts),
+            utc_offset_min,
+        };
+        // The limits go by the trusted time, which stands still while the computer sleeps. Until it is corrected
+        // they may still be at yesterday.
+        let same_day = local_day(at.clock.trusted_now(), offset) == local_day(wall_unix_ts, offset);
+        let limits = self.active_policy.iter().flat_map(|p| &p.apps.limits);
+        let budgets = limits.filter_map(|limit| {
+            let used_secs = self.app_limits.used_on_day(limit, at);
+            Some(BudgetToday {
+                id: limit.id.clone(),
+                budget_secs: u64::from(limit.daily_budget_minutes?) * 60,
+                used_secs: used_secs.filter(|_| same_day),
+            })
+        });
+        Some(UsageToday {
+            budgets: budgets.collect(),
+            firewall_enforced: self.last_firewall_check(),
+            last_heartbeat_ack_at: self.last_heartbeat_ack_at,
+            ..self.usage_day.totals(wall_unix_ts, offset)
+        })
     }
 
     /// Tell the app limits what `sample` found after `elapsed_secs`. This only counts and reports: the
