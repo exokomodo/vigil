@@ -30,8 +30,8 @@ use vigil_daemon::status::{
     saved_policy_version,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SYSTEMD_UNIT_TEMPLATE, SearchEngine,
-    firefox_policy,
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FLATPAK_BROWSERS, POLKIT_RULE_TEMPLATE,
+    SYSTEMD_UNIT_TEMPLATE, SearchEngine, firefox_policy,
 };
 use vigil_daemon::usage::{
     SessionReports, USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground,
@@ -391,6 +391,16 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     }
                     for browser in &FIREFOX_BROWSERS {
                         println!("=== {} ===\n{firefox_policy}", browser.path);
+                    }
+                    for browser in &FLATPAK_BROWSERS {
+                        let Some(path) = browser.path() else {
+                            continue;
+                        };
+                        let chromium = CHROMIUM_BROWSERS.iter().find(|b| b.kind == browser.kind);
+                        let policy = chromium
+                            .map_or_else(|| Ok(firefox_policy.clone()), |b| b.policy(search_engine))
+                            .map_err(|e| e.to_string())?;
+                        println!("=== {path} ===\n{policy}");
                     }
                 }
                 other if FIREFOX_BROWSERS.iter().any(|b| b.kind == other) => {

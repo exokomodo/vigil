@@ -14,7 +14,7 @@ pub enum BrowserProblem {
     SettingsChanged,
     /// Vigil has no settings for this browser, or none that cover it.
     NotSupported,
-    /// The browser is a Snap or Flatpak package. Nobody checked that it reads the settings.
+    /// The browser is a Snap or Flatpak package. Nobody saw both the settings and the whole extension work in it.
     UnverifiedPackage,
     /// The browser ran for a while without a connection from the Vigil extension. Sent only to a server that said it reads this.
     ExtensionMissing,

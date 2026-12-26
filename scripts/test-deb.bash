@@ -98,6 +98,10 @@ firefox_based=()
 for browser in librewolf zen waterfox floorp; do
   firefox_based+=("/etc/${browser}/policies/policies.json")
 done
+# What the Flatpak packages of Chromium and Firefox read.
+flatpak=/var/lib/flatpak/extension
+chromium+=("${flatpak}/org.chromium.Chromium.Policy.vigil/$(uname -m)/1/policies/managed/vigil.json")
+flatpak_firefox="${flatpak}/org.mozilla.firefox.systemconfig/$(uname -m)/stable/policies/policies.json"
 releases=/var/log/vigil-releases.jsonl
 server=http://127.0.0.1:8080
 
@@ -151,12 +155,17 @@ inside() {
   trap finish EXIT
 
   step "Install on a system that already has a Firefox policy"
-  mkdir -p "${firefox%/*}"
-  echo '{"policies": {"DisablePocket": true}}' >"${firefox}"
+  local policy
+  for policy in "${firefox}" "${flatpak_firefox}"; do
+    mkdir -p "${policy%/*}"
+    echo '{"policies": {"DisablePocket": true}}' >"${policy}"
+  done
   packages install /test/first.deb
   said "systemctl enable --now ${unit}"
-  said "${firefox} differs"
-  grep -q DisablePocket "${firefox}" || fail "the existing Firefox policy was replaced"
+  for policy in "${firefox}" "${flatpak_firefox}"; do
+    said "${policy} differs"
+    grep -q DisablePocket "${policy}" || fail "the existing ${policy} was replaced"
+  done
   ok "the existing Firefox policy stays"
   [[ $(getent passwd _vigil) == _vigil:*:/usr/sbin/nologin ]] || fail "there is no _vigil account without a login"
   [[ $(mode /var/lib/vigil) == "700 _vigil:_vigil" ]] || fail "the state directory is $(mode /var/lib/vigil)"
@@ -180,14 +189,14 @@ inside() {
   packages purge vigil-daemon
   [[ ! -e /var/lib/vigil && ! -e /etc/vigil ]] && none_exists "${chromium[@]}" "${firefox_based[@]}" || fail "files were left"
   [[ ! -e ${gnome} ]] || fail "the GNOME extension was left"
-  grep -q DisablePocket "${firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
+  grep -q DisablePocket "${firefox}" && grep -q DisablePocket "${flatpak_firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
   getent passwd _vigil >/dev/null || fail "the account was deleted"
   ok "only the account and the other Firefox policy remain"
 
   step "Install without a Firefox policy"
-  rm "${firefox}"
+  rm "${firefox}" "${flatpak_firefox}"
   packages install /test/first.deb
-  for policy in "${firefox}" "${firefox_based[@]}"; do
+  for policy in "${firefox}" "${flatpak_firefox}" "${firefox_based[@]}"; do
     is_packaged "${policy}" || fail "${policy} is not the packaged policy"
   done
   jq --exit-status '.DnsOverHttpsMode == "off"' "${chromium[@]}" >/dev/null || fail "a Chromium policy is missing"
@@ -195,7 +204,7 @@ inside() {
   ok "the policies for all browsers are in place"
 
   step "Install over the Firefox policies of earlier versions"
-  local policy earlier
+  local earlier
   for earlier in /test/earlier/firefox-policies-*.json; do
     cp "${earlier}" "${firefox}"
     packages install --reinstall /test/first.deb
@@ -313,6 +322,7 @@ inside() {
   # In this order: untouched, changed, a link, below a link, and of another program.
   read -r changed linked below other <<<"${firefox_based[*]}"
   cp "${earlier}" "${firefox}"
+  cp "${earlier}" "${flatpak_firefox}"
   jq '.policies.DisablePocket = true' "${earlier}" >"${changed}"
   cp "${earlier}" /test/linked.json
   ln -sf /test/linked.json "${linked}"
@@ -322,9 +332,11 @@ inside() {
   echo '{"policies": {"DisablePocket": true}}' >"${other}"
   sha256sum "${firefox_based[@]}" >/test/kept
   packages install /test/next.deb
-  is_packaged "${firefox}" || fail "the untouched Firefox policy was not replaced"
-  said "${firefox} was from an earlier version"
-  none_exists "${firefox%/*}"/*.vigil-new || fail "a temporary file was left"
+  for policy in "${firefox}" "${flatpak_firefox}"; do
+    is_packaged "${policy}" || fail "the untouched ${policy} was not replaced"
+    said "${policy} was from an earlier version"
+    none_exists "${policy%/*}"/*.vigil-new || fail "a temporary file was left"
+  done
   ok "the untouched policy of the earlier version is replaced"
   sha256sum --check --status /test/kept || fail "a policy that is not only Vigil's was replaced"
   [[ -L ${linked} && -L ${below%/*} ]] || fail "a link was replaced"
@@ -350,12 +362,12 @@ inside() {
 
   step "Upgrade again"
   # Two files are missing now, and one is still changed.
-  rm "${other}"
-  none_exists "${below}" "${other}" || fail "the test did not remove the files"
+  rm "${other}" "${flatpak_firefox}"
+  none_exists "${below}" "${other}" "${flatpak_firefox}" || fail "the test did not remove the files"
   before=$(stat --format '%i %Y' "${firefox}" "${linked}")
   seq=$(devices '.[0].last_heartbeat_seq')
   packages install /test/next2.deb
-  is_packaged "${below}" && is_packaged "${other}" || fail "a missing Firefox policy was not installed"
+  is_packaged "${below}" && is_packaged "${other}" && is_packaged "${flatpak_firefox}" || fail "a missing Firefox policy was not installed"
   ok "missing policies are installed"
   [[ $(stat --format '%i %Y' "${firefox}" "${linked}") == "${before}" ]] || fail "a current policy was written again"
   ! grep -qF -e "${firefox}" -e "${linked}" /test/output || fail "the package mentioned a current policy"
@@ -371,7 +383,7 @@ inside() {
   packages remove vigil-daemon
   said "removing the package does not release it"
   [[ ! -e /usr/bin/vigil-daemon && -z $(pidof vigil-daemon) ]] || fail "the daemon is still there"
-  [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${firefox_based[@]}" || fail "files were deleted"
+  [[ -s ${state} && -s ${settings} && -s ${firefox} ]] && all_filled "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "files were deleted"
   ok "the device, the settings and the browser policies stay"
   rules || fail "the firewall rules were removed"
   grep -q 127.0.0.1 /etc/resolv.conf && [[ ! -e ${releases} ]] || fail "the resolver was restored without a release"
@@ -383,7 +395,7 @@ inside() {
   before=$(sha256sum "${state}" "${settings}")
   packages purge vigil-daemon
   said "never released"
-  [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] && all_filled "${firefox_based[@]}" || fail "purging deleted the device"
+  [[ $(sha256sum "${state}" "${settings}") == "${before}" && -s ${firefox} ]] && all_filled "${flatpak_firefox}" "${firefox_based[@]}" || fail "purging deleted the device"
   rules || fail "the firewall rules were removed"
   ok "the device, the settings and the firewall rules stay"
 
@@ -404,7 +416,7 @@ inside() {
   wait_for "the daemon ended and deleted its state" 30 released
   ! rules || fail "the firewall rules are still there"
   [[ $(cat /etc/resolv.conf) == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
-  none_exists "${firefox}" "${chromium[@]}" "${firefox_based[@]}" || fail "browser policies were left"
+  none_exists "${firefox}" "${chromium[@]}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "browser policies were left"
   jq --exit-status --arg d "${device}" '.device_id == $d and all(.steps[]; .outcome != "not_restored")' "${releases}" \
     >/dev/null || fail "the record says: $(cat "${releases}")"
   [[ $(mode "${releases}") == "600 root:root" ]] || fail "the record is $(mode "${releases}")"
@@ -413,14 +425,14 @@ inside() {
   packages install --reinstall /test/next2.deb
   said "not enrolled"
   said "/etc/systemd/system/${unit} overrides"
-  none_exists "${firefox}" "${firefox_based[@]}" || fail "installing over a released device brought policies back"
+  none_exists "${firefox}" "${flatpak_firefox}" "${firefox_based[@]}" || fail "installing over a released device brought policies back"
   unlink "/etc/systemd/system/${unit}"
   systemctl daemon-reload
   sleep 3
   [[ $(property ActiveState) == inactive && $(property NRestarts) == 0 ]] || fail "it was started without a device"
   ok "installing over a released device does not start it"
   packages purge vigil-daemon
-  [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
+  [[ ! -e /var/lib/vigil && ! -e /etc/vigil && ! -e ${firefox} && ! -e /var/lib/flatpak ]] && none_exists "${chromium[@]}" /etc/{librewolf,zen,waterfox,floorp} || fail "files were left"
   ! enabled || fail "the unit is still enabled"
   [[ $(wc -l <"${releases}") == 1 ]] || fail "the record of the release is gone, or was written twice"
   ok "nothing but the account and the record of the release is left"

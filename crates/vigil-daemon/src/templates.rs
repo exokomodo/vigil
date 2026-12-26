@@ -208,6 +208,60 @@ pub const FIREFOX_BROWSERS: [FirefoxBrowser; 5] = [
     },
 ];
 
+/// A Flatpak package that does not see `/etc` and reads its policy from Flatpak's directory for administrators.
+#[derive(Debug)]
+pub struct FlatpakBrowser {
+    /// The ID of the package.
+    pub app: &'static str,
+    /// The template whose policy it gets.
+    pub kind: &'static str,
+    /// The file to write the policy to, by the name that Rust and Flatpak have for the architecture.
+    pub paths: [(&'static str, &'static str); 2],
+}
+
+/// The Flatpak packages with a policy file of their own. Others read the one in `/etc`, or none.
+pub const FLATPAK_BROWSERS: [FlatpakBrowser; 2] = [
+    FlatpakBrowser {
+        app: "org.chromium.Chromium",
+        kind: "chromium",
+        paths: [
+            (
+                "x86_64",
+                "/var/lib/flatpak/extension/org.chromium.Chromium.Policy.vigil/x86_64/1/policies/managed/vigil.json",
+            ),
+            (
+                "aarch64",
+                "/var/lib/flatpak/extension/org.chromium.Chromium.Policy.vigil/aarch64/1/policies/managed/vigil.json",
+            ),
+        ],
+    },
+    FlatpakBrowser {
+        app: "org.mozilla.firefox",
+        kind: "firefox",
+        paths: [
+            (
+                "x86_64",
+                "/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/x86_64/stable/policies/policies.json",
+            ),
+            (
+                "aarch64",
+                "/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/aarch64/stable/policies/policies.json",
+            ),
+        ],
+    },
+];
+
+impl FlatpakBrowser {
+    /// The file for this computer, or `None` if the path is not known for its architecture.
+    #[must_use]
+    pub fn path(&self) -> Option<&'static str> {
+        let mut paths = self.paths.iter();
+        paths
+            .find(|(arch, _)| *arch == std::env::consts::ARCH)
+            .map(|(_, path)| *path)
+    }
+}
+
 /// The settings that a browser has on Linux, which its templates for Windows and macOS must have too.
 #[cfg(test)]
 pub(crate) fn linux_settings(kind: &str) -> Map<String, Value> {
@@ -356,10 +410,25 @@ mod tests {
     }
 
     #[test]
+    fn each_flatpak_path_names_its_package_and_architecture() {
+        for browser in &FLATPAK_BROWSERS {
+            for (arch, path) in browser.paths {
+                assert!(path.contains(&format!("/{}.", browser.app)), "{path}");
+                assert!(path.contains(&format!("/{arch}/")), "{path}");
+            }
+            let known = ["x86_64", "aarch64"].contains(&std::env::consts::ARCH);
+            assert_eq!(browser.path().is_some(), known);
+        }
+    }
+
+    #[test]
     fn no_two_browsers_share_a_name_or_a_file() {
         let chromium = CHROMIUM_BROWSERS.iter().map(|b| (b.kind, b.path));
         let firefox = FIREFOX_BROWSERS.iter().map(|b| (b.kind, b.path));
-        let all: Vec<_> = chromium.chain(firefox).collect();
+        let flatpak = FLATPAK_BROWSERS
+            .iter()
+            .flat_map(|b| b.paths.map(|(_, path)| (path, path)));
+        let all: Vec<_> = chromium.chain(firefox).chain(flatpak).collect();
         for (i, a) in all.iter().enumerate() {
             for b in &all[i + 1..] {
                 assert_ne!(a.0, b.0);

@@ -20,8 +20,8 @@ use vigil_daemon::system_restore::{
     SystemRestore,
 };
 use vigil_daemon::templates::{
-    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
-    SearchEngine, earlier_firefox_policies, firefox_policy,
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, FLATPAK_BROWSERS,
+    POLKIT_RULE_TEMPLATE, SearchEngine, earlier_firefox_policies, firefox_policy,
 };
 use vigil_daemon::{FirewallBackend as _, InMemoryFirewallBackend, StateStore};
 
@@ -57,6 +57,14 @@ impl Computer {
         }
         for browser in &FIREFOX_BROWSERS {
             computer.write(browser.path, FIREFOX_POLICY_TEMPLATE);
+        }
+        let [chromium, firefox] = &FLATPAK_BROWSERS;
+        let policy = CHROMIUM_BROWSERS[0].policy(None).expect("policy");
+        for (_, path) in chromium.paths {
+            computer.write(path, &policy);
+        }
+        for (_, path) in firefox.paths {
+            computer.write(path, FIREFOX_POLICY_TEMPLATE);
         }
         for path in EXTENSION_FILES {
             computer.write(path, "{}");
@@ -244,6 +252,8 @@ fn everything_from_the_guide_is_taken_back_and_recorded_for_root_only() {
     assert!(!computer.at(RESOLV_CONF_BEFORE).exists());
     let policies = CHROMIUM_BROWSERS.iter().map(|b| b.path);
     let policies = policies.chain(FIREFOX_BROWSERS.iter().map(|b| b.path));
+    let flatpak = FLATPAK_BROWSERS.iter().flat_map(|b| b.paths);
+    let policies = policies.chain(flatpak.map(|(_, path)| path));
     for path in policies.chain(EXTENSION_FILES).chain([POLKIT_RULE]) {
         assert_eq!(outcome(&report, path), Some(Outcome::Restored), "{path}");
         assert!(!computer.at(path).exists(), "{path}");

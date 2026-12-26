@@ -16,7 +16,9 @@ use vigil_core::{
 
 use crate::extension_setup::FIREFOX_EXTENSION_ID;
 use crate::extension_watch::ExtensionStates;
-use crate::templates::{CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE};
+use crate::templates::{
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, FLATPAK_BROWSERS,
+};
 
 /// Where programs are, under the root of the file system.
 const PROGRAM_DIRS: [&str; 2] = ["usr/bin", "usr/local/bin"];
@@ -221,8 +223,18 @@ fn inspect(root: &Path, browser: &KnownBrowser) -> Option<Result<(), BrowserProb
         return Some(Err(BrowserProblem::NotSupported));
     };
     let of_program = program.then(|| check_settings(root, settings)).flatten();
+    let of_flatpak = flatpak
+        .then(|| check_flatpak(root, browser.flatpaks))
+        .flatten();
     let of_package = (snap || flatpak).then_some(BrowserProblem::UnverifiedPackage);
-    Some(of_program.or(of_package).map_or(Ok(()), Err))
+    Some(of_program.or(of_flatpak).or(of_package).map_or(Ok(()), Err))
+}
+
+/// Compare the policies that only a Flatpak package reads with the templates. Nobody saw the whole of Vigil's
+/// extension work in one, so a package without a problem here is still not covered.
+fn check_flatpak(root: &Path, apps: &[&str]) -> Option<BrowserProblem> {
+    let mut packages = FLATPAK_BROWSERS.iter().filter(|b| apps.contains(&b.app));
+    packages.find_map(|package| check_policy(root, package.kind, package.path()?))
 }
 
 /// Whether there is something at `path`, even a link that leads nowhere.
@@ -236,17 +248,25 @@ fn exists(path: &Path) -> io::Result<bool> {
 
 /// Compare the settings that the browsers of the template `kind` read with the template.
 fn check_settings(root: &Path, kind: &str) -> Option<BrowserProblem> {
-    let under_root = |path: &str| root.join(path.trim_start_matches('/'));
+    let chromium = CHROMIUM_BROWSERS.iter().map(|b| (b.kind, b.path));
+    let firefox = FIREFOX_BROWSERS.iter().map(|b| (b.kind, b.path));
+    match chromium.chain(firefox).find(|(name, _)| *name == kind) {
+        Some((_, path)) => check_policy(root, kind, path),
+        None => Some(BrowserProblem::NotSupported),
+    }
+}
+
+/// Compare the settings in the file `path`, for a Chromium browser with those beside it, with the template `kind`.
+fn check_policy(root: &Path, kind: &str, path: &str) -> Option<BrowserProblem> {
+    let file = root.join(path.trim_start_matches('/'));
     let result = if let Some(browser) = CHROMIUM_BROWSERS.iter().find(|b| b.kind == kind) {
         browser
             .policy(None)
             .map_err(io::Error::from)
             .and_then(|policy| Ok(serde_json::from_str(&policy)?))
-            .and_then(|expected| check_chromium(&under_root(browser.path), &expected))
-    } else if let Some(browser) = FIREFOX_BROWSERS.iter().find(|b| b.kind == kind) {
-        check_firefox(&under_root(browser.path))
+            .and_then(|expected| check_chromium(&file, &expected))
     } else {
-        Ok(Some(BrowserProblem::NotSupported))
+        check_firefox(&file)
     };
     result.unwrap_or_else(|err| {
         tracing::debug!(kind, error = %err, "could not check the settings of a browser");
@@ -631,6 +651,36 @@ mod tests {
         }
         device.install("brave");
         assert_eq!(device.problem("Brave"), Some(UnverifiedPackage));
+    }
+
+    #[test]
+    fn the_policy_of_a_flatpak_package_is_compared_but_does_not_make_it_covered() {
+        for (package, name) in FLATPAK_BROWSERS.iter().zip(["Chromium", "Firefox"]) {
+            // On other architectures the package stays unverified.
+            let Some(path) = package.path() else {
+                continue;
+            };
+            let device = Device::new();
+            device.write(&format!("{FLATPAK_DIR}/{}/x", package.app), "");
+            assert_eq!(device.problem(name), Some(SettingsMissing));
+
+            let chromium = CHROMIUM_BROWSERS.iter().find(|b| b.kind == package.kind);
+            let policy = chromium.map_or_else(
+                || FIREFOX_POLICY_TEMPLATE.to_owned(),
+                |b| b.policy(None).expect("policy"),
+            );
+            // The file in /etc is for the other packages.
+            let firefox = FIREFOX_BROWSERS[0].path;
+            device.write(chromium.map_or(firefox, |b| b.path), &policy);
+            assert_eq!(device.problem(name), Some(SettingsMissing));
+
+            device.write(path, &policy);
+            assert_eq!(device.problem(name), Some(UnverifiedPackage));
+            device.write(path, &policy.replace("false", "true"));
+            assert_eq!(device.problem(name), Some(SettingsChanged));
+            device.write(path, "{");
+            assert_eq!(device.problem(name), Some(Unknown));
+        }
     }
 
     #[cfg(unix)]

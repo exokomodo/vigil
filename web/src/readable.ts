@@ -49,7 +49,7 @@ const BROWSER_PROBLEMS: Record<string, [string, string]> = {
     "Remove it and use a browser that Vigil covers.",
   ],
   unverified_package: [
-    "It is a Snap or Flatpak package, and nobody checked that it follows Vigil's settings",
+    "It is a Snap or Flatpak package, and nobody saw all of Vigil's settings and its extension work in it",
     "Install the package of your distribution or of the browser's maker instead.",
   ],
   extension_missing: [

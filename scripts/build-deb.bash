@@ -74,11 +74,12 @@ while read -r kind path; do
   install -d -m 0755 "${root}${path%/*}"
   "${binaries[0]}" print-templates --kind "${kind}" >"${root}${path}"
 done < <("${binaries[0]}" print-templates --kind all |
-  sed -nE 's#^=== (/etc/(opt/)?([a-z]+)/policies/managed/vigil\.json) ===$#\3 \1#p')
+  sed -nE -e 's#^=== (/etc/(opt/)?([a-z]+)/policies/managed/vigil\.json) ===$#\3 \1#p' \
+    -e 's#^=== (/var/lib/flatpak/extension/org\.chromium\.Chromium\.Policy\.vigil/.*/vigil\.json) ===$#chromium \1#p')
 ((${#conffiles[@]} > 0)) || fail "the daemon printed no browser policies."
-# postinst installs the policy of Firefox and of each browser built on it.
+# postinst installs the policy of Firefox, of its Flatpak package and of each browser built on it.
 firefox_policies=$("${binaries[0]}" print-templates --kind all |
-  sed -nE 's#^=== (/etc/[a-z]+/policies/policies\.json) ===$#\1#p' | paste -sd ' ')
+  sed -nE 's#^=== (/.*/policies/policies\.json) ===$#\1#p' | paste -sd ' ')
 [[ -n ${firefox_policies} ]] || fail "the daemon printed no policies for Firefox."
 install -D -m 0644 -t "${share}" "${templates}/firefox-policies.json" "${package}/daemon.env"
 # GNOME Shell finds it there. Each user turns it on.

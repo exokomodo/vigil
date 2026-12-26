@@ -51,8 +51,8 @@ continue with the [system resolver](#system-resolver). What it installs:
 | `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
-| `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera and Whale in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
-| `/etc/<name>/policies/policies.json` for Firefox, LibreWolf, Zen, Waterfox and Floorp | Browser policies. A file that is exactly what an earlier version of Vigil wrote is replaced. Any other one is left alone, also one behind a link, and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
+| `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera, Whale and Chromium from Flatpak in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
+| `/etc/<name>/policies/policies.json` for Firefox, LibreWolf, Zen, Waterfox and Floorp, and the file for Firefox from Flatpak | Browser policies. A file that is exactly what an earlier version of Vigil wrote is replaced. Any other one is left alone, also one behind a link, and the package says so. Merge the policies in `/usr/share/vigil-daemon/firefox-policies.json` into it |
 
 **Upgrading** restarts the daemon and keeps the settings and the device. The Moderator sees a
 `DAEMON_KILLED_RESTARTED` event, as after any restart.
@@ -273,9 +273,19 @@ for kind in firefox librewolf zen waterfox floorp; do
   [ ! -e "$file" ] || sudo mv --no-clobber "$file" "$file.before-vigil"
   vigil-daemon print-templates --kind "$kind" | sudo tee "$file"
 done
+
+# The Flatpak packages of Chromium and Firefox, which do not see /etc. $(uname -m) is x86_64 or aarch64.
+file="/var/lib/flatpak/extension/org.chromium.Chromium.Policy.vigil/$(uname -m)/1/policies/managed/vigil.json"
+sudo install -d -m 0755 "${file%/*}"
+vigil-daemon print-templates --kind chromium | sudo tee "$file"
+
+file="/var/lib/flatpak/extension/org.mozilla.firefox.systemconfig/$(uname -m)/stable/policies/policies.json"
+sudo install -d -m 0755 "${file%/*}"
+[ ! -e "$file" ] || sudo mv --no-clobber "$file" "$file.before-vigil"
+vigil-daemon print-templates --kind firefox | sudo tee "$file"
 ```
 
-**A search engine for the address bar.** If the policy denies `search-engines`, a browser whose own search engine is on that list can no longer search from its address bar. To set one, add `--search-engine duckduckgo` or `--search-engine google` to both `print-templates` commands above and run them again, also when the package installed the files. An upgrade of the package leaves them alone. If the packaged policies have changed as well, dpkg asks which to keep for the Chromium browsers, and it is best to run the commands once more. In the Chromium browsers the user cannot change it, and the address bar shows no suggestions from the search engine. In Firefox it is only the default: the user can choose another, and `search-engines` still blocks those on the list. Firefox needs version 139, or an ESR version.
+**A search engine for the address bar.** If the policy denies `search-engines`, a browser whose own search engine is on that list can no longer search from its address bar. To set one, add `--search-engine duckduckgo` or `--search-engine google` to the `print-templates` commands above and run them again, also when the package installed the files. An upgrade of the package leaves them alone. If the packaged policies have changed as well, dpkg asks which to keep for the Chromium browsers, and it is best to run the commands once more. In the Chromium browsers the user cannot change it, and the address bar shows no suggestions from the search engine. In Firefox it is only the default: the user can choose another, and `search-engines` still blocks those on the list. Firefox needs version 139, or an ESR version.
 
 **A network that needs a proxy.** These browsers do not use one, so on such a network they cannot open pages. Vigil could not filter what goes through a proxy.
 
@@ -283,7 +293,9 @@ done
 
 **Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. The Debian package replaces files that nobody changed for the Chromium browsers. For the Firefox browsers it replaces a file that is exactly what an earlier version of Vigil wrote. It leaves any other one, such as one with `--search-engine`, and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
 
-Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. The Flatpak packages of Chromium and Firefox do not read these files (#426). [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
+Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
+
+**Snap and Flatpak packages** are reported even with the settings in place, so install the browser from your distribution or its maker instead. [Which files each Flatpak package reads](./architecture/platforms.md#flatpak-packages) is in platforms.md.
 
 Verify inside browsers:
 
@@ -325,7 +337,7 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
-- **Snap and Flatpak browsers** may not start the helper. Nobody has tried that.
+- **Flatpak browsers** do not see the helper and the daemon's socket, so the extension cannot connect in them. The extension's own settings also need another place there. **Snap** packages were not tried.
 - **Browsers that share a file** need the same extension ID, because the file holds one. An extension that is loaded from the same directory has the same ID in each of them. If the IDs differ, writing the file for one browser disconnects the others.
 - **To take one browser out,** remove the browser and leave a file that another installed browser shares. For the Firefox browsers that is both files. Whale also uses the helper file in `/etc/opt/chrome` when its own is gone. Nothing removes a file for one browser only: [a release](#7-after-a-release) removes all of them.
 - **The Debian package** neither writes nor removes these files, because they need the enrolled device and the ID.
