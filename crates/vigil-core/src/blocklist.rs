@@ -392,24 +392,7 @@ impl<'a> BlocklistRef<'a> {
             ));
         }
 
-        // Validate every entry's string slice fits inside strings_section and kind is valid.
-        let strings_len = data.len() - strings_offset;
-        for idx in 0..entry_count {
-            let base = entries_offset + idx * BLOCKLIST_ENTRY_LEN;
-            let str_off = read_u32_le(data, base) as usize;
-            let str_len = usize::from(data[base + 4]);
-            let kind = data[base + 5];
-            if str_len == 0 || str_off.saturating_add(str_len) > strings_len {
-                return Err(BlocklistError::CorruptLayout(format!(
-                    "entry {idx} string bounds out of range"
-                )));
-            }
-            if kind != ENTRY_KIND_EXACT && kind != ENTRY_KIND_WILDCARD {
-                return Err(BlocklistError::CorruptLayout(format!(
-                    "entry {idx} has invalid kind {kind}"
-                )));
-            }
-        }
+        check_entries(data, entries_offset, strings_offset, entry_count)?;
 
         Ok(Self {
             data,
@@ -712,6 +695,62 @@ pub fn reverse_domain_into_buf(domain: &str, out: &mut [u8]) -> Option<usize> {
     Some(write_pos)
 }
 
+/// Check the reserved bytes and the entries. The entries have to be sorted, because lookups search them, and
+/// the names stored once each in the same order, with nothing left over.
+fn check_entries(
+    data: &[u8],
+    entries_offset: usize,
+    strings_offset: usize,
+    entry_count: usize,
+) -> Result<(), BlocklistError> {
+    if data[10..12] != [0; 2] || data[28..32] != [0; 4] {
+        return Err(BlocklistError::CorruptLayout(
+            "reserved bytes are used".to_owned(),
+        ));
+    }
+    let strings_len = data.len() - strings_offset;
+    let strings = &data[strings_offset..];
+    let mut strings_used = 0;
+    let mut previous: Option<(&[u8], u8)> = None;
+    for idx in 0..entry_count {
+        let base = entries_offset + idx * BLOCKLIST_ENTRY_LEN;
+        let str_off = read_u32_le(data, base) as usize;
+        let str_len = usize::from(data[base + 4]);
+        let kind = data[base + 5];
+        if str_len == 0 || str_off.saturating_add(str_len) > strings_len {
+            return Err(BlocklistError::CorruptLayout(format!(
+                "entry {idx} string bounds out of range"
+            )));
+        }
+        if kind != ENTRY_KIND_EXACT && kind != ENTRY_KIND_WILDCARD {
+            return Err(BlocklistError::CorruptLayout(format!(
+                "entry {idx} has invalid kind {kind}"
+            )));
+        }
+        let name = &strings[str_off..str_off + str_len];
+        if previous.is_some_and(|previous| previous >= (name, kind)) {
+            return Err(BlocklistError::CorruptLayout(format!(
+                "entry {idx} is not sorted"
+            )));
+        }
+        if previous.is_none_or(|(previous, _)| previous != name) {
+            strings_used += str_len;
+        }
+        if str_off + str_len != strings_used {
+            return Err(BlocklistError::CorruptLayout(format!(
+                "the name of entry {idx} is not in its place"
+            )));
+        }
+        previous = Some((name, kind));
+    }
+    if strings_used != strings_len {
+        return Err(BlocklistError::CorruptLayout(
+            "there are bytes that belong to no entry".to_owned(),
+        ));
+    }
+    Ok(())
+}
+
 fn normalize_category(category: &str) -> Result<String, BlocklistError> {
     let norm = category.trim().to_ascii_lowercase();
     if norm.is_empty() || norm.len() > 255 {
@@ -766,6 +805,59 @@ fn read_u64_le(data: &[u8], offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_list_has_exactly_one_layout() {
+        let mut builder = BlocklistBuilder::new();
+        for (rule, category) in [
+            ("a.test", "adult"),
+            ("*.a.test", "gambling"),
+            ("b.test", "adult"),
+        ] {
+            builder.add_rule(rule, category).expect("rule");
+        }
+        let good = builder.build().expect("build");
+        BlocklistRef::parse(&good).expect("parse");
+        BlocklistRef::parse(&BlocklistBuilder::new().build().expect("build")).expect("parse");
+        let entries = BlocklistRef::parse(&good).expect("parse").entries_offset;
+
+        let refused = |bytes: &[u8]| {
+            let error = BlocklistRef::parse(bytes).expect_err("refuse");
+            assert!(matches!(error, BlocklistError::CorruptLayout(_)), "{error}");
+        };
+        for entry_count in 0..=6u8 {
+            for category_count in 0..=3u8 {
+                for start in BLOCKLIST_HEADER_LEN..good.len() {
+                    let strings = start + usize::from(entry_count) * BLOCKLIST_ENTRY_LEN;
+                    let is_original = (entry_count, category_count, start) == (3, 2, entries);
+                    if strings > good.len() || is_original {
+                        continue;
+                    }
+                    let mut bytes = good.clone();
+                    bytes[8] = category_count;
+                    bytes[12] = entry_count;
+                    bytes[20] = u8::try_from(start).expect("small");
+                    bytes[24] = u8::try_from(strings).expect("small");
+                    refused(&bytes);
+                }
+            }
+        }
+        for reserved in [10, 31] {
+            let mut bytes = good.clone();
+            bytes[reserved] = 1;
+            refused(&bytes);
+        }
+        // Content that no builder makes, with the right checksum.
+        let mut longer = good.clone();
+        longer.push(b'x');
+        let mut unsorted = good;
+        unsorted[entries + 5] = ENTRY_KIND_WILDCARD;
+        for mut bytes in [longer, unsorted] {
+            let digest: [u8; 32] = Sha256::digest(&bytes[BLOCKLIST_HEADER_LEN..]).into();
+            bytes[32..64].copy_from_slice(&digest);
+            refused(&bytes);
+        }
+    }
 
     #[test]
     fn exact_wildcard_and_category_filtering_work_deterministically() {
