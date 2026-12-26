@@ -182,8 +182,8 @@ mod tests {
     }
 
     #[test]
-    fn dating_and_social_networks_are_offered_and_in_no_starter_profile() {
-        for category in ["dating", "social-networks"] {
+    fn dating_social_networks_and_trading_are_offered_and_in_no_starter_profile() {
+        for category in ["dating", "social-networks", "high-risk-trading"] {
             assert!(choices().choice(category).is_some(), "{category}");
             for profile in starter_profile_catalog() {
                 assert!(!profile.denied_categories.iter().any(|c| c == category));
@@ -192,7 +192,7 @@ mod tests {
     }
 
     #[test]
-    fn blocking_social_networks_asks_about_support_groups_first() {
+    fn blocking_social_networks_or_trading_asks_first() {
         let choices = choices();
         let asked = |categories: &[&str]| {
             let categories: Vec<String> = categories.iter().map(|&c| c.to_owned()).collect();
@@ -206,6 +206,11 @@ mod tests {
         assert_eq!(social.len(), 1);
         assert_eq!(social[0].0, "social-networks");
         assert!(social[0].1.contains("support group"));
+        assert_eq!(asked(&["gambling"]), []);
+        let trading = asked(&["high-risk-trading"]);
+        assert_eq!(trading.len(), 1);
+        assert_eq!(trading[0].0, "high-risk-trading");
+        assert!(trading[0].1.contains("Take the money out first"));
     }
 
     #[test]
@@ -245,7 +250,8 @@ mod tests {
                 "ai-companions",
                 "ai-assistants",
                 "dating",
-                "social-networks"
+                "social-networks",
+                "high-risk-trading"
             ]
         );
     }
