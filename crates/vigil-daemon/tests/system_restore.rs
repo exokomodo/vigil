@@ -13,6 +13,7 @@ use common::cosigned;
 use common::{Link, T0, UPTIME, World};
 use serde_json::{Value, json};
 use vigil_core::{ModeratorKeypair, TYPE_A, build_query};
+use vigil_daemon::extension_setup::EXTENSION_FILES;
 use vigil_daemon::state::{ReleaseProof, read_release_proof};
 use vigil_daemon::system_restore::{
     CheckedRelease, Outcome, RELEASE_LOG, RESOLV_CONF_BEFORE, RestoreRefused, RestoreReport,
@@ -28,7 +29,6 @@ const RESOLV_CONF: &str = "/etc/resolv.conf";
 const VIGIL_RESOLVER: &str = "nameserver 127.0.0.1\noptions edns0\n";
 const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
 const FIREFOX: &str = "/etc/firefox/policies/policies.json";
-const EXTENSION: &str = "/etc/opt/chrome/policies/managed/vigil-extension.json";
 
 /// The files of a computer, in a temporary directory.
 struct Computer {
@@ -58,7 +58,9 @@ impl Computer {
         for browser in &FIREFOX_BROWSERS {
             computer.write(browser.path, FIREFOX_POLICY_TEMPLATE);
         }
-        computer.write(EXTENSION, "{}");
+        for path in EXTENSION_FILES {
+            computer.write(path, "{}");
+        }
         computer.firewall.apply_ruleset("rules").expect("rules");
         computer
     }
@@ -242,7 +244,7 @@ fn everything_from_the_guide_is_taken_back_and_recorded_for_root_only() {
     assert!(!computer.at(RESOLV_CONF_BEFORE).exists());
     let policies = CHROMIUM_BROWSERS.iter().map(|b| b.path);
     let policies = policies.chain(FIREFOX_BROWSERS.iter().map(|b| b.path));
-    for path in policies.chain([EXTENSION, POLKIT_RULE]) {
+    for path in policies.chain(EXTENSION_FILES).chain([POLKIT_RULE]) {
         assert_eq!(outcome(&report, path), Some(Outcome::Restored), "{path}");
         assert!(!computer.at(path).exists(), "{path}");
     }
