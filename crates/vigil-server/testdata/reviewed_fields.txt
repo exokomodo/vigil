@@ -613,6 +613,7 @@ field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
 field Outbox.order: SendOrder
+field Outcome::Compared.not_compared: Vec<String>
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
 field ParsedUrl.query_params: Vec<(String, String)>
@@ -655,6 +656,9 @@ field PrepareHeartbeatRequest.heartbeat: serde_json::Map<String, serde_json::Val
 field PrepareHeartbeatResponse.message_b64: String
 field PrepareHeartbeatResponse.payload_json: String
 field PublicHalf.public_key_b64: String
+field PublishedVersion.device_id: Option<String>
+field PublishedVersion.other_key_device_ids: Vec<String>
+field PublishedVersion.published_by: Option<String>
 field QuicInspectResult::InitialWithSni.sni: String
 field QuicInspectResult::InitialWithoutSni.reason: String
 field QuorumApprovalRecord.grant_payload_jcs: Option<String>
@@ -862,6 +866,7 @@ field VerifySummary.moderator_key_id: String
 field VerifySummary.payload_sha256: String
 field VerifySummary.policy_id: String
 field VerifySummary.user_id: String
+field VersionComparison.device_ids: Vec<String>
 field WebsiteSession.denied_by: Option<String>
 field WebsiteSession.overridden: BTreeSet<String>
 field WeeklyTimeUse.from: String

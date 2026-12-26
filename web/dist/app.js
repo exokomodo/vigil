@@ -16,6 +16,7 @@ import { looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
+import { setupRuleChanges } from "./rule-changes.js";
 import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
@@ -128,6 +129,7 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
     void loadModeratorKeyHolders(byId("mod-checkin-user").value);
 });
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
+const ruleChanges = setupRuleChanges({ request: userFetch, setStatus: setUserStatus });
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
 const askAccess = setupAskAccess({
@@ -783,6 +785,7 @@ function renderUserSummary(summary) {
     renderTriage(byId("user-triage-list"), summary.triage, summary.devices, (item) => escapeHtml(`${label(item.device_id)} (${item.platform})`));
     renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
     askAccess.show(summary);
+    void ruleChanges.show(summary.user_id, label);
     void ownSuggestions.show(summary.user_id);
     renderModeratorViews(summary.moderator_views);
     renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
@@ -824,6 +827,7 @@ function renderUserUnavailable() {
     renderTriage(byId("user-triage-list"), undefined, []);
     renderCheckIns(byId("user-checkins-list"), undefined);
     askAccess.showUnavailable();
+    ruleChanges.showUnavailable();
     ownSuggestions.showUnavailable();
     renderModeratorViews(undefined);
     renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);

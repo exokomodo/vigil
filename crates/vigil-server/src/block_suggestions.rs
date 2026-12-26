@@ -17,7 +17,7 @@ use vigil_core::BlockChoices;
 
 use crate::AppState;
 use crate::api::{
-    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_user,
+    ApiError, USER_SUMMARY_LIMIT, authenticate_moderator, authenticate_this_user,
     enforce_user_rate_limit, ensure_may_still_act, ensure_moderator_assigned,
     ensure_moderator_signing_role, record_view, refuse_binary_data,
 };
@@ -107,22 +107,6 @@ fn short_text(field: &str, text: &str) -> Result<Option<String>, ApiError> {
     }
     refuse_binary_data(field, text)?;
     Ok((!text.is_empty()).then(|| text.to_owned()))
-}
-
-/// Require a session of this user. A device's signature is not enough, because a person suggests.
-fn authenticate_this_user(
-    state: &AppState,
-    headers: &HeaderMap,
-    user_id: &str,
-) -> Result<(), ApiError> {
-    let (_, session_user_id) = authenticate_user(state, headers)?;
-    if session_user_id == user_id {
-        Ok(())
-    } else {
-        Err(ApiError::Forbidden(
-            "not authorized for this user".to_owned(),
-        ))
-    }
 }
 
 async fn user_list_suggestions(

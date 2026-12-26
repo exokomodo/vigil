@@ -47,6 +47,7 @@ pub use release::{
     ReportedKeyHolders, cosigned_kind, is_complete,
 };
 mod pauses;
+pub(crate) mod policy_history;
 mod record_views;
 
 pub use record_views::{ModeratorViews, RecordKind, VIEW_WINDOW_DAYS};
