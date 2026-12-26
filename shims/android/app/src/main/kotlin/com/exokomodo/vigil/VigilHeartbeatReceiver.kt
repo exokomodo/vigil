@@ -55,6 +55,10 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
             client(context.applicationContext).enforceStored()
         }
 
+        /** Begin the use of a single-use grant. Returns whether it applies now. For a thread that may wait. */
+        fun beginGrantUse(context: Context, id: String): Boolean =
+            client(context.applicationContext).beginGrantUse(id)
+
         /** Run the client in [secs] seconds, instead of whenever it was due. `null` ends that. */
         private fun schedule(context: Context, secs: Long?) {
             val alarms = context.getSystemService(AlarmManager::class.java)

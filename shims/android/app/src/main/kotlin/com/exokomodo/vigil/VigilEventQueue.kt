@@ -20,6 +20,8 @@ internal class VigilQueuedEvent(
     val severity: String,
     val detail: String,
     val count: Long,
+    /** What Rust wants the event to say besides, for the server to read. */
+    val metadata: JSONObject? = null,
 )
 
 /** What [VigilEventQueue.nextBatch] chose. */
@@ -46,7 +48,14 @@ internal class VigilEventQueue(
     private val prefs: SharedPreferences,
     private val nowUnixSecs: () -> Long = { System.currentTimeMillis() / 1000L },
 ) {
-    private data class Event(val unixSecs: Long, val kind: String, val severity: String, val detail: String)
+    private data class Event(
+        val unixSecs: Long,
+        val kind: String,
+        val severity: String,
+        val detail: String,
+        /** JSON as text, so that two events can be compared. */
+        val metadata: String? = null,
+    )
 
     private class Entry(val event: Event, var count: Long)
 
@@ -75,8 +84,8 @@ internal class VigilEventQueue(
      * included, is written asynchronously.
      */
     @Synchronized
-    fun add(kind: String, severity: String, detail: String) {
-        val event = Event(nowUnixSecs(), kind, severity, detail.take(MAX_DETAIL_CHARS))
+    fun add(kind: String, severity: String, detail: String, metadata: JSONObject? = null) {
+        val event = Event(nowUnixSecs(), kind, severity, detail.take(MAX_DETAIL_CHARS), metadata?.toString())
         if (event.unixSecs != currentUnixSecs) {
             currentKeys.clear()
             currentUnixSecs = event.unixSecs
@@ -155,6 +164,7 @@ internal class VigilEventQueue(
             severity = if (readable) entry.event.severity else "HIGH_TAMPER",
             detail = if (readable) entry.event.detail else "An event in the queue could not be read",
             count = entry.count,
+            metadata = entry.event.metadata?.let { runCatching { JSONObject(it) }.getOrNull() },
         )
     }
 
@@ -231,6 +241,7 @@ internal class VigilEventQueue(
                 kind = json.optString("kind"),
                 severity = json.optString("severity"),
                 detail = json.optString("detail"),
+                metadata = json.stringOrNull("metadata"),
             )
             key to Entry(event, json.optLong("count", 1L))
         }
@@ -245,6 +256,7 @@ internal class VigilEventQueue(
             .put("kind", entry.event.kind)
             .put("severity", entry.event.severity)
             .put("detail", entry.event.detail)
+            .putOpt("metadata", entry.event.metadata)
             .put("count", entry.count)
             .toString()
 

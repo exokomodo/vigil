@@ -297,8 +297,9 @@ tells the daemon the end, which then holds for the whole device, also if the dae
 search results whose pictures are hidden is not blocked, so it begins no use. The daemon tells the extension the ends that it has
 saved, and the extension takes the earlier one. Neither can make the other's hour longer.
 
-In the C ABI, `vigil_ffi_begin_grant_use` begins a use and returns the record to save. The functions that decide on
-traffic do not look at `single_use`, and no shim passes them a grant today.
+In the C ABI, the functions that decide on traffic take the saved uses. If something is blocked that an unused grant would
+open, they name that grant. `vigil_ffi_begin_grant_use` begins its use and returns the record to save. The Android app does
+that. The Apple shims pass no grants.
 
 ## Key check-up
 

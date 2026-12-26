@@ -40,7 +40,7 @@ Swift.
 - **No policy means block, and say so.** A provider without a verified policy drops all traffic and reports it once,
   through `VigilMissingPolicySignal` in Swift or `VigilTelemetryBridge` in Kotlin.
 - **Pass on every finding.** When Rust returns a `tamper_kind` with a decision, hand it over once for that decision,
-  to `VigilFindingReporter` in Swift, which bounds it by kind, or `reportFinding` in Kotlin, which does not. Read optional fields in Kotlin with
+  to `VigilFindingReporter`, which bounds it. Read optional fields in Kotlin with
   `stringOrNull`: `optString` turns a JSON `null` into the text "null".
 - **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing, Rust
   decides what to block and flags it. Do not check for it in the shim. Android passes the path of a file, and `VigilLists`
@@ -53,7 +53,9 @@ Swift.
 - **Accept only a policy that Rust has verified** against the pinned moderator key. On Android only
   `VigilRuntimeState.verify` makes a `VigilVerifiedPolicy`, and `enforce` takes nothing else. `VigilDeviceClient` is the one
   caller of both, and stores a policy before it enforces it. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
-  a grant only from `vigil_ffi_verify_grant`. No shim does yet.
+  a grant only from `vigil_ffi_verify_grant`, which on Android is `VigilRuntimeState.verifyGrant`. The Apple shims take none.
+- **Pass the grants and the saved uses to every evaluation call.** If the answer has a `grant_to_begin`, begin that use, save
+  it, and only then ask again. If either fails, the first answer stands. On Android `VigilDecisions` does this.
 - **The moderator key is pinned once, and only after Rust has accepted it.** Call `validateModeratorKey` before you
   store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` does both, and refuses and reports a
   second call. The Apple shims store no key yet.
@@ -101,9 +103,11 @@ make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the
 make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 ```
 
-- **Keep Android out of `VigilDeviceClient.kt`.** It takes the key, the server, the clocks and the health through
+- **Keep Android out of `VigilDeviceClient.kt` and `VigilDecisions.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
   `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt` or one of the services, which no test covers.
+- **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
+  heartbeat is under way, and `change` lets neither undo the other.
 - **Only `VigilStateStore` holds what the device pinned at enrollment.** A file that cannot be read is an error, never an
   empty state. Save a sequence number before you use it.
 - **Leave out health that was not measured.** `VigilMeasuredHealth` takes `null` for that.

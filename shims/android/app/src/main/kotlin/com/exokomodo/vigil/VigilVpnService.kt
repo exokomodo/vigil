@@ -19,7 +19,6 @@ import java.net.InetAddress
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
-import org.json.JSONObject
 
 /** Seconds in which repeats of a report are counted instead of sent. */
 private const val REPORT_INTERVAL_SECS = 60L
@@ -32,19 +31,17 @@ private const val REPORT_INTERVAL_SECS = 60L
  * therefore causes at most one report per interval, and nothing goes uncounted while the process
  * runs.
  */
-internal class VigilReportLimiter<K : Any>(
-    private val send: (context: Context, key: K, count: Int, lastDetail: String) -> Unit,
+internal class VigilReportLimiter<C, K : Any>(
+    /** Runs a task when the interval ends. Only a test replaces it. */
+    private val whenIntervalEnds: (() -> Unit) -> Unit = newTimer(),
+    private val send: (context: C, key: K, count: Int, lastDetail: String) -> Unit,
 ) {
     private class Pending(var count: Int = 0, var lastDetail: String = "")
 
     /** What has not been sent yet, for each key whose interval is running. */
     private val pending = HashMap<K, Pending>()
 
-    private val timer = Executors.newSingleThreadScheduledExecutor { task ->
-        Thread(task, "vigil-reports").apply { isDaemon = true }
-    }
-
-    fun report(context: Context, key: K, detail: String) {
+    fun report(context: C, key: K, detail: String) {
         synchronized(pending) {
             val running = pending[key]
             if (running != null) {
@@ -54,16 +51,16 @@ internal class VigilReportLimiter<K : Any>(
             }
             pending[key] = Pending()
         }
-        deliver(context.applicationContext, key, count = 1, detail)
+        deliver(context, key, count = 1, detail)
     }
 
     /** Start the interval in which repeats are only counted, then send one report. */
-    private fun deliver(context: Context, key: K, count: Int, lastDetail: String) {
-        timer.schedule({ endInterval(context, key) }, REPORT_INTERVAL_SECS, TimeUnit.SECONDS)
+    private fun deliver(context: C, key: K, count: Int, lastDetail: String) {
+        whenIntervalEnds { endInterval(context, key) }
         send(context, key, count, lastDetail)
     }
 
-    private fun endInterval(context: Context, key: K) {
+    private fun endInterval(context: C, key: K) {
         val counted = synchronized(pending) {
             val counted = pending.remove(key)?.takeIf { it.count > 0 } ?: return
             pending[key] = Pending()
@@ -71,13 +68,15 @@ internal class VigilReportLimiter<K : Any>(
         }
         deliver(context, key, counted.count, counted.lastDetail)
     }
-}
 
-/** The calls whose errors make the VPN service drop traffic. */
-internal enum class VigilFfiOperation(val label: String) {
-    DNS_QUERY("a DNS query"),
-    CONNECTION("a connection"),
-    CLOCK("a packet"),
+    private companion object {
+        fun newTimer(): (() -> Unit) -> Unit {
+            val timer = Executors.newSingleThreadScheduledExecutor { task ->
+                Thread(task, "vigil-reports").apply { isDaemon = true }
+            }
+            return { timer.schedule(it, REPORT_INTERVAL_SECS, TimeUnit.SECONDS) }
+        }
+    }
 }
 
 /**
@@ -85,7 +84,7 @@ internal enum class VigilFfiOperation(val label: String) {
  * Errors of one operation are rate-bounded by [VigilReportLimiter].
  */
 internal object VigilFfiErrorReporter {
-    private val limiter = VigilReportLimiter<VigilFfiOperation> { context, operation, errors, message ->
+    private val limiter = VigilReportLimiter<Context, VigilFfiOperation> { context, operation, errors, message ->
         // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
         VigilTelemetryBridge.emit(
             context = context,
@@ -97,7 +96,26 @@ internal object VigilFfiErrorReporter {
     }
 
     fun report(context: Context, operation: VigilFfiOperation, message: String) {
-        limiter.report(context, operation, message)
+        limiter.report(context.applicationContext, operation, message)
+    }
+}
+
+/**
+ * Reports what Rust flagged along with decisions, such as each name that is blocked because a list is missing.
+ * Each finding is rate-bounded by [VigilReportLimiter].
+ */
+internal object VigilFindingReporter {
+    private val limiter = VigilReportLimiter<Context, VigilFinding> { context, finding, count, _ ->
+        VigilTelemetryBridge.emit(
+            context = context,
+            kind = finding.kind,
+            severity = finding.severity,
+            detail = "${finding.reason} (findings since the last report: $count)",
+        )
+    }
+
+    fun report(context: Context, finding: VigilFinding) {
+        limiter.report(context.applicationContext, finding, finding.reason)
     }
 }
 
@@ -107,7 +125,7 @@ internal object VigilFfiErrorReporter {
  * is described by its IP version and length only.
  */
 internal object VigilUnparsedPacketReporter {
-    private val limiter = VigilReportLimiter<Unit> { context, _, packets, lastPacket ->
+    private val limiter = VigilReportLimiter<Context, Unit> { context, _, packets, lastPacket ->
         // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be applied.
         VigilTelemetryBridge.emit(
             context = context,
@@ -121,13 +139,19 @@ internal object VigilUnparsedPacketReporter {
     fun report(context: Context, packet: ByteArray) {
         val version = packet.firstOrNull()?.let { "IP version ${(it.toInt() ushr 4) and 0x0F}" }
             ?: "no IP header"
-        limiter.report(context, Unit, "$version, ${packet.size} bytes")
+        limiter.report(context.applicationContext, Unit, "$version, ${packet.size} bytes")
     }
 }
 
 class VigilVpnService : VpnService() {
     private val running = AtomicBoolean(false)
     private val missingPolicyReported = AtomicBoolean(false)
+    private val decisions = VigilDecisions(
+        beginGrantUse = { VigilHeartbeatReceiver.beginGrantUse(this, it) },
+        onError = { operation, message -> VigilFfiErrorReporter.report(this, operation, message) },
+        onFinding = { VigilFindingReporter.report(this, it) },
+    )
+
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
 
@@ -255,20 +279,8 @@ class VigilVpnService : VpnService() {
 
         // 1. UDP/53 DNS -> delegate 100% to `VigilNative.evaluateDnsPacket` (+ `lists.blk`).
         if (parsed.isUdp && parsed.dstPort == 53 && parsed.payload.isNotEmpty()) {
-            VigilLiveCounters.count(VigilCounts.DNS_QUERIES)
-            val data = evaluate(VigilFfiOperation.DNS_QUERY) {
-                VigilNative.evaluateDnsPacket(
-                    policyJson = snap.policyJson,
-                    packet = parsed.payload,
-                    listPath = snap.listPath,
-                    trustedNow = snap.trustedNowUnixSecs,
-                    clockTampered = snap.clockTampered,
-                )
-            } ?: return
-            reportFinding(data, "dns_bypass_blocked")
-
+            val data = decisions.dns(snap, parsed.payload) ?: return
             val action = data.optString("action", "block")
-            countBlocked(data, VigilCounts.DNS_BLOCKED)
             if (action == "block" || action == "rewrite_safesearch") {
                 val replyB64 = data.stringOrNull("response_packet_b64")
                 if (!replyB64.isNullOrEmpty()) {
@@ -285,59 +297,8 @@ class VigilVpnService : VpnService() {
         }
 
         // 2. TCP/UDP/443 (TLS SNI / QUIC Initial) & Layer 4 anti-bypass (DoT 853, DoH IPs, VPN ports).
-        val data = evaluate(VigilFfiOperation.CONNECTION) {
-            VigilNative.evaluateSni(
-                policyJson = snap.policyJson,
-                payload = if (parsed.payload.isNotEmpty()) parsed.payload else null,
-                dstIp = parsed.dstIp,
-                dstPort = parsed.dstPort,
-                isUdp = parsed.isUdp,
-                listPath = snap.listPath,
-                trustedNow = snap.trustedNowUnixSecs,
-                clockTampered = snap.clockTampered,
-            )
-        } ?: return
-        reportFinding(data, "transport_bypass_blocked")
-        countBlocked(data, VigilCounts.SNI_BLOCKED)
-    }
-
-    /** Count a [decision] to block under [counter], and as an attempt to get around the filter if Rust says so. */
-    private fun countBlocked(decision: JSONObject, counter: String) {
-        if (decision.optString("action", "block") != "block") return
-        VigilLiveCounters.count(counter)
-        if (decision.stringOrNull("tamper_kind")?.startsWith("BYPASS_") == true) {
-            VigilLiveCounters.count(VigilCounts.BYPASS_BLOCKED)
-        }
-    }
-
-    /**
-     * Run one FFI call and return its `data`, or `null` when there is no decision.
-     *
-     * `null` means that the traffic must be dropped. The error has been reported by then.
-     */
-    private inline fun evaluate(operation: VigilFfiOperation, call: () -> JSONObject): JSONObject? {
-        val response = runCatching(call).getOrElse {
-            VigilFfiErrorReporter.report(this, operation, it.javaClass.simpleName)
-            return null
-        }
-        val data = response.optJSONObject("data")
-        if (!response.optBoolean("ok", false) || data == null) {
-            val message = response.stringOrNull("error") ?: "no reason given"
-            VigilFfiErrorReporter.report(this, operation, message)
-            return null
-        }
-        return data
-    }
-
-    /** Report the event that Rust returned with a decision, if there is one. */
-    private fun reportFinding(decision: JSONObject, defaultDetail: String) {
-        val tamperKind = decision.stringOrNull("tamper_kind") ?: return
-        VigilTelemetryBridge.emit(
-            context = this,
-            kind = tamperKind,
-            severity = decision.stringOrNull("tamper_severity") ?: "HIGH_TAMPER",
-            detail = decision.stringOrNull("reason") ?: defaultDetail,
-        )
+        // Nothing forwards what is allowed yet.
+        decisions.connection(snap, parsed.payload, parsed.dstIp, parsed.dstPort, parsed.isUdp)
     }
 
     internal companion object {

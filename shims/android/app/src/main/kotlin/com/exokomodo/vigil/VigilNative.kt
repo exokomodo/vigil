@@ -8,10 +8,10 @@
 
 package com.exokomodo.vigil
 
-import android.util.Base64
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import java.util.Base64
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -60,6 +60,7 @@ internal class VigilRefusal(
     val code: String? = null,
     val tamperKind: String? = null,
     val tamperSeverity: String? = null,
+    val tamperMetadata: JSONObject? = null,
 ) : Exception(message)
 
 /** Thread-safe Kotlin bridge to `libvigil_ffi.so`. */
@@ -79,6 +80,7 @@ object VigilNative {
             code = answer.stringOrNull("code"),
             tamperKind = answer.stringOrNull("tamper_kind"),
             tamperSeverity = answer.stringOrNull("tamper_severity"),
+            tamperMetadata = answer.optJSONObject("tamper_metadata"),
         )
     }
 
@@ -96,6 +98,7 @@ object VigilNative {
     fun evaluateDnsPacket(
         policyJson: String,
         grantsJson: String = "[]",
+        grantUsesJson: String? = null,
         packet: ByteArray,
         listPath: String? = null,
         trustedNow: Long,
@@ -104,10 +107,11 @@ object VigilNative {
         val req = JSONObject()
             .put("policy", JSONObject(policyJson))
             .put("grants", JSONArray(grantsJson))
-            .put("packet_b64", Base64.encodeToString(packet, Base64.NO_WRAP))
+            .put("packet_b64", Base64.getEncoder().encodeToString(packet))
             .put("trusted_now", trustedNow)
             .put("clock_tampered", clockTampered)
         req.putOpt("lists_blk_path", listPath)
+        req.putOpt("grant_uses", grantUsesJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_dns_packet(it) }
     }
 
@@ -115,6 +119,7 @@ object VigilNative {
     fun evaluateSni(
         policyJson: String,
         grantsJson: String = "[]",
+        grantUsesJson: String? = null,
         payload: ByteArray? = null,
         hostname: String? = null,
         dstIp: String? = null,
@@ -132,7 +137,7 @@ object VigilNative {
             .put("trusted_now", trustedNow)
             .put("clock_tampered", clockTampered)
         if (payload != null && payload.isNotEmpty()) {
-            req.put("payload_b64", Base64.encodeToString(payload, Base64.NO_WRAP))
+            req.put("payload_b64", Base64.getEncoder().encodeToString(payload))
         }
         if (!hostname.isNullOrEmpty()) {
             req.put("hostname", hostname)
@@ -141,6 +146,7 @@ object VigilNative {
             req.put("dst_ip", dstIp)
         }
         req.putOpt("lists_blk_path", listPath)
+        req.putOpt("grant_uses", grantUsesJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_sni(it) }
     }
 

@@ -38,8 +38,9 @@ you are writing a rule here, it belongs in `vigil-core`.
   and have to store the values that come back. The one exception is the last blocklist read from a file, in `src/lists.rs`.
   It is used only for the digest that it was checked against, so it changes no answer. Add no other.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
-  got the policy from `vigil_ffi_verify_policy`, and each grant from `vigil_ffi_verify_grant`. They do not look at
-  `single_use` either, which is what `vigil_ffi_begin_grant_use` is for.
+  got the policy from `vigil_ffi_verify_policy`, and each grant from `vigil_ffi_verify_grant`. They look at
+  `single_use` only if the request has `grant_uses`. A new function that takes grants goes through
+  `decide_with_grants` too.
 - **The device's private key never crosses the boundary.** Never add a function that takes or returns it. Where
   something has to be signed, a `prepare` function returns the bytes and a `finish` function checks the signature.
 - **A release is verified against the caller's own key holders.** `vigil_ffi_verify_release` and

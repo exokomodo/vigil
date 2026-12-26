@@ -50,7 +50,7 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * same reason and tamper_kind.
  * lists_blk_path can name a file with the list instead. A list is too large to pass along each time. The last file that
  * was read stays in memory, up to 64 MiB, and is used again only for the digest that it was checked against.
- * Request JSON: { policy, grants?, packet_b64, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, packet_b64, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 
@@ -58,7 +58,7 @@ char *vigil_ffi_evaluate_dns_packet(const char *request_json);
  * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
  * When the policy blocks QUIC, a QUIC Initial without a readable name is blocked on every port, with a
  * tamper_kind.
- * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_sni(const char *request_json);
 
@@ -79,7 +79,7 @@ char *vigil_ffi_verify_blocklist_file(const char *request_json);
 /**
  * Evaluate a Layer 3 URL against domain policy, url_path_deny, search_query_deny_lists,
  * and active UnlockGrants.
- * Request JSON: { policy, grants?, url, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, grant_uses?, url, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_url(const char *request_json);
 
@@ -243,12 +243,13 @@ char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 
 /**
  * Check that the pinned moderator signed a grant for this device, and that it is not over or used up.
- * envelope is an entry of the server's list, unchanged. Only data.grant may go to the evaluation functions. They do
- * not look at single_use, so if data.records_use is true:
- * 1. Evaluate without the grant. If that allows, the grant is not needed and its use does not begin.
- * 2. Evaluate again with the grant. Go on only if that allows and the reason is "active_grant:<grant_id>" with the ID
- *    of this grant. Otherwise the grant does not cover this, and the first answer stands.
- * 3. Call vigil_ffi_begin_grant_use. Allow only if it returns ok and data.grant_uses is saved.
+ * envelope is an entry of the server's list, unchanged. Only data.grant may go to the evaluation functions, together
+ * with the saved grant_uses. If data.records_use is true, the grant opens nothing before its use has begun:
+ * 1. Evaluate with the grant and grant_uses. If something is blocked that the grant would open, data.grant_to_begin is
+ *    its ID. It is null if no grant would, or if nothing is blocked.
+ * 2. Call vigil_ffi_begin_grant_use for that grant and save data.grant_uses.
+ * 3. Only if both worked, evaluate again with the saved uses. Otherwise the first answer stands.
+ * Without grant_uses the evaluation functions do not look at single_use.
  * Request JSON: { envelope, moderator_pk_b64, device_id, grant_uses, trusted_now }
  * Response data: { grant, payload_sha256_hex, moderator_key_id, active, records_use }
  */
