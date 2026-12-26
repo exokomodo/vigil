@@ -243,7 +243,7 @@ enum Commands {
     },
 
     /// Tell the daemon which app is in front in this Wayland session, until the session ends. Start it with the
-    /// session, as the user. Works with Hyprland and sway.
+    /// session, as the user. Works with Hyprland, sway and KDE Plasma 6, and with GNOME if its Vigil extension is on.
     ReportForeground {
         /// Socket that the daemon got with `--foreground-socket`.
         #[arg(long, default_value = "/run/vigil/foreground.sock")]

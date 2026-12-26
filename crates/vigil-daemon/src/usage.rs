@@ -244,7 +244,7 @@ fn no_input_for_a_while(since_input: Option<Duration>) -> Option<bool> {
 }
 
 /// The standard output of a command that succeeded within a few seconds.
-fn run(program: &str, args: &[&str]) -> Option<String> {
+pub(crate) fn run(program: &str, args: &[&str]) -> Option<String> {
     let output = Command::new("timeout")
         .arg("5")
         .arg(program)
@@ -276,7 +276,7 @@ fn parse_utc_offset(text: &str) -> Option<i32> {
 }
 
 /// `Key=value` lines, as `loginctl show-session` prints them.
-fn parse_properties(text: &str) -> BTreeMap<String, String> {
+pub(crate) fn parse_properties(text: &str) -> BTreeMap<String, String> {
     text.lines()
         .filter_map(|line| line.split_once('='))
         .map(|(key, value)| (key.trim().to_owned(), value.trim().to_owned()))

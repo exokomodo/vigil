@@ -163,6 +163,9 @@ inside() {
   systemd-analyze verify "${unit}"
   dpkg --verify vigil-daemon
   ok "systemd accepts the unit, and the files are as packaged"
+  all_filled /usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com/{metadata.json,extension.js,front.js} ||
+    fail "the GNOME extension is missing"
+  ok "the GNOME extension is there"
 
   step "Purge before anything was enrolled"
   packages purge vigil-daemon

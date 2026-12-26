@@ -1,11 +1,14 @@
 //! The socket over which a Wayland session tells the daemon which process is in front.
 //!
 //! The daemon has an account of its own and cannot ask the compositor. `vigil-daemon report-foreground` runs in the
-//! session, asks every few seconds ([`crate::wayland`]) and connects here once for each answer. The daemon takes it only
+//! session, asks every few seconds ([`crate::wayland`]) or is told by the desktop ([`crate::desktop_front`]), and
+//! connects here once for each answer. The daemon takes it only
 //! from the account and session that are active at `seat0`, and looks up the name of the process itself. Without a recent answer,
 //! the foreground is unknown.
 
+use std::collections::BTreeMap;
 use std::io::{self, Write};
+use std::os::unix::fs::MetadataExt;
 use std::path::Path;
 use std::thread;
 use std::time::{Duration, Instant};
@@ -14,7 +17,10 @@ use tokio::io::AsyncReadExt;
 use tokio::net::UnixListener;
 
 use crate::browser_link::serve_each;
-use crate::usage::{SESSION_REPORT_INTERVAL, SessionFront, SessionReport, SessionReports};
+use crate::desktop_front::{Desktop, DesktopWatch};
+use crate::usage::{
+    SESSION_REPORT_INTERVAL, SessionFront, SessionReport, SessionReports, parse_properties, run,
+};
 use crate::wayland::{Compositor, IdleWatch};
 
 /// How long the daemon waits for one message, and the session for the daemon.
@@ -49,61 +55,166 @@ pub fn report_foreground(
     socket: &Path,
     variable: impl Fn(&str) -> Option<String>,
 ) -> io::Result<()> {
-    let compositor = Compositor::find(&variable).ok_or_else(|| {
-        io::Error::new(
+    let compositor = Compositor::find(&variable);
+    let desktop = Desktop::find(&variable);
+    if compositor.is_none() && desktop.is_none() {
+        return Err(io::Error::new(
             io::ErrorKind::Unsupported,
-            "this works in sessions of Hyprland and sway only",
-        )
-    })?;
-    // One account can have several sessions, and only one of them is on the screen.
-    let session = variable("XDG_SESSION_ID").ok_or_else(|| {
-        io::Error::new(
-            io::ErrorKind::Unsupported,
-            "XDG_SESSION_ID does not say which session this is",
-        )
-    })?;
-    let watch = IdleWatch::start(&variable)?;
-    let mut failing = false;
-    while let Some(idle) = watch.is_idle() {
-        let told = tell(socket, &session, &compositor, idle);
-        // Once, and not every few seconds.
-        if let (Err(err), false) = (&told, failing) {
-            tracing::warn!(error = %err, "the daemon does not learn what is in front");
-        }
-        failing = told.is_err();
-        thread::sleep(SESSION_REPORT_INTERVAL);
+            "this works in Wayland sessions of Hyprland, sway, KDE Plasma and GNOME only",
+        ));
     }
-    Err(io::Error::new(
-        io::ErrorKind::ConnectionAborted,
-        "the session has ended",
-    ))
+    let account = std::fs::metadata("/proc/self")?.uid();
+    // One account can have several sessions, and only one of them is on the screen. KDE Plasma and GNOME do not tell
+    // the programs that they start which one it is.
+    let session = variable("XDG_SESSION_ID").or_else(|| only_wayland_session(account));
+    let session = session.ok_or_else(|| {
+        io::Error::new(
+            io::ErrorKind::Unsupported,
+            "neither XDG_SESSION_ID nor loginctl says which session this is",
+        )
+    })?;
+    let link = DaemonLink {
+        socket,
+        session,
+        failing: false,
+    };
+    match (compositor, desktop) {
+        (Some(compositor), _) => ask_compositor(link, &compositor, &IdleWatch::start(&variable)?),
+        (None, Some(desktop)) => {
+            // GNOME has no such protocol, so its extension says when the session is idle.
+            let idle = match desktop {
+                Desktop::Plasma => Some(IdleWatch::start(&variable)?),
+                Desktop::Gnome => None,
+            };
+            let watch = DesktopWatch::start(desktop, account, &variable)?;
+            hear_desktop(link, watch, idle.as_ref())
+        }
+        (None, None) => Ok(()),
+    }
 }
 
-fn tell(socket: &Path, session: &str, compositor: &Compositor, idle: bool) -> io::Result<()> {
-    let (front, failed) = match compositor.focused() {
-        _ if idle => (SessionFront::Idle, Ok(())),
-        Ok(None) => (SessionFront::Nothing, Ok(())),
-        Ok(Some(window)) => {
-            let (pid, class) = (window.pid, window.class);
-            (SessionFront::Window { pid, class }, Ok(()))
+fn ask_compositor(
+    mut link: DaemonLink<'_>,
+    compositor: &Compositor,
+    watch: &IdleWatch,
+) -> io::Result<()> {
+    while let Some(idle) = watch.is_idle() {
+        let (front, failed) = match compositor.focused() {
+            _ if idle => (SessionFront::Idle, Ok(())),
+            Ok(None) => (SessionFront::Nothing, Ok(())),
+            Ok(Some(window)) => {
+                let (pid, class) = (window.pid, window.class);
+                (SessionFront::Window { pid, class }, Ok(()))
+            }
+            // Said, so that the window from before does not count any longer.
+            Err(err) => (SessionFront::Unknown, Err(err)),
+        };
+        link.tell(front, failed);
+        thread::sleep(SESSION_REPORT_INTERVAL);
+    }
+    Err(session_ended())
+}
+
+/// Pass on what the desktop says, when it says it. While it says nothing, neither does this, and the daemon soon holds
+/// the foreground for unknown.
+fn hear_desktop(
+    mut link: DaemonLink<'_>,
+    mut watch: DesktopWatch,
+    idle: Option<&IdleWatch>,
+) -> io::Result<()> {
+    loop {
+        let front = watch.hear()?;
+        let idle = match idle.map(IdleWatch::is_idle) {
+            Some(None) => return Err(session_ended()),
+            Some(Some(idle)) => idle,
+            None => false,
+        };
+        if let Some(front) = front {
+            link.tell(unless_idle(front, idle), Ok(()));
         }
-        // Said, so that the window from before does not count any longer.
-        Err(err) => (SessionFront::Unknown, Err(err)),
+    }
+}
+
+/// `front`, or that the session is idle. A desktop that cannot tell what is in front stays unknown.
+fn unless_idle(front: SessionFront, idle: bool) -> SessionFront {
+    if idle && front != SessionFront::Unknown {
+        SessionFront::Idle
+    } else {
+        front
+    }
+}
+
+fn session_ended() -> io::Error {
+    io::Error::new(io::ErrorKind::ConnectionAborted, "the session has ended")
+}
+
+/// Where the daemon listens, and what it is told about.
+struct DaemonLink<'a> {
+    socket: &'a Path,
+    session: String,
+    /// Whether the last report failed.
+    failing: bool,
+}
+
+impl DaemonLink<'_> {
+    /// Tell the daemon that `front` is in front. `known` is an error if that could not be read.
+    fn tell(&mut self, front: SessionFront, known: io::Result<()>) {
+        let told = self.send(front).and(known);
+        // Once, and not every few seconds.
+        if let (Err(err), false) = (&told, self.failing) {
+            tracing::warn!(error = %err, "the daemon does not learn what is in front");
+        }
+        self.failing = told.is_err();
+    }
+
+    fn send(&self, front: SessionFront) -> io::Result<()> {
+        let session = self.session.clone();
+        let report = SessionReport { session, front };
+        let mut stream = std::os::unix::net::UnixStream::connect(self.socket)?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        stream.write_all(&serde_json::to_vec(&report)?)
+    }
+}
+
+/// The ID of the Wayland session of `account`, if it has just one. This runs commands and blocks.
+fn only_wayland_session(account: u32) -> Option<String> {
+    let account = account.to_string();
+    let sessions = run(
+        "loginctl",
+        &["show-user", &account, "-p", "Sessions", "--value"],
+    )?;
+    let about = |id: &str| {
+        let wanted = [
+            "show-session",
+            id,
+            "-p",
+            "Type",
+            "-p",
+            "Class",
+            "-p",
+            "State",
+        ];
+        Some((id.to_owned(), parse_properties(&run("loginctl", &wanted)?)))
     };
-    let report = SessionReport {
-        session: session.to_owned(),
-        front,
+    // If one of them cannot be read, it could be the one.
+    let sessions: Option<Vec<_>> = sessions.split_whitespace().map(about).collect();
+    only_wayland(sessions?)
+}
+
+fn only_wayland(sessions: Vec<(String, BTreeMap<String, String>)>) -> Option<String> {
+    let is = |about: &BTreeMap<String, String>, key: &str, value: &str| {
+        about.get(key).is_some_and(|found| found == value)
     };
-    let mut stream = std::os::unix::net::UnixStream::connect(socket)?;
-    stream.set_write_timeout(Some(PATIENCE))?;
-    stream.write_all(&serde_json::to_vec(&report)?)?;
-    failed
+    let mut found = sessions.into_iter().filter(|(_, about)| {
+        // One that is closing has programs left that its desktop did not stop.
+        is(about, "Type", "wayland") && is(about, "Class", "user") && !is(about, "State", "closing")
+    });
+    let (id, _) = found.next()?;
+    found.next().is_none().then_some(id)
 }
 
 #[cfg(test)]
 mod tests {
-    use std::os::unix::fs::MetadataExt;
-
     use super::*;
 
     #[tokio::test]
@@ -167,5 +278,37 @@ mod tests {
             refused.expect_err("refused").kind(),
             io::ErrorKind::Unsupported
         );
+    }
+
+    #[test]
+    fn an_idle_desktop_that_cannot_tell_stays_unknown() {
+        let window = SessionFront::Window {
+            pid: 1,
+            class: None,
+        };
+        assert_eq!(unless_idle(window.clone(), false), window);
+        assert_eq!(unless_idle(window, true), SessionFront::Idle);
+        assert_eq!(
+            unless_idle(SessionFront::Unknown, true),
+            SessionFront::Unknown
+        );
+    }
+
+    #[test]
+    fn a_session_is_named_only_if_there_is_just_one() {
+        let session = |id: &str, about: &str| (id.to_owned(), parse_properties(about));
+        let wayland = |id| session(id, "Type=wayland\nClass=user\nState=active\n");
+        let others = || {
+            vec![
+                session("1", "Type=unspecified\nClass=manager\nState=active\n"),
+                session("2", "Type=tty\nClass=user\nState=online\n"),
+                session("3", "Type=wayland\nClass=user\nState=closing\n"),
+                session("4", ""),
+            ]
+        };
+        let with = |more: Vec<_>| only_wayland(others().into_iter().chain(more).collect());
+        assert_eq!(with(vec![]), None);
+        assert_eq!(with(vec![wayland("5")]).as_deref(), Some("5"));
+        assert_eq!(with(vec![wayland("5"), wayland("6")]), None);
     }
 }

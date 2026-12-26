@@ -85,6 +85,7 @@ these matter day to day.
 | `make test/integration` | The `tests/` directories of the crates |
 | `make test/unit/browser-ext` | The extension's filter tests |
 | `make test/unit/web` | The console's unit tests |
+| `make test/unit/desktop` | The KWin script and the GNOME Shell extension, against stand-ins for both desktops. Needs Node.js |
 | `make test/e2e/linux` | The server, daemon and `vigilctl` with real `nftables` rules, in namespaces that leave your machine alone. Needs Linux with `nft`, `ip`, `jq` and Node.js. Not part of `make test` |
 | `make test/e2e/browser-ext` | The extension in a real Chromium and a real Firefox with managed settings, in a namespace that leaves your browsers' settings alone. Needs Linux, both browsers and Node.js; add `/chromium` or `/firefox` for one of them. Not part of `make test` |
 | `make build/deb` | The Debian package of the daemon and `vigilctl`, in `target/deb/` |
@@ -125,7 +126,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 
 | Job | What it runs |
 | --- | --- |
-| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, and `test/e2e/linux` |
+| Format, Clippy, Build & Test | `check/format`, `check/lint`, a debug build, unit and integration tests, `test/unit/desktop` and `test/e2e/linux` |
 | Rust Tests (macOS), Rust Tests (Windows) | The same unit, documentation and integration tests |
 | Browser WebExtension Tests | `test/unit/browser-ext` and `test/e2e/browser-ext` |
 | TypeScript Build & Generated Files | Both type checks, then `make generate`, and fails if that changes a file. Then `test/unit/web` and `check/browser-ext/package` |

@@ -79,6 +79,12 @@ firefox_policies=$("${binaries[0]}" print-templates --kind all |
   sed -nE 's#^=== (/etc/[a-z]+/policies/policies\.json) ===$#\1#p' | paste -sd ' ')
 [[ -n ${firefox_policies} ]] || fail "the daemon printed no policies for Firefox."
 install -D -m 0644 -t "${share}" "${templates}/firefox-policies.json" "${package}/daemon.env"
+# GNOME Shell finds it there. Each user turns it on.
+gnome=crates/vigil-daemon/desktop/gnome
+uuid=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${gnome}/metadata.json")
+[[ -n ${uuid} ]] || fail "the GNOME extension has no ID."
+install -D -m 0644 -t "${root}/usr/share/gnome-shell/extensions/${uuid}" \
+  "${gnome}/metadata.json" "${gnome}/extension.js" "${gnome}/front.js"
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 
 size=$(du --summarize --block-size=1K "${root}" | cut -f 1)
