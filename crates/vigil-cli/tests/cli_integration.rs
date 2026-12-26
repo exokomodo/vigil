@@ -1051,6 +1051,71 @@ apps = ["category:games"]
     let _ = fs::remove_dir_all(&dir);
 }
 
+#[test]
+fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
+    let dir = unique_temp_dir("policy-changes");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, old, new, signed, other] = [
+        "key.json",
+        "old.toml",
+        "new.toml",
+        "old.signed.json",
+        "other.toml",
+    ]
+    .map(path);
+    let write = |file: &str, version: u32, user: &str, rules: &str| {
+        let head = format!(
+            "policy_id = \"pol\"\npolicy_version = {version}\nuser_id = \"{user}\"\nissued_at = 1\n\
+             not_before = 1\nexpires_at = 2\n[domains]\n"
+        );
+        fs::write(file, head + rules).expect("write policy");
+    };
+    write(&old, 1, "usr_a", "deny = [\"a.example\"]\n");
+    write(&new, 2, "usr_a", "deny = [\"b.example\"]\n");
+    write(&other, 3, "usr_b", "");
+    run_ok(&["keygen", "--out", &key]);
+    run_ok(&[
+        "sign-policy",
+        "--policy",
+        &old,
+        "--key",
+        &key,
+        "--out",
+        &signed,
+    ]);
+
+    let expected = "Compared with version 1, version 2 of the policy\n  loosens:\n    \
+                    - No longer blocks the site \"a.example\"\n  tightens:\n    \
+                    - Blocks the site \"b.example\"\n  Not every device enforces every setting: see \
+                    docs/architecture/platforms.md\n";
+    // A signed policy and its unsigned file read the same.
+    for old in [&old, &signed] {
+        let shown = run_ok(&["compare-policies", "--old", old, "--new", &new]);
+        assert_eq!(shown, expected);
+    }
+    let sign = ["sign-policy", "--policy", &new, "--key", &key, "--replaces"];
+    let (stdout, stderr) = run_shown(&[&sign[..], &[&signed]].concat());
+    assert!(stderr.contains(expected), "{stderr}");
+    serde_json::from_str::<SignedEnvelope>(&stdout).expect("only the envelope is on stdout");
+
+    let same = run_ok(&["compare-policies", "--old", &old, "--new", &signed]);
+    assert!(!same.contains("has no higher version"), "{same}");
+    assert!(same.contains("changes nothing that"), "{same}");
+    let back = run_ok(&["compare-policies", "--old", &new, "--new", &old]);
+    assert!(back.contains("has no higher version"), "{back}");
+    let typo = dir.join("typo.toml").to_str().expect("utf8").to_owned();
+    write(&typo, 1, "usr_a", "denny = [\"a.example\"]\n");
+    let shown = run_ok(&["compare-policies", "--old", &typo, "--new", &new]);
+    assert!(
+        shown.contains("settings of the old one: domains.denny"),
+        "{shown}"
+    );
+
+    assert_refused(&[&sign[..], &[&other]].concat(), "for different users");
+    assert_refused(&[&sign[..], &[&key]].concat(), "failed to parse");
+    let _ = fs::remove_dir_all(&dir);
+}
+
 /// Answer every request on loopback with `body`, and return the address.
 fn serve_text(body: &'static str) -> String {
     let listener = TcpListener::bind("127.0.0.1:0").expect("bind");

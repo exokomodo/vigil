@@ -49,6 +49,7 @@ the crate named in the section heading.
 | F-130 | Debian package for the Linux daemon and `vigilctl` | Implemented | `deb/`, `scripts/build-deb.bash`, tested by `scripts/test-deb.bash`. [What it installs and keeps](../linux-hardening.md#with-the-debian-package). Not signed. No package for the server and no `.rpm` (#202) |
 | F-131 | Report of browsers that Vigil does not cover | Implemented | `crates/vigil-daemon/src/browsers.rs`. The Linux daemon looks for [a fixed list of browsers](platforms.md#browsers-that-are-not-covered), and the console shows the result to the user and the ally. Where the extension was connected, [it checks that too](platforms.md#browsers-without-the-extension). It does not look in home directories or block a browser |
 | F-132 | Report of denied categories that nothing blocks | Implemented | `crates/vigil-core/src/categories.rs`, `crates/vigil-daemon/src/agent.rs` (`report_categories`), `vigilctl sign-policy`. [What the Linux daemon reports](platforms.md#category-lists), shown to the user and the ally. Other devices show as unknown |
+| F-137 | What a new policy loosens and tightens | Partial | `crates/vigil-core/src/policy_changes.rs`, `vigilctl compare-policies` and `sign-policy --replaces`. Compares each setting, and says so where the effect cannot be told, such as another category list. The console does not show it (#314) |
 
 ## Other clients
 

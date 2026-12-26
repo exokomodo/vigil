@@ -179,6 +179,8 @@ sudo chattr +i /etc/resolv.conf
      --out policy.signed.json
    ```
 
+   Add `--replaces <the policy in force>` to see first, in plain words, what the new policy loosens and tightens. It takes the file you signed last time. `vigilctl compare-policies --old <file> --new <file>` prints the same without signing. Neither checks the signature of the old policy, so compare with your own copy.
+
 3. **Publish both** in the console, under "Publish Signed Rules". Choose `policy.signed.json` and `lists.blk`. The page says what the rules contain and refuses a list that they do not name. Without the console, upload the list and then the policy. `$TOKEN` is the Moderator's session token:
 
    ```sh

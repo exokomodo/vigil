@@ -3,6 +3,7 @@
 mod block_choices;
 mod fetch_lists;
 mod key_command;
+mod policy_changes;
 mod release;
 mod signing_key;
 mod verify_log;
@@ -14,6 +15,7 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand, ValueEnum};
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, CategoryListState, CategoryReport, Challenge, GrantScope,
@@ -201,9 +203,26 @@ enum Commands {
         #[arg(long)]
         category_list: Option<PathBuf>,
 
+        /// The policy that this one replaces, signed or not. What the new one loosens and tightens is printed
+        /// before it is signed.
+        #[arg(long)]
+        replaces: Option<PathBuf>,
+
         /// Write the signed envelope JSON to this path instead of stdout.
         #[arg(long)]
         out: Option<PathBuf>,
+    },
+
+    /// Say in plain words what a new policy loosens and tightens. Signs and sends nothing, and does not check
+    /// signatures.
+    ComparePolicies {
+        /// The policy in force, signed or not.
+        #[arg(long)]
+        old: PathBuf,
+
+        /// The policy that is to replace it, signed or not.
+        #[arg(long)]
+        new: PathBuf,
     },
 
     /// Verify a signed policy envelope against a pinned Moderator public key.
@@ -495,8 +514,23 @@ fn run(cli: Cli) -> Result<(), String> {
             policy,
             key,
             category_list,
+            replaces,
             out,
-        } => cmd_sign_policy(&policy, &key, category_list.as_deref(), out.as_deref()),
+        } => cmd_sign_policy(
+            &policy,
+            &key,
+            category_list.as_deref(),
+            replaces.as_deref(),
+            out.as_deref(),
+        ),
+        Commands::ComparePolicies { old, new } => {
+            let old = policy_changes::read(&old)?;
+            print!(
+                "{}",
+                policy_changes::describe(&old, &policy_changes::read(&new)?)?
+            );
+            Ok(())
+        }
         Commands::VerifyPolicy {
             envelope,
             pubkey,
@@ -830,11 +864,13 @@ fn cmd_sign_policy(
     policy_path: &Path,
     key: &KeySource,
     category_list: Option<&Path>,
+    replaces: Option<&Path>,
     out: Option<&Path>,
 ) -> Result<(), String> {
     let policy_raw = fs::read_to_string(policy_path)
         .map_err(|e| format!("failed to read policy {}: {e}", policy_path.display()))?;
-    let policy = parse_policy_file(policy_path, &policy_raw)?;
+    let read = policy_changes::parse(policy_path, &policy_raw)?;
+    let policy = &read.policy;
     if let Some(device_id) = policy.device_id.as_deref() {
         check_device_id(device_id)?;
     }
@@ -842,13 +878,13 @@ fn cmd_sign_policy(
         validate_sha256_hex(digest)
             .map_err(|e| format!("invalid categories.list_bundle_sha256: {e}"))?;
     }
-    check_policy_limits(&policy).map_err(|e| {
+    check_policy_limits(policy).map_err(|e| {
         format!("the server will not accept this policy: {e}. Fix the limit and sign again")
     })?;
-    if let Some(warning) = category_warning(&policy, category_list)? {
+    if let Some(warning) = category_warning(policy, category_list)? {
         eprintln!("warning: {warning}");
     }
-    let engines = allowed_engines_without_safesearch(&policy);
+    let engines = allowed_engines_without_safesearch(policy);
     if !engines.is_empty() {
         eprintln!(
             "warning: domains.allow opens search engines on which nothing turns SafeSearch on: {}. Google, \
@@ -856,10 +892,14 @@ fn cmd_sign_policy(
             engines.join(", ")
         );
     }
+    if let Some(old) = replaces {
+        let changes = policy_changes::describe(&policy_changes::read(old)?, &read)?;
+        eprint!("{changes}");
+    }
 
     let keypair = key.load()?;
 
-    let envelope = sign_policy(&policy, &keypair).map_err(|e| format!("signing failed: {e}"))?;
+    let envelope = sign_policy(policy, &keypair).map_err(|e| format!("signing failed: {e}"))?;
     let rendered = serde_json::to_string_pretty(&envelope)
         .map_err(|e| format!("failed to serialize signed envelope: {e}"))?;
 
@@ -1156,7 +1196,7 @@ fn cmd_android_qr(args: &AndroidQrArgs<'_>) -> Result<(), String> {
     Ok(())
 }
 
-fn parse_policy_file(path: &Path, content: &str) -> Result<PolicyBundle, String> {
+fn parse_policy_file<T: DeserializeOwned>(path: &Path, content: &str) -> Result<T, String> {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())

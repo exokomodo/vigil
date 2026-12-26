@@ -17,7 +17,7 @@ use crate::clock::ClockHealth;
 use crate::usage::AppCategory;
 
 /// Verified OS enforcement tier reported by enrolled devices.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 pub enum ProtectionTier {
     /// Network-only DNS gateway protection without an enrolled OS agent.
     #[serde(rename = "TIER_0_NETWORK_ONLY")]
@@ -32,7 +32,7 @@ pub enum ProtectionTier {
 }
 
 /// `SafeSearch` / Restricted Mode enforcement level.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize, Default)]
 #[serde(rename_all = "snake_case")]
 pub enum SafeSearchLevel {
     /// Disabled.
@@ -1210,7 +1210,7 @@ pub fn normalize_domain(domain: &str) -> String {
     domain.trim().trim_end_matches('.').to_ascii_lowercase()
 }
 
-fn normalize_rule_pattern(pattern: &str) -> String {
+pub(crate) fn normalize_rule_pattern(pattern: &str) -> String {
     let trimmed = pattern.trim().trim_end_matches('.').to_ascii_lowercase();
     if let Some(rest) = trimmed.strip_prefix("*.") {
         format!("*.{}", rest.trim_start_matches('.'))
@@ -1262,7 +1262,12 @@ fn is_schedule_active(schedule: &AppSchedule, local: LocalTimeContext) -> bool {
     )
 }
 
-fn window_is_active(days: &[Weekday], start: &str, end: &str, local: LocalTimeContext) -> bool {
+pub(crate) fn window_is_active(
+    days: &[Weekday],
+    start: &str,
+    end: &str,
+    local: LocalTimeContext,
+) -> bool {
     let Some(start) = parse_hh_mm(start) else {
         return false;
     };
