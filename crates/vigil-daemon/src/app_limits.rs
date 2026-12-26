@@ -56,12 +56,26 @@ impl AppDay {
     }
 }
 
+/// Use of websites without a break, so that going past a limit is reported once.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+struct WebsiteSession {
+    category: AppCategory,
+    overridden: BTreeSet<String>,
+    denied_by: Option<String>,
+}
+
 /// Counters for the local day, and the limit events that are still to be sent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppLimitTracker {
     /// The local day the counters are for, in days since 1970-01-01.
     day: Option<i64>,
     apps: BTreeMap<String, AppDay>,
+    /// Seconds today on websites, by the ID of the browser, empty if it is unknown, and by what they are for.
+    #[serde(default)]
+    websites: BTreeMap<String, BTreeMap<AppCategory, u64>>,
+    /// The use of websites that the last sample found.
+    #[serde(default)]
+    website_session: Option<WebsiteSession>,
     /// Limits reached today, as `<limit>:<kind>` or `<curfew>:curfew`, so that each is reported once a day.
     reported: BTreeSet<String>,
     pending: Vec<UsageEvent>,
@@ -178,6 +192,66 @@ impl AppLimitTracker {
         }
     }
 
+    /// Count `secs` up to now on websites of `category` in `browser`, or in an unknown one, against the limits that
+    /// count websites, and report those that are reached. `None` for `category` ends the use of websites. This comes
+    /// beside the session of the browser itself. Nothing can stop a website here, so a strict limit that is reached
+    /// is reported, and gone past if the next sample finds the same use.
+    pub fn follow_websites(
+        &mut self,
+        evaluator: &PolicyEvaluator,
+        browser: Option<&AppId>,
+        category: Option<AppCategory>,
+        secs: u64,
+        at: Moment,
+    ) {
+        self.roll(at);
+        let Some(category) = category.filter(|c| *c != AppCategory::Browsers) else {
+            self.website_session = None;
+            return;
+        };
+        let Some(offset) = at.offset() else {
+            return;
+        };
+        let browser = browser.map(AppId::as_str);
+        let key = browser.unwrap_or_default().to_owned();
+        let of_browser = self.websites.entry(key).or_default();
+        *of_browser.entry(category).or_default() += secs.min(since_midnight(at.now(), offset));
+
+        // An app may have been in front last, and nobody knows for how long. Only counted time decides here.
+        let usage = |limit: &AppLimit| {
+            Some(LimitUsage {
+                foreground_secs_today: self.counted_secs(limit),
+                ..LimitUsage::default()
+            })
+        };
+        let decision = evaluator.evaluate_websites_with_usage(browser, category, at.clock, usage);
+        let previous = self.website_session.take();
+        let mut session = previous
+            .filter(|session| session.category == category)
+            .unwrap_or_else(|| WebsiteSession {
+                category,
+                overridden: BTreeSet::new(),
+                denied_by: None,
+            });
+        let attributes = UsageAttributes {
+            app_id: None,
+            app_category: Some(category),
+            domain: None,
+        };
+        let soft = self.report_reached(&decision, &attributes, at);
+        let denied_before = std::mem::replace(&mut session.denied_by, rule_that_denied(&decision));
+        let granted = matches!(
+            decision,
+            Decision::Allow(DecisionReason::ActiveGrant { .. })
+        );
+        for rule in soft.into_iter().chain(denied_before.filter(|_| !granted)) {
+            if session.overridden.insert(rule) {
+                self.push(UsageEventName::LimitOverridden, attributes.clone(), at);
+            }
+        }
+        self.website_session = Some(session);
+    }
+
     /// End the session of `app` at the time that [`Self::add_time`] last counted, or when it began.
     pub fn end_where_counted(&mut self, app: &AppId) {
         if let Some(day) = self.apps.get_mut(app.as_str())
@@ -236,7 +310,8 @@ impl AppLimitTracker {
                 before.is_some_and(|rule| !granted && day.overridden.insert(rule))
             });
             if went_on {
-                self.push(UsageEventName::LimitOverridden, &app, &categories, at);
+                let attributes = attributes_of(&app, &categories);
+                self.push(UsageEventName::LimitOverridden, attributes, at);
             }
             if decision.is_denied() {
                 stopped.push((app, decision));
@@ -296,7 +371,30 @@ impl AppLimitTracker {
                 usage.last_session_ended_at = usage.last_session_ended_at.max(day.last_ended_at);
             }
         }
+        usage.foreground_secs_today += self.website_secs(limit);
         Some(usage)
+    }
+
+    /// Seconds that were counted for `limit` so far. The time since the open session was last seen is not counted yet,
+    /// and may never be.
+    fn counted_secs(&self, limit: &AppLimit) -> u64 {
+        let covered = self.apps.iter().filter(|(id, day)| {
+            let categories: Vec<&str> = day.categories.iter().map(String::as_str).collect();
+            limit.applies_to(id, &categories)
+        });
+        let in_apps: u64 = covered.map(|(_, day)| day.foreground_secs).sum();
+        in_apps + self.website_secs(limit)
+    }
+
+    /// Seconds today on the websites that `limit` counts.
+    fn website_secs(&self, limit: &AppLimit) -> u64 {
+        let browsers = self.websites.iter();
+        let counted = browsers.flat_map(|(browser, categories)| {
+            let categories = categories.iter();
+            let browser = Some(browser.as_str()).filter(|id| !id.is_empty());
+            categories.filter(move |(category, _)| limit.counts_websites(browser, **category))
+        });
+        counted.map(|(_, secs)| secs).sum()
     }
 
     /// Seconds that count against the daily budget of `limit` on the local day of `at`, or `None` if they are
@@ -306,44 +404,47 @@ impl AppLimitTracker {
         let today = local_day(at.now(), at.offset()?);
         match self.day {
             Some(day) if day > today => None,
-            Some(day) if day == today => {
-                let covered = self.apps.iter().filter(|(id, day)| {
-                    let categories: Vec<&str> = day.categories.iter().map(String::as_str).collect();
-                    limit.applies_to(id, &categories)
-                });
-                // The time since the open session was last seen is not counted yet, and may never be.
-                Some(covered.map(|(_, day)| day.foreground_secs).sum())
-            }
+            Some(day) if day == today => Some(self.counted_secs(limit)),
             _ => Some(0),
         }
     }
 
-    /// Record the events that `decision` calls for.
+    /// Record the events that `decision` about `app` calls for.
     fn report(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
+        let attributes = attributes_of(app, categories);
+        if let Some(limit_id) = self.report_reached(decision, &attributes, at)
+            && self
+                .apps
+                .get_mut(app.as_str())
+                .is_some_and(|day| day.overridden.insert(limit_id))
+        {
+            self.push(UsageEventName::LimitOverridden, attributes, at);
+        }
+    }
+
+    /// Record once a day that the rule in `decision` was reached. Returns the limit if it only warns.
+    fn report_reached(
+        &mut self,
+        decision: &Decision,
+        attributes: &UsageAttributes,
+        at: Moment,
+    ) -> Option<String> {
         if let Decision::Deny(DecisionReason::ScheduleCurfew { .. }) = decision
             && let Some(rule) = rule_that_denied(decision)
             && self.reported.insert(rule)
         {
-            self.push(UsageEventName::LimitReached, app, categories, at);
+            self.push(UsageEventName::LimitReached, attributes.clone(), at);
         }
         let (Decision::Allow(DecisionReason::LimitReached { limit_id, kind })
         | Decision::Deny(DecisionReason::LimitReached { limit_id, kind })) = decision
         else {
-            return;
+            return None;
         };
         if self
             .reported
             .insert(format!("{limit_id}:{}", kind.as_str()))
         {
-            self.push(UsageEventName::LimitReached, app, categories, at);
-        }
-        if decision.is_allowed()
-            && self
-                .apps
-                .get_mut(app.as_str())
-                .is_some_and(|day| day.overridden.insert(limit_id.clone()))
-        {
-            self.push(UsageEventName::LimitOverridden, app, categories, at);
+            self.push(UsageEventName::LimitReached, attributes.clone(), at);
         }
         if *kind == LimitKind::Unknown {
             tracing::warn!(
@@ -351,23 +452,12 @@ impl AppLimitTracker {
                 "a limit applies but what it depends on is unknown"
             );
         }
+        decision.is_allowed().then(|| limit_id.clone())
     }
 
-    fn push(&mut self, name: UsageEventName, app: &AppId, categories: &[&str], at: Moment) {
+    fn push(&mut self, name: UsageEventName, attributes: UsageAttributes, at: Moment) {
         let event_id = UsageEventId::try_from(format!("evt_{}", Uuid::new_v4().simple()))
             .expect("a UUID in simple form is an event ID");
-        let (_, sensitive) = categorize_app(app);
-        let attributes = if sensitive {
-            reported_attributes(app)
-        } else {
-            UsageAttributes {
-                app_id: Some(app.clone()),
-                app_category: categories
-                    .iter()
-                    .find_map(|c| serde_json::from_value::<AppCategory>(serde_json::json!(c)).ok()),
-                domain: None,
-            }
-        };
         self.pending.push(UsageEvent {
             event_id,
             ts: at.now(),
@@ -397,6 +487,10 @@ impl AppLimitTracker {
         let midnight = now.saturating_sub(since_midnight(now, offset));
         self.day = Some(today);
         self.reported.clear();
+        self.websites.clear();
+        if let Some(session) = &mut self.website_session {
+            session.denied_by = None;
+        }
         self.apps.retain(|_, day| day.open_since.is_some());
         for day in self.apps.values_mut() {
             *day = AppDay {
@@ -407,6 +501,21 @@ impl AppLimitTracker {
                 ..AppDay::default()
             };
         }
+    }
+}
+
+/// What an event about `app` says of it.
+fn attributes_of(app: &AppId, categories: &[&str]) -> UsageAttributes {
+    let (_, sensitive) = categorize_app(app);
+    if sensitive {
+        return reported_attributes(app);
+    }
+    UsageAttributes {
+        app_id: Some(app.clone()),
+        app_category: categories
+            .iter()
+            .find_map(|c| serde_json::from_value::<AppCategory>(serde_json::json!(c)).ok()),
+        domain: None,
     }
 }
 
@@ -499,6 +608,7 @@ mod tests {
             blocked_schedules: Vec::new(),
             max_opens_per_day: None,
             cool_down_minutes: None,
+            include_websites: false,
             mode,
         }
     }
@@ -515,6 +625,19 @@ mod tests {
         policy.apps.limits = limits;
         policy.apps.schedules.clear();
         PolicyEvaluator::new(policy).with_grants(grants)
+    }
+
+    fn grant(scope: GrantScope) -> UnlockGrant {
+        UnlockGrant {
+            grant_id: "grt_game".to_owned(),
+            device_id: "dev".to_owned(),
+            issued_by_moderator_id: "mod".to_owned(),
+            scope,
+            reason: String::new(),
+            not_before: MIDNIGHT,
+            expires_at: MIDNIGHT + 60 * MIN,
+            single_use: false,
+        }
     }
 
     fn no_grant() -> Option<String> {
@@ -543,6 +666,190 @@ mod tests {
             limit_id: "games".to_owned(),
             kind,
         }
+    }
+
+    /// Ten minutes a day of video.
+    fn video_budget(mode: LimitMode) -> AppLimit {
+        AppLimit {
+            apps: vec!["category:video".to_owned()],
+            daily_budget_minutes: Some(10),
+            include_websites: true,
+            ..limit(mode)
+        }
+    }
+
+    /// `count` samples of a minute each, the first one a minute after `from`.
+    fn browse(
+        tracker: &mut AppLimitTracker,
+        rules: &PolicyEvaluator,
+        category: Option<AppCategory>,
+        from: u64,
+        count: u64,
+    ) {
+        for minute in 1..=count {
+            let at = at(from + minute * MIN);
+            tracker.follow_websites(rules, Some(&app("firefox")), category, MIN, at);
+        }
+    }
+
+    const VIDEO: Option<AppCategory> = Some(AppCategory::Video);
+    const REACHED_THEN_OVERRIDDEN: [&str; 2] = ["vigil.limit.reached", "vigil.limit.overridden"];
+
+    #[test]
+    fn websites_use_up_a_budget_that_includes_them_together_with_apps() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let rules = evaluator(vec![video_budget(LimitMode::Strict)], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        let player = |tracker: &mut AppLimitTracker, ts| {
+            tracker.launch(&rules, no_grant, &app("vlc"), &["video"], at(ts))
+        };
+        assert!(player(&mut tracker, noon).is_allowed());
+        tracker.close(&app("vlc"), at(noon + 4 * MIN));
+        browse(&mut tracker, &rules, VIDEO, noon + 10 * MIN, 5);
+        browse(
+            &mut tracker,
+            &rules,
+            Some(AppCategory::News),
+            noon + 15 * MIN,
+            30,
+        );
+        assert_eq!(names(&tracker).len(), 0, "a minute is left");
+
+        browse(&mut tracker, &rules, VIDEO, noon + 60 * MIN, 1);
+        assert_eq!(names(&tracker), ["vigil.limit.reached"]);
+        let event = &tracker.pending_events()[0];
+        assert_eq!(event.attributes.app_category, VIDEO);
+        assert_eq!(
+            (&event.attributes.app_id, &event.attributes.domain),
+            (&None, &None)
+        );
+        browse(&mut tracker, &rules, VIDEO, noon + 61 * MIN, 5);
+        assert_eq!(names(&tracker), REACHED_THEN_OVERRIDDEN);
+        assert_eq!(
+            player(&mut tracker, noon + 70 * MIN),
+            Decision::Deny(reached(LimitKind::DailyBudget))
+        );
+        let video = video_budget(LimitMode::Strict);
+        assert_eq!(
+            tracker.used_on_day(&video, at(noon + 70 * MIN)),
+            Some(15 * MIN)
+        );
+
+        // Coming back to such websites is going past the limit again.
+        browse(&mut tracker, &rules, None, noon + 80 * MIN, 1);
+        browse(&mut tracker, &rules, VIDEO, noon + 81 * MIN, 3);
+        assert_eq!(names(&tracker)[2..], ["vigil.limit.overridden"]);
+
+        let restored = serde_json::to_string(&tracker).expect("write");
+        assert_eq!(
+            serde_json::from_str::<AppLimitTracker>(&restored).expect("read"),
+            tracker
+        );
+        let tomorrow = MIDNIGHT + 1_440 * MIN;
+        browse(&mut tracker, &rules, VIDEO, tomorrow, 2);
+        assert_eq!(
+            tracker.used_on_day(&video, at(tomorrow + 2 * MIN)),
+            Some(2 * MIN)
+        );
+    }
+
+    #[test]
+    fn a_soft_budget_for_websites_warns_and_a_pause_lifts_one() {
+        let rules = evaluator(vec![video_budget(LimitMode::Soft)], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        browse(&mut tracker, &rules, VIDEO, MIDNIGHT, 15);
+        assert_eq!(names(&tracker), REACHED_THEN_OVERRIDDEN);
+
+        for (scope, events) in [
+            (GrantScope::PauseFiltering, 0),
+            (GrantScope::AllowApp("firefox".to_owned()), 2),
+        ] {
+            let grant = grant(scope.clone());
+            let rules = evaluator(vec![video_budget(LimitMode::Strict)], vec![grant]);
+            let mut tracker = AppLimitTracker::default();
+            browse(&mut tracker, &rules, VIDEO, MIDNIGHT, 15);
+            assert_eq!(names(&tracker).len(), events, "{scope:?}");
+        }
+    }
+
+    #[test]
+    fn websites_count_only_where_the_signed_limit_says_so_and_never_twice() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let video = video_budget(LimitMode::Strict);
+        let apps = |apps: &[&str]| apps.iter().map(|&app| app.to_owned()).collect::<Vec<_>>();
+        for (limit, counted) in [
+            (video.clone(), 20),
+            (
+                AppLimit {
+                    include_websites: false,
+                    ..video.clone()
+                },
+                0,
+            ),
+            (
+                AppLimit {
+                    apps: apps(&["category:games"]),
+                    ..video.clone()
+                },
+                0,
+            ),
+            (
+                // The session of the browser has these minutes already.
+                AppLimit {
+                    apps: apps(&["category:video", "category:browsers"]),
+                    ..video.clone()
+                },
+                0,
+            ),
+            (
+                AppLimit {
+                    apps: apps(&["category:video", "firefox"]),
+                    ..video
+                },
+                0,
+            ),
+        ] {
+            let rules = evaluator(vec![limit.clone()], Vec::new());
+            let mut tracker = AppLimitTracker::default();
+            browse(&mut tracker, &rules, VIDEO, noon, 20);
+            assert_eq!(
+                tracker.used_on_day(&limit, at(noon + 20 * MIN)),
+                Some(counted * MIN),
+                "{limit:?}"
+            );
+            assert_eq!(names(&tracker).is_empty(), counted == 0, "{limit:?}");
+        }
+    }
+
+    #[test]
+    fn websites_in_an_unknown_browser_count_without_the_time_that_nobody_saw() {
+        let noon = MIDNIGHT + 720 * MIN;
+        let wide = AppLimit {
+            apps: ["vlc", "category:video", "category:browsers"]
+                .map(str::to_owned)
+                .to_vec(),
+            ..video_budget(LimitMode::Strict)
+        };
+        let rules = evaluator(vec![wide.clone()], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        tracker.launch(&rules, no_grant, &app("vlc"), &["uncategorized"], at(noon));
+        tracker.add_time(&app("vlc"), 15, at(noon));
+        // Two hours later the player may still be open. Nobody knows.
+        let later = noon + 120 * MIN;
+        tracker.follow_websites(&rules, None, VIDEO, 15, at(later));
+        assert_eq!(names(&tracker).len(), 0);
+        assert_eq!(tracker.used_on_day(&wide, at(later)), Some(30));
+    }
+
+    #[test]
+    fn a_new_day_does_not_begin_with_going_past_the_limit_of_the_day_before() {
+        let rules = evaluator(vec![video_budget(LimitMode::Strict)], Vec::new());
+        let mut tracker = AppLimitTracker::default();
+        let midnight = MIDNIGHT + 1_440 * MIN;
+        browse(&mut tracker, &rules, VIDEO, midnight - 11 * MIN, 10);
+        assert_eq!(names(&tracker), ["vigil.limit.reached"]);
+        browse(&mut tracker, &rules, VIDEO, midnight, 5);
+        assert_eq!(names(&tracker), ["vigil.limit.reached"]);
     }
 
     #[test]
@@ -589,16 +896,7 @@ mod tests {
             max_opens_per_day: Some(1),
             ..limit(LimitMode::Strict)
         };
-        let grant = UnlockGrant {
-            grant_id: "grt_game".to_owned(),
-            device_id: "dev".to_owned(),
-            issued_by_moderator_id: "mod".to_owned(),
-            scope: GrantScope::AllowApp(GAME.to_owned()),
-            reason: String::new(),
-            not_before: MIDNIGHT,
-            expires_at: MIDNIGHT + 60 * MIN,
-            single_use: false,
-        };
+        let grant = grant(GrantScope::AllowApp(GAME.to_owned()));
         let budget = AppLimit {
             daily_budget_minutes: Some(1),
             ..limit(LimitMode::Strict)

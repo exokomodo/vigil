@@ -952,8 +952,8 @@ impl DaemonAgent {
 
     /// As [`Self::record_usage`]. `browsing` is what the page is for that the user looks at, if a browser says that
     /// they look at it. Time that `sample` finds in a browser counts for that category. Where there is no `sample`,
-    /// only [`Self::usage_today`] counts it, and a report says that the time could not be read. Limits go by the app
-    /// alone. `utc_offset_min` is how many minutes local time is ahead of UTC, if
+    /// a report says that the time could not be read, and only [`Self::usage_today`] and the limits that include
+    /// websites count it. `utc_offset_min` is how many minutes local time is ahead of UTC, if
     /// that is known.
     pub fn record_usage_beside(
         &mut self,
@@ -983,6 +983,14 @@ impl DaemonAgent {
                 Some(offset) => self.usage_day.note(browsing, elapsed, wall_unix_ts, offset),
                 None => self.usage_day.note_unknown(elapsed),
             }
+            self.follow_websites(
+                None,
+                browsing,
+                utc_offset_min,
+                elapsed,
+                monotonic_secs,
+                wall_unix_ts,
+            );
             return;
         };
         let nothing_named = AppsConfig::default();
@@ -1015,6 +1023,14 @@ impl DaemonAgent {
         self.usage_day
             .note(browsing.or(own_category), elapsed, wall_unix_ts, offset);
         self.follow_foreground(sample, elapsed, monotonic_secs, wall_unix_ts);
+        self.follow_websites(
+            app,
+            browsing,
+            Some(offset),
+            elapsed,
+            monotonic_secs,
+            wall_unix_ts,
+        );
     }
 
     /// What the user may see about today at their own desktop, or `None` if the local day is unknown.
@@ -1076,6 +1092,29 @@ impl DaemonAgent {
             elapsed_secs,
             at,
         );
+    }
+
+    /// Tell the app limits about `elapsed_secs` on websites for `browsing` in `browser`, as [`Self::follow_foreground`]
+    /// does for apps.
+    fn follow_websites(
+        &mut self,
+        browser: Option<&AppId>,
+        browsing: Option<AppCategory>,
+        utc_offset_min: Option<i32>,
+        elapsed_secs: u64,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        if self.released || self.unenrolled {
+            return;
+        }
+        let at = Moment {
+            clock: self.peek_clock(monotonic_secs, wall_unix_ts),
+            utc_offset_min,
+        };
+        let (evaluator, _) = self.app_evaluators();
+        self.app_limits
+            .follow_websites(&evaluator, browser, browsing, elapsed_secs, at);
     }
 
     /// Queue a report if the browsers that are not covered, or what is known about the extension in them, differ

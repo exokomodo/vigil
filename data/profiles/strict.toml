@@ -46,6 +46,7 @@ apps = ["category:social", "category:video"]
 daily_budget_minutes = 60
 max_opens_per_day = 20
 cool_down_minutes = 15
+include_websites = true
 mode = "strict"
 
 [keywords]

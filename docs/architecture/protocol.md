@@ -104,7 +104,12 @@ field ignores it. The Linux daemon measures and reports limits, and no client en
 | `blocked_schedules` | Optional, up to 16 windows of `days`, `block_start_local` and `block_end_local` (`HH:MM`, may wrap past midnight) |
 | `max_opens_per_day` | Optional, 1 to 1000 sessions per local day |
 | `cool_down_minutes` | Optional, 1 to 1440 minutes after a session ends before the apps open again |
+| `include_websites` | Optional, `false` by default. Time on websites of the listed categories counts toward `daily_budget_minutes` too. The other rules stay about apps |
 | `mode` | `strict` (default) blocks once a rule is reached; `soft` only warns |
+
+`include_websites` needs a daily budget and a `category:` entry. A limit that covers the browser itself does not count
+websites on top, because all of the time in a browser that the device recognises counts already. A client older than the field counts apps only, and
+so does every limit that was signed without it.
 
 A limit sets at least one rule, and a policy holds at most 64 limits. `check_policy_limits` in
 `crates/vigil-core/src/app_limits.rs` holds these bounds. The server refuses a policy outside them with 400,
@@ -117,7 +122,10 @@ count usage or does not know the local time, a rule that needs it is reported as
 `unknown`, never as unmet. When the clock is tampered with and `fail_closed_on_clock_tamper` is set,
 every limit covering the app denies.
 
-The starter profiles each limit social and video apps: `standard` to 120 minutes a day in soft mode,
+`evaluate_websites_with_usage` decides about websites. It looks only at the budgets that include them, and of the
+grants only one that pauses filtering lifts them, because the device does not know which website it is.
+
+The starter profiles each limit social and video apps and websites: `standard` to 120 minutes a day in soft mode,
 `strict` to 60 minutes, 20 opens and a 15-minute cool-down, and `focus` to 90 minutes with a 10-minute
 cool-down.
 
@@ -413,11 +421,11 @@ This has effects that are not faults:
 `crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
 Linux daemon sends it, with time in apps only from X11, Hyprland and sway sessions ([platforms](./platforms.md#linux)). Android, iOS, macOS,
 Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
-two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit:
+two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only:
 
 - `vigil.limit.reached`: a rule of a limit was reached, or the app was in use during blocked hours or a curfew. Sent
   once a day for each rule.
-- `vigil.limit.overridden`: the app stayed in use after that, whether the limit is `soft` or `strict`. Sent once for
+- `vigil.limit.overridden`: the app, or websites of the category, stayed in use after that, whether the limit is `soft` or `strict`. Sent once for
   each session and limit.
 
 A password manager, banking or health app is reported as `vigil.sensitive`, with its category and no domain. The
