@@ -18,6 +18,7 @@ use vigil_core::{
 use vigil_daemon::browser_link;
 use vigil_daemon::browsers::survey_browsers;
 use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
+use vigil_daemon::extension_setup::{ExtensionBrowser, setup_files};
 use vigil_daemon::macos::protection_tier_label;
 use vigil_daemon::state::read_saved;
 use vigil_daemon::status::{
@@ -76,6 +77,14 @@ fn default_device_name() -> String {
     format!("{}-workstation", default_platform())
 }
 
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum SetupFileKind {
+    /// The managed settings of the extension.
+    Settings,
+    /// The file that names the helper program.
+    Helper,
+}
+
 #[derive(Debug, Subcommand)]
 #[allow(clippy::large_enum_variant)] // There is one, and it is read once.
 enum Commands {
@@ -90,6 +99,31 @@ enum Commands {
         /// the user change it. Without this option each browser keeps its own.
         #[arg(long)]
         search_engine: Option<SearchEngine>,
+    },
+
+    /// Print the two files that let the browser extension open what the ally allows on this device: its managed
+    /// settings, with the keys to check with, and the file that names the helper program. Needs an enrolled
+    /// device and, for the state directory, root.
+    PrintExtensionSetup {
+        /// The browser to set up.
+        #[arg(long)]
+        browser: ExtensionBrowser,
+
+        /// ID of the extension, as `chrome://extensions` shows it. Firefox does not need it.
+        #[arg(long)]
+        extension_id: Option<String>,
+
+        /// Print only this file, without its path.
+        #[arg(long)]
+        file: Option<SetupFileKind>,
+
+        /// Path of the installed `vigil-browser-helper`.
+        #[arg(long, default_value = "/usr/libexec/vigil-browser-helper")]
+        helper_path: String,
+
+        /// State directory of the daemon.
+        #[arg(long, default_value = "/var/lib/vigil")]
+        state_dir: PathBuf,
     },
 
     /// Render the declarative `inet vigil` `nftables` ruleset for a policy file (TOML or JSON).
@@ -163,7 +197,8 @@ enum Commands {
         portal_url: Option<String>,
 
         /// Socket for the browser extension, which gets the grants and the time that were signed for this
-        /// device there. Any account of this computer can connect. Without it, no grant reaches the extension.
+        /// device there. Any account of this computer can connect. When omitted, `VIGIL_BROWSER_SOCKET` is read
+        /// from the environment. Without either, no grant reaches the extension.
         #[arg(long)]
         browser_socket: Option<PathBuf>,
 
@@ -299,6 +334,29 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             }
             Ok(ExitCode::SUCCESS)
         }
+        Commands::PrintExtensionSetup {
+            browser,
+            extension_id,
+            file,
+            helper_path,
+            state_dir,
+        } => {
+            let state = read_saved(&state_dir)
+                .map_err(|e| e.to_string())?
+                .ok_or_else(|| format!("no device is enrolled in {}", state_dir.display()))?;
+            let [settings, helper] =
+                setup_files(browser, extension_id.as_deref(), &state, &helper_path)?;
+            match file {
+                Some(SetupFileKind::Settings) => println!("{:#}", settings.content),
+                Some(SetupFileKind::Helper) => println!("{:#}", helper.content),
+                None => {
+                    for file in [settings, helper] {
+                        println!("=== {} ===\n{:#}", file.path, file.content);
+                    }
+                }
+            }
+            Ok(ExitCode::SUCCESS)
+        }
         Commands::RenderNft {
             policy,
             daemon_user,
@@ -364,7 +422,11 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 state_dir,
                 status_file,
                 portal_url,
-                browser_socket,
+                browser_socket: browser_socket.or_else(|| {
+                    std::env::var_os("VIGIL_BROWSER_SOCKET")
+                        .filter(|path| !path.is_empty())
+                        .map(PathBuf::from)
+                }),
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
             .await

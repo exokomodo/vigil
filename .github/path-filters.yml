@@ -17,6 +17,7 @@ rust: &rust
   - data/**
   - web/dist/**
   - web/src/app.ts
+  - browser-ext/manifest.json
   - scripts/e2e/**
 release:
   - *rust

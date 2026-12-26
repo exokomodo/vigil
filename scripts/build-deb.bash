@@ -6,8 +6,8 @@
 set -euo pipefail
 umask 022
 
-[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl ]] || {
-  echo "usage: $0 <directory with vigil-daemon and vigilctl> <output directory>" >&2
+[[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl && -x $1/vigil-browser-helper ]] || {
+  echo "usage: $0 <directory with vigil-daemon, vigilctl and vigil-browser-helper> <output directory>" >&2
   exit 2
 }
 bin=$(realpath "$1")
@@ -22,7 +22,7 @@ fail() {
   exit 1
 }
 
-binaries=("${bin}/vigil-daemon" "${bin}/vigilctl")
+binaries=("${bin}/vigil-daemon" "${bin}/vigilctl" "${bin}/vigil-browser-helper")
 export LC_ALL=C
 
 version=$(cargo pkgid -p vigil-daemon | sed 's/.*[#@]//')
@@ -52,10 +52,12 @@ trap 'rm -rf "${root}"' EXIT
 chmod 755 "${root}"
 share="${root}/usr/share/vigil-daemon"
 
-install -D -m 0755 -t "${root}/usr/bin" "${binaries[@]}"
+install -D -m 0755 -t "${root}/usr/bin" "${binaries[@]:0:2}"
+# Browsers start this one, not people.
+install -D -m 0755 -t "${root}/usr/libexec" "${binaries[2]}"
 # Release builds have none. Debug builds would make the package ten times as large.
 if grep -q '\.debug_info' <<<"$(readelf --sections --wide "${binaries[@]}")"; then
-  strip --strip-debug "${root}/usr/bin/"*
+  strip --strip-debug "${root}/usr/bin/"* "${root}/usr/libexec/"*
 fi
 install -D -m 0644 -t "${root}/usr/lib/systemd/system" "${templates}/vigil-daemon.service"
 unit="${root}/usr/lib/systemd/system/vigil-daemon.service"

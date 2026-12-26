@@ -65,7 +65,7 @@ the crate named in the section heading.
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
 | F-134 | Image and video search switches | Partial | `browser-ext/src/media-search.ts`. Managed settings of the extension, for [eight search engines](platforms.md#browser-extension). Not in the signed policy, and no other client has them |
-| F-135 | Exceptions in the browser extension | Partial | `browser-ext/src/daemon-link.ts`, `grants.ts`, `crates/vigil-daemon/src/browser_link.rs`. The extension checks the ally's signature [itself](platforms.md#browser-extension). Nothing installs the connection to the daemon yet, and single-use grants do not reach it (#260) |
+| F-135 | Exceptions in the browser extension | Partial | `browser-ext/src/daemon-link.ts`, `grants.ts`, `crates/vigil-daemon/src/browser_link.rs`. The extension checks the ally's signature [itself](platforms.md#browser-extension). An administrator [connects each browser by hand](../linux-hardening.md#exceptions-in-the-browser-extension). Linux only, and single-use grants do not reach it (#260) |
 
 ## Server (`crates/vigil-server`)
 

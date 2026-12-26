@@ -61,6 +61,7 @@ jobs:
           mkdir -p "$STAGE"
           cp "target/${{ matrix.target }}/release/vigil-server" "$STAGE/"
           cp "target/${{ matrix.target }}/release/vigil-daemon" "$STAGE/"
+          cp "target/${{ matrix.target }}/release/vigil-browser-helper" "$STAGE/"
           cp "target/${{ matrix.target }}/release/vigilctl" "$STAGE/"
           if [[ "${{ matrix.swift_menubar }}" == "true" ]]; then
             cp "shims/apple/.build/release/vigil-menubar" "$STAGE/"

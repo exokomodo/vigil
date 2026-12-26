@@ -1,0 +1,198 @@
+//! The two files that connect the browser extension with the daemon: its managed settings, with the keys that it
+//! checks grants with, and the file that tells the browser which helper program to start for it.
+
+use serde_json::{Value, json};
+
+use crate::state::DaemonState;
+
+/// The name that the extension asks the browser for.
+const HELPER_NAME: &str = "org.exokomodo.vigil";
+/// `browser_specific_settings.gecko.id` in `browser-ext/manifest.json`.
+const FIREFOX_EXTENSION_ID: &str = "vigil@exokomodo.org";
+
+/// A browser for which it is known where it reads both files on Linux.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+pub enum ExtensionBrowser {
+    /// Chromium.
+    Chromium,
+    /// Google Chrome.
+    Chrome,
+    /// Brave.
+    Brave,
+    /// Microsoft Edge.
+    Edge,
+    /// Firefox.
+    Firefox,
+}
+
+/// A file to write for a browser.
+#[derive(Debug, PartialEq, Eq)]
+pub struct SetupFile {
+    /// Where the browser reads it.
+    pub path: String,
+    /// What goes in it.
+    pub content: Value,
+}
+
+/// Chromium derives the ID of an extension from its key, or from its path if it was loaded unpacked.
+fn is_chromium_extension_id(id: &str) -> bool {
+    id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
+}
+
+/// The managed settings of the extension on the device in `state`, then the file for the helper at
+/// `helper_path`. `extension_id` is needed for every browser but Firefox, where it is fixed.
+///
+/// # Errors
+///
+/// Returns what is wrong with `extension_id`.
+pub fn setup_files(
+    browser: ExtensionBrowser,
+    extension_id: Option<&str>,
+    state: &DaemonState,
+    helper_path: &str,
+) -> Result<[SetupFile; 2], String> {
+    let keys = json!({
+        "device_id": state.device_id,
+        "ally_public_key": state.moderator_pk_b64,
+        "server_public_key": state.server_pk_b64,
+    });
+    let mut helper = json!({
+        "name": HELPER_NAME,
+        "description": "Vigil: carries signed exceptions from vigil-daemon to the extension",
+        "path": helper_path,
+        "type": "stdio",
+    });
+    let (settings_dir, helper_dir) = match browser {
+        ExtensionBrowser::Chromium => ("/etc/chromium", "/etc/chromium"),
+        ExtensionBrowser::Chrome => ("/etc/opt/chrome", "/etc/opt/chrome"),
+        // Brave has a directory of its own for policies only.
+        ExtensionBrowser::Brave => ("/etc/brave", "/etc/opt/chrome"),
+        ExtensionBrowser::Edge => ("/etc/opt/edge", "/etc/opt/edge"),
+        ExtensionBrowser::Firefox => {
+            helper["allowed_extensions"] = json!([FIREFOX_EXTENSION_ID]);
+            return Ok([
+                SetupFile {
+                    path: format!("/usr/lib/mozilla/managed-storage/{FIREFOX_EXTENSION_ID}.json"),
+                    content: json!({
+                        "name": FIREFOX_EXTENSION_ID,
+                        "description": "Settings of the Vigil extension",
+                        "type": "storage",
+                        "data": keys,
+                    }),
+                },
+                SetupFile {
+                    path: format!("/usr/lib/mozilla/native-messaging-hosts/{HELPER_NAME}.json"),
+                    content: helper,
+                },
+            ]);
+        }
+    };
+    let id = extension_id
+        .ok_or("this browser needs --extension-id. Its page chrome://extensions shows the ID")?;
+    if !is_chromium_extension_id(id) {
+        return Err(format!(
+            "'{id}' is not the ID of an extension, which is 32 letters from a to p"
+        ));
+    }
+    helper["allowed_origins"] = json!([format!("chrome-extension://{id}/")]);
+    Ok([
+        SetupFile {
+            path: format!("{settings_dir}/policies/managed/vigil-extension.json"),
+            content: json!({
+                "3rdparty": { "extensions": { id: keys } },
+                // Otherwise a user could put a program of their own in the place of the helper.
+                "NativeMessagingUserLevelHosts": false,
+            }),
+        },
+        SetupFile {
+            path: format!("{helper_dir}/native-messaging-hosts/{HELPER_NAME}.json"),
+            content: helper,
+        },
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use vigil_core::{ModeratorKeypair, ReleaseKeyHolders};
+
+    const ID: &str = "abcdefghijklmnopabcdefghijklmnop";
+    const HELPER: &str = "/usr/libexec/vigil-browser-helper";
+
+    fn state() -> DaemonState {
+        let ally = ModeratorKeypair::from_secret_bytes(&[0x11; 32]);
+        let holders = ReleaseKeyHolders::at_enrollment(vec![ally.public_key().clone()], 2);
+        DaemonState::new(
+            "dev_1".to_owned(),
+            "device-secret".to_owned(),
+            "offline-secret".to_owned(),
+            "ally-key".to_owned(),
+            "server-key".to_owned(),
+            holders.expect("holders"),
+        )
+    }
+
+    #[test]
+    fn a_chromium_browser_gets_the_keys_and_the_helper_for_this_extension_only() {
+        let [settings, helper] =
+            setup_files(ExtensionBrowser::Brave, Some(ID), &state(), HELPER).expect("files");
+        assert_eq!(
+            settings.path,
+            "/etc/brave/policies/managed/vigil-extension.json"
+        );
+        assert_eq!(
+            settings.content["3rdparty"]["extensions"][ID],
+            json!({ "device_id": "dev_1", "ally_public_key": "ally-key", "server_public_key": "server-key" })
+        );
+        assert_eq!(settings.content["NativeMessagingUserLevelHosts"], false);
+        assert_eq!(
+            helper.path,
+            "/etc/opt/chrome/native-messaging-hosts/org.exokomodo.vigil.json"
+        );
+        assert_eq!(helper.content["path"], HELPER);
+        assert_eq!(
+            helper.content["allowed_origins"],
+            json!([format!("chrome-extension://{ID}/")])
+        );
+    }
+
+    #[test]
+    fn firefox_needs_no_id_and_gets_the_one_in_the_manifest() {
+        let manifest = include_str!("../../../browser-ext/manifest.json");
+        let manifest: Value = serde_json::from_str(manifest).expect("json");
+        assert_eq!(
+            manifest["browser_specific_settings"]["gecko"]["id"],
+            FIREFOX_EXTENSION_ID
+        );
+        let [settings, helper] =
+            setup_files(ExtensionBrowser::Firefox, None, &state(), HELPER).expect("files");
+        assert_eq!(settings.content["name"], FIREFOX_EXTENSION_ID);
+        assert_eq!(settings.content["data"]["device_id"], "dev_1");
+        assert_eq!(
+            helper.content["allowed_extensions"],
+            json!([FIREFOX_EXTENSION_ID])
+        );
+    }
+
+    #[test]
+    fn a_missing_or_wrong_id_is_refused() {
+        for id in [
+            None,
+            Some(""),
+            Some("*"),
+            Some(FIREFOX_EXTENSION_ID),
+            Some(&ID[1..]),
+        ] {
+            setup_files(ExtensionBrowser::Chromium, id, &state(), HELPER).expect_err("no ID");
+        }
+    }
+
+    #[test]
+    fn no_secret_of_the_device_is_in_the_files() {
+        for browser in [ExtensionBrowser::Edge, ExtensionBrowser::Firefox] {
+            for file in setup_files(browser, Some(ID), &state(), HELPER).expect("files") {
+                assert!(!file.content.to_string().contains("secret"));
+            }
+        }
+    }
+}

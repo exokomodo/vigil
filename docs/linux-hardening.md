@@ -256,6 +256,27 @@ Verify inside browsers:
 - Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
 - Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
 
+### Exceptions in the Browser Extension
+
+The [browser extension](./architecture/platforms.md#browser-extension) blocks pages by itself, so it has to learn of a site that the Moderator allows. It gets the signed exceptions from the daemon and checks the signatures itself. No package installs the extension yet (#202), so install it first. Then, on an enrolled device:
+
+1. Set `VIGIL_BROWSER_SOCKET=/run/vigil/browser.sock` in `/etc/vigil/daemon.env` and run `sudo systemctl restart vigil-daemon`. Every account of the computer can then read the exceptions in force, with the reasons that the Moderator wrote.
+2. Write the two files that the browser needs. For Firefox:
+
+   ```sh
+   sudo install -d -m 0755 /usr/lib/mozilla/managed-storage /usr/lib/mozilla/native-messaging-hosts
+   sudo vigil-daemon print-extension-setup --browser firefox --file settings | sudo tee /usr/lib/mozilla/managed-storage/vigil@exokomodo.org.json
+   sudo vigil-daemon print-extension-setup --browser firefox --file helper | sudo tee /usr/lib/mozilla/native-messaging-hosts/org.exokomodo.vigil.json
+   ```
+
+   For `chromium`, `chrome`, `brave` and `edge`, add `--extension-id` with the ID that `chrome://extensions` shows. Without `--file`, the command prints both files with the paths to write them to.
+3. Restart the browser.
+
+- **Rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
+- **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
+- **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
+- **Snap and Flatpak browsers** may not start the helper. Nobody has tried them.
+
 ---
 
 ## 5. Declarative `nftables` (`inet vigil`) & Drift Watchdog

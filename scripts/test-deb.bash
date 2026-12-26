@@ -219,6 +219,18 @@ inside() {
   device=$(devices '.[0].id')
   wait_for "the firewall rules are in place" 10 rules
   sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
+  [[ ! -e /run/vigil/browser.sock ]] || fail "the socket for browsers is open without being asked for"
+
+  step "Connect the browser extension"
+  sed -i 's/^#VIGIL_BROWSER_SOCKET=/VIGIL_BROWSER_SOCKET=/' "${settings}"
+  systemctl restart "${unit}"
+  # The helper stays until its standard input ends, as with a browser.
+  signed_time() { sleep 1 | runuser -u nobody -- /usr/libexec/vigil-browser-helper | grep -qa '"server_unix_ts":[0-9]'; }
+  wait_for "an ordinary user gets the signed time through the helper" 30 signed_time
+  vigil-daemon print-extension-setup --browser firefox --file settings |
+    jq --exit-status --arg d "${device}" --arg k "$(cat moderator.pub)" \
+      '.data.device_id == $d and .data.ally_public_key == $k' >/dev/null || fail "the settings are for something else"
+  ok "the settings of the extension have the device and the key of the moderator"
 
   step "Try to switch it off as an ordinary user"
   local verb refusal
