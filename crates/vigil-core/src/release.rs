@@ -34,6 +34,12 @@ pub const MAX_COSIGNED_LIFETIME_SECS: u64 = 14 * 86_400;
 /// it, the holder of the only pinned key could add a second key of their own and release at once.
 pub const SOLE_HOLDER_DELAY_SECS: u64 = 14 * 86_400;
 
+/// Whether a device could never be released again once one of its key holders lost their key.
+#[must_use]
+pub const fn one_lost_key_locks_device(holders: usize, threshold: u32) -> bool {
+    holders <= threshold as usize
+}
+
 /// Why a release, a change of the key holders, or a set of key holders is refused.
 #[derive(Debug, thiserror::Error)]
 pub enum ReleaseError {
@@ -731,6 +737,23 @@ mod tests {
 
     fn pinned(keys: &[&ModeratorKeypair], threshold: u32) -> ReleaseKeyHolders {
         ReleaseKeyHolders::at_enrollment(public(keys), threshold).expect("holders")
+    }
+
+    #[test]
+    fn a_set_without_a_key_to_spare_is_named() {
+        for (holders, threshold, locks) in [
+            (1, 2, true),
+            (2, 2, true),
+            (3, 3, true),
+            (3, 2, false),
+            (16, 15, false),
+        ] {
+            assert_eq!(
+                one_lost_key_locks_device(holders, threshold),
+                locks,
+                "{threshold} of {holders}"
+            );
+        }
     }
 
     fn release() -> ReleaseGrant {

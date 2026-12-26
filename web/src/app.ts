@@ -42,6 +42,7 @@ import {
   tierBadgeHtml,
   timeHtml,
 } from "./readable.js";
+import { type ReleaseKeys, releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
@@ -69,16 +70,6 @@ interface DeviceSummary {
   active_policy_version: number;
   last_heartbeat_at: number | null;
   last_heartbeat_seq: number;
-}
-
-// Who can release a device, as the device last reported it.
-interface ReleaseKeys {
-  device_id: string;
-  reported_at: number | null;
-  version: number;
-  threshold: number;
-  holders: string[];
-  release_not_before: number;
 }
 
 interface AccessRequestSummary {
@@ -298,19 +289,8 @@ function summarizeKnownHtml(
 }
 
 function releaseBadge(device: DeviceSummary, keys: ReleaseKeys[]): string {
-  if (device.deadman_state === "unenrolled") return `<span class="badge badge-info">Released</span>`;
   const known = keys.find((k) => k.device_id === device.id);
-  if (!known || known.holders.length === 0) {
-    return `<span class="badge badge-warn">Release keys not reported</span>`;
-  }
-  if (known.holders.length < known.threshold) {
-    return `<span class="badge badge-bad">Cannot be released: only one key holder</span>`;
-  }
-  const needed = `Release needs ${known.threshold} of ${known.holders.length} key holders`;
-  if (known.release_not_before * 1000 > Date.now()) {
-    return `<span class="badge badge-warn">${needed}, from ${timeHtml(known.release_not_before)}</span>`;
-  }
-  return `<span class="badge badge-ok">${needed}</span>`;
+  return releaseKeysHtml(known, device.deadman_state === "unenrolled");
 }
 
 function triageBadgeClass(severity: string): string {

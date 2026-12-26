@@ -64,6 +64,9 @@ test("the settings hold the key that the moderator entered", async () => {
     `VIGIL_SERVER_URL=${ORIGIN}\nVIGIL_MODERATOR_PK=${OWN}\nVIGIL_RELEASE_HOLDERS=${KIM},${LEE}\nVIGIL_ENROLLMENT_TOKEN=enr_made-up`
   );
   assert.ok(!settingsHtml(settings).includes("Nobody else can help"));
+  assert.ok(!settingsHtml(settings).includes("loses their key"));
+  const two = await prepare(page(TOKEN), { others: KIM });
+  assert.match(settingsHtml(two), /Only two people can release this device[\s\S]*add a third person/);
   assert.ok(!JSON.stringify(seen.said).includes("enr_made-up"));
   assert.match(settingsHtml(await prepare(page(TOKEN))), /Nobody else can help/);
 });

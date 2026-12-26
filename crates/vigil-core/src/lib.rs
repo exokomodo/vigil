@@ -171,8 +171,8 @@ pub use quic::{
 pub use release::{
     CosignedEnvelope, CosignedKind, KEY_HOLDERS_DOMAIN_PREFIX, KeyHolderChange, KeySignature,
     MAX_COSIGNED_LIFETIME_SECS, MIN_RELEASE_THRESHOLD, RELEASE_DOMAIN_PREFIX, ReleaseError,
-    ReleaseGrant, ReleaseKeyHolders, SOLE_HOLDER_DELAY_SECS, verify_key_holder_change,
-    verify_release,
+    ReleaseGrant, ReleaseKeyHolders, SOLE_HOLDER_DELAY_SECS, one_lost_key_locks_device,
+    verify_key_holder_change, verify_release,
 };
 pub use search_engines::allowed_engines_without_safesearch;
 pub use silence_limits::{
