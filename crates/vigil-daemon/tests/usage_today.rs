@@ -108,6 +108,14 @@ async fn the_named_account_gets_the_time_by_category() {
         }
     }
 
+    for (kind, inside) in [("ring", "stroke-dasharray"), ("chart", ">browsers<")] {
+        let picture = usage_today(&socket, &["--svg", kind]).await;
+        let picture = String::from_utf8(picture.stdout).expect("text");
+        assert!(picture.starts_with("<svg "), "{picture}");
+        assert!(picture.contains(inside), "{picture}");
+        assert!(!picture.contains("firefox"), "{picture}");
+    }
+
     let old = UsageToday {
         as_of_unix_ts: now() - 600,
         ..today
@@ -138,6 +146,10 @@ async fn a_daemon_that_does_not_answer_is_an_error() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let socket = tmp.path().join("usage.sock");
     assert!(error_of(&usage_today(&socket, &[]).await).contains("no answer from the daemon"));
+    let picture = usage_today(&socket, &["--svg", "ring"]).await;
+    assert!(!picture.status.success());
+    let picture = String::from_utf8(picture.stdout).expect("text");
+    assert!(picture.contains(">?</text>"), "{picture}");
     // It listens and says nothing.
     let _listener = listen(&socket).expect("listen");
     assert!(error_of(&usage_today(&socket, &[]).await).contains("no answer from the daemon"));
