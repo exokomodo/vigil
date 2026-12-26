@@ -1,6 +1,6 @@
 // The user suggests something to block, and an ally answers. A suggestion changes no rules by itself: the ally
 // adds it with vigilctl and signs with their own key. It has nothing to do with requests for access.
-import { choiceWithId, knownChoices } from "./block-choices.js";
+import { askFirstHtml, choiceWithId, knownChoices } from "./block-choices.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
@@ -146,11 +146,17 @@ export function setupOwnSuggestions(page) {
     const form = find("user-suggest-form");
     const choice = find("user-suggest-choice");
     const note = find("user-suggest-note");
+    const askFirst = find("user-suggest-ask-first");
     const submitButton = find("user-suggest-btn");
     const result = find("user-suggest-result");
     const list = find("user-suggestions-list");
     let userId = null;
     let latestLoad = 0;
+    choice.addEventListener("change", showAskFirst);
+    function showAskFirst() {
+        const chosen = choiceWithId(choice.value);
+        askFirst.innerHTML = chosen ? askFirstHtml(chosen) : "";
+    }
     async function show(shownUser) {
         const thisLoad = ++latestLoad;
         userId = shownUser;
@@ -159,6 +165,7 @@ export function setupOwnSuggestions(page) {
         choice.innerHTML = `<option value="">${choices.length > 0 ? "Choose one…" : "Not loaded"}</option>${choiceOptionsHtml(choices)}`;
         if (choices.some(({ id }) => id === previous))
             choice.value = previous;
+        showAskFirst();
         submitButton.disabled = choices.length === 0;
         list.innerHTML = `<p class="muted">Loading your suggestions…</p>`;
         try {
@@ -181,6 +188,7 @@ export function setupOwnSuggestions(page) {
     }
     function clear() {
         form.reset();
+        showAskFirst();
         result.hidden = true;
     }
     async function submit() {
@@ -296,6 +304,11 @@ export function setupSuggestionAnswers(page) {
             textEl("p", `Only you can add this, with your signing key. If one of ${person.display_name}'s devices has rules of its own, change those too.`),
             steps,
         ];
+        if (choice.ask_first) {
+            const askFirst = document.createElement("div");
+            askFirst.innerHTML = askFirstHtml(choice);
+            parts.unshift(askFirst);
+        }
         const command = newRulesCommand(choice, person.id);
         if (command !== null) {
             parts.push(textEl("p", "If there are no rules yet, this command writes the first ones, from the standard starter profile with this choice. Then go on with step 2. Do not use it to replace rules, because it leaves out what you changed in them."), codeBox(command));

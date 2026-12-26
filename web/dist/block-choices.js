@@ -40,7 +40,8 @@ function listHtml(choice) {
         ? `<span class="badge badge-ok">List available</span>`
         : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
 }
-function askFirstHtml(choice) {
+/** The question to settle before the rules are signed, or nothing if the choice has none. */
+export function askFirstHtml(choice) {
     return choice.ask_first ? `<p><strong>Ask first:</strong> ${escapeHtml(choice.ask_first)}</p>` : "";
 }
 function nameInRules(choice) {
