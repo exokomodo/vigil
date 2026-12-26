@@ -1938,6 +1938,7 @@ dependencies = [
  "thiserror",
  "tokio",
  "toml",
+ "uuid",
  "vigil-core",
  "vigil-server",
  "zeroize",
