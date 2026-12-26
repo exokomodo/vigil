@@ -1,7 +1,7 @@
 // The part of an access request in which a moderator pastes a grant that they signed with vigilctl.
 import { approveRequest } from "./answer-request.js";
+import { button, textEl } from "./elements.js";
 import { readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
-import { button, textEl } from "./held-passcodes.js";
 const CANNOT_GRANT = "This request asks for something that Vigil does not know how to grant, so it cannot be approved here.";
 const ENDS_PROTECTION = "Approving this would remove Vigil from the device, so it cannot be done here.";
 function commandBox(command, page) {

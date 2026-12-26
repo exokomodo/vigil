@@ -1,9 +1,9 @@
 // Publishes rules that a moderator signed with vigilctl, and the compiled list of sites that they name.
 // The devices check the signature and the list again. Nothing here takes a private key.
 import { categoryNames } from "./block-choices.js";
+import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
-import { textEl } from "./held-passcodes.js";
 import { canModeratorAct, localTime } from "./readable.js";
 // What the server takes at most.
 const LARGEST_RULES = 2 * 1024 * 1024;

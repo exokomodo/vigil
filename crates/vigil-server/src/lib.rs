@@ -28,10 +28,12 @@ pub mod metrics;
 pub mod notify;
 pub mod pauses;
 mod policy_compare;
+pub mod public_address;
 pub mod rate_limit;
 pub mod refusals;
 pub mod release;
 pub mod reported;
+mod request_page;
 pub mod time_use;
 pub mod usage;
 pub mod web;
@@ -52,6 +54,7 @@ use crate::email_alerts::EmailCodes;
 use crate::login::PasswordChecker;
 use crate::metrics::{MetricsToken, ServerMetrics};
 use crate::notify::AlertDispatcher;
+use crate::public_address::PublicAddress;
 use crate::rate_limit::{RateLimiter, SharedCounters};
 use crate::refusals::RefusalLog;
 use crate::usage::DEFAULT_USAGE_RETENTION_DAYS;
@@ -90,6 +93,8 @@ pub struct AppState {
     pub metrics: ServerMetrics,
     /// Token that `GET /api/v1/metrics` requires. Without one, the route is off.
     pub metrics_token: Option<MetricsToken>,
+    /// Where people reach this server. Without it, alerts have no link.
+    pub public_address: Option<PublicAddress>,
 }
 
 impl AppState {
@@ -130,6 +135,7 @@ impl AppState {
             cross_check_rules: Arc::new(CrossCheckRules::bundled()),
             metrics,
             metrics_token: None,
+            public_address: None,
         }
     }
 
@@ -172,6 +178,13 @@ impl AppState {
     #[must_use]
     pub fn with_metrics_token(mut self, token: MetricsToken) -> Self {
         self.metrics_token = Some(token);
+        self
+    }
+
+    /// Put links to `address` in alerts.
+    #[must_use]
+    pub fn with_public_address(mut self, address: PublicAddress) -> Self {
+        self.public_address = Some(address);
         self
     }
 

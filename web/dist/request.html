@@ -1,0 +1,44 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Answer a request · Vigil</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">Answer a request</p>
+      </div>
+      <a href="/">Open the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="request-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript.</p></noscript>
+
+    <form id="login-form" method="post" class="card form-stack">
+      <h2>Sign in</h2>
+      <label>Email <input id="login-email" name="username" type="email" autocomplete="username" required /></label>
+      <label>Password <input id="login-password" name="password" type="password" autocomplete="current-password" required /></label>
+      <button type="submit" class="btn btn-primary">Sign In</button>
+    </form>
+
+    <div id="request-session" hidden>
+      <div id="request-details"></div>
+      <div id="request-session-actions" class="actions"></div>
+      <p class="muted">The people you support can see on which days you opened their record, but not at what time.</p>
+    </div>
+  </main>
+
+  <script type="module" src="/assets/request-page.js"></script>
+</body>
+</html>

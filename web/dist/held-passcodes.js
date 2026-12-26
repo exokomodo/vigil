@@ -1,6 +1,7 @@
 // Guides a moderator through creating, setting and recording a passcode that the user must not know.
 // The passcode is only in memory and in one element of the page. Never put it in a request, a URL,
 // storage, a log or an input: a password manager could offer a saved input value at sign-in.
+import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { createPasscode } from "./passcode.js";
 import { isoTime, localDay, timeTitle } from "./readable.js";
@@ -454,26 +455,9 @@ function find(id) {
     }
     return el;
 }
-export function textEl(tag, text, className = "") {
-    const el = document.createElement(tag);
-    el.textContent = text;
-    el.className = className;
-    return el;
-}
 function bulletList(items) {
     const el = document.createElement("ul");
     el.append(...items.map((item) => textEl("li", item)));
-    return el;
-}
-export function button(label, action, isPrimary = false) {
-    const el = textEl("button", label, isPrimary ? "btn btn-primary" : "btn");
-    el.type = "button";
-    el.addEventListener("click", () => {
-        if (el.getAttribute("aria-busy") === "true")
-            return;
-        el.setAttribute("aria-busy", "true");
-        void Promise.resolve(action()).finally(() => el.removeAttribute("aria-busy"));
-    });
     return el;
 }
 function dayEl(ts) {

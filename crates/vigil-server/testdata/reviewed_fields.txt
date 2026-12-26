@@ -200,6 +200,7 @@ field AlertChannelRecord.min_severity: String
 field AlertChannelRecord.moderator_id: String
 field AlertMessage.body: String
 field AlertMessage.device_id: String
+field AlertMessage.link: Option<String>
 field AlertMessage.metadata: serde_json::Value
 field AlertMessage.title: String
 field AlertMessage.user_id: String
@@ -615,6 +616,9 @@ field ReleaseKeyStatus.holders: Vec<String>
 field ReleaseSyncResponse.key_holder_change: Option<serde_json::Value>
 field ReleaseSyncResponse.release: Option<serde_json::Value>
 field ReportedAnalysisState.0: String
+field RequestPageResp.device_name: String
+field RequestPageResp.moderator_id: String
+field RequestPageResp.user_name: String
 field ResolveRequestResp.grant_id: Option<String>
 field ResolveRequestResp.request_id: String
 field ResolveRequestResp.status: String

@@ -182,6 +182,8 @@ pub enum AlertDetails {
     AccessRequest {
         /// Server-generated request ID.
         request_id: String,
+        /// The page of the request, if the operator set the server's public address.
+        link: Option<String>,
     },
     /// A check-in was posted.
     CheckIn {
@@ -242,7 +244,9 @@ impl AlertDetails {
                 "silent_secs": silent_secs,
                 "gateway_grace_sec": gateway_grace_sec,
             }),
-            Self::AccessRequest { request_id } => serde_json::json!({ "request_id": request_id }),
+            Self::AccessRequest { request_id, .. } => {
+                serde_json::json!({ "request_id": request_id })
+            }
             Self::CheckIn { check_in_id } => serde_json::json!({ "check_in_id": check_in_id }),
             Self::HeldPasscode {
                 holder_id,
@@ -256,10 +260,20 @@ impl AlertDetails {
         const SIGN_IN: &str = "Sign in to the Vigil console to read the details.";
         match self {
             Self::WeeklyTimeUse { summary, .. } => format!("{summary}\n\n{SIGN_IN}"),
+            Self::AccessRequest {
+                link: Some(link), ..
+            } => format!("{SIGN_IN}\n{link}"),
             Self::Test => {
                 "Someone pressed the test button. Nothing happened on a device.".to_owned()
             }
             _ => SIGN_IN.to_owned(),
+        }
+    }
+
+    fn link(&self) -> Option<String> {
+        match self {
+            Self::AccessRequest { link, .. } => link.clone(),
+            _ => None,
         }
     }
 }
@@ -285,6 +299,9 @@ pub struct AlertMessage {
     pub timestamp: u64,
     /// The fields of [`AlertDetails`] as JSON.
     pub metadata: serde_json::Value,
+    /// The page that a tap on the alert opens. It is in the body too.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub link: Option<String>,
 }
 
 impl AlertMessage {
@@ -308,6 +325,7 @@ impl AlertMessage {
             body: details.body(),
             timestamp,
             metadata: details.metadata(),
+            link: details.link(),
         }
     }
 
@@ -593,6 +611,9 @@ impl Notifier for NtfyNotifier {
             .header("Tags", tags)
             .body(ntfy_body(alert));
 
+        if let Some(ref link) = alert.link {
+            req = req.header("Click", link);
+        }
         if let Some(ref token) = self.bearer_token {
             req = req.header("Authorization", format!("Bearer {token}"));
         }

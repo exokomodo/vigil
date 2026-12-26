@@ -24,6 +24,11 @@ const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js"
 const READABLE_JS: &str = include_str!("../../../web/dist/readable.js");
 const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
+const REQUEST_PAGE_HTML: &str = include_str!("../../../web/dist/request.html");
+const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
+const REQUEST_DETAILS_JS: &str = include_str!("../../../web/dist/request-details.js");
+const SERVER_REQUEST_JS: &str = include_str!("../../../web/dist/server-request.js");
+const ELEMENTS_JS: &str = include_str!("../../../web/dist/elements.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
 const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
@@ -64,6 +69,16 @@ pub async fn index() -> Response {
     (
         [(header::CONTENT_SECURITY_POLICY, CONSOLE_CSP)],
         Html(INDEX_HTML),
+    )
+        .into_response()
+}
+
+/// Serve the page for one access request. It is the same for every ID: the page asks for the request itself,
+/// with the session of the moderator, so opening the address says nothing about whether the request exists.
+pub async fn request_page() -> Response {
+    (
+        [(header::CONTENT_SECURITY_POLICY, CONSOLE_CSP)],
+        Html(REQUEST_PAGE_HTML),
     )
         .into_response()
 }
@@ -227,4 +242,24 @@ pub async fn key_setup_js() -> Response {
 /// Serve the compiled script that reads and writes the text form of a signing key.
 pub async fn key_text_js() -> Response {
     script(KEY_TEXT_JS)
+}
+
+/// Serve the script of the page for one access request.
+pub async fn request_page_js() -> Response {
+    script(REQUEST_PAGE_JS)
+}
+
+/// Serve the module that puts an access request and its answer into words.
+pub async fn request_details_js() -> Response {
+    script(REQUEST_DETAILS_JS)
+}
+
+/// Serve the module that sends requests to this server.
+pub async fn server_request_js() -> Response {
+    script(SERVER_REQUEST_JS)
+}
+
+/// Serve the module that creates elements from plain text.
+pub async fn elements_js() -> Response {
+    script(ELEMENTS_JS)
 }

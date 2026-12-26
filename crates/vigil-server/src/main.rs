@@ -19,6 +19,7 @@ use vigil_server::keys::{
 };
 use vigil_server::metrics::{METRICS_TOKEN_ENV, MetricsToken};
 use vigil_server::notify::AlertDispatcher;
+use vigil_server::public_address::PublicAddress;
 use vigil_server::usage::DEFAULT_USAGE_RETENTION_DAYS;
 use vigil_server::{AppState, build_app};
 
@@ -71,6 +72,12 @@ struct Args {
     /// instead. With neither, moderators can only use mail accounts of their own.
     #[arg(long, value_name = "PATH")]
     mail_account_file: Option<PathBuf>,
+
+    /// Address at which moderators open this server, such as `https://vigil.example.org`. The alert for an
+    /// access request then links to its page. Must be https, or http for a loopback address. Without it,
+    /// alerts have no link.
+    #[arg(long, value_name = "URL")]
+    public_address: Option<PublicAddress>,
 
     /// DNS queries that `/dns-query` answers per minute for one source address. Behind a reverse proxy
     /// that is the address of the proxy, so all clients share this number. 0 answers none.
@@ -195,6 +202,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     .map_err(|err| err.to_string())?
     {
         state = state.with_metrics_token(token);
+    }
+    if let Some(address) = args.public_address {
+        state = state.with_public_address(address);
     }
     let mail_account = MailAccount::from_operator(
         std::env::var_os(MAIL_ACCOUNT_ENV),
