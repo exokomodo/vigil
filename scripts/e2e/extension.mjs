@@ -263,9 +263,11 @@ const CONTENTS = new Map([
 const posted = [];
 
 const server = createServer(async (request, response) => {
-  if (request.url === "/found") posted.push((await request.toArray()).join(""));
+  // Firefox gives the whole address, because the server is its proxy.
+  const { pathname } = new URL(request.url, "http://page.test");
+  if (pathname === "/found") posted.push((await request.toArray()).join(""));
   response.setHeader("content-type", "text/html");
-  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${CONTENTS.get(new URL(request.url, "http://page.test").pathname) ?? ""}`);
+  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${CONTENTS.get(pathname) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
