@@ -114,7 +114,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and dating-hookup categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps to 1 hour, 20 opens a day and a 15-minute cool-down.".to_owned(),
+            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and explicit-forums categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps to 1 hour, 20 opens a day and a 15-minute cool-down.".to_owned(),
             safesearch_summary: "Strict All Providers + Explicit Search Screening".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,

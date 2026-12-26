@@ -4,6 +4,7 @@
 
 pub mod antibypass;
 pub mod app_limits;
+pub mod block_choices;
 pub mod blocklist;
 pub mod browsers;
 pub mod categories;
@@ -47,6 +48,7 @@ pub use app_limits::{
     MAX_LIMIT_ID_LEN, MAX_LIMIT_SCHEDULES, MAX_OPENS_PER_DAY, PolicyLimitError,
     check_policy_limits,
 };
+pub use block_choices::{BlockChoice, BlockChoices};
 pub use blocklist::{
     BLOCKLIST_ENTRY_LEN, BLOCKLIST_HEADER_LEN, BLOCKLIST_MAGIC, Blocklist, BlocklistBuilder,
     BlocklistError, BlocklistRef, ENTRY_KIND_EXACT, ENTRY_KIND_WILDCARD, MAX_BLOCKLIST_CATEGORIES,

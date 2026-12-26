@@ -1,5 +1,6 @@
 //! `vigilctl` — Operator and Moderator CLI for Vigil.
 
+mod block_choices;
 mod fetch_lists;
 mod key_command;
 mod release;
@@ -66,6 +67,11 @@ enum Commands {
         #[arg(long)]
         policy_id: Option<String>,
 
+        /// Block this as well, such as `gambling`. `vigilctl block-choices` lists what there is. Can be
+        /// given more than once.
+        #[arg(long, value_name = "CHOICE")]
+        block: Vec<String>,
+
         /// Validity duration in days (minimum `1`).
         #[arg(long, default_value_t = 90)]
         ttl_days: u64,
@@ -82,6 +88,9 @@ enum Commands {
         #[arg(long)]
         out: Option<PathBuf>,
     },
+
+    /// Show what a policy can block, in plain words, and whether there is a recommended list for it.
+    BlockChoices,
 
     /// Canonicalize (RFC 8785 JCS) and sign an unlock/exception grant for a device.
     SignGrant {
@@ -425,6 +434,7 @@ fn run(cli: Cli) -> Result<(), String> {
             user_id,
             device_id,
             policy_id,
+            block,
             ttl_days,
             issued_at,
             format,
@@ -434,11 +444,13 @@ fn run(cli: Cli) -> Result<(), String> {
             user_id: &user_id,
             device_id: device_id.as_deref(),
             policy_id: policy_id.as_deref(),
+            block: &block,
             ttl_days,
             issued_at,
             format: &format,
             out: out.as_deref(),
         }),
+        Commands::BlockChoices => block_choices::print(),
         Commands::SignGrant {
             device_id,
             scope,
@@ -565,6 +577,7 @@ struct InitPolicyArgs<'a> {
     user_id: &'a str,
     device_id: Option<&'a str>,
     policy_id: Option<&'a str>,
+    block: &'a [String],
     ttl_days: u64,
     issued_at: Option<u64>,
     format: &'a str,
@@ -580,7 +593,7 @@ fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
     let seq = ID_SEQ.fetch_add(1, Ordering::Relaxed);
     let generated_id = format!("pol_{}_{issued_at}_{seq}", kind.as_str());
     let policy_id = args.policy_id.unwrap_or(&generated_id);
-    let bundle = build_starter_policy(
+    let mut bundle = build_starter_policy(
         kind,
         policy_id,
         args.user_id,
@@ -588,6 +601,7 @@ fn cmd_init_policy(args: &InitPolicyArgs<'_>) -> Result<(), String> {
         issued_at,
         args.ttl_days,
     );
+    block_choices::add(&mut bundle.categories.deny, args.block)?;
 
     let rendered = match args.format.trim().to_ascii_lowercase().as_str() {
         "toml" => toml::to_string_pretty(&bundle)

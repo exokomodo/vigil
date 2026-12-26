@@ -27,7 +27,7 @@ the crate named in the section heading.
 | F-009 | Layered policy inheritance | Partial | `src/policy.rs` (`merge_policy_layers`). Library only |
 | F-010 | Clock-tamper detection | Implemented | `src/clock.rs`. The Linux daemon saves the latest trusted time |
 | F-011 | Offline break-glass codes | Partial | `src/offline.rs`. No daemon command to enter one |
-| F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs` |
+| F-012 | Starter profiles (`standard`, `strict`, `focus`) | Implemented | `src/profiles.rs`. `vigilctl block-choices` describes in plain words what a policy can block, from `data/block-choices.toml`, and `vigilctl init-policy --block` adds a choice to a starter policy. The console still shows the names of the categories |
 | F-013 | Configurable limits for any app or category | Partial | `apps.limits` in `src/policy.rs`, bounds in `src/app_limits.rs`, presets in `src/profiles.rs`. The server and `vigilctl sign-policy` refuse limits outside the bounds. `crates/vigil-daemon/src/app_limits.rs` measures limits on Linux from the samples of the focused app (F-111), keeps the day's counts across restarts and reports limits reached and gone past. No device enforces them: a limit closes no app. The daemon sorts apps only into browsers, finance, health and system, so a limit on another category, such as those of the starter profiles, covers no app yet. The console lists the signed limits for the user and their moderators |
 
 ## Linux client (`crates/vigil-daemon`)
