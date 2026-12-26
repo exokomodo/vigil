@@ -2,6 +2,7 @@
 //
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 import { helpFor } from "./help.js";
+import { describeReason } from "./reason.js";
 const params = new URLSearchParams(window.location.search);
 const hostEl = document.getElementById("blocked-host");
 const reasonEl = document.getElementById("blocked-reason");
@@ -13,7 +14,7 @@ if (hostEl) {
     hostEl.textContent = params.get("host") || "unknown";
 }
 if (reasonEl) {
-    reasonEl.textContent = params.get("reason") || "policy_rule";
+    reasonEl.textContent = describeReason(params.get("reason"));
 }
 if (detailEl) {
     detailEl.textContent = params.get("detail") || "blocked";
