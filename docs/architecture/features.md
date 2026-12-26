@@ -64,6 +64,7 @@ the crate named in the section heading.
 | F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. Only adds shields. No curfews, no release and no app around it |
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |
 | F-049 | Browser URL-path and search filtering | Implemented | `browser-ext/src/filter.ts`. Reads managed settings, not signed policy |
+| F-134 | Image and video search switches | Partial | `browser-ext/src/media-search.ts`. Managed settings of the extension, for [eight search engines](platforms.md#browser-extension). Not in the signed policy, and no other client has them |
 
 ## Server (`crates/vigil-server`)
 

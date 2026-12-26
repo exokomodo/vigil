@@ -259,7 +259,7 @@ check/browser-ext/package: node_modules/.package-lock.json build/browser-ext ## 
 	# the package and a new signing key beside the directory, hence the copy.
 	copy="$$(mktemp -d)"
 	mkdir "$$copy/browser-ext"
-	cp -R browser-ext/manifest.json browser-ext/managed_schema.json browser-ext/blocked.html browser-ext/dist "$$copy/browser-ext/"
+	cp -R browser-ext/manifest.json browser-ext/managed_schema.json browser-ext/blocked.html browser-ext/pictures.css browser-ext/dist "$$copy/browser-ext/"
 	"$(CHROME)" --headless --user-data-dir="$$copy/profile" --pack-extension="$$copy/browser-ext"
 	test -s "$$copy/browser-ext.crx"
 	echo "Chrome accepts the extension."

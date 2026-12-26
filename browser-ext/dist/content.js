@@ -20,11 +20,15 @@ function guardDocument() {
         window.stop();
         window.location.replace(blockedUrl);
     };
+    // For pictures.css.
+    const hidePictures = (on) => void root?.toggleAttribute("data-vigil-hide-pictures", on);
     hide();
     chrome.runtime.sendMessage({ type: "vigil:check_document" }, (resp) => {
         if (chrome.runtime.lastError || resp?.blockedUrl === undefined)
             return;
         if (resp.blockedUrl === null) {
+            // Before anything is shown.
+            hidePictures(resp.hidePictures === true);
             root?.style.removeProperty("visibility");
         }
         else {
@@ -34,6 +38,9 @@ function guardDocument() {
     chrome.runtime.onMessage.addListener((msg) => {
         if (msg.type === "vigil:block_frame" && msg.blockedUrl) {
             block(msg.blockedUrl);
+        }
+        else if (msg.type === "vigil:hide_pictures") {
+            hidePictures(msg.hidePictures === true);
         }
     });
 }

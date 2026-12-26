@@ -52,7 +52,8 @@ class Browser {
         "--no-first-run",
         "--disable-gpu",
         "--disable-background-networking",
-        "--disable-features=HttpsUpgrades",
+        // The web server of this test has no certificates.
+        "--disable-features=HttpsUpgrades,HttpsFirstBalancedModeAutoEnable",
         "--remote-debugging-port=0",
         `--user-data-dir=${browser.profile}`,
         `--host-resolver-rules=MAP * 127.0.0.1:${port}`,
@@ -149,6 +150,7 @@ const SETTINGS = {
   url_path_deny: ["/blocked-path/"],
   custom_search_terms: ["forbidden words"],
   search_query_deny_lists: ["cc0-gambling-terms-v1"],
+  block_image_search: true,
 };
 
 const CHECKS = {
@@ -185,6 +187,28 @@ const CHECKS = {
     await other.assertBlocked("search_query_keyword_deny");
     await until("the block page has run its script", () => other.eval("document.readyState === 'complete'"));
     assert.equal(await other.eval(shownPlaces), "");
+  },
+
+  async "image search is blocked, and pictures among other results are hidden"(browser) {
+    // Browsers insist on HTTPS for most of the other search engines.
+    const engine = "http://search.yahoo.co.jp";
+    await (await browser.open(`${engine}/image/search?p=lighthouse`)).assertBlocked("image_search_deny");
+    const visibility = `getComputedStyle(document.querySelector("img")).visibility`;
+    const page = `${engine}/search?p=lighthouse`;
+    const results = await browser.open(page);
+    await results.assertShown(page);
+    assert.equal(await results.eval(visibility), "hidden");
+
+    // Yandex hides pictures only below /search, and a page can go there without loading a new document.
+    const home = await browser.open("http://yandex.ru/");
+    await home.assertShown("http://yandex.ru/");
+    assert.equal(await home.eval(visibility), "visible");
+    await home.eval("history.pushState(null, '', '/search/')");
+    await until("the pictures are hidden", async () => (await home.eval(visibility)) === "hidden");
+
+    const other = await browser.open("http://fine.test/");
+    await other.assertShown("http://fine.test/");
+    assert.equal(await other.eval(visibility), "visible");
   },
 
   async "an address that a page gives itself is judged"(browser) {
@@ -251,7 +275,7 @@ const FRAMES = new Map([
 
 const server = createServer((request, response) => {
   response.setHeader("content-type", "text/html");
-  response.end(`<!doctype html><title>page</title><p id="page">page</p>${FRAMES.get(request.url) ?? ""}`);
+  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${FRAMES.get(request.url) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 

@@ -169,6 +169,8 @@ export interface ExtensionPolicy {
   search_query_deny_lists?: string[];
   custom_search_terms?: string[];
   dom_safe_mode_selectors?: string[];
+  block_image_search?: boolean;
+  block_video_search?: boolean;
 }
 
 export interface ClockContext {

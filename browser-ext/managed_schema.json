@@ -35,6 +35,14 @@
       "items": { "type": "string" },
       "description": "Additional Moderator-configured search query deny terms."
     },
+    "block_image_search": {
+      "type": "boolean",
+      "description": "Block image search on the search engines the extension knows, and hide pictures on their result pages."
+    },
+    "block_video_search": {
+      "type": "boolean",
+      "description": "Block video search on the search engines the extension knows."
+    },
     "dom_safe_mode_selectors": {
       "type": "array",
       "items": { "type": "string" },

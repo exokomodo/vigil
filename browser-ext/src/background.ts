@@ -5,9 +5,15 @@
 // navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
 // Zero page content or screenshots are ever captured.
 
-import { collectSafeModeSelectors, evaluateUrl, type ExtensionPolicy } from "./filter.js";
+import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents, type ExtensionPolicy } from "./filter.js";
+import { hidesPictures, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
+
+/** What content.ts of one frame is told. */
+type FrameMessage =
+  | { type: "vigil:block_frame"; blockedUrl: string }
+  | { type: "vigil:hide_pictures"; hidePictures: boolean };
 
 interface NavigationDetails {
   tabId: number;
@@ -65,7 +71,7 @@ declare const chrome: {
     update(tabId: number, props: { url: string }): void;
     sendMessage(
       tabId: number,
-      message: { type: string; blockedUrl: string },
+      message: FrameMessage,
       options: { frameId: number },
       cb: () => void,
     ): void;
@@ -107,22 +113,30 @@ async function blockedUrlFor(url: string): Promise<string | null> {
   }
   const current = await policy;
   // The extension has no way to verify a grant, so it accepts none.
-  const decision = current
-    ? evaluateUrl(url, current)
-    : {
-        allowed: false,
-        host: new URL(url).hostname,
-        reason: "policy_unreadable",
-        detail: "managed settings",
-      };
-  if (decision.allowed) {
-    return null;
+  if (!current) {
+    return blockPage(new URL(url).hostname, "policy_unreadable", "managed settings");
   }
+  const decision = evaluateUrl(url, current);
+  if (!decision.allowed) {
+    return blockPage(decision.host, decision.reason, decision.detail);
+  }
+  const mediaSearch = judgeMediaSearch(parseUrlComponents(url), current);
+  return mediaSearch && blockPage(decision.host, mediaSearch.reason, mediaSearch.detail);
+}
+
+function blockPage(host: string, reason: string, detail: string): string {
   const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
-  blockedUrl.searchParams.set("host", decision.host);
-  blockedUrl.searchParams.set("reason", decision.reason);
-  blockedUrl.searchParams.set("detail", decision.detail);
+  blockedUrl.searchParams.set("host", host);
+  blockedUrl.searchParams.set("reason", reason);
+  blockedUrl.searchParams.set("detail", detail);
   return blockedUrl.toString();
+}
+
+/** What a document that asks for itself is told: the page to show in its place, or how to show it. */
+async function checkDocument(url: string): Promise<{ blockedUrl: string | null; hidePictures: boolean }> {
+  const blockedUrl = await blockedUrlFor(url);
+  const current = await policy;
+  return { blockedUrl, hidePictures: current !== null && hidesPictures(parseUrlComponents(url), current) };
 }
 
 /** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
@@ -152,14 +166,22 @@ async function blockRouteChange(details: NavigationDetails): Promise<void> {
   }
   const blockedUrl = await blockedUrlFor(details.url);
   if (blockedUrl) {
-    chrome.tabs.sendMessage(
-      details.tabId,
-      { type: "vigil:block_frame", blockedUrl },
-      { frameId: details.frameId },
-      // Reading the error marks it as handled. The frame is gone when there is one.
-      () => void chrome.runtime.lastError,
-    );
+    tellFrame(details, { type: "vigil:block_frame", blockedUrl });
   }
+}
+
+/** Such a page may have become one of search results, or stopped being one. */
+async function updatePictures(details: NavigationDetails): Promise<void> {
+  const current = await policy;
+  if (current?.block_image_search) {
+    const hidePictures = hidesPictures(parseUrlComponents(details.url), current);
+    tellFrame(details, { type: "vigil:hide_pictures", hidePictures });
+  }
+}
+
+function tellFrame({ tabId, frameId }: NavigationDetails, message: FrameMessage): void {
+  // Reading the error marks it as handled. The frame is gone when there is one.
+  chrome.tabs.sendMessage(tabId, message, { frameId }, () => void chrome.runtime.lastError);
 }
 
 chrome.storage.onChanged.addListener(() => {
@@ -167,12 +189,15 @@ chrome.storage.onChanged.addListener(() => {
 });
 
 chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details));
-chrome.webNavigation.onHistoryStateUpdated.addListener((details) => void blockRouteChange(details));
+chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
+  void blockRouteChange(details);
+  void updatePictures(details);
+});
 
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message?.type) {
     case "vigil:check_document":
-      void blockedUrlFor(sender.url ?? "").then((blockedUrl) => sendResponse({ blockedUrl }));
+      void checkDocument(sender.url ?? "").then(sendResponse);
       return true;
     case "vigil:get_safe_mode_selectors":
       void policy.then((current) => {

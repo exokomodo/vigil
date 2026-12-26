@@ -24,6 +24,7 @@
     {
       "matches": ["http://*/*", "https://*/*"],
       "js": ["dist/content.js"],
+      "css": ["pictures.css"],
       "run_at": "document_start",
       "all_frames": true
     }

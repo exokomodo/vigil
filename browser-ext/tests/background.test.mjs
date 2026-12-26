@@ -115,7 +115,7 @@ test("an embedded frame is blocked on its own and leaves the tab alone", async (
   await browser.answer({});
   const check = (url) => browser.ask({ type: "vigil:check_document" }, { url });
 
-  assert.deepEqual(await check("https://embed.example.test/video"), { blockedUrl: null });
+  assert.deepEqual(await check("https://embed.example.test/video"), { blockedUrl: null, hidePictures: false });
   const { blockedUrl } = await check("https://embed.example.test/adult/video");
   assert.equal(new URL(blockedUrl).searchParams.get("reason"), "url_path_deny");
 
@@ -139,6 +139,19 @@ test("unmanaged browsers get the built-in rules", async () => {
     await browser.navigate("https://social.example.test/r/nsfw");
     assert.deepEqual(reasons(browser), ["url_path_deny"]);
   }
+});
+
+test("image search is blocked, and a page of results is told to hide its pictures", async () => {
+  const browser = await startBackground();
+  await browser.answer({ block_image_search: true });
+  await browser.navigate("https://www.google.com/search?q=lighthouse&udm=2");
+  assert.deepEqual(reasons(browser), ["image_search_deny"]);
+
+  const results = { url: "https://www.google.com/search?q=lighthouse" };
+  assert.deepEqual(await browser.ask({ type: "vigil:check_document" }, results), {
+    blockedUrl: null,
+    hidePictures: true,
+  });
 });
 
 test("every page is blocked when the managed policy cannot be read", async () => {
@@ -179,8 +192,12 @@ function startDocument({ isTop = false } = {}) {
       setProperty: (name, value) => style.set(name, value),
       removeProperty: (name) => style.delete(name),
     };
+    // Recorded with whether the document was still hidden.
+    toggleAttribute(name, on) {
+      frame.attributes.push([name, on, style.has("visibility")]);
+    }
   }
-  const frame = { style, sent: [], replacedBy: null, onMessage: event(), runtime: {} };
+  const frame = { style, attributes: [], sent: [], replacedBy: null, onMessage: event(), runtime: {} };
   const window = {
     stop() {},
     location: { replace: (url) => (frame.replacedBy = url) },
@@ -205,6 +222,14 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   assert.equal(allowed.style.get("visibility"), "hidden");
   allowed.sent[0].cb({ blockedUrl: null });
   assert.equal(allowed.style.has("visibility"), false);
+  assert.deepEqual(allowed.attributes, [["data-vigil-hide-pictures", false, true]]);
+
+  const results = startDocument({ isTop });
+  results.sent[0].cb({ blockedUrl: null, hidePictures: true });
+  assert.deepEqual(results.attributes, [["data-vigil-hide-pictures", true, true]]);
+  results.onMessage.fire({ type: "vigil:hide_pictures", hidePictures: false });
+  assert.deepEqual(results.attributes[1], ["data-vigil-hide-pictures", false, false]);
+  assert.equal(results.style.has("visibility"), false);
 
   allowed.onMessage.fire({ type: "vigil:block_frame", blockedUrl: "blocked" });
   assert.equal(allowed.style.get("visibility"), "hidden");

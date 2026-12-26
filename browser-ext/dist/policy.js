@@ -13,16 +13,19 @@ export const DEFAULT_POLICY = {
  */
 export function readPolicy(managed) {
     const policy = { ...DEFAULT_POLICY };
-    const { device_id: deviceId, fail_closed_on_clock_tamper: failClosed } = managed;
+    const { device_id: deviceId } = managed;
     if (deviceId !== undefined) {
         if (typeof deviceId !== "string")
             return null;
         policy.device_id = deviceId;
     }
-    if (failClosed !== undefined) {
-        if (typeof failClosed !== "boolean")
+    for (const key of ["fail_closed_on_clock_tamper", "block_image_search", "block_video_search"]) {
+        const value = managed[key];
+        if (value === undefined)
+            continue;
+        if (typeof value !== "boolean")
             return null;
-        policy.fail_closed_on_clock_tamper = failClosed;
+        policy[key] = value;
     }
     for (const key of [
         "domains_allow",
