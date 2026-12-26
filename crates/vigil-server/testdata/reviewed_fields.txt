@@ -25,6 +25,10 @@ column audit_log.details_json TEXT
 column audit_log.entry_hash TEXT
 column audit_log.prev_hash TEXT
 column audit_log.target_id TEXT
+column category_lists.list BLOB
+column category_lists.sha256 TEXT
+column category_lists.uploaded_by TEXT
+column category_lists.user_id TEXT
 column check_ins.author_id TEXT
 column check_ins.author_role TEXT
 column check_ins.id TEXT
@@ -649,6 +653,8 @@ field UnlockGrantRecord.payload_jcs: String
 field UnlockGrantRecord.reason: String
 field UnlockGrantRecord.scope_json: String
 field UnlockGrantRecord.signature_b64: String
+field UploadCategoryListResp.categories: Vec<String>
+field UploadCategoryListResp.payload_sha256: String
 field UpsertAlertChannelReq.config: serde_json::Value
 field UpsertAlertChannelReq.id: Option<String>
 field UpsertAlertChannelReq.kind: String

@@ -2,7 +2,10 @@
 //! monotonic heartbeats, clock-tamper checks, firewall drift reconciliation,
 //! signed `UnlockGrant` verification, offline break-glass unlocks, and clean unenrollment.
 
+mod list_delivery;
 mod release;
+
+use self::list_delivery::ListDelivery;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::PathBuf;
@@ -256,6 +259,7 @@ pub struct DaemonAgent {
     firewall: FirewallWatchdog,
     dns_proxy: Arc<DnsProxy>,
     category_list: CategoryListFile,
+    list_delivery: ListDelivery,
     active_policy: Option<PolicyBundle>,
     active_policy_sha256: String,
     policy_envelope: Option<SignedEnvelope>,
@@ -583,6 +587,7 @@ impl DaemonAgent {
             let verified = agent.check_policy(&env, Some(now)).inspect_err(|err| {
                 agent.report_refused_policy(&env, err, now);
             })?;
+            agent.fetch_first_list(&verified.policy).await;
             agent.adopt_policy(env, verified)?;
         }
         Ok(agent)
@@ -633,6 +638,7 @@ impl DaemonAgent {
             firewall: FirewallWatchdog::new(firewall_backend),
             dns_proxy: Arc::new(dns_proxy),
             category_list: CategoryListFile::new(opts.category_list),
+            list_delivery: ListDelivery::default(),
             device_id: identity.device_id,
             user_id: identity.user_id,
             active_policy: None,
@@ -700,7 +706,10 @@ impl DaemonAgent {
             .firewall
             .apply_policy(&verified.policy, &self.nft_config);
         let now = self.clock_guard.high_water_unix_ts();
-        let (list, event) = self.category_list.load(&verified.policy, now);
+        let (list, event) = self
+            .category_list
+            .load(&verified.policy, self.store.as_deref(), now);
+        self.remove_unused_lists(&verified.policy, list.is_some());
         self.pending_events.extend(event);
         self.dns_proxy
             .update_policy(verified.policy.clone(), self.active_grants.clone(), list);
@@ -709,6 +718,17 @@ impl DaemonAgent {
         self.policy_envelope = Some(envelope);
         self.save(false);
         Ok(firewall?)
+    }
+
+    /// Remove the delivered lists that `policy` does not use, once its own is in use or it needs none.
+    fn remove_unused_lists(&self, policy: &PolicyBundle, has_list: bool) {
+        let digest = policy.categories.required_list();
+        if let Some(store) = &self.store
+            && (has_list || digest.is_none())
+            && let Err(err) = store.remove_category_lists_except(digest.map(str::trim))
+        {
+            tracing::warn!(error = %err, "could not remove old category lists");
+        }
     }
 
     /// Set trusted time to `server_unix_ts`, which answers a request made at `asked_at` after
@@ -736,6 +756,7 @@ impl DaemonAgent {
         );
         self.dns_proxy.set_clock_health(health);
         self.server_time_known = true;
+        self.note_server_time(server_unix_ts);
         health
     }
 
@@ -822,7 +843,7 @@ impl DaemonAgent {
             return false;
         };
         let now = self.clock_guard.high_water_unix_ts();
-        let (list, event) = self.category_list.load(policy, now);
+        let (list, event) = self.category_list.load(policy, self.store.as_deref(), now);
         self.dns_proxy.set_category_list(list);
         let queued = event.is_some();
         self.pending_events.extend(event);
@@ -868,6 +889,9 @@ impl DaemonAgent {
     /// Save what happened since the last heartbeat, so that a sudden end loses little of it. A category
     /// list that was missing is looked for again.
     pub fn checkpoint(&mut self) {
+        if let Err(err) = self.continue_list_delivery() {
+            tracing::error!(error = %err, "could not apply the policy that waited for its category list");
+        }
         let list_reported = self.recheck_category_list();
         let categories_reported = self.report_categories();
         if self.collect_telemetry() || self.usage_unsaved || list_reported || categories_reported {
@@ -1256,7 +1280,20 @@ impl DaemonAgent {
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
         let trusted_now = self.clock_guard.high_water_unix_ts().max(wall_unix_ts);
-        let verified = match self.check_policy(&envelope, Some(trusted_now)) {
+        // The guard counts a policy that waits for its list only when it is applied.
+        let applied = self.policy_guard.clone();
+        self.policy_guard = self.guard_for_new_policy();
+        let checked = self.check_policy(&envelope, Some(trusted_now));
+        let waits = checked
+            .as_ref()
+            .is_ok_and(|verified| self.wait_for_list(&envelope, &verified.policy));
+        if waits || checked.is_err() {
+            self.policy_guard = applied;
+        }
+        if waits {
+            return Ok(false);
+        }
+        let verified = match checked {
             Ok(v) => v,
             Err(CryptoError::PolicyRollback(rb)) => {
                 self.pending_events.push(TelemetryEvent {

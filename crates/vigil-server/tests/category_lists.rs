@@ -1,0 +1,247 @@
+//! A moderator uploads compiled lists of sites for a user, and only that user's devices get them.
+
+use std::sync::Arc;
+
+use axum::http::StatusCode;
+use reqwest::Client;
+use serde_json::Value;
+use uuid::Uuid;
+use vigil_core::{
+    BlocklistBuilder, BlocklistRef, DeviceKeypair, ModeratorKeypair, OfflineSecret, ServerKeypair,
+    StarterProfileKind, build_starter_policy, sign_device_request, sign_policy,
+};
+use vigil_server::clock::ManualServerClock;
+use vigil_server::db::{Database, NewDevice, PolicyRecord};
+use vigil_server::notify::AlertDispatcher;
+use vigil_server::{AppState, generate_master_key, spawn_http_server};
+
+const T0: u64 = 1_797_600_000;
+const SAM: &str = "usr_sam";
+const KIM: &str = "usr_kim";
+
+struct Harness {
+    state: Arc<AppState>,
+    clock: Arc<ManualServerClock>,
+    base_url: String,
+    http: Client,
+    server: tokio::task::JoinHandle<()>,
+}
+
+impl Drop for Harness {
+    fn drop(&mut self) {
+        self.server.abort();
+    }
+}
+
+fn random() -> String {
+    Uuid::new_v4().simple().to_string()
+}
+
+fn list(site: &str) -> (Vec<u8>, String) {
+    let mut builder = BlocklistBuilder::new();
+    builder.add_rule(site, "gambling").expect("rule");
+    let bytes = builder.build().expect("build");
+    let digest = BlocklistRef::parse(&bytes)
+        .expect("parse")
+        .payload_sha256_hex();
+    (bytes, digest)
+}
+
+impl Harness {
+    async fn new() -> Self {
+        let db = Database::open_in_memory(generate_master_key()).expect("db");
+        for user in [SAM, KIM] {
+            db.create_user(user, user, None, T0).expect("user");
+        }
+        let clock = Arc::new(ManualServerClock::new(T0));
+        let state = Arc::new(AppState::with_components(
+            db,
+            ServerKeypair::generate(),
+            clock.clone(),
+            AlertDispatcher::new(),
+        ));
+        let address = "127.0.0.1:0".parse().expect("address");
+        let (address, server) = spawn_http_server(Arc::clone(&state), address)
+            .await
+            .expect("server");
+        Self {
+            state,
+            clock,
+            base_url: format!("http://{address}"),
+            http: Client::new(),
+            server,
+        }
+    }
+
+    /// A moderator with `role` for `user`, and their session.
+    fn moderator(&self, id: &str, user: &str, role: &str) -> String {
+        let key = ModeratorKeypair::generate();
+        let (key, session) = (key.public_key(), random());
+        let db = &self.state.db;
+        db.create_moderator(id, id, id, &random(), &key.to_base64url(), key.key_id(), T0)
+            .expect("moderator");
+        db.assign_moderator(id, user, role, T0).expect("assign");
+        db.create_moderator_session(&session, id, T0, T0 + 86_400)
+            .expect("session");
+        session
+    }
+
+    fn device(&self, id: &str, user: &str) -> DeviceKeypair {
+        let key = DeviceKeypair::generate();
+        self.state
+            .db
+            .create_device(&NewDevice {
+                id,
+                user_id: user,
+                name: id,
+                platform: "linux",
+                device_pk_b64: &key.public_key().to_base64url(),
+                offline_secret: &OfflineSecret::from_bytes([7; 32]),
+                protection_tier: "TIER_2_HARDENED",
+                heartbeat_grace_sec: 3_600,
+                enrolled_at: T0,
+            })
+            .expect("device");
+        key
+    }
+
+    async fn upload(&self, session: &str, user: &str, body: Vec<u8>) -> (StatusCode, Value) {
+        let url = format!("{}/api/v1/mod/users/{user}/category-lists", self.base_url);
+        let request = self.http.post(url).bearer_auth(session).body(body);
+        let response = request.send().await.expect("send");
+        let status = StatusCode::from_u16(response.status().as_u16()).expect("status");
+        (status, response.json().await.unwrap_or_default())
+    }
+
+    async fn fetch(&self, device: &str, key: &DeviceKeypair, path: &str) -> (u16, Vec<u8>) {
+        let signature = sign_device_request(key, "GET", path, T0, &[]);
+        let response = self
+            .http
+            .get(format!("{}{path}", self.base_url))
+            .header("X-Device-Id", device)
+            .header("X-Device-Timestamp", T0.to_string())
+            .header("X-Device-Signature", signature)
+            .send()
+            .await
+            .expect("send");
+        let status = response.status().as_u16();
+        (status, response.bytes().await.expect("body").to_vec())
+    }
+
+    fn publish(&self, version: u64, digest: &str) {
+        let mut policy =
+            build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);
+        policy.policy_version = version;
+        policy.categories.list_bundle_sha256 = Some(digest.to_uppercase());
+        let envelope = sign_policy(&policy, &ModeratorKeypair::generate()).expect("sign");
+        self.state
+            .db
+            .insert_policy(&PolicyRecord {
+                id: format!("pol_{version}"),
+                user_id: SAM.to_owned(),
+                device_id: None,
+                version,
+                payload_jcs: envelope.payload_jcs,
+                payload_sha256: String::new(),
+                moderator_key_id: "key".to_owned(),
+                signature_b64: envelope.signature_ed25519,
+                created_at: T0,
+            })
+            .expect("policy");
+    }
+
+    fn has(&self, digest: &str) -> bool {
+        self.state
+            .db
+            .category_list(SAM, digest)
+            .expect("db")
+            .is_some()
+    }
+}
+
+#[tokio::test]
+async fn a_list_reaches_the_devices_of_its_user_and_nobody_else() {
+    let h = Harness::new().await;
+    let ally = h.moderator("mod_ally", SAM, "primary");
+    let (sams, kims) = (h.device("dev_sam", SAM), h.device("dev_kim", KIM));
+    let (bytes, digest) = list("*.bets.test");
+
+    let (status, body) = h.upload(&ally, SAM, bytes.clone()).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(body["payload_sha256"], digest);
+    assert_eq!(body["categories"], serde_json::json!(["gambling"]));
+    assert_eq!(h.upload(&ally, SAM, bytes.clone()).await.0, StatusCode::OK);
+    let entries = h.state.db.list_audit_log(50).expect("audit");
+    let uploads = entries
+        .iter()
+        .filter(|e| e.action == "CATEGORY_LIST_UPLOADED");
+    assert_eq!(uploads.count(), 1);
+
+    for prefix in ["/api/v1", "/api/v1/device"] {
+        let path = format!("{prefix}/category-lists/{digest}");
+        assert_eq!(h.fetch("dev_sam", &sams, &path).await, (200, bytes.clone()));
+        assert_eq!(h.fetch("dev_kim", &kims, &path).await.0, 404);
+        // Signed with the key of another device, and not signed at all.
+        assert_eq!(h.fetch("dev_sam", &kims, &path).await.0, 401);
+        let bare = h.http.get(format!("{}{path}", h.base_url));
+        assert_eq!(bare.send().await.expect("send").status().as_u16(), 401);
+    }
+    let other = format!("/api/v1/device/category-lists/{}", "ab".repeat(32));
+    assert_eq!(h.fetch("dev_sam", &sams, &other).await.0, 404);
+    let no_digest = "/api/v1/device/category-lists/newest";
+    assert_eq!(h.fetch("dev_sam", &sams, no_digest).await.0, 400);
+}
+
+#[tokio::test]
+async fn only_a_moderator_who_may_act_can_upload_and_only_a_real_list() {
+    let h = Harness::new().await;
+    let ally = h.moderator("mod_ally", SAM, "primary");
+    let viewer = h.moderator("mod_viewer", SAM, "viewer");
+    let stranger = h.moderator("mod_stranger", KIM, "primary");
+    let (bytes, digest) = list("bets.test");
+    for (session, status) in [
+        (viewer.as_str(), StatusCode::FORBIDDEN),
+        (&stranger, StatusCode::FORBIDDEN),
+        (&random(), StatusCode::UNAUTHORIZED),
+    ] {
+        assert_eq!(h.upload(session, SAM, bytes.clone()).await.0, status);
+    }
+    let mut damaged = bytes.clone();
+    *damaged.last_mut().expect("byte") ^= 1;
+    let png = b"\x89PNG\r\n\x1a\n".to_vec();
+    for body in [damaged, png, Vec::new(), b"bets.test\n".to_vec()] {
+        assert_eq!(h.upload(&ally, SAM, body).await.0, StatusCode::BAD_REQUEST);
+    }
+    h.clock.advance(86_401);
+    let status = h.upload(&ally, SAM, bytes).await.0;
+    assert_eq!(status, StatusCode::UNAUTHORIZED, "the session has ended");
+    assert!(!h.has(&digest));
+}
+
+#[tokio::test]
+async fn old_lists_go_but_never_one_that_a_policy_in_force_names() {
+    let h = Harness::new().await;
+    let ally = h.moderator("mod_ally", SAM, "primary");
+    let mut digests = Vec::new();
+    for number in 0..5 {
+        let (bytes, digest) = list(&format!("bets{number}.test"));
+        h.clock.advance(1);
+        assert_eq!(h.upload(&ally, SAM, bytes).await.0, StatusCode::CREATED);
+        if number == 0 {
+            h.publish(1, &digest);
+        }
+        digests.push(digest);
+    }
+    let kept: Vec<bool> = digests.iter().map(|digest| h.has(digest)).collect();
+    assert_eq!(kept, [true, false, false, true, true]);
+
+    h.publish(2, &digests[4]);
+    let (bytes, _) = list("bets6.test");
+    h.clock.advance(1);
+    h.upload(&ally, SAM, bytes).await;
+    assert!(
+        !h.has(&digests[0]),
+        "a later policy replaced the one that names it"
+    );
+    assert!(h.has(&digests[4]));
+}

@@ -25,6 +25,11 @@ const FORMAT_WITH_ONE_KEY: u32 = 1;
 
 const STATE_FILE: &str = "state.json";
 const TEMPORARY_FILE: &str = "state.json.tmp";
+
+/// Start of the name of a category list that the server delivered.
+const LIST_FILE_PREFIX: &str = "category-list-";
+
+const TEMPORARY_LIST_FILE: &str = "category-list.tmp";
 const LOCK_FILE: &str = "lock";
 
 /// Errors from [`StateStore`].
@@ -259,6 +264,44 @@ impl StateStore {
         Journal::open(&self.dir, device_id, public_key, max_bytes)
     }
 
+    /// Where the category list with the digest `sha256` is kept. The digest must have been checked with
+    /// `validate_sha256_hex`, because it becomes part of the name.
+    #[must_use]
+    pub fn category_list_path(&self, sha256: &str) -> PathBuf {
+        self.dir.join(category_list_name(sha256))
+    }
+
+    /// Keep a category list that the server delivered.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if the file cannot be written.
+    pub fn save_category_list(&self, sha256: &str, bytes: &[u8]) -> Result<(), StateError> {
+        let name = category_list_name(sha256);
+        replace_file(&self.dir, &name, TEMPORARY_LIST_FILE, bytes)
+            .map_err(|e| io_error(&self.dir.join(&name), e))
+    }
+
+    /// Remove every delivered category list but the one with the digest `keep`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if a file cannot be removed.
+    pub fn remove_category_lists_except(&self, keep: Option<&str>) -> Result<(), StateError> {
+        let keep = keep.map(category_list_name);
+        for entry in fs::read_dir(&self.dir).map_err(|e| io_error(&self.dir, e))? {
+            let entry = entry.map_err(|e| io_error(&self.dir, e))?;
+            let name = entry.file_name();
+            let is_list = name.to_str().is_some_and(|name| {
+                name.starts_with(LIST_FILE_PREFIX) && Some(name) != keep.as_deref()
+            });
+            if is_list {
+                fs::remove_file(entry.path()).map_err(|e| io_error(&entry.path(), e))?;
+            }
+        }
+        Ok(())
+    }
+
     /// Forget the device after its release was reported.
     ///
     /// # Errors
@@ -272,8 +315,13 @@ impl StateStore {
                 _ => {}
             }
         }
+        self.remove_category_lists_except(None)?;
         sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
     }
+}
+
+fn category_list_name(sha256: &str) -> String {
+    format!("{LIST_FILE_PREFIX}{}.blk", sha256.to_ascii_lowercase())
 }
 
 /// Replace `name` in `dir` with `bytes` in one step, through `temporary`. A crash leaves either the old or

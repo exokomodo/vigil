@@ -8,7 +8,10 @@ use std::sync::Arc;
 use uuid::Uuid;
 use vigil_core::{
     Blocklist, BlocklistError, CategoryReport, DecisionReason, PolicyBundle, TelemetryEvent,
+    validate_sha256_hex,
 };
+
+use crate::state::StateStore;
 
 /// Where `vigil-daemon run` looks for the list unless it is told otherwise.
 pub const DEFAULT_CATEGORY_LIST_PATH: &str = "/etc/vigil/lists.blk";
@@ -51,17 +54,26 @@ pub fn read_category_list(
     path: &Path,
     expected_sha256: &str,
 ) -> Result<Blocklist, CategoryListError> {
-    let list = Blocklist::parse(fs::read(path)?).map_err(CategoryListError::Damaged)?;
+    check_category_list(fs::read(path)?, expected_sha256)
+}
+
+fn check_category_list(
+    bytes: Vec<u8>,
+    expected_sha256: &str,
+) -> Result<Blocklist, CategoryListError> {
+    let list = Blocklist::parse(bytes).map_err(CategoryListError::Damaged)?;
     list.view()
         .verify_expected_sha256(expected_sha256)
         .map_err(CategoryListError::Different)?;
     Ok(list)
 }
 
-/// The list file of this device, and the last list accepted from it.
+/// The lists that this device can use: one that somebody installed, and one that the server delivered.
 #[derive(Debug)]
 pub struct CategoryListFile {
     path: PathBuf,
+    /// The list that the server delivered last, until it is in use.
+    delivered: Option<Arc<Blocklist>>,
     accepted: Option<Arc<Blocklist>>,
     /// Digest that the policy named and the problem with the file, when that was last reported.
     reported: Option<(String, &'static str)>,
@@ -73,9 +85,61 @@ impl CategoryListFile {
     pub const fn new(path: PathBuf) -> Self {
         Self {
             path,
+            delivered: None,
             accepted: None,
             reported: None,
         }
+    }
+
+    /// Take a list that the server delivered, if its digest is `expected_sha256`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`CategoryListError`] if the bytes are damaged or another list.
+    pub fn deliver(
+        &mut self,
+        bytes: Vec<u8>,
+        expected_sha256: &str,
+    ) -> Result<(), CategoryListError> {
+        self.delivered = Some(Arc::new(check_category_list(bytes, expected_sha256)?));
+        Ok(())
+    }
+
+    /// The list with the digest `expected`: the one in use, the installed file, the one just delivered or
+    /// the one that `store` kept.
+    fn find(
+        &self,
+        expected: &str,
+        store: Option<&StateStore>,
+    ) -> Result<Arc<Blocklist>, CategoryListError> {
+        let is_expected =
+            |list: &&Arc<Blocklist>| list.view().verify_expected_sha256(expected).is_ok();
+        let in_memory = [&self.accepted, &self.delivered];
+        if let Some(list) = in_memory.into_iter().flatten().find(is_expected) {
+            return Ok(Arc::clone(list));
+        }
+        let installed = match read_category_list(&self.path, expected) {
+            Ok(list) => return Ok(Arc::new(list)),
+            Err(err) => err,
+        };
+        let kept = store
+            .filter(|_| validate_sha256_hex(expected).is_ok())
+            .map(|store| read_category_list(&store.category_list_path(expected.trim()), expected));
+        match kept {
+            Some(Ok(list)) => Ok(Arc::new(list)),
+            // Without a file from the server, what is wrong with the installed one is the problem.
+            Some(Err(err)) if err.problem() != "missing" => Err(err),
+            _ => Err(installed),
+        }
+    }
+
+    /// Whether the list that `policy` names is on this device. True if it names none.
+    #[must_use]
+    pub fn is_ready_for(&self, policy: &PolicyBundle, store: Option<&StateStore>) -> bool {
+        policy
+            .categories
+            .required_list()
+            .is_none_or(|expected| self.find(expected, store).is_ok())
     }
 
     /// The list that `policy` names, or `None` if it names none or the file cannot be used.
@@ -85,6 +149,7 @@ impl CategoryListFile {
     pub fn load(
         &mut self,
         policy: &PolicyBundle,
+        store: Option<&StateStore>,
         now_ts: u64,
     ) -> (Option<Arc<Blocklist>>, Option<TelemetryEvent>) {
         let Some(expected) = policy.categories.required_list() else {
@@ -97,14 +162,15 @@ impl CategoryListFile {
         {
             return (Some(Arc::clone(list)), None);
         }
+        let found = self.find(expected, store);
         self.accepted = None;
-        match read_category_list(&self.path, expected) {
+        match found {
             Ok(list) => {
                 tracing::info!(
                     entries = list.view().entry_count(),
                     "loaded the category list"
                 );
-                let list = Arc::new(list);
+                self.delivered = None;
                 self.accepted = Some(Arc::clone(&list));
                 self.reported = None;
                 (Some(list), None)
@@ -137,19 +203,28 @@ impl CategoryListFile {
             error = %err,
             "no usable category list; every domain that no other rule decides is blocked"
         );
-        let (kind, severity) = DecisionReason::BlocklistMissing.tamper_signal()?;
-        Some(TelemetryEvent {
-            event_id: format!("evt_{}", Uuid::new_v4().simple()),
-            ts: now_ts,
-            severity,
-            kind,
-            metadata: serde_json::json!({
-                "reason": "blocklist_missing",
-                "problem": err.problem(),
-                "policy_version": policy.policy_version,
-            }),
-        })
+        missing_list_event(policy, err.problem(), now_ts)
     }
+}
+
+/// The event that says that the list which `policy` names cannot be used, and why.
+pub(crate) fn missing_list_event(
+    policy: &PolicyBundle,
+    problem: &str,
+    now_ts: u64,
+) -> Option<TelemetryEvent> {
+    let (kind, severity) = DecisionReason::BlocklistMissing.tamper_signal()?;
+    Some(TelemetryEvent {
+        event_id: format!("evt_{}", Uuid::new_v4().simple()),
+        ts: now_ts,
+        severity,
+        kind,
+        metadata: serde_json::json!({
+            "reason": "blocklist_missing",
+            "problem": problem,
+            "policy_version": policy.policy_version,
+        }),
+    })
 }
 
 #[cfg(test)]
@@ -215,7 +290,7 @@ mod tests {
         let named = policy(Some(&digest));
         let mut file = CategoryListFile::new(path.clone());
 
-        let (loaded, event) = file.load(&named, 7);
+        let (loaded, event) = file.load(&named, None, 7);
         assert!(loaded.is_none());
         let event = event.expect("event");
         assert_eq!(event.kind, TamperEventKind::FirewallRuleTamper);
@@ -223,22 +298,22 @@ mod tests {
         assert_eq!(event.ts, 7);
         assert_eq!(event.metadata["reason"], "blocklist_missing");
         assert_eq!(event.metadata["problem"], "missing");
-        assert!(file.load(&named, 8).1.is_none());
+        assert!(file.load(&named, None, 8).1.is_none());
 
         fs::write(&path, &other).expect("write");
-        let (loaded, event) = file.load(&named, 9);
+        let (loaded, event) = file.load(&named, None, 9);
         assert!(loaded.is_none());
         assert_eq!(event.expect("event").metadata["problem"], "different");
 
         fs::write(&path, &good).expect("write");
-        let (loaded, event) = file.load(&named, 10);
+        let (loaded, event) = file.load(&named, None, 10);
         assert!(loaded.is_some() && event.is_none());
 
         fs::remove_file(&path).expect("remove");
-        assert!(file.load(&named, 11).0.is_some());
-        let (loaded, event) = file.load(&policy(Some(&other_digest)), 12);
+        assert!(file.load(&named, None, 11).0.is_some());
+        let (loaded, event) = file.load(&policy(Some(&other_digest)), None, 12);
         assert!(loaded.is_none() && event.is_some());
-        let (loaded, event) = file.load(&named, 13);
+        let (loaded, event) = file.load(&named, None, 13);
         assert!(loaded.is_none() && event.is_some());
     }
 
@@ -251,7 +326,7 @@ mod tests {
         let mut denies_nothing = policy(Some(&digest));
         denies_nothing.categories.deny.clear();
         for policy in [policy(None), denies_nothing] {
-            let (loaded, event) = CategoryListFile::new(path.clone()).load(&policy, 1);
+            let (loaded, event) = CategoryListFile::new(path.clone()).load(&policy, None, 1);
             assert!(loaded.is_none() && event.is_none());
         }
     }

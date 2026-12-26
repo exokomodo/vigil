@@ -38,7 +38,7 @@ const SWEEP: std::time::Duration = std::time::Duration::from_hours(1);
 /// Reading of the device's monotonic clock at enrollment.
 pub const UPTIME: u64 = 100;
 
-const ALLY: &str = "mod_ally";
+pub const ALLY: &str = "mod_ally";
 pub const COSIGNER: &str = "mod_cosigner";
 pub const USER: &str = "usr_sam";
 

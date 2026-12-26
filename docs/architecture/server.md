@@ -51,6 +51,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `login.rs` | Rules for new moderator passwords, and limited sign-in attempts |
 | `grant_limits.rs` | Re-export of the grant limits in `vigil-core` |
 | `refusals.rs` | Bounded records of refused requests |
+| `category_lists.rs`, `db/category_lists.rs` | [Compiled lists of sites](#category-lists), from a moderator to devices |
 | `held_passcodes.rs`, `db/held_passcodes.rs` | Who holds a passcode for a device, handover and reminders |
 | `dns_gateway.rs` | DNS over HTTPS and related helpers |
 | `mdm.rs` | Apple MDM check-in and commands |
@@ -108,6 +109,7 @@ it begins.
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `check_ins` | Notes and moods posted by the user or a moderator |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
+| `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
 | `usage_records` | Seconds in one app, or on one website in it, for one device and hour |
 | `usage_events` | Limits reached or overridden, and sessions after a block |
@@ -142,7 +144,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
-| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
+| Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
 
 Device routes other than enrollment also have aliases under `/api/v1/device/`. The names match, except
 that `/access-requests` becomes `/device/requests`.
@@ -377,7 +379,7 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 | Assignment | Routes |
 | --- | --- |
 | Any role, including `viewer` | Read the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
-| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
@@ -389,7 +391,22 @@ the change and 409 when it would leave nobody who may act for the user. No route
 and no route can assign a moderator to a user who has none with an acting role.
 
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
-whose [app limits](./protocol.md#app-limits) are outside the bounds.
+whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `categories.list_bundle_sha256` is not a
+SHA-256 digest.
+
+#### Category lists
+
+`POST /api/v1/mod/users/{user_id}/category-lists` stores a compiled list for the devices of one user. The body is the file
+that `vigilctl` wrote, up to 64 MiB.
+
+- **The server does not choose a list and is not trusted with it.** A device asks for the digest in its signed policy and
+  checks what it gets.
+- **Only names of sites and categories are accepted.** `parse` and `check_names` in `vigil-core` refuse a file with anything
+  else in it, such as an image. The list is stored in the clear, like the policy that names its categories.
+- The answer has the digest, the number of entries and the categories. A list that is stored already is a 200 and changes
+  nothing. A new one is a 201 and writes `CATEGORY_LIST_UPLOADED` to the audit log.
+- **Old lists are removed** with each new one: all but the two newest and those that a policy in force names.
+- `GET /api/v1/category-lists/{sha256}` gives a device the list if it was uploaded for the device's user, and otherwise a 404.
 
 #### Who opened a record
 

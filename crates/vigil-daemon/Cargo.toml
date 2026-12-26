@@ -24,6 +24,7 @@ uuid.workspace = true
 vigil-core = { path = "../vigil-core" }
 
 [dev-dependencies]
+tokio = { workspace = true, features = ["test-util"] }
 axum.workspace = true
 rusqlite = { workspace = true, features = ["backup"] }
 tempfile.workspace = true

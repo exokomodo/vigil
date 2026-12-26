@@ -179,10 +179,22 @@ do not notice that the wall clock was changed.
 `category_list.rs` reads a compiled list from the path in `--category-list`, `/etc/vigil/lists.blk` by default.
 The daemon uses it only if it is intact and its digest is the `categories.list_bundle_sha256` of the policy in
 force. It checks looked-up names and CNAME targets against the denied categories. `vigilctl fetch-lists` makes one on
-the moderator's machine from the sources in `data/list-sources.toml`, after the checks in `list_sources.rs`. Nothing
-delivers the file to the device. The [Linux guide](../linux-hardening.md#content-categories) says how to install it.
+the moderator's machine from the sources in `data/list-sources.toml`, after the checks in `list_sources.rs`. A
+moderator uploads it, or installs it at that path by hand, as the [Linux guide](../linux-hardening.md#content-categories)
+says.
 
-If the policy denies categories and names a list, and the file is missing, unreadable, damaged or another list:
+`agent/list_delivery.rs` fetches a list that the device does not have from `/api/v1/device/category-lists/{sha256}`, in the
+background, and keeps it in the state directory as `category-list-<sha256>.blk`. It tries again a minute after a failure. A
+new device waits up to a minute for its first list before it applies its first policy.
+
+A new policy whose list is not on the device waits, and the policy in force stays, with its own list. Heartbeats go on
+reporting the old version. After two failed attempts, and once a day from then on, the daemon sends a `FIREWALL_RULE_TAMPER`
+event with the reason `blocklist_missing`, the version that waits and the problem: `not_delivered`, or `damaged` or
+`different` for what the server sent. The server cannot offer an older policy than the one that waits. A waiting policy is
+kept in memory only, and fetched again after a restart. A policy does not wait if the list of the one in force cannot be
+used either, or if it names something that is not a digest.
+
+If the policy in force denies categories and names a list, and neither copy of it can be used:
 
 - Every domain that no grant, explicit deny or explicit allow decides is blocked. That includes a CNAME target, so
   an allowed site whose name is an alias for an undecided one does not resolve either.
@@ -192,7 +204,7 @@ If the policy denies categories and names a list, and the file is missing, unrea
   `unreadable`, `damaged` or `different`. It is sent once until the problem changes or ends, and again after a
   restart.
 
-The daemon looks for the file again every 15 seconds while it has no usable list, and whenever a policy names
+The daemon looks for both copies again every 15 seconds while it has no usable list, and whenever a policy names
 another digest. An accepted list stays in memory until then, so replacing or removing the file changes nothing
 before the next restart or the next digest.
 

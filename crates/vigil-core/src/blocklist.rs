@@ -50,6 +50,9 @@ pub const MAX_BLOCKLIST_CATEGORIES: usize = 64;
 /// Maximum normalized domain length (RFC 1035).
 pub const MAX_DOMAIN_LEN: usize = 253;
 
+/// Longest name of a category that [`BlocklistRef::check_names`] accepts.
+const MAX_CATEGORY_NAME_LEN: usize = 64;
+
 /// Entry kind: exact domain match only.
 pub const ENTRY_KIND_EXACT: u8 = 0;
 
@@ -404,6 +407,49 @@ impl<'a> BlocklistRef<'a> {
             payload_sha256,
             categories,
         })
+    }
+
+    /// Check that the list holds only names that sites and categories can have, and that each category is
+    /// used. [`Self::parse`] accepts other bytes in a name, and they match nothing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`BlocklistError::CorruptLayout`] or [`BlocklistError::InvalidCategory`] otherwise.
+    pub fn check_names(&self) -> Result<(), BlocklistError> {
+        let is_plain =
+            |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || matches!(b, b'-' | b'_');
+        for name in self.categories() {
+            if name.len() > MAX_CATEGORY_NAME_LEN || !name.bytes().all(is_plain) {
+                return Err(BlocklistError::InvalidCategory((*name).to_owned()));
+            }
+        }
+        if !self.categories().is_sorted_by(|a, b| a < b) {
+            return Err(BlocklistError::CorruptLayout(
+                "the categories are not sorted".to_owned(),
+            ));
+        }
+        let strings = &self.data[self.strings_offset..];
+        let mut used = 0;
+        for index in 0..self.entry_count {
+            let base = self.entries_offset + index * BLOCKLIST_ENTRY_LEN;
+            let start = read_u32_le(self.data, base) as usize;
+            let site = &strings[start..start + usize::from(self.data[base + 4])];
+            let is_label =
+                |label: &[u8]| matches!(label.len(), 1..=63) && label.iter().copied().all(is_plain);
+            if site.len() > MAX_DOMAIN_LEN || !site.split(|&b| b == b'.').all(is_label) {
+                return Err(BlocklistError::CorruptLayout(format!(
+                    "entry {index} is not the name of a site"
+                )));
+            }
+            used |= read_u64_le(self.data, base + 6);
+        }
+        let declared = (0..self.category_count).fold(0, |mask, index| mask | 1u64 << index);
+        if used != declared {
+            return Err(BlocklistError::CorruptLayout(
+                "the entries do not use the categories of the list".to_owned(),
+            ));
+        }
+        Ok(())
     }
 
     /// Raw 32-byte SHA-256 payload digest stored in the header.
@@ -805,6 +851,48 @@ fn read_u64_le(data: &[u8], offset: usize) -> u64 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_uploaded_list_holds_only_plain_names() {
+        let check = |rules: &[(&str, &str)]| {
+            let mut builder = BlocklistBuilder::new();
+            for (rule, category) in rules {
+                builder.add_rule(rule, category).expect("rule");
+            }
+            let bytes = builder.build().expect("build");
+            BlocklistRef::parse(&bytes).expect("parse").check_names()
+        };
+        assert_eq!(check(&[]), Ok(()));
+        assert_eq!(
+            check(&[("a_1.te-st", "adult"), ("*.b.test", "proxy-bypass")]),
+            Ok(())
+        );
+        let long_label = format!("{}.test", "a".repeat(64));
+        let long_category = "a".repeat(65);
+        for (rule, category) in [
+            ("b\u{fc}cher.test", "adult"),
+            ("a b.test", "adult"),
+            (long_label.as_str(), "adult"),
+            ("a.test", "two words"),
+            ("a.test", long_category.as_str()),
+        ] {
+            assert!(check(&[(rule, category)]).is_err(), "{rule} {category}");
+        }
+
+        // An entry of no category, or of one that is not declared.
+        let mut builder = BlocklistBuilder::new();
+        builder.add_rule("a.test", "adult").expect("rule");
+        let good = builder.build().expect("build");
+        let categories_at = BlocklistRef::parse(&good).expect("parse").entries_offset + 6;
+        for categories in [0, 3] {
+            let mut bytes = good.clone();
+            bytes[categories_at] = categories;
+            let digest: [u8; 32] = Sha256::digest(&bytes[BLOCKLIST_HEADER_LEN..]).into();
+            bytes[32..64].copy_from_slice(&digest);
+            let list = BlocklistRef::parse(&bytes).expect("parse");
+            assert!(list.check_names().is_err());
+        }
+    }
 
     #[test]
     fn a_list_has_exactly_one_layout() {

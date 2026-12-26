@@ -25,6 +25,7 @@ use vigil_core::{
 use crate::AppState;
 use crate::access_requests::{self, CreateAccessRequestReq};
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
+use crate::category_lists;
 use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
@@ -350,6 +351,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
         .merge(access_requests::routes())
+        .merge(category_lists::routes())
         .merge(held_passcodes::routes())
         .merge(release::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
@@ -870,6 +872,10 @@ async fn mod_publish_policy(
     }
     vigil_core::check_policy_limits(&verified.policy)
         .map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    if let Some(digest) = &verified.policy.categories.list_bundle_sha256 {
+        vigil_core::validate_sha256_hex(digest)
+            .map_err(|e| ApiError::BadRequest(format!("categories.list_bundle_sha256: {e}")))?;
+    }
     if !state.db.accepts_policy_from(
         &verified.policy.user_id,
         verified.policy.device_id.as_deref(),

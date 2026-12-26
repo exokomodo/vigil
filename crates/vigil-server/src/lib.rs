@@ -7,6 +7,7 @@
 pub mod access_requests;
 pub mod api;
 pub mod bootstrap;
+pub mod category_lists;
 pub mod clock;
 pub mod content_reports;
 pub mod cross_check;
