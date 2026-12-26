@@ -717,3 +717,49 @@ async fn a_category_report_alerts_only_about_a_problem_and_the_latest_one_counts
     h.heartbeat(3, &[report]).await;
     assert_eq!(coverage()[0]["report"], json!(null), "unknown, not blocked");
 }
+
+#[tokio::test]
+async fn a_report_about_limits_alerts_only_about_a_problem_and_the_latest_one_counts() {
+    let h = harness();
+    let devices = h
+        .state
+        .db
+        .list_devices_for_user("usr_sam")
+        .expect("devices");
+    let limits = || json!(h.state.db.limit_enforcement(&devices).expect("limits"));
+    assert_eq!(limits(), json!([]), "a silent device is left out");
+
+    let not_enforced = TamperEventKind::AppLimitNotEnforced;
+    let missing = json!({ "policy_version": 1, "problem": "helper_missing" });
+    let report = event(
+        "evt_1",
+        not_enforced,
+        TelemetrySeverity::Info,
+        missing.clone(),
+    );
+    h.heartbeat(1, &[report]).await;
+    assert_eq!(h.stored_kinds(), [pair("APP_LIMIT_NOT_ENFORCED", "WARN")]);
+    let alerts = [("APP_LIMIT_NOT_ENFORCED", TelemetrySeverity::Warn)];
+    assert_eq!(h.alerted(), alerts);
+    assert_eq!(
+        limits(),
+        json!([{ "device_id": LAPTOP, "reported_at": T0, "report": missing }])
+    );
+
+    let enforced = TamperEventKind::AppLimitsEnforced;
+    let fine = json!({ "policy_version": 1 });
+    let report = event("evt_2", enforced, TelemetrySeverity::Info, fine.clone());
+    h.heartbeat(2, &[report]).await;
+    assert_eq!(h.alerted(), alerts);
+    assert_eq!(limits()[0]["report"], fine);
+
+    // A problem without a reason must not pass for the absence of one.
+    let report = event("evt_3", not_enforced, TelemetrySeverity::Warn, fine);
+    h.heartbeat(3, &[report]).await;
+    assert_eq!(limits()[0]["report"], json!(null), "unknown, not enforced");
+
+    let future = json!({ "policy_version": 1, "problem": "a reason of the future" });
+    let report = event("evt_4", enforced, TelemetrySeverity::Info, future);
+    h.heartbeat(4, &[report]).await;
+    assert_eq!(limits()[0]["report"], json!(null), "unknown, not enforced");
+}

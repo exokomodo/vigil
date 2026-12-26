@@ -97,7 +97,8 @@ fn device_states(devices: &Value) -> BTreeMap<&str, &str> {
         .collect()
 }
 
-/// The ally and the user are shown the same release keys, and the same reports about browsers and categories.
+/// The ally and the user are shown the same release keys, and the same reports about browsers, categories
+/// and app limits.
 /// The user is also shown whose key was proven.
 fn check_coverage(dashboard: &Value, summary: &Value) {
     assert_eq!(summary["release_keys"], dashboard["release_keys"]);
@@ -107,6 +108,9 @@ fn check_coverage(dashboard: &Value, summary: &Value) {
     let coverage = &dashboard["category_coverage"];
     assert_eq!(coverage[0]["report"]["not_blocked"][0], "adult");
     assert_eq!(&summary["category_coverage"], coverage);
+    let limits = &dashboard["limit_enforcement"];
+    assert_eq!(limits[0]["report"]["problem"], "helper_missing");
+    assert_eq!(&summary["limit_enforcement"], limits);
     assert_eq!(
         strings(&summary["key_checks"]["holders"], "state"),
         BTreeSet::from(["never_checked", "proven"])
@@ -134,6 +138,29 @@ fn release_key_counts(dashboard: &Value) -> BTreeMap<&str, usize> {
             (names[id], r["holders"].as_array().expect("holders").len())
         })
         .collect()
+}
+
+/// The seed has events of many kinds, and of every severity.
+fn check_event_kinds(events: &Value) {
+    assert_eq!(
+        strings(events, "kind"),
+        BTreeSet::from([
+            "APP_LIMIT_NOT_ENFORCED",
+            "BROWSER_NOT_COVERED",
+            "BYPASS_DOH_ATTEMPT",
+            "CATEGORY_NOT_BLOCKED",
+            "CLEAN_UNENROLL",
+            "CLOCK_TAMPER",
+            "CRITICAL_DEADMAN",
+            "DAEMON_KILLED_RESTARTED",
+            "FIREWALL_RULE_TAMPER",
+            "OFFLINE_UNLOCK_USED",
+        ])
+    );
+    assert_eq!(
+        strings(events, "severity"),
+        BTreeSet::from(["CRITICAL_DEADMAN", "HIGH_TAMPER", "INFO", "WARN"])
+    );
 }
 
 #[tokio::test]
@@ -191,24 +218,7 @@ async fn seeded_server_shows_every_state_in_the_console() {
     assert_eq!(device_states(&devices), expected);
 
     let events = server.get("/api/v1/mod/events", &token).await;
-    assert_eq!(
-        strings(&events, "kind"),
-        BTreeSet::from([
-            "BROWSER_NOT_COVERED",
-            "BYPASS_DOH_ATTEMPT",
-            "CATEGORY_NOT_BLOCKED",
-            "CLEAN_UNENROLL",
-            "CLOCK_TAMPER",
-            "CRITICAL_DEADMAN",
-            "DAEMON_KILLED_RESTARTED",
-            "FIREWALL_RULE_TAMPER",
-            "OFFLINE_UNLOCK_USED",
-        ])
-    );
-    assert_eq!(
-        strings(&events, "severity"),
-        BTreeSet::from(["CRITICAL_DEADMAN", "HIGH_TAMPER", "INFO", "WARN"])
-    );
+    check_event_kinds(&events);
     let offline_unlock = events
         .as_array()
         .expect("events")

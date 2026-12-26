@@ -234,6 +234,7 @@ impl Harness {
         let (status, answer) = self.heartbeat(device, seq, &[], Some(usage)).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         assert_eq!(answer["usage_schema_version"], 2);
+        assert_eq!(answer["reads_limit_reports"], true);
     }
 
     async fn get(&self, token: Option<&str>, path: &str) -> (StatusCode, Value) {

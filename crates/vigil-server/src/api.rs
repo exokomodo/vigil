@@ -30,9 +30,10 @@ use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
     AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage, CheckInRecord, Database,
-    DbError, DeviceEventOutcome, DeviceRecord, ModeratorAssignment, ModeratorRecord,
-    ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord, RecordKind, TamperEventRecord,
-    TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
+    DbError, DeviceEventOutcome, DeviceRecord, LimitEnforcement, ModeratorAssignment,
+    ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord, RecordKind,
+    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
+    is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -982,6 +983,8 @@ struct DashboardResp {
     browser_coverage: Vec<BrowserCoverage>,
     /// What each device last reported about the denied categories.
     category_coverage: Vec<CategoryCoverage>,
+    /// What each device last reported about enforcing app limits.
+    limit_enforcement: Vec<LimitEnforcement>,
 }
 
 async fn mod_dashboard(
@@ -1010,6 +1013,7 @@ async fn mod_dashboard(
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
     let browser_coverage = state.db.browser_coverage(&devices)?;
     let category_coverage = state.db.category_coverage(&devices)?;
+    let limit_enforcement = state.db.limit_enforcement(&devices)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -1025,6 +1029,7 @@ async fn mod_dashboard(
         release_keys,
         browser_coverage,
         category_coverage,
+        limit_enforcement,
     }))
 }
 
@@ -1755,6 +1760,8 @@ struct UserSummaryResp {
     browser_coverage: Vec<BrowserCoverage>,
     /// What each device last reported about the denied categories.
     category_coverage: Vec<CategoryCoverage>,
+    /// What each device last reported about enforcing app limits.
+    limit_enforcement: Vec<LimitEnforcement>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<AccessRequestRecord>,
@@ -2036,6 +2043,7 @@ async fn user_summary(
         key_checks: key_holders_of(&state, &user_id, &devices)?,
         browser_coverage: state.db.browser_coverage(&devices)?,
         category_coverage: state.db.category_coverage(&devices)?,
+        limit_enforcement: state.db.limit_enforcement(&devices)?,
         devices,
         active_policy_version,
         active_policy_summary,
@@ -2384,6 +2392,7 @@ async fn device_heartbeat(
         reads_browser_reports: true,
         reads_extension_reports: true,
         reads_category_reports: true,
+        reads_limit_reports: true,
     }))
 }
 

@@ -217,6 +217,7 @@ field AppDay.overridden: BTreeSet<String>
 field AppId.0: String
 field AppLimit.apps: Vec<String>
 field AppLimit.id: String
+field AppLimitReport.limit_id: Option<String>
 field AppLimitTracker.apps: BTreeMap<String, AppDay>
 field AppLimitTracker.reported: BTreeSet<String>
 field AppLimitTracker.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
@@ -440,6 +441,7 @@ field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
 field KeywordsConfig.search_query_deny_lists: Vec<String>
 field KeywordsConfig.url_path_deny: Vec<String>
+field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
 field ListSource.blocks_ordinary_sites: Vec<String>

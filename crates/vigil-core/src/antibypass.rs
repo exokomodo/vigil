@@ -338,6 +338,10 @@ pub enum TamperEventKind {
     CategoryNotBlocked,
     /// The denied categories were checked, and none is known to be without effect.
     CategoriesChecked,
+    /// The device could not enforce a strict limit or a curfew of the policy.
+    AppLimitNotEnforced,
+    /// The device can enforce the strict limits and curfews of the policy.
+    AppLimitsEnforced,
     /// Moderator-authorized offline break-glass unlock redeemed.
     OfflineUnlockUsed,
     /// Moderator-authorized clean device unenrollment completed.
@@ -375,6 +379,8 @@ impl TamperEventKind {
             Self::BrowsersCovered => "BROWSERS_COVERED",
             Self::CategoryNotBlocked => "CATEGORY_NOT_BLOCKED",
             Self::CategoriesChecked => "CATEGORIES_CHECKED",
+            Self::AppLimitNotEnforced => "APP_LIMIT_NOT_ENFORCED",
+            Self::AppLimitsEnforced => "APP_LIMITS_ENFORCED",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
@@ -392,6 +398,7 @@ impl TamperEventKind {
             Self::BypassQuicAttempt
             | Self::BrowsersCovered
             | Self::CategoriesChecked
+            | Self::AppLimitsEnforced
             | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
             // `BypassDohAttempt` covers iCloud Private Relay lookups, which Apple devices make
             // without anyone asking.
@@ -399,6 +406,7 @@ impl TamperEventKind {
             | Self::UnauthorizedBrowserLaunched
             | Self::BrowserNotCovered
             | Self::CategoryNotBlocked
+            | Self::AppLimitNotEnforced
             | Self::OfflineUnlockUsed
             | Self::LocalAiFlagged => (true, TelemetrySeverity::Warn),
             Self::UninstallAttempt

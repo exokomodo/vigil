@@ -18,6 +18,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     eventFieldsHtml,
     eventKindHtml,
     formatDuration,
+    limitEnforcementHtml,
     deviceLabels,
     localDay,
     localTime,
@@ -279,6 +280,35 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     assert.match(aged(TS, 60), /Old list/);
     assert.match(aged(null, 0), /unknown how old the list is/);
     assert.doesNotMatch(html(report("not_named")), /uploaded/);
+  });
+
+  test(`${name}: app limits are enforced only if a current report says so`, () => {
+    const device = { active_policy_version: 2, deadman_state: "healthy" };
+    const html = (report, changes) =>
+      limitEnforcementHtml({ device_id: "dev_1", reported_at: TS, report }, { ...device, ...changes }, LONDON);
+    const enforced = { policy_version: 2 };
+    assert.match(html(enforced), /badge-ok">Enforced<.*23 Dec 2026/);
+    assert.match(html(enforced, { deadman_state: "degraded" }), />Enforced</);
+
+    const unknown = [
+      [limitEnforcementHtml(undefined, device), /has not reported/],
+      [html(null), /could not be read/],
+      [html(enforced, { active_policy_version: 3 }), /version 2 of the policy/],
+      [html({ ...enforced, problem: "refused" }, { active_policy_version: 3 }), /version 2 of the policy/],
+      [html(enforced, { deadman_state: "missing" }), /silent/],
+    ];
+    for (const [shown, why] of unknown) {
+      assert.match(shown, />Unknown</);
+      assert.match(shown, why);
+      assert.doesNotMatch(shown, /badge-ok|>Enforced<|>Only measured</);
+    }
+
+    const measured = html({ ...enforced, problem: "helper_missing" });
+    assert.match(measured, /badge-warn">Only measured<.*not installed/);
+    assert.doesNotMatch(measured, /Limit:/);
+    const named = html({ ...enforced, limit_id: "<img src=x>", problem: "<b>new" });
+    assert.match(named, /Only measured<.*&lt;b&gt;new.*Limit: <strong>&lt;img/);
+    assert.doesNotMatch(named, /<img|<b>/);
   });
 
   test(`${name}: a report about browsers never looks better than it is`, () => {
