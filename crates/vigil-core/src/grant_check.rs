@@ -294,8 +294,8 @@ mod tests {
         uses.begin(&grant, NOW);
         let ended_at = NOW + SINGLE_USE_SECS;
         assert_eq!(check_grant_usable(&grant, &uses, ended_at), Ok(()));
-        let used = Err(GrantNotUsable::AlreadyUsed { ended_at });
-        assert_eq!(check_grant_usable(&grant, &uses, ended_at + 1), used);
+        let refused = Err(GrantNotUsable::AlreadyUsed { ended_at });
+        assert_eq!(check_grant_usable(&grant, &uses, ended_at + 1), refused);
 
         let many = UnlockGrant {
             single_use: false,
