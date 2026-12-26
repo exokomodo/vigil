@@ -86,6 +86,8 @@ pub enum NoticeKind {
     RulesMayBeLoosened,
     /// The weekly summary of a user's time use, gaps and pauses.
     WeeklyTimeUseDigest,
+    /// Alerts that were not sent one by one, because too many of them were waiting.
+    MoreAlerts,
     /// A moderator tests one of their own channels.
     ChannelTest,
 }
@@ -108,6 +110,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
             Self::Notice(NoticeKind::RulesMayBeLoosened) => "RULES_MAY_BE_LOOSENED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
+            Self::Notice(NoticeKind::MoreAlerts) => "MORE_ALERTS",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
         }
     }
@@ -203,6 +206,7 @@ impl AlertKind {
                 "New rules, and it is unknown whether they loosen something"
             }
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
+            Self::Notice(NoticeKind::MoreAlerts) => "More alerts than were sent one by one",
             Self::Notice(NoticeKind::ChannelTest) => "Test: Vigil alerts reach you here",
         }
     }
@@ -304,6 +308,11 @@ pub enum AlertDetails {
         /// When the last one was counted.
         to: u64,
     },
+    /// Alerts that were not sent one by one, because too many were waiting for the channel.
+    NotSentOneByOne {
+        /// How many there were.
+        count: u64,
+    },
     /// A test of a channel. There is nothing to read in the console.
     Test,
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
@@ -375,6 +384,7 @@ impl AlertDetails {
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
+            Self::NotSentOneByOne { count } => serde_json::json!({ "alert_count": count }),
             Self::WeeklyTimeUse { from, to, .. } => serde_json::json!({ "from": from, "to": to }),
         }
     }
@@ -426,6 +436,9 @@ impl AlertDetails {
                 format!(
                     "{count} more {reports} of this kind within {minutes} {unit} of the first alert. {SIGN_IN}"
                 )
+            }
+            Self::NotSentOneByOne { count } => {
+                format!("Alerts that were not sent one by one: {count}. {SIGN_IN}")
             }
             Self::Test => {
                 "Someone pressed the test button. Nothing happened on a device.".to_owned()
@@ -1263,8 +1276,8 @@ async fn send_in_time(notifier: &dyn Notifier, alert: &AlertMessage) -> Result<(
         .unwrap_or(Err(NotifyError::TimedOut))
 }
 
-/// The alerts waiting for one channel. Severe alerts have a lane of their own, so that a large number
-/// of others neither delays them nor takes their place.
+/// The alerts waiting for one channel that share a [`LaneKey`]. Alerts in one lane neither delay those in
+/// another nor take their place.
 struct Lane {
     slots: Semaphore,
     load: Mutex<LaneLoad>,
@@ -1275,10 +1288,66 @@ struct LaneLoad {
     held: usize,
     /// Alerts refused because the lane was full, until they are written to the audit log.
     refused: u64,
+    /// Refused alerts that the channel was not told about.
+    untold: Option<Untold>,
+    /// Whether a message about the untold alerts is waiting.
+    telling: bool,
 }
 
-/// Which lane an alert waits in: the channel ID, and whether the alert is severe.
-type LaneKey = (String, bool);
+/// Refused alerts of one lane.
+#[derive(Clone, Copy)]
+struct Untold {
+    count: u64,
+    /// The highest severity among them.
+    severity: TelemetrySeverity,
+    /// When the last one was raised.
+    at: u64,
+}
+
+impl Untold {
+    fn and(self, earlier: Option<Self>) -> Self {
+        earlier.map_or(self, |e| Self {
+            count: self.count + e.count,
+            severity: self.severity.max(e.severity),
+            at: self.at.max(e.at),
+        })
+    }
+}
+
+/// Who raised an alert.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// A device reported an event.
+    Device,
+    /// The server found something itself, or a person did something on it.
+    Server,
+}
+
+/// Which lane an alert waits in. Each device has its own for the events that it reports, and each kind of
+/// alert that the server raises has its own for each device. Severe alerts are apart from the others.
+#[derive(Clone, PartialEq, Eq, Hash)]
+struct LaneKey {
+    channel_id: String,
+    user_id: String,
+    device_id: String,
+    /// The kind, if the server raised it.
+    kind: Option<&'static str>,
+    severe: bool,
+}
+
+impl LaneKey {
+    fn new(channel_id: &str, alert: &AlertMessage, origin: Origin) -> Self {
+        // The server accepts the report of a release only if it holds the signatures for it.
+        let release = alert.kind == AlertKind::Event(TamperEventKind::CleanUnenroll);
+        Self {
+            channel_id: channel_id.to_owned(),
+            user_id: alert.user_id.clone(),
+            device_id: alert.device_id.clone(),
+            kind: (origin == Origin::Server || release).then(|| alert.kind.as_str()),
+            severe: alert.severity >= TelemetrySeverity::HighTamper,
+        }
+    }
+}
 
 #[derive(Default)]
 struct Lanes {
@@ -1321,33 +1390,34 @@ pub struct DeliveryStats {
 struct Place {
     queue: Arc<DeliveryQueue>,
     lane: Arc<Lane>,
+    key: LaneKey,
 }
 
 impl DeliveryQueue {
-    /// Take a place for an alert, or count the alert as refused if the lane is full.
-    fn enter(self: &Arc<Self>, channel_id: &str, severe: bool) -> Option<Place> {
-        let lane = {
-            let mut lanes = self.lanes.lock().expect("lanes lock");
-            let stopped = lanes.stopped;
-            let lane = lanes
-                .open
-                .entry((channel_id.to_owned(), severe))
-                .or_insert_with(|| {
-                    let slots = Semaphore::new(LANE_CONCURRENCY);
-                    if stopped {
-                        slots.close();
-                    }
-                    Arc::new(Lane {
-                        slots,
-                        load: Mutex::default(),
-                    })
-                });
-            Arc::clone(lane)
-        };
+    /// Take a place for `alert`, or count it as refused if the lane is full.
+    fn enter(self: &Arc<Self>, key: LaneKey, alert: &AlertMessage) -> Option<Place> {
+        let mut lanes = self.lanes.lock().expect("lanes lock");
+        let stopped = lanes.stopped;
+        let lane = Arc::clone(lanes.open.entry(key.clone()).or_insert_with(|| {
+            let slots = Semaphore::new(LANE_CONCURRENCY);
+            if stopped {
+                slots.close();
+            }
+            Arc::new(Lane {
+                slots,
+                load: Mutex::default(),
+            })
+        }));
         {
             let mut load = lane.load.lock().expect("lane lock");
             if load.held >= LANE_CAPACITY {
                 load.refused += 1;
+                let refused = Untold {
+                    count: 1,
+                    severity: alert.severity,
+                    at: alert.timestamp,
+                };
+                load.untold = Some(refused.and(load.untold));
                 self.dropped.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
@@ -1357,6 +1427,7 @@ impl DeliveryQueue {
         Some(Place {
             queue: Arc::clone(self),
             lane,
+            key,
         })
     }
 }
@@ -1392,11 +1463,74 @@ impl Place {
     fn take_refused(&self) -> u64 {
         std::mem::take(&mut self.lane.load.lock().expect("lane lock").refused)
     }
+
+    /// A place at the end of the lane for the message about refused alerts, if there are any and no such
+    /// message is waiting. There is always room for this one.
+    fn follow_up(&self) -> Option<Self> {
+        {
+            let mut load = self.lane.load.lock().expect("lane lock");
+            if load.untold.is_none() || load.telling {
+                return None;
+            }
+            load.telling = true;
+            load.held += 1;
+        }
+        self.queue.held.send_modify(|held| *held += 1);
+        Some(Self {
+            queue: Arc::clone(&self.queue),
+            lane: Arc::clone(&self.lane),
+            key: self.key.clone(),
+        })
+    }
+
+    /// Wait for a slot, then say how many alerts were refused until now. If that fails, they count for the
+    /// next message.
+    async fn deliver_follow_up(
+        self,
+        db: &Database,
+        channel: &AlertChannelRecord,
+        to: &dyn Notifier,
+    ) {
+        let slot = self.lane.slots.acquire().await;
+        let untold = {
+            let mut load = self.lane.load.lock().expect("lane lock");
+            load.telling = false;
+            load.untold.take()
+        };
+        let Some(untold) = untold else { return };
+        let alert = AlertMessage::new(
+            untold.severity,
+            NoticeKind::MoreAlerts,
+            self.key.device_id.clone(),
+            self.key.user_id.clone(),
+            untold.at,
+            &AlertDetails::NotSentOneByOne {
+                count: untold.count,
+            },
+        );
+        let result = match slot {
+            Ok(_slot) => send_in_time(to, &alert).await,
+            Err(_) => Err(NotifyError::Stopped),
+        };
+        self.queue.count(&result);
+        if let Err(err) = &result {
+            record_failed_delivery(db, channel, to, err, &alert);
+            let mut load = self.lane.load.lock().expect("lane lock");
+            load.untold = Some(untold.and(load.untold));
+        }
+    }
 }
 
 impl Drop for Place {
     fn drop(&mut self) {
-        self.lane.load.lock().expect("lane lock").held -= 1;
+        {
+            let mut lanes = self.queue.lanes.lock().expect("lanes lock");
+            let mut load = self.lane.load.lock().expect("lane lock");
+            load.held -= 1;
+            if load.held == 0 {
+                lanes.open.remove(&self.key);
+            }
+        }
         self.queue.held.send_modify(|held| *held -= 1);
     }
 }
@@ -1545,7 +1679,28 @@ impl AlertDispatcher {
         user_id: &str,
         alert: &AlertMessage,
     ) -> Deliveries {
-        let mut deliveries = self.start_channel_deliveries(db, user_id, alert);
+        self.dispatch_from(Origin::Server, db, user_id, alert).await
+    }
+
+    /// As [`Self::dispatch_for_user`], for an alert about an event that a device reported. Such alerts have
+    /// their own share of the queue for each device.
+    pub async fn dispatch_reported(
+        &self,
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        self.dispatch_from(Origin::Device, db, user_id, alert).await
+    }
+
+    async fn dispatch_from(
+        &self,
+        origin: Origin,
+        db: &Database,
+        user_id: &str,
+        alert: &AlertMessage,
+    ) -> Deliveries {
+        let mut deliveries = self.start_channel_deliveries(origin, db, user_id, alert);
         deliveries.errors.extend(self.dispatch(alert).await);
         deliveries
     }
@@ -1567,7 +1722,7 @@ impl AlertDispatcher {
         let mut running = Vec::new();
         for channel in channels.into_iter().filter(|c| !skip.contains(&c.id)) {
             let id = channel.id.clone();
-            match self.start_channel_delivery(db, channel, alert) {
+            match self.start_channel_delivery(Origin::Server, db, channel, alert) {
                 Ok(delivery) => running.push((id, delivery)),
                 Err(_) => failed += 1,
             }
@@ -1648,7 +1803,7 @@ impl AlertDispatcher {
             now,
             &AlertDetails::Test,
         );
-        match self.start_channel_delivery(db, channel, &alert) {
+        match self.start_channel_delivery(Origin::Server, db, channel, &alert) {
             Ok(delivery) => matches!(delivery.await, Ok(Ok(()))),
             Err(_) => false,
         }
@@ -1656,6 +1811,7 @@ impl AlertDispatcher {
 
     fn start_channel_deliveries(
         &self,
+        origin: Origin,
         db: &Database,
         user_id: &str,
         alert: &AlertMessage,
@@ -1667,7 +1823,7 @@ impl AlertDispatcher {
         };
         for channel in channels {
             let label = format!("{}:{}", channel.moderator_id, channel.kind);
-            match self.start_channel_delivery(db, channel, alert) {
+            match self.start_channel_delivery(origin, db, channel, alert) {
                 Ok(delivery) => deliveries.running.push((label, delivery)),
                 Err(reason) => deliveries.errors.push((label, reason.to_owned())),
             }
@@ -1678,6 +1834,7 @@ impl AlertDispatcher {
     /// Start delivering `alert` to `channel`, or record why that is not possible and return the reason.
     fn start_channel_delivery(
         &self,
+        origin: Origin,
         db: &Database,
         channel: AlertChannelRecord,
         alert: &AlertMessage,
@@ -1696,9 +1853,9 @@ impl AlertDispatcher {
             record_undelivered(db, &channel, "ALERT_CHANNEL_UNUSABLE", &details, alert);
             return Err(reason);
         };
-        let severe = alert.severity >= TelemetrySeverity::HighTamper;
-        let Some(place) = self.queue.enter(&channel.id, severe) else {
-            // A delivery that is under way records how many alerts were refused.
+        let key = LaneKey::new(&channel.id, alert, origin);
+        let Some(place) = self.queue.enter(key, alert) else {
+            // A delivery that is under way records how many alerts were refused, and sends their number.
             return Err(LANE_FULL);
         };
         let (db, alert) = (db.clone(), alert.clone());
@@ -1714,8 +1871,16 @@ impl AlertDispatcher {
                     "kind": channel.kind,
                     "reason": LANE_FULL,
                     "alert_count": refused,
+                    "device_id": alert.device_id,
                 });
                 record_undelivered(&db, &channel, "ALERT_DELIVERY_FAILED", &details, &alert);
+            }
+            if let Some(follow_up) = place.follow_up() {
+                tokio::spawn(async move {
+                    follow_up
+                        .deliver_follow_up(&db, &channel, notifier.as_ref())
+                        .await;
+                });
             }
             result
         }))

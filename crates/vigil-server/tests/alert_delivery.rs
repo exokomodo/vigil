@@ -345,7 +345,7 @@ async fn many_minor_alerts_neither_displace_nor_delay_a_severe_one() {
     // Each alert is accounted for: by an entry of its own, or in a count of those not accepted.
     let minor = failed
         .iter()
-        .filter(|(_, details)| details["severity"] == "WARN")
+        .filter(|(_, details)| details["severity"] == "WARN" && details["alert"] != "MORE_ALERTS")
         .count();
     let refused: u64 = failed
         .iter()
@@ -353,6 +353,118 @@ async fn many_minor_alerts_neither_displace_nor_delay_a_severe_one() {
         .sum();
     assert!(refused > 0);
     assert_eq!(minor as u64 + refused, 300);
+}
+
+/// A web server on loopback that takes a moment for each alert, and passes on its text.
+async fn slow_sink() -> (String, mpsc::UnboundedReceiver<String>) {
+    let (sender, receiver) = mpsc::unbounded_channel();
+    let router = Router::new().fallback(move |text: String| {
+        let sender = sender.clone();
+        async move {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+            let _ = sender.send(text);
+            StatusCode::OK
+        }
+    });
+    let listener = TcpListener::bind("127.0.0.1:0").await.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, router).await });
+    (url, receiver)
+}
+
+fn about(device: &str, kind: TamperEventKind) -> AlertMessage {
+    let severity = TelemetrySeverity::HighTamper;
+    AlertMessage::new(severity, kind, device, SAM, T0, &AlertDetails::None)
+}
+
+fn firewall_events(count: usize) -> Vec<TelemetryEvent> {
+    let event = |n| TelemetryEvent {
+        event_id: format!("evt_{n}"),
+        ts: T0,
+        severity: TelemetrySeverity::HighTamper,
+        kind: TamperEventKind::FirewallRuleTamper,
+        metadata: json!({}),
+    };
+    (0..count).map(event).collect()
+}
+
+#[tokio::test]
+async fn each_device_and_each_kind_that_the_server_raises_has_its_own_share_of_the_queue() {
+    let (url, mut received) = slow_sink().await;
+    let h = harness(&[&url]);
+    h.add_channel("chn_a", ALLY, &ntfy(&url));
+    let (db, dispatcher) = (&h.state.db, &h.state.dispatcher);
+    assert_eq!(h.heartbeat(firewall_events(300)).await, StatusCode::OK);
+    // The same device: what the server raises itself.
+    for kind in [
+        TamperEventKind::ClockTamper,
+        TamperEventKind::MdmProfileRemoved,
+        TamperEventKind::JournalChainBroken,
+    ] {
+        let alert = about(DEVICES[0], kind);
+        let _ = dispatcher.dispatch_for_user(db, SAM, &alert).await;
+    }
+    // A release that a device reports, which the server has checked.
+    let release = about(DEVICES[0], TamperEventKind::CleanUnenroll);
+    let _ = dispatcher.dispatch_reported(db, SAM, &release).await;
+    // Another device, with an event and with its silence.
+    let other = about(DEVICES[1], TamperEventKind::FirewallRuleTamper);
+    let _ = dispatcher.dispatch_reported(db, SAM, &other).await;
+    h.clock.advance(10_000);
+    sweep_deadman_switch(&h.state).await.expect("sweep");
+    dispatcher.idle().await;
+
+    let texts: Vec<String> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+    let position = |device: &str, kind: &str| {
+        let line = format!("Device: {device} | User: {SAM} | Kind: {kind} |");
+        texts.iter().position(|text| text.contains(&line))
+    };
+    for (device, kind) in [
+        (DEVICES[0], "CLOCK_TAMPER"),
+        (DEVICES[0], "MDM_PROFILE_REMOVED"),
+        (DEVICES[0], "JOURNAL_CHAIN_BROKEN"),
+        (DEVICES[0], "CLEAN_UNENROLL"),
+        (DEVICES[1], "FIREWALL_RULE_TAMPER"),
+        (DEVICES[0], "CRITICAL_DEADMAN"),
+        (DEVICES[1], "CRITICAL_DEADMAN"),
+        (DEVICES[2], "CRITICAL_DEADMAN"),
+    ] {
+        // Neither left out nor waiting for the others.
+        let place = position(device, kind).unwrap_or_else(|| panic!("{kind} about {device}"));
+        assert!(place < 200, "{kind} about {device} came as number {place}");
+    }
+}
+
+#[tokio::test]
+async fn alerts_that_did_not_fit_are_counted_in_a_message_of_their_own() {
+    let (url, mut received) = slow_sink().await;
+    let h = harness(&[&url]);
+    h.add_channel("chn_a", ALLY, &ntfy(&url));
+    assert_eq!(h.heartbeat(firewall_events(1_000)).await, StatusCode::OK);
+    h.state.dispatcher.idle().await;
+
+    let texts: Vec<String> = std::iter::from_fn(|| received.try_recv().ok()).collect();
+    let sent = texts.iter().filter(|t| t.contains("FIREWALL_RULE_TAMPER"));
+    let counted: Vec<u64> = texts
+        .iter()
+        .filter(|text| text.contains("Kind: MORE_ALERTS"))
+        .map(|text| {
+            assert!(text.contains(DEVICES[0]));
+            let rest = text.strip_prefix("Alerts that were not sent one by one: ");
+            let count = rest.and_then(|rest| rest.split('.').next());
+            count.expect("a count").parse().expect("a number")
+        })
+        .collect();
+    assert!((1..5).contains(&counted.len()), "{counted:?}");
+    assert_eq!(sent.count() as u64 + counted.iter().sum::<u64>(), 1_000);
+
+    // The audit log names the device.
+    let entries = h.audited("ALERT_DELIVERY_FAILED");
+    assert!(entries.iter().all(|(_, d)| d["device_id"] == DEVICES[0]));
+    let audited = entries
+        .iter()
+        .filter_map(|(_, d)| d["alert_count"].as_u64());
+    assert_eq!(audited.sum::<u64>(), counted.iter().sum::<u64>());
 }
 
 #[tokio::test(start_paused = true)]
