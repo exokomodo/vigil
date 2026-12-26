@@ -178,7 +178,8 @@ const CHECKS = {
       .filter((link) => link.checkVisibility()).map((link) => link.href).join(" ")`;
     const gambling = await browser.open("http://search.test/find?q=online+casino+addiction");
     await gambling.assertBlocked("search_query_keyword_deny");
-    await until("places to get help", async () => (await gambling.eval(shownPlaces))?.includes("gamblersanonymous.org"));
+    await until("places to get help", async () =>
+      (await gambling.eval(shownPlaces))?.split(" ")[0] === "https://gamblersanonymous.org/");
 
     const other = await browser.open("http://search.test/find?q=forbidden+words");
     await other.assertBlocked("search_query_keyword_deny");
