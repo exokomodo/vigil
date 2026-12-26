@@ -121,7 +121,7 @@ lost key does not make the device impossible to release. Without any, it cannot 
 
 The enrollment token is read from the environment once, on the first start, without appearing on the daemon's
 command line. The daemon then continues from `/var/lib/vigil`, so remove that line afterwards. If the setup does not
-finish, the log says why and what to do next: `sudo journalctl -u vigil-daemon.service -n 20`.
+finish, the log says why and what to do next: `sudo journalctl -u vigil-daemon.service -g 'did not finish'`. Look for the first such message. The service keeps starting again, and what it says later is only that the token was used.
 
 Key properties enforced by [`vigil-daemon.service`](../crates/vigil-daemon/templates/vigil-daemon.service):
 
@@ -228,7 +228,7 @@ sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 The maintainers of the HaGeZi and OISD lists change them every day or nearly so. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
 
 - **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page. Two exceptions are named in the file: the list for `social-networks` may block `reddit.com`, and the one for `high-risk-trading` may block `coinbase.com`. Every other list that does so is refused.
-- **Places to get help stay open**: crisis lines, recovery groups, sex education, and help with mental health, eating disorders, drugs and debt. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them. A list made before a place was added can still block it, until you make the list again. An entry in `domains.deny` blocks such a place all the same, and `vigilctl sign-policy` warns about it.
+- **Places to get help stay open**: crisis lines, recovery groups, sex education, and help with mental health, eating disorders, drugs and debt. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them. A list made before a place was added can still block it, until you make the list again. An entry in `domains.deny` blocks such a place all the same, and `vigilctl sign-policy` warns about it. In `domains.deny` and `domains.allow` too, `example.test` covers only that name, and `*.example.test` everything below it as well.
 - **`proxy-bypass` blocks VPN services**, some of which people use for work. Allow such a site by name in `domains.allow`.
 - **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else. [What blocking gambling covers](./architecture/platforms.md#what-blocking-gambling-covers) has the details, and what to use beside Vigil.
 - **`search-engines` leaves Google and DuckDuckGo open**, because Vigil can force their SafeSearch. To keep another engine, name it in `domains.allow`, for example `www.bing.com`, for which `safesearch.bing` forces it too. Vigil cannot force SafeSearch for the others on the list, and `vigilctl sign-policy` warns when the policy opens one. To block one of the first two, name it in `domains.deny`. The `strict` starter profile denies this category.
@@ -431,7 +431,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 
 ## 7. After a Release
 
-When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
+[Release a device](./self-hosting.md#release-a-device) has the commands for the two people who sign. When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
 
 | Setting | After a release |
 | --- | --- |

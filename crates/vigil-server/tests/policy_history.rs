@@ -445,3 +445,22 @@ async fn only_the_user_can_read_the_page_of_the_user() {
         "the session has ended"
     );
 }
+
+#[tokio::test]
+async fn a_device_whose_setup_was_closed_is_not_compared() {
+    let h = harness();
+    let (laptop, _) = h.enroll(PAT).await;
+    let (unfinished, _) = h.enroll(PAT).await;
+    h.store(&policy(1, None), PAT);
+    h.store(&looser(2, None), PAT);
+    let compared = |versions: &[Value]| versions[0]["comparisons"][0]["device_ids"].to_string();
+    assert!(compared(&h.versions().await).contains(&unfinished));
+
+    let db = &h.state.db;
+    let closed = db.in_transaction(|tx| tx.close_unfinished_setup(&unfinished, PAT, h.now()));
+    assert!(closed.expect("close"));
+    let versions = h.versions().await;
+    let shown = Value::from(versions.clone()).to_string();
+    assert!(!shown.contains(&unfinished), "{shown}");
+    assert!(compared(&versions).contains(&laptop), "{shown}");
+}

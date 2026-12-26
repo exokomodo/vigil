@@ -57,6 +57,24 @@ async fn rules_that_ended_stop_the_setup_before_the_token_is_used() {
 }
 
 #[tokio::test]
+async fn a_server_that_cannot_be_reached_is_named_with_the_cause() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    // A port that was free a moment ago, so nothing answers there.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").expect("bind");
+    let address = unused.local_addr().expect("address");
+    drop(unused);
+    let options = EnrollOptions {
+        server_url: format!("http://{address}"),
+        ..world.options(token(&world))
+    };
+    let failed = world.start_with(tmp.path(), options, UPTIME, T0).await;
+    let said = failed.err().expect("no server").to_string();
+    assert!(said.contains("error sending request"), "{said}");
+    assert!(said.to_lowercase().contains("refused"), "{said}");
+}
+
+#[tokio::test]
 async fn a_setup_that_stops_after_the_token_was_used_says_what_to_do() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");

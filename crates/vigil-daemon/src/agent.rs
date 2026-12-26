@@ -108,7 +108,7 @@ pub enum DaemonError {
     #[error("firewall error: {0}")]
     Firewall(#[from] FirewallError),
 
-    /// Control-plane HTTP communication error.
+    /// Control-plane HTTP communication error. [`http_error`] makes one with its cause.
     #[error("control-plane HTTP error: {0}")]
     Http(String),
 
@@ -162,6 +162,21 @@ const NEEDS_NEW_RULES: &str = "The moderator has to publish rules that this devi
      console already and needs no new token: start Vigil on it again";
 const START_AGAIN: &str = "Solve this, then start Vigil on this device again. It is in the console already and needs \
      no new token";
+
+/// An error of an HTTP request with everything that led to it. `reqwest` itself only names the address, so a wrong
+/// certificate, a wrong name and a server that is off would read the same.
+fn http_error(error: &reqwest::Error) -> DaemonError {
+    let mut text = error.to_string();
+    let mut cause = std::error::Error::source(error);
+    while let Some(inner) = cause {
+        let inner_text = inner.to_string();
+        if !text.contains(&inner_text) {
+            text = format!("{text}: {inner_text}");
+        }
+        cause = inner.source();
+    }
+    DaemonError::Http(text)
+}
 
 fn setup_unfinished(cause: DaemonError, next_step: &'static str) -> DaemonError {
     DaemonError::SetupUnfinished {
@@ -546,6 +561,7 @@ impl DaemonAgent {
         upstream_resolver: Arc<dyn UpstreamResolver>,
         store: Option<StateStore>,
     ) -> Result<Self, DaemonError> {
+        let began = Instant::now();
         check_release_holders(&opts.release_holders, &opts.pinned_moderator_pk)?;
         if opts.release_holders.has_only_one_holder() {
             warn_about_single_holder();
@@ -561,13 +577,12 @@ impl DaemonAgent {
             opts.protection_tier,
         );
 
-        let asked = Instant::now();
         let resp = http_client()
             .post(&url)
             .json(&body)
             .send()
             .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+            .map_err(|e| http_error(&e))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -582,8 +597,8 @@ impl DaemonAgent {
         let answer: EnrollmentAnswer = resp
             .json()
             .await
-            .map_err(|e| setup_unfinished(DaemonError::Http(e.to_string()), NEEDS_NEW_TOKEN))?;
-        let answered_after = asked.elapsed();
+            .map_err(|e| setup_unfinished(http_error(&e), NEEDS_NEW_TOKEN))?;
+        let answered_after = began.elapsed();
 
         let enrolled = answer
             .verify(&opts.pinned_moderator_pk)
@@ -781,8 +796,8 @@ impl DaemonAgent {
         }
     }
 
-    /// Set trusted time to `server_unix_ts`, which answers a request made at `asked_at` after
-    /// `answered_after`. Returns whether the time was accepted. One from before the request is not: the clock
+    /// Set trusted time to `server_unix_ts`, whose answer came `answered_after` the clocks were read,
+    /// which was at `asked_at`. Returns whether the time was accepted. One from before the request is not: the clock
     /// then counts as tampered with, and nothing else in the answer says what the server knows now.
     fn anchor_clock(
         &mut self,
@@ -1457,10 +1472,7 @@ impl DaemonAgent {
             )));
         }
 
-        let envelope: SignedEnvelope = resp
-            .json()
-            .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+        let envelope: SignedEnvelope = resp.json().await.map_err(|e| http_error(&e))?;
 
         let trusted_now = self.clock.high_water_unix_ts().max(wall_unix_ts);
         // The guard counts a policy that waits for its list only when it is applied.
@@ -1526,6 +1538,9 @@ impl DaemonAgent {
             ));
         }
 
+        // From the moment that `monotonic_secs` was read. What comes before the request can take long too, for
+        // example on a busy disk, and would otherwise put trusted time ahead of the server.
+        let began = Instant::now();
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
         let clock_tamper_detected = clock_health.is_tampered();
         let trusted_now = clock_health.trusted_now();
@@ -1561,7 +1576,6 @@ impl DaemonAgent {
             usage: usage.clone(),
         };
 
-        let asked = Instant::now();
         let hb_resp = match self.post_heartbeat(payload, wall_unix_ts).await {
             Ok(response) => response,
             Err(failure) => {
@@ -1578,7 +1592,7 @@ impl DaemonAgent {
         let acknowledged = self.anchor_clock(
             hb_resp.server_unix_ts,
             monotonic_secs,
-            asked.elapsed(),
+            began.elapsed(),
             wall_unix_ts,
         );
         if acknowledged {
@@ -1773,7 +1787,7 @@ impl DaemonAgent {
             let resp = self
                 .signed_post("/api/v1/journal", wall_unix_ts, body)
                 .await
-                .map_err(|e| DaemonError::Http(e.to_string()))?;
+                .map_err(|e| http_error(&e))?;
             let status = resp.status();
             if status == StatusCode::NOT_FOUND {
                 tracing::warn!("the server keeps no journal; starting it again");
@@ -1788,10 +1802,7 @@ impl DaemonAgent {
                     "POST /api/v1/journal failed ({status}): {text}"
                 )));
             }
-            let answer: serde_json::Value = resp
-                .json()
-                .await
-                .map_err(|e| DaemonError::Http(e.to_string()))?;
+            let answer: serde_json::Value = resp.json().await.map_err(|e| http_error(&e))?;
             let stored = answer
                 .get("last_seq")
                 .and_then(serde_json::Value::as_u64)
@@ -1844,7 +1855,7 @@ impl DaemonAgent {
             .await
             .map_err(|e| SendFailure {
                 maybe_recorded: !e.is_connect(),
-                error: DaemonError::Http(e.to_string()),
+                error: http_error(&e),
             })?;
         let status = resp.status();
         if !status.is_success() {
@@ -1857,10 +1868,7 @@ impl DaemonAgent {
             });
         }
 
-        let hb_resp: HeartbeatResponse = resp
-            .json()
-            .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+        let hb_resp: HeartbeatResponse = resp.json().await.map_err(|e| http_error(&e))?;
         verify_server_time(
             &self.server_pk,
             &self.device_id,
@@ -1887,7 +1895,7 @@ impl DaemonAgent {
             let resp = self
                 .signed_post("/api/v1/events", wall_unix_ts, body)
                 .await
-                .map_err(|e| DaemonError::Http(e.to_string()))?;
+                .map_err(|e| http_error(&e))?;
             if !resp.status().is_success() {
                 let status = resp.status();
                 let text = resp.text().await.unwrap_or_default();
@@ -1929,7 +1937,7 @@ impl DaemonAgent {
         let resp = self
             .signed_post("/api/v1/access-requests", wall_unix_ts, body)
             .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+            .map_err(|e| http_error(&e))?;
         if !resp.status().is_success() {
             let status = resp.status();
             let text = resp.text().await.unwrap_or_default();
@@ -1937,10 +1945,7 @@ impl DaemonAgent {
                 "POST /api/v1/access-requests failed ({status}): {text}"
             )));
         }
-        let parsed: AccessRequestApiResponse = resp
-            .json()
-            .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+        let parsed: AccessRequestApiResponse = resp.json().await.map_err(|e| http_error(&e))?;
         Ok(parsed.id)
     }
 
@@ -1984,10 +1989,7 @@ impl DaemonAgent {
             )));
         }
 
-        let payload: ActiveGrantsApiResponse = resp
-            .json()
-            .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+        let payload: ActiveGrantsApiResponse = resp.json().await.map_err(|e| http_error(&e))?;
 
         let mut verified_grants = Vec::new();
         let mut browser_grants = Vec::new();
@@ -2214,7 +2216,7 @@ impl DaemonAgent {
             .header("X-Device-Signature", sig)
             .send()
             .await
-            .map_err(|e| DaemonError::Http(e.to_string()))
+            .map_err(|e| http_error(&e))
     }
 
     async fn signed_post(

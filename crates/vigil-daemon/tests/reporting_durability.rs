@@ -5,6 +5,9 @@
 mod common;
 
 use std::cell::Cell;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::Duration;
 
 use common::{ALLY, Link, T0, UPTIME, World};
 use sha2::{Digest as _, Sha256};
@@ -16,7 +19,11 @@ use vigil_core::{
 };
 use vigil_daemon::journal::JOURNAL_FILE;
 use vigil_daemon::usage::ForegroundSample;
-use vigil_daemon::{DaemonAgent, DaemonError, StateError, StateStore};
+use vigil_daemon::{
+    DaemonAgent, DaemonError, FirewallBackend, FirewallError, InMemoryFirewallBackend, StateError,
+    StateStore,
+};
+use vigil_server::clock::ManualServerClock;
 
 const FIREWALL: &str = "FIREWALL_RULE_TAMPER";
 /// The policy of these tests denies categories and names no list.
@@ -429,6 +436,71 @@ async fn rounding_to_whole_seconds_is_not_taken_for_a_clock_that_went_back() {
         assert!(!report.expect("heartbeat").clock_tamper_detected);
     }
     assert!(!world.event_kinds().contains(&CLOCK.to_owned()));
+}
+
+/// A firewall that can take four seconds to answer, as on a computer that is busy.
+struct SlowFirewall {
+    rules: InMemoryFirewallBackend,
+    server_clock: Arc<ManualServerClock>,
+    slow: AtomicBool,
+}
+
+impl FirewallBackend for SlowFirewall {
+    fn apply_ruleset(&self, ruleset: &str) -> Result<(), FirewallError> {
+        self.rules.apply_ruleset(ruleset)
+    }
+
+    fn read_active_ruleset(&self) -> Result<Option<String>, FirewallError> {
+        if self.slow.swap(false, Ordering::Relaxed) {
+            std::thread::sleep(Duration::from_secs(4));
+            self.server_clock.advance(4);
+        }
+        self.rules.read_active_ruleset()
+    }
+
+    fn expected_listing(&self, ruleset: &str) -> Result<String, FirewallError> {
+        self.rules.expected_listing(ruleset)
+    }
+
+    fn flush_vigil_table(&self) -> Result<(), FirewallError> {
+        self.rules.flush_vigil_table()
+    }
+}
+
+#[tokio::test]
+async fn slow_work_before_a_heartbeat_does_not_put_the_clock_ahead_of_the_server() {
+    let world = World::new().await;
+    world.publish_policy(1);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let firewall = Arc::new(SlowFirewall {
+        rules: InMemoryFirewallBackend::new(),
+        server_clock: world.clock.clone(),
+        slow: AtomicBool::new(false),
+    });
+    let mut agent = DaemonAgent::start(
+        StateStore::open(tmp.path()).expect("store"),
+        world.options(world.enrollment_token()),
+        UPTIME,
+        T0,
+        firewall.clone(),
+        Arc::new(common::NoUpstream),
+    )
+    .await
+    .expect("enroll");
+
+    let now = world.clock.advance(60);
+    firewall.slow.store(true, Ordering::Relaxed);
+    let report = agent.send_heartbeat(UPTIME + 60, now).await;
+    assert!(report.expect("heartbeat").acknowledged);
+    assert!(!firewall.slow.load(Ordering::Relaxed), "it was slow");
+
+    // Four of the 60 seconds until the next heartbeat went by in the slow one.
+    let now = world.clock.advance(56);
+    let report = agent.send_heartbeat(UPTIME + 120, now).await;
+    let report = report.expect("heartbeat");
+    assert!(report.acknowledged);
+    assert!(!report.clock_tamper_detected);
+    assert_eq!(count(&world, CLOCK), 0);
 }
 
 #[tokio::test]

@@ -34,7 +34,7 @@ export function timeUseTableHtml(week, format, escape) {
     return `<thead><tr><th scope="col">Category</th>${head}</tr></thead><tbody>${rows}</tbody>`;
 }
 // Outliers, limits, gaps and pauses for the same week.
-export function timeUseNotesHtml(week, format, escape) {
+export function timeUseNotesHtml(week, format, escape, label) {
     const parts = [
         `<p class="muted">From ${escape(week.from)} to ${escape(week.to)}, all devices together. A day marked incomplete overlaps a silent period, so a device may have used time it never reported. Time not measured is when a device was on, but could not tell which app was in front.</p>`,
     ];
@@ -52,7 +52,7 @@ export function timeUseNotesHtml(week, format, escape) {
     }
     const count = (n) => (n === null ? "unknown" : String(n));
     parts.push(`<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.</p>`);
-    parts.push(signedLimitsHtml(week.signed_limits, escape));
+    parts.push(signedLimitsHtml(week.signed_limits, escape, label));
     const s = week.silence;
     parts.push(`<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`);
     const p = week.pauses;
@@ -64,13 +64,13 @@ export function timeUseNotesHtml(week, format, escape) {
 }
 // The app limits in the policy that the moderator signed, by device. Devices with the same limits share a
 // list.
-export function signedLimitsHtml(devices, escape) {
+export function signedLimitsHtml(devices, escape, label) {
     if (devices.length === 0)
         return "<p>App limits: no device is enrolled.</p>";
     const byText = new Map();
     for (const device of devices) {
         const text = deviceLimitsHtml(device, escape);
-        byText.set(text, [...(byText.get(text) ?? []), escape(device.device_name)]);
+        byText.set(text, [...(byText.get(text) ?? []), escape(label(device.device_id))]);
     }
     const lists = [...byText].map(([text, names]) => `<p>${names.join(", ")}: ${text}`).join("");
     return `<h3>App Limits in the Signed Policy</h3>${lists}`;

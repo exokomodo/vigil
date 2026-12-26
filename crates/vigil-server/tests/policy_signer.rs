@@ -477,7 +477,7 @@ async fn new_rules_are_compared_with_what_each_device_has() {
     let tablet = of("dev_tablet");
     assert_eq!(tablet["version"], 2);
     let loosened = json!({
-        "effect": "loosens", "text": "No longer blocks the site \"a.example\""
+        "effect": "loosens", "text": "No longer blocks the site \"a.example\" (only this exact name)"
     });
     let changes = tablet["changes"].as_array().expect("changes");
     assert!(changes.contains(&loosened), "{tablet}");

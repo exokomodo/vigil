@@ -555,7 +555,9 @@ they can read, here `signing-key.txt`.
    vigilctl fetch-lists --policy rules.toml --policy-out rules-next.json --out lists.blk
    ```
 
-3. Read `rules-next.json`, then sign it:
+3. Read `rules-next.json`. To block or allow a single site, write it into `deny` or `allow` under `domains`. Put `*.`
+   in front: `*.example.com` covers `example.com` and everything below it, and `example.com` covers only that exact
+   name, so `www.example.com` stays as it was. Then sign the file:
 
    ```sh
    vigilctl sign-policy --policy rules-next.json --key signing-key.txt \
@@ -803,6 +805,51 @@ Afterwards:
   so remove it with the commands at the end of [Register the first moderator](#3-register-the-first-moderator).
 - **Clean up.** Delete `vigil-restored.db`, and once you are sure, `/var/lib/vigil-server.before-restore`.
 
+## Release a device
+
+A release ends the protection of a device for good and puts its settings back. It takes the signatures of two of the
+people whose keys the device learned at its setup. The console has no page for it yet, so both use `vigilctl` on their
+own computer, with their own signing key.
+
+1. **The first person** [signs in on the command line](#sign-in-on-the-command-line) and finds the ID of the device:
+
+   ```bash
+   api /api/v1/mod/devices | jq -r '.[] | "\(.id)  \(.name)  \(.deadman_state)"'
+   ```
+
+2. They put that ID in the first line, sign the release and send it. Everybody involved can read the reason:
+
+   ```bash
+   DEVICE_ID=dev_...
+   HOLDERS=$(api "/api/v1/mod/devices/$DEVICE_ID/key-holders" | jq .version)
+   vigilctl sign-release --device-id "$DEVICE_ID" --holders-version "$HOLDERS" \
+     --reason "The computer is being sold" --key signing-key.txt --out release.json
+   jq '{envelope: .}' release.json | api "/api/v1/mod/devices/$DEVICE_ID/unenroll-quorum" -d @- | jq .quorum
+   ```
+
+   The other moderators get an alert that a release is waiting. It waits for 24 hours.
+
+3. **The second person** signs in with their own account and looks at what is waiting:
+
+   ```bash
+   api /api/v1/mod/quorum | jq '.[].request | select(.status == "pending")'
+   ```
+
+4. They put the `id` of that request in the first line and sign it too. `vigilctl cosign` first says which device it is
+   and why:
+
+   ```bash
+   REQUEST_ID=...
+   api /api/v1/mod/quorum | jq --arg id "$REQUEST_ID" '.[] | select(.request.id == $id) | .envelope' > release.json
+   vigilctl cosign --envelope release.json --key signing-key.txt --out release-both.json
+   jq '{envelope: .}' release-both.json | api "/api/v1/mod/quorum/$REQUEST_ID/approve" -d @- | jq .quorum.status
+   ```
+
+   It should print `"approved"`.
+
+The device ends its protection after its next report, which can take 15 minutes, and then shows as **Released**.
+[After a release](./linux-hardening.md#7-after-a-release) says what a Linux computer looks like afterwards.
+
 ## Accounts and keys
 
 ### The server's key file is lost
@@ -908,7 +955,7 @@ really gone:
 
 1. Register a new account with a new key, as above, and assign it to the user.
 2. Release each device. Two of its other key holders
-   [sign the release](./architecture/trust-and-keys.md#signing-a-release) together.
+   [sign the release](#release-a-device) together.
 3. Set each device up again with an enrollment token from the new account, and name the new key holders.
 
 If fewer than two of a device's key holders still have their keys, the device
@@ -946,8 +993,9 @@ time, server first, then `vigilctl` and the devices, and never back to an older 
 3. Sign in to the console and check that devices report again.
 
 If the new version does not start, read `sudo journalctl -u vigil-server -n 50`. A failed upgrade leaves the database
-as it was, so you can put `vigil-server.old` back. If the new version did start and you still want to go back, the
-old one refuses the upgraded database. You then need the backup, and lose what came after it.
+as it was, so you can put `vigil-server.old` back. If the new version did start and you still want to go back, restore
+the backup too, and lose what came after it. The old version refuses the upgraded database if its schema version was
+raised. Between two builds of the same release it may start instead, and then ignores what only the new version knows.
 
 Keep the operating system up to date as well. On Ubuntu, `unattended-upgrades` installs security fixes by itself.
 
@@ -1060,8 +1108,8 @@ back, **Silent Periods** keeps the time for good, with the likely cause.
 The other states that need a look:
 
 - **Setup did not finish:** the device was added and never sent a report, so it is not protected. A new device shows
-  this until its first report. If it stays, read what Vigil says on the device. On Linux, `sudo journalctl -u vigil-daemon -n 20`
-  shows it, with what to do next. It alerts like a missing device. A second setup with a new token makes an entry of its
+  this until its first report. If it stays, read what Vigil says on the device. On Linux,
+  `sudo journalctl -u vigil-daemon -g 'did not finish'` shows it, with what to do next. It alerts like a missing device. A second setup with a new token makes an entry of its
   own. An ally who may act for the user can then press **Close this entry** on the old one, as long as nothing ever
   arrived from that device. The alerts stop, and the entry stays in the record with the ally's name. If the device
   reports after all, the entry opens again and every ally is told. After restoring the server from a backup, wait a day before you
@@ -1133,6 +1181,11 @@ restore, a real restore on a second computer, an upgrade from an older build wit
 device that went silent. After the restore, the device reported again by itself. nginx was tried with a certificate made
 for the test.
 
+Later that month a household was played through on this page and the [Linux guide](./linux-hardening.md), in Debian 13
+containers with the same stand-ins: three moderators, a setup that was refused and one that never finished, a request
+and its approval, looser rules, a silent computer and its alerts, a release signed by two people, and an upgrade from a
+build of the day before.
+
 **Not tested:**
 
 - Anything that needs a public domain: a real certificate from Let's Encrypt, `certbot`, and a check from another
@@ -1142,7 +1195,7 @@ for the test.
   password or encryption.
 - Downloading a release that this page can use, because there is none yet.
 - nginx over IPv6, and `timedatectl set-ntp`.
-- Setting up real devices again after lost keys, and releasing a device.
+- Setting up real devices again after lost keys.
 - **The whole page by somebody who will run a server for their own group.**
 
 ## License

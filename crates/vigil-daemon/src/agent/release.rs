@@ -11,7 +11,7 @@ use vigil_core::{
     TelemetryEvent, TelemetrySeverity, verify_key_holder_change, verify_release,
 };
 
-use super::{DaemonAgent, DaemonError, sha256_hex};
+use super::{DaemonAgent, DaemonError, http_error, sha256_hex};
 use crate::state::ReleaseProof;
 
 const SYNC_PATH: &str = "/api/v1/release/sync";
@@ -144,7 +144,7 @@ impl DaemonAgent {
         let resp = self
             .signed_post(SYNC_PATH, wall_unix_ts, body)
             .await
-            .map_err(|e| DaemonError::Http(e.to_string()))?;
+            .map_err(|e| http_error(&e))?;
         let status = resp.status();
         if matches!(
             status,
@@ -159,10 +159,7 @@ impl DaemonAgent {
                 "POST {SYNC_PATH} failed ({status}): {text}"
             )));
         }
-        resp.json()
-            .await
-            .map(Some)
-            .map_err(|e| DaemonError::Http(e.to_string()))
+        resp.json().await.map(Some).map_err(|e| http_error(&e))
     }
 
     fn adopt_key_holders(

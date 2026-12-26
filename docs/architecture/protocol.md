@@ -769,8 +769,8 @@ older time is still refused. If the first answer sets trusted time back, running
 offline codes and app sessions move back by as much, so that none of them lasts longer. The app limits then
 [count for the day that it is](./platforms.md#app-limits-before-the-server-confirms-the-time).
 
-Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding and the
-time the request took never put trusted time ahead of the server's.
+Times are whole seconds. The daemon places the anchor just after the answer arrived, so that rounding, the
+time the request took and the work before it never put trusted time ahead of the server's.
 
 ## Offline codes
 

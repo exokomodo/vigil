@@ -6,6 +6,7 @@ import * as source from "../src/time-use.ts";
 
 const seconds = (secs) => `${secs}s`;
 const escape = (text) => text.replaceAll("<", "&lt;");
+const label = (id) => id;
 
 function week(overrides = {}) {
   return {
@@ -56,7 +57,7 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
     for (const unread_seconds of [0, 59, null]) {
       assert.doesNotMatch(marks({ ...monday, unread_seconds }), /not measured/);
     }
-    const notes = (days) => timeUseNotesHtml(week({ days }), seconds, escape);
+    const notes = (days) => timeUseNotesHtml(week({ days }), seconds, escape, label);
     assert.doesNotMatch(notes([monday, tuesday]), /did not say/);
     assert.match(notes([{ ...monday, unread_not_stated: true }]), /did not say how much time it could not measure/);
   });
@@ -68,7 +69,7 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
   });
 
   test(`${name}: the notes say what is unknown and what was too little to compare`, () => {
-    const html = timeUseNotesHtml(week(), seconds, escape);
+    const html = timeUseNotesHtml(week(), seconds, escape, label);
     assert.match(html, /Not enough earlier usage to compare with yet: 3 days with usage/);
     assert.match(html, /Limits reached: unknown\. Overrides used: unknown\./);
     assert.match(html, /1 silent periods, 90s silent, 0s while the server was down/);
@@ -83,7 +84,7 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
     );
     assert.match(html, /<li>Monday: &lt;b>2h&lt;\/b> social<\/li>/);
     assert.match(html, /Limits reached: 2\./);
-    assert.match(timeUseNotesHtml(week({ usual: {} }), seconds, escape), /No day stood out/);
+    assert.match(timeUseNotesHtml(week({ usual: {} }), seconds, escape, label), /No day stood out/);
   });
 
   test(`${name}: a limit reads as a sentence with every rule in it`, () => {
@@ -122,12 +123,24 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
         device("desktop", { limits: null, policy_version: null }),
         device("<i>tv", { limits: [] }),
       ],
-      escape
+      escape,
+      label
     );
     assert.match(html, /laptop, phone: <\/p><ul><li>&lt;b>: at most 5 minutes a day/);
     assert.match(html, /tablet: unknown, because/);
     assert.match(html, /desktop: no policy is signed yet/);
     assert.match(html, /&lt;i>tv: the policy sets no app limits/);
-    assert.match(signedLimitsHtml([], escape), /no device is enrolled/);
+    assert.match(signedLimitsHtml([], escape, label), /no device is enrolled/);
+  });
+
+  test(`${name}: two devices with one name stay apart`, () => {
+    const devices = ["dev_1", "dev_2"].map((device_id) => ({
+      device_id,
+      device_name: "linux-workstation",
+      policy_version: 1,
+      limits: [],
+    }));
+    const html = signedLimitsHtml(devices, escape, (id) => `linux-workstation (${id})`);
+    assert.match(html, /linux-workstation \(dev_1\), linux-workstation \(dev_2\): the policy sets no app limits/);
   });
 }

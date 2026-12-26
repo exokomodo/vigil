@@ -54,6 +54,7 @@ export interface WeeklyTimeUse {
 
 type FormatDuration = (totalSecs: number) => string;
 type Escape = (text: string) => string;
+type DeviceLabel = (id: string) => string;
 
 // The inside of a table: one row per category and one column per day. A day without reports is
 // "unknown"; a category missing on a day with reports is zero.
@@ -94,7 +95,12 @@ export function timeUseTableHtml(week: WeeklyTimeUse, format: FormatDuration, es
 }
 
 // Outliers, limits, gaps and pauses for the same week.
-export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, escape: Escape): string {
+export function timeUseNotesHtml(
+  week: WeeklyTimeUse,
+  format: FormatDuration,
+  escape: Escape,
+  label: DeviceLabel
+): string {
   const parts: string[] = [
     `<p class="muted">From ${escape(week.from)} to ${escape(week.to)}, all devices together. A day marked incomplete overlaps a silent period, so a device may have used time it never reported. Time not measured is when a device was on, but could not tell which app was in front.</p>`,
   ];
@@ -114,7 +120,7 @@ export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, es
   parts.push(
     `<p>Limits reached: ${count(week.limits_reached)}. Overrides used: ${count(week.limits_overridden)}. Only Vigil on Linux measures app limits so far.</p>`
   );
-  parts.push(signedLimitsHtml(week.signed_limits, escape));
+  parts.push(signedLimitsHtml(week.signed_limits, escape, label));
   const s = week.silence;
   parts.push(
     `<p>Silent periods: ${s.gap_count} silent periods, ${format(s.silent_sec)} silent, ${format(s.server_down_sec)} while the server was down, ${s.sequence_gap_count} with skipped heartbeats.</p>`
@@ -132,12 +138,12 @@ export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, es
 
 // The app limits in the policy that the moderator signed, by device. Devices with the same limits share a
 // list.
-export function signedLimitsHtml(devices: DeviceLimits[], escape: Escape): string {
+export function signedLimitsHtml(devices: DeviceLimits[], escape: Escape, label: DeviceLabel): string {
   if (devices.length === 0) return "<p>App limits: no device is enrolled.</p>";
   const byText = new Map<string, string[]>();
   for (const device of devices) {
     const text = deviceLimitsHtml(device, escape);
-    byText.set(text, [...(byText.get(text) ?? []), escape(device.device_name)]);
+    byText.set(text, [...(byText.get(text) ?? []), escape(label(device.device_id))]);
   }
   const lists = [...byText].map(([text, names]) => `<p>${names.join(", ")}: ${text}`).join("");
   return `<h3>App Limits in the Signed Policy</h3>${lists}`;

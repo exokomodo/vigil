@@ -189,13 +189,15 @@ pub(crate) fn published_version(
     Ok(find_before(state, &devices, published)?.compare())
 }
 
-/// The user's devices, each with the ID of the key that it pinned, if the server knows it.
+/// The user's devices, each with the ID of the key that it pinned, if the server knows it. A device whose setup was
+/// closed before it ever reported is left out, because it uses no rules.
 fn devices_with_pins(
     state: &AppState,
     user_id: &str,
 ) -> Result<Vec<(DeviceRecord, Option<String>)>, ApiError> {
     let devices = state.db.list_devices_for_user(user_id)?.into_iter();
     devices
+        .filter(|device| !device.is_setup_closed())
         .map(|device| {
             let pin = state.db.get_device_pin(&device.id)?;
             Ok((device, pin.map(|pin| pin.moderator_key_id)))
