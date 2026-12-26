@@ -19,8 +19,7 @@ use vigil_core::{
     GrantScope, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope, UnlockGrant, sign_grant,
     verify_grant, verify_server_time,
 };
-use vigil_daemon::browsers::BrowserSurvey;
-use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
+use vigil_daemon::extension_watch::BrowserLinks;
 use vigil_daemon::{DaemonAgent, browser_link};
 
 const PATIENCE: Duration = Duration::from_secs(10);
@@ -286,6 +285,9 @@ async fn the_socket_replaces_only_one_that_was_left_behind() {
 #[cfg(target_os = "linux")]
 #[tokio::test]
 async fn the_ally_learns_whether_a_running_browser_has_the_extension() {
+    use vigil_daemon::browsers::BrowserSurvey;
+    use vigil_daemon::extension_watch::ExtensionLook;
+
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     let mut agent = world.enroll(&tmp.path().join("state")).await;
