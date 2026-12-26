@@ -77,5 +77,11 @@ apple:
 android:
   - *ci
   - shims/android/**
-  # The C functions that VigilNative.kt calls by name.
+  - scripts/build-android-ffi.bash
+  # The app contains this crate, and with it vigil-core and the files that embeds. The unit tests call it too.
   - crates/vigil-ffi/**
+  - crates/vigil-core/**
+  - data/**
+  - Cargo.toml
+  - Cargo.lock
+  - rust-toolchain.toml

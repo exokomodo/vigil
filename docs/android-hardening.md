@@ -2,7 +2,7 @@
 
 > **License (`CC0-1.0`):** This guide is dedicated to the public domain by **ExoKomodo (2026)** under [CC0 1.0 Universal](../data/LICENSE).
 
-This guide walks a **Moderator** and **Protected User** through deploying **Vigil** on Android (Android 10+ / API 29+) using the razor-thin Kotlin shim in [`shims/android/`](../shims/android/) linked against Rust (`libvigil_ffi.so`), achieving **Tier 2 (`TIER_2_HARDENED`)** via **Android Device Owner (DO)** mode.
+This guide walks a **Moderator** and **Protected User** through deploying **Vigil** on Android (Android 13+ / API 33+) using the razor-thin Kotlin shim in [`shims/android/`](../shims/android/) linked against Rust (`libvigil_ffi.so`), achieving **Tier 2 (`TIER_2_HARDENED`)** via **Android Device Owner (DO)** mode.
 
 ---
 
@@ -21,21 +21,16 @@ This guide walks a **Moderator** and **Protected User** through deploying **Vigi
 
 ## 2. Build `libvigil_ffi.so` and the Thin Android APK
 
-Cross-compile `crates/vigil-ffi` (`cdylib`) for Android ABIs using `cargo-ndk` (or Android NDK toolchains) and place the `.so` files under `shims/android/app/src/main/jniLibs/`:
-
 ```sh
-cargo ndk \
-  -t arm64-v8a \
-  -t armeabi-v7a \
-  -t x86_64 \
-  -o shims/android/app/src/main/jniLibs \
-  build --release -p vigil-ffi
-
+rustup target add aarch64-linux-android armv7-linux-androideabi x86_64-linux-android
+make build/shims/android/ffi
 cd shims/android && ./gradlew :app:assembleRelease
 ```
 
-This needs JDK 17 and an Android SDK (`ANDROID_HOME`, or `sdk.dir` in `shims/android/local.properties`).
-The Gradle wrapper downloads Gradle. `make build/shims/android` builds the debug APK with the same tools. The release build type has no signing configuration, so Gradle
+The first `make` target puts `libvigil_ffi.so` for each ABI in `shims/android/app/src/main/jniLibs/`. It needs an Android NDK, in
+`ANDROID_HOME` or named by `ANDROID_NDK_HOME`. The app needs JDK 17 and an Android SDK (`ANDROID_HOME`, or `sdk.dir` in
+`shims/android/local.properties`).
+The Gradle wrapper downloads Gradle. `make build/shims/android` builds the libraries and the debug APK. The release build type has no signing configuration, so Gradle
 writes `app-release-unsigned.apk`. Sign it before the steps below, which expect the signed file at
 `app/build/outputs/apk/release/app-release.apk`.
 
@@ -76,7 +71,10 @@ phone.
 
 3. Render `android-provisioning.json` as a QR code (e.g., `qrencode -t ANSIUTF8 < android-provisioning.json`).
 4. Factory-reset the Android phone. On the **"Hi there" Welcome screen**, tap **6 times** anywhere on the screen to launch Android's built-in QR Device Owner scanner, then scan the QR code.
-5. Android downloads and verifies the APK signature, grants **Device Owner** to `com.exokomodo.vigil/.VigilDeviceAdminReceiver`, delivers `EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE` to `VigilProvisioning.parseProvisioningIntent`, and immediately activates `VigilDeviceAdminReceiver.applyTier2HardeningLocks`.
+5. Android downloads and verifies the APK signature, grants **Device Owner** to `com.exokomodo.vigil/.VigilDeviceAdminReceiver`, delivers `EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE` to `VigilProvisioning.complete`, and immediately activates `VigilDeviceAdminReceiver.applyTier2HardeningLocks`.
+6. The app enrolls with the token and sends its first heartbeat. The token lasts 30 minutes by default, so scan the code soon after you made it. Nobody has gone through these steps on a phone yet.
+
+> **Do not set up a phone that you need.** The app does not forward allowed traffic yet, so the phone has no internet afterwards, and only a factory reset removes the locks.
 
 ---
 
@@ -111,8 +109,8 @@ Device Owner or lifts the Tier 2 locks, whatever is signed. Once
 a phone.
 
 `vigil-ffi` can verify a release that enough key holders signed (`vigil_ffi_verify_release`). The app does not call it
-yet, because it pins no [release key holders](./architecture/trust-and-keys.md#release) and fetches nothing from the
-server.
+yet, and it pins only one [release key holder](./architecture/trust-and-keys.md#release), the moderator of the QR code. A release
+needs two.
 
 ---
 

@@ -1,0 +1,112 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// When the device client runs, and what it learns from Android.
+
+package com.exokomodo.vigil
+
+import android.app.AlarmManager
+import android.app.PendingIntent
+import android.content.BroadcastReceiver
+import android.content.Context
+import android.content.Intent
+import android.os.Build
+import android.os.SystemClock
+import android.util.Log
+import java.io.File
+import java.util.concurrent.Executors
+
+/**
+ * Runs the device client after a boot, after an update of the app and at each alarm.
+ *
+ * The alarm is one that Android also fires while the phone sleeps, with network for a short time. It
+ * can come late then: Android lets about 9 minutes pass between two of them. Otherwise it is exact.
+ */
+class VigilHeartbeatReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val app = context.applicationContext
+        // First, so that the next one comes even if the app is killed during this one.
+        schedule(app, VigilDeviceClient.DEFAULT_INTERVAL_SECS)
+        val pending = goAsync()
+        worker.execute {
+            try {
+                schedule(app, client(app).run())
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+
+    internal companion object {
+        private val worker = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-client") }
+
+        @Volatile
+        private var client: VigilDeviceClient? = null
+
+        /** Run the client now. */
+        fun runNow(context: Context) {
+            context.sendBroadcast(Intent(context, VigilHeartbeatReceiver::class.java))
+        }
+
+        /** Enforce the stored policy if there is one. For a thread that may wait. */
+        fun enforceStored(context: Context) {
+            client(context.applicationContext).enforceStored()
+        }
+
+        /** Run the client in [secs] seconds, instead of whenever it was due. `null` ends that. */
+        private fun schedule(context: Context, secs: Long?) {
+            val alarms = context.getSystemService(AlarmManager::class.java)
+            val alarm = PendingIntent.getBroadcast(
+                context,
+                0,
+                Intent(context, VigilHeartbeatReceiver::class.java),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            if (secs == null) {
+                alarms.cancel(alarm)
+                return
+            }
+            alarms.setExactAndAllowWhileIdle(
+                AlarmManager.ELAPSED_REALTIME_WAKEUP,
+                SystemClock.elapsedRealtime() + secs * 1_000L,
+                alarm,
+            )
+        }
+
+        @Synchronized
+        private fun client(app: Context): VigilDeviceClient =
+            client ?: VigilDeviceClient(
+                settings = { VigilProvisioning.savedSettings(app) },
+                store = VigilStateStore(File(app.filesDir, "device-state.json")),
+                key = VigilKeystoreKey,
+                transport = VigilHttpTransport(),
+                facts = VigilAndroidFacts(app),
+                events = VigilTelemetryBridge.queue(app),
+                log = { Log.w("VigilClient", it) },
+            ).also { client = it }
+    }
+}
+
+private class VigilAndroidFacts(private val context: Context) : VigilDeviceFacts {
+    override fun monotonicSecs(): Long = SystemClock.elapsedRealtime() / 1_000L
+
+    override fun wallUnixSecs(): Long = System.currentTimeMillis() / 1_000L
+
+    override fun deviceName(): String = Build.MODEL
+
+    override fun osVersion(): String = Build.VERSION.RELEASE
+
+    override fun clientVersion(): String =
+        context.packageManager.getPackageInfo(context.packageName, 0).versionName ?: "unknown"
+
+    override fun protectionTier(): String = VigilProvisioning.inspectDeviceOwnerPosture(context).protectionTier
+
+    override fun health() = VigilMeasuredHealth(
+        tunnelRunning = VigilVpnService.isTunnelRunning(),
+        lockedDown = measured { VigilVpnService.isLockedDown() },
+        deviceOwnerLocks = measured { VigilDeviceAdminReceiver.areTier2LocksInPlace(context) },
+    )
+
+    /** `null` when Android does not say. */
+    private fun measured(measure: () -> Boolean): Boolean? =
+        runCatching(measure).onFailure { Log.w("VigilClient", "not measured: ${it.javaClass.simpleName}") }.getOrNull()
+}

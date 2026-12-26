@@ -35,8 +35,6 @@ object VigilProvisioning {
     const val EXTRA_EXPECTED_TIER = "vigil_expected_tier"
 
     private const val PREFS_NAME = "vigil_bootstrap"
-    private const val KEY_POLICY_VERSION = "vigil_applied_policy_version"
-    private const val KEY_POLICY_SHA256 = "vigil_applied_policy_sha256"
 
     /** Exact one-time ADB command for provisioning Device Owner on a fresh account-free device. */
     const val ADB_SET_DEVICE_OWNER_CMD =
@@ -72,17 +70,22 @@ object VigilProvisioning {
     /**
      * Persist QR-delivered bootstrap configuration into private app storage prior to enrollment.
      *
-     * This pins the moderator key, so it succeeds once. A later call changes nothing, is reported
-     * and returns `false`. Replacing the key needs a statement signed by the pinned one, which
-     * `vigil-ffi` cannot verify yet.
+     * This pins the moderator key, so it succeeds once. A later call changes nothing. With the same
+     * server and key it returns `true`, because Android delivers the settings more than once. With
+     * others it is reported and returns `false`. Replacing the key needs a statement signed by the
+     * pinned one, which `vigil-ffi` cannot verify yet.
      *
-     * Rust checks the key first. When it refuses the key or cannot be asked, nothing is stored, that
-     * is reported and `false` is returned.
+     * Rust checks the key first, and the phone has to make its own key. When one of them fails,
+     * nothing is stored, that is reported and `false` is returned.
      */
     @Synchronized
     internal fun persistBootstrapConfig(context: Context, extras: VigilProvisioningExtras): Boolean {
         val prefs = prefs(context)
         if (prefs.contains(EXTRA_MODERATOR_PK_B64)) {
+            val pinned = savedSettings(context)
+            if (pinned?.moderatorPkB64 == extras.moderatorPkB64 && pinned.serverUrl == extras.serverUrl) {
+                return true
+            }
             // The nearest kind that `TamperEventKind` knows.
             VigilTelemetryBridge.emit(
                 context = context,
@@ -92,13 +95,13 @@ object VigilProvisioning {
             )
             return false
         }
-        val problem = moderatorKeyProblem(extras.moderatorPkB64)
+        val problem = moderatorKeyProblem(extras.moderatorPkB64) ?: deviceKeyProblem()
         if (problem != null) {
             VigilTelemetryBridge.emit(
                 context = context,
                 kind = "FIREWALL_RULE_TAMPER",
                 severity = "HIGH_TAMPER",
-                detail = "Refused to pin the moderator key from provisioning: $problem",
+                detail = "Refused the settings from provisioning: $problem",
             )
             return false
         }
@@ -128,22 +131,50 @@ object VigilProvisioning {
         return if (isValid) null else response.stringOrNull("error") ?: "no reason given"
     }
 
+    /** Why this phone cannot enroll, or `null` when it has a key. A phone without one must not be locked. */
+    private fun deviceKeyProblem(): String? =
+        runCatching { VigilKeystoreKey.createIfMissing() }
+            .exceptionOrNull()
+            ?.let { "this phone cannot make an Ed25519 key (${it.javaClass.simpleName})" }
+
+    /**
+     * Take the settings that Android delivers at the end of the setup, lock the phone and enroll.
+     *
+     * Returns `false` when there are none that can be used. That is reported, and nothing is locked.
+     */
+    internal fun complete(context: Context, intent: Intent): Boolean {
+        val extras = parseProvisioningIntent(intent)
+        if (extras == null) {
+            // The nearest kind that `TamperEventKind` knows: the filter's rules cannot be put in place.
+            VigilTelemetryBridge.emit(
+                context = context,
+                kind = "FIREWALL_RULE_TAMPER",
+                severity = "HIGH_TAMPER",
+                detail = "Provisioning delivered no usable Vigil settings",
+            )
+        }
+        val saved = extras != null && persistBootstrapConfig(context, extras)
+        VigilDeviceAdminReceiver.applyTier2HardeningLocks(context)
+        if (saved) {
+            VigilHeartbeatReceiver.runNow(context)
+        }
+        return saved
+    }
+
+    /** What [persistBootstrapConfig] stored, or `null` when the app was never provisioned. */
+    internal fun savedSettings(context: Context): VigilProvisioningExtras? {
+        val prefs = prefs(context)
+        return VigilProvisioningExtras(
+            serverUrl = prefs.getString(EXTRA_SERVER_URL, null) ?: return null,
+            enrollmentToken = prefs.getString(EXTRA_ENROLLMENT_TOKEN, null) ?: return null,
+            moderatorPkB64 = prefs.getString(EXTRA_MODERATOR_PK_B64, null) ?: return null,
+            expectedTier = prefs.getString(EXTRA_EXPECTED_TIER, null) ?: return null,
+        )
+    }
+
     /** The moderator key pinned at provisioning, or `null` when the device was never provisioned. */
     internal fun pinnedModeratorPk(context: Context): String? =
         prefs(context).getString(EXTRA_MODERATOR_PK_B64, null)
-
-    /** Version and digest of the last policy Rust accepted, which it needs to refuse an older one. */
-    internal fun lastAppliedPolicy(context: Context): Pair<Long, String?> {
-        val prefs = prefs(context)
-        return prefs.getLong(KEY_POLICY_VERSION, 0L) to prefs.getString(KEY_POLICY_SHA256, null)
-    }
-
-    /** Store the version and digest that Rust returned. Returns `false` when they were not saved. */
-    internal fun recordAppliedPolicy(context: Context, version: Long, sha256Hex: String): Boolean =
-        prefs(context).edit()
-            .putLong(KEY_POLICY_VERSION, version)
-            .putString(KEY_POLICY_SHA256, sha256Hex)
-            .commit()
 
     private fun prefs(context: Context): SharedPreferences =
         context.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
