@@ -403,9 +403,12 @@ mod tests {
             assert!(source.min_entries > 0 && !source.must_have.is_empty());
             assert_ne!(source.licence, "");
             for site in &source.blocks_ordinary_sites {
-                assert_eq!(
-                    (source.id.as_str(), site.as_str()),
-                    ("hagezi-social", "reddit.com")
+                assert!(
+                    [
+                        ("hagezi-social", "reddit.com"),
+                        ("vigil-high-risk-trading", "coinbase.com"),
+                    ]
+                    .contains(&(source.id.as_str(), site.as_str()))
                 );
                 assert!(bundled.ordinary_sites.contains(site) && source.must_have.contains(site));
             }
@@ -419,6 +422,7 @@ mod tests {
             "ai-companions",
             "ai-assistants",
             "social-networks",
+            "high-risk-trading",
         ] {
             let wanted = BTreeSet::from([category.to_owned()]);
             assert_eq!(bundled.for_categories(&wanted).len(), 1, "{category}");
@@ -556,6 +560,118 @@ mod tests {
                 let text = format!("{}\n{site}", stand_in_for(source));
                 let refusal = bundled.compile(&[(source, text)]).expect_err("refuse");
                 assert!(refusal.to_string().contains(&format!("block {site}")));
+            }
+        }
+    }
+
+    const TRADING: &str = include_str!("../../../data/high-risk-trading.txt");
+
+    #[test]
+    fn the_list_of_trading_sites_passes_its_own_checks_and_leaves_ordinary_money_sites_open() {
+        let bundled = ListSources::bundled().expect("valid");
+        let trading = source(&bundled, "vigil-high-risk-trading");
+        assert!(trading.url.ends_with("/main/data/high-risk-trading.txt"));
+        let (bytes, summaries) = bundled
+            .compile(&[(trading, TRADING.to_owned())])
+            .expect("compile");
+        assert_eq!(summaries[0].unreadable_lines, 0);
+        assert_eq!(summaries[0].help_sites_kept_open, Vec::<String>::new());
+
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.categories(), ["high-risk-trading"]);
+        for blocked in ["www.coinbase.com", "app.hyperliquid.xyz", "trader.ftmo.com"] {
+            assert_ne!(list.lookup_mask(blocked), 0, "{blocked}");
+        }
+        for open in [
+            // Banks, pensions, funds and payments
+            "www.chase.com",
+            "www.fidelity.com",
+            "www.hsbc.co.uk",
+            "www.nestpensions.org.uk",
+            "www.paypal.com",
+            "www.schwab.com",
+            "www.vanguard.com",
+            "www.vanguardinvestor.co.uk",
+            "www.revolut.com",
+            // Brokers with ordinary shares too, and listed futures and options
+            "robinhood.com",
+            "www.cmcmarkets.com",
+            "www.etoro.com",
+            "www.ig.com",
+            "www.interactivebrokers.com",
+            "www.trading212.com",
+            "www.webull.com",
+            "www.xtb.com",
+            "ninjatrader.com",
+            "tastytrade.com",
+            // Tax, accounting, exchange rates, charts and news
+            "koinly.io",
+            "turbotax.intuit.com",
+            "www.irs.gov",
+            "www.gov.uk",
+            "www.oanda.com",
+            "www.tradingview.com",
+            "www.bloomberg.com",
+            "www.coindesk.com",
+            "www.ft.com",
+            // Crypto projects and wallets
+            "bitcoin.org",
+            "ethereum.org",
+            "metamask.io",
+            "phantom.com",
+            "www.ledger.com",
+            // Another service with a similar name
+            "gemini.google.com",
+            // Help with debt and gambling
+            "www.gamblersanonymous.org",
+            "www.gamcare.org.uk",
+            "www.stepchange.org",
+        ] {
+            assert_eq!(list.lookup_mask(open), 0, "{open}");
+        }
+    }
+
+    #[test]
+    fn every_trading_site_says_what_it_offers_and_which_page_was_read_when() {
+        let mut names = BTreeSet::new();
+        for line in TRADING.lines().filter(|line| line.starts_with("*.")) {
+            let (name, note) = line.split_once(" # ").expect(line);
+            assert!(names.insert(name), "{name} is there twice");
+            let (offer, page) = note.split_once(": https://").expect(line);
+            assert!(!offer.is_empty(), "{line}");
+            assert!(page.contains(" (read 20") && page.ends_with(')'), "{line}");
+        }
+        let entries = TRADING
+            .lines()
+            .filter(|l| !l.is_empty() && !l.starts_with('#'));
+        assert_eq!(names.len(), entries.count());
+    }
+
+    #[test]
+    fn only_the_list_of_trading_sites_may_block_coinbase_and_it_may_block_no_ordinary_broker() {
+        let bundled = ListSources::bundled().expect("valid");
+        let with = |source: &ListSource, site: &str| {
+            let text = format!("{}\n*.{site}", stand_in_for(source));
+            bundled.compile(&[(source, text)])
+        };
+        for source in &bundled.sources {
+            if source.id == "vigil-high-risk-trading" {
+                with(source, "coinbase.com").expect("compile");
+                for site in [
+                    "chase.com",
+                    "fidelity.com",
+                    "robinhood.com",
+                    "schwab.com",
+                    "vanguard.com",
+                ] {
+                    let refusal = with(source, site).expect_err("refuse").to_string();
+                    assert!(refusal.contains(&format!("block {site}")), "{refusal}");
+                }
+            } else {
+                let refusal = with(source, "coinbase.com")
+                    .expect_err("refuse")
+                    .to_string();
+                assert!(refusal.contains("block coinbase.com"), "{refusal}");
             }
         }
     }

@@ -24,7 +24,7 @@ id = "gambling"
 name = "Gambling and sports betting"
 categories = ["gambling"]
 covers = "Websites for sports betting, casinos, poker, lotteries, bingo and paid fantasy sports."
-leaves_open = "Betting apps, games with paid chances, trading apps, and bets made in a chat or in person. Searches for a place to bet as well, unless the browser extension is set to block them."
+leaves_open = "Betting apps, games with paid chances, trading sites and apps, and bets made in a chat or in person. Searches for a place to bet as well, unless the browser extension is set to block them."
 
 [[choices]]
 id = "filter-bypass"
@@ -68,6 +68,14 @@ categories = ["social-networks"]
 covers = "Websites of Facebook, Instagram, TikTok, X, Snapchat, Reddit, Pinterest, Tumblr, Threads, Bluesky, LinkedIn, Quora and many Mastodon servers. More stops working with them: Discord, Facebook Messenger, LINE, mail.ru, links shortened by X (t.co), and signing in to other websites with Facebook. A time limit on social is gentler. It counts the time and warns, and closes nothing yet."
 leaves_open = "YouTube with its Shorts, Twitch, WhatsApp and Telegram. Apps, except where they stop working because their website is blocked, and networks that are on no list yet."
 ask_first = "Does the user rely on a support group on Reddit, Facebook or Mastodon? It closes too. A whole website can be allowed by name, but not a single group on it."
+
+[[choices]]
+id = "high-risk-trading"
+name = "High-risk trading and crypto exchanges"
+categories = ["high-risk-trading"]
+covers = "About 160 websites for trading that works like betting: crypto exchanges such as Coinbase, Binance and Kraken, meme coins, forex, contracts for difference (CFDs), spread bets, binary options, and paid trading challenges. It closes a whole exchange, also for somebody who only wants to save in crypto. A site can be allowed by name."
+leaves_open = "Banks, pensions, news, wallets, and brokers that also offer ordinary shares, such as Robinhood, Webull, Interactive Brokers, eToro and IG. They have risky trading too, and can be blocked by name. Trading apps, except where they stop working because their website is blocked, and the many sites that are not on this short list."
+ask_first = "Does the user have money or open trades on one of these sites? Blocking closes the way to them. Take the money out first, or agree on how to reach it."
 
 [[choices]]
 id = "image-search"

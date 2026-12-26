@@ -1,0 +1,197 @@
+# Crypto exchanges, and sites for trading that works like betting, for the category `high-risk-trading`.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# A site belongs here if its main offer to private people is one of these:
+#   - buying and selling crypto on an exchange, or trading it with borrowed money
+#   - launching, finding and trading new or meme coins
+#   - forex, contracts for difference (CFDs) or spread bets, which are bets on a price, mostly with borrowed money
+#   - binary options, and other fixed bets on where a price goes in the next seconds or minutes
+#   - paid trading challenges ("prop firms"), where people pay a fee for a chance at a payout
+#
+# These do not belong here, whatever else they sell:
+#   - banks, pensions, funds, tax and accounting services, news, and help with debt or gambling
+#   - brokers with ordinary shares, savings or pension accounts as a main offer too, such as Robinhood, Webull,
+#     Interactive Brokers, Schwab, eToro, IG, CMC Markets, Trading 212, XTB, Saxo and Bitpanda, and brokers for listed
+#     futures and options, such as tastytrade and NinjaTrader
+#   - OANDA, because people also use its website to look up exchange rates
+#   - wallets, crypto projects, and tools with prices and charts, such as TradingView and DEX Screener
+#   - general swap sites such as Uniswap, which wallets use too
+#   - sites that closed, such as BitMEX, where people can still take their money out
+# An ally who wants one of them blocked names it in `domains.deny`. One who wants to keep a site of this list open names
+# it in `domains.allow`.
+#
+# This is a short list of well-known names and not a complete one. New sites appear every week. Names that could not be
+# confirmed were left out. Look at all of them again every three months. Last time: 2026-12-26.
+#
+# Each name has a note: what it offers, the page that says so, and when somebody read it. Where the site did not let a
+# script read it, the page is somebody else's. The names were chosen by hand. Do not copy names from a list with
+# another licence.
+#
+# `*.example.com` stands for example.com and everything below it. `vigilctl fetch-lists` downloads this file from the
+# main branch, so a change reaches people who fetch their lists again.
+
+# Crypto exchanges
+*.backpack.exchange # crypto exchange, perpetual futures: https://backpack.exchange/ (read 2026-12-26)
+*.binance.com # crypto exchange, futures with up to 125 times leverage: https://en.wikipedia.org/wiki/Binance (read 2026-12-26)
+*.binance.us # crypto exchange: https://www.binance.us/ (read 2026-12-26)
+*.bingx.com # crypto exchange, perpetual futures: https://bingx.com/en (read 2026-12-26)
+*.bitfinex.com # crypto exchange, leverage: https://www.bitfinex.com/ (read 2026-12-26)
+*.bitflyer.com # crypto exchange: https://en.wikipedia.org/wiki/BitFlyer (read 2026-12-26)
+*.bitget.com # crypto exchange, CFDs and forex: https://www.bitget.com/ (read 2026-12-26)
+*.bithumb.com # crypto exchange: https://en.wikipedia.org/wiki/Bithumb (read 2026-12-26)
+*.bitmart.com # crypto exchange, futures with high leverage: https://www.bitmart.com/ (read 2026-12-26)
+*.bitso.com # crypto exchange, perpetuals: https://bitso.com/ (read 2026-12-26)
+*.bitstamp.net # crypto exchange: https://en.wikipedia.org/wiki/Bitstamp (read 2026-12-26)
+*.bitunix.com # crypto futures: https://www.bitunix.com/ (read 2026-12-26)
+*.bitvavo.com # crypto exchange: https://en.wikipedia.org/wiki/Bitvavo (read 2026-12-26)
+*.blofin.com # crypto futures: https://blofin.com/en (read 2026-12-26)
+*.btcturk.com # crypto exchange: https://btcturk.com/ (read 2026-12-26)
+*.bybit.com # crypto exchange, derivatives and forex: https://www.bybit.com/ (read 2026-12-26)
+*.coinbase.com # crypto exchange, futures and perpetual-style futures: https://www.coinbase.com/ (read 2026-12-26)
+*.coincheck.com # crypto exchange: https://coincheck.com/ (read 2026-12-26)
+*.coindcx.com # crypto exchange, margin and futures: https://support.coindcx.com/ (read 2026-12-26)
+*.coinex.com # crypto exchange, futures: https://support.coinex.com/hc/en-us (read 2026-12-26)
+*.coinspot.com.au # crypto exchange: https://www.coinspot.com.au/ (read 2026-12-26)
+*.coinw.com # crypto exchange, derivatives: https://www.coinw.com/ (read 2026-12-26)
+*.crypto.com # crypto exchange, perpetual futures and prediction markets: https://crypto.com/us (read 2026-12-26)
+*.delta.exchange # crypto futures and options: https://www.delta.exchange/ (read 2026-12-26)
+*.deribit.com # crypto options and futures with up to 50 times leverage: https://www.deribit.com/ (read 2026-12-26)
+*.digifinex.com # crypto exchange: https://www.digifinex.com/ (read 2026-12-26)
+*.gate.com # crypto exchange, perpetual futures: https://www.coingecko.com/en/exchanges/gate-futures (read 2026-12-26)
+*.gate.io # former name of gate.com, leads there: https://www.coingecko.com/en/exchanges/gate-futures (read 2026-12-26)
+*.gemini.com # crypto exchange, up to 5 times leverage and prediction markets: https://www.gemini.com/ (read 2026-12-26)
+*.htx.com # crypto exchange, futures: https://www.htx.com/ (read 2026-12-26)
+*.indodax.com # crypto exchange: https://indodax.com/ (read 2026-12-26)
+*.kraken.com # crypto exchange, leverage and futures: https://www.kraken.com/ (read 2026-12-26)
+*.kucoin.com # crypto exchange, futures with up to 100 times leverage: https://www.kucoin.com/ (read 2026-12-26)
+*.lbank.com # crypto and meme coins, futures: https://www.lbank.com/ (read 2026-12-26)
+*.luno.com # crypto exchange: https://www.luno.com/ (read 2026-12-26)
+*.mexc.com # crypto exchange, up to 200 times leverage: https://www.okx.com/en-us/learn/best-crypto-leverage-trading-platforms (read 2026-12-26)
+*.okx.com # crypto exchange: https://www.okx.com/en-us (read 2026-12-26)
+*.phemex.com # crypto exchange, futures with high leverage: https://phemex.com/ (read 2026-12-26)
+*.pionex.com # crypto trading bots: https://www.pionex.com/ (read 2026-12-26)
+*.poloniex.com # crypto exchange: https://www.poloniex.com/ (read 2026-12-26)
+*.swyftx.com # crypto exchange: https://swyftx.com/ (read 2026-12-26)
+*.toobit.com # crypto exchange, up to 500 times leverage: https://www.toobit.com/ (read 2026-12-26)
+*.upbit.com # crypto exchange: https://en.wikipedia.org/wiki/Upbit (read 2026-12-26)
+*.valr.com # crypto exchange: https://www.valr.com/ (read 2026-12-26)
+*.wazirx.com # crypto exchange: https://wazirx.com/ (read 2026-12-26)
+*.weex.com # crypto exchange, futures: https://www.weex.com/ (read 2026-12-26)
+*.whitebit.com # crypto exchange, margin and futures: https://whitebit.com/ (read 2026-12-26)
+*.xt.com # crypto exchange, futures: https://www.xt.com/en (read 2026-12-26)
+# Crypto trading with borrowed money, without a company account
+*.aevo.xyz # perpetuals and options: https://www.aevo.xyz/ (read 2026-12-26)
+*.apex.exchange # perpetuals with up to 100 times leverage: https://www.apex.exchange/ (read 2026-12-26)
+*.asterdex.com # perpetuals with high leverage: https://www.asterdex.com/ (read 2026-12-26)
+*.avantisfi.com # former name of veranta.xyz, leads there: https://www.veranta.xyz/ (read 2026-12-26)
+*.drift.trade # perpetuals with up to 101 times leverage: https://www.drift.trade/ (read 2026-12-26)
+*.dydx.exchange # perpetuals: https://www.dydx.xyz/ (read 2026-12-26)
+*.dydx.trade # perpetuals: https://dydx.trade/ (read 2026-12-26)
+*.dydx.xyz # perpetuals: https://www.dydx.xyz/ (read 2026-12-26)
+*.edgex.exchange # perpetuals: https://pro.edgex.exchange/en-US/home (read 2026-12-26)
+*.gains.trade # perpetuals with up to 1000 times leverage: https://gains.trade/ (read 2026-12-26)
+*.gmx.io # perpetuals with up to 100 times leverage: https://gmx.io/ (read 2026-12-26)
+*.hyperliquid.xyz # perpetuals: https://hyperliquid.xyz/ (read 2026-12-26)
+*.jup.ag # token trading with up to 250 times leverage, predictions: https://jup.ag/ (read 2026-12-26)
+*.lighter.xyz # perpetuals: https://lighter.xyz/ (read 2026-12-26)
+*.ostium.com # perpetuals: https://www.ostium.com/ (read 2026-12-26)
+*.pancake.xyz # token trading, perpetuals, predictions and a lottery: https://docs.pancake.xyz/ (read 2026-12-26)
+*.pancakeswap.finance # former name of pancake.xyz, leads there: https://docs.pancake.xyz/ (read 2026-12-26)
+*.paradex.trade # options on crypto, shares and currencies: https://www.paradex.trade/ (read 2026-12-26)
+*.veranta.xyz # perpetuals: https://www.veranta.xyz/ (read 2026-12-26)
+# New coins and meme coins
+*.axiom.trade # meme coins and perpetuals: https://www.ycombinator.com/companies/axiom (read 2026-12-26)
+*.fomo.family # meme coins, copying other traders: https://fomo.family/ (read 2026-12-26)
+*.four.meme # launches meme coins: https://four-meme.gitbook.io/four.meme (read 2026-12-26)
+*.gmgn.ai # meme coins: https://gmgn.ai/ (read 2026-12-26)
+*.moonshot.com # meme coins, leverage: https://moonshot.com/ (read 2026-12-26)
+*.moonshot.money # meme coins, leverage: https://moonshot.money/ (read 2026-12-26)
+*.photon-sol.tinyastro.io # finds and trades new coins: https://photon-sol.tinyastro.io/ (read 2026-12-26)
+*.pump.fun # launches and trades meme coins: https://en.wikipedia.org/wiki/Pump.fun (read 2026-12-26)
+*.raydium.io # token trading, launches of new coins, perpetuals: https://docs.raydium.io/ (read 2026-12-26)
+*.trojan.com # meme coins: https://trojan.com/ (read 2026-12-26)
+# Forex, CFDs and spread bets
+*.activtrades.com # forex and CFDs: https://www.activtrades.com/en (read 2026-12-26)
+*.alpari.com # forex and CFDs: https://alpari.com/en (read 2026-12-26)
+*.avatrade.com # forex and CFDs: https://en.wikipedia.org/wiki/AvaTrade (read 2026-12-26)
+*.axi.com # forex and CFDs: https://www.axi.com/int (read 2026-12-26)
+*.axiory.com # forex and CFDs: https://www.axiory.com/ (read 2026-12-26)
+*.blackbull.com # forex, up to 500 times leverage: https://blackbull.com/ (read 2026-12-26)
+*.capital.com # CFDs: https://capital.com/en-int (read 2026-12-26)
+*.eightcap.com # CFDs: https://www.eightcap.com/en/traders (read 2026-12-26)
+*.exness.com # forex and CFDs: https://www.exness.com/ (read 2026-12-26)
+*.fbs.com # forex: https://fbs.com/ (read 2026-12-26)
+*.forex.com # forex: https://en.wikipedia.org/wiki/Forex.com (read 2026-12-26)
+*.forextime.com # other name of fxtm.com, leads there: https://www.fxtm.com/en (read 2026-12-26)
+*.fpmarkets.com # forex and CFDs: https://www.daytrading.com/fp-markets (read 2026-12-26)
+*.fusionmarkets.com # forex and CFDs: https://fusionmarkets.com/ (read 2026-12-26)
+*.fxcm.com # forex and CFDs: https://en.wikipedia.org/wiki/FXCM (read 2026-12-26)
+*.fxpro.com # forex and CFDs: https://en.wikipedia.org/wiki/FxPro (read 2026-12-26)
+*.fxtm.com # forex and other trading with leverage: https://www.fxtm.com/en (read 2026-12-26)
+*.hantecmarkets.com # CFDs: https://hantecmarkets.com/ (read 2026-12-26)
+*.hfm.com # forex and CFDs: https://www.hfm.com/int (read 2026-12-26)
+*.ic.com # forex and CFDs: https://www.ic.com/en (read 2026-12-26)
+*.icmarkets.com # former name of ic.com, leads there: https://www.ic.com/en (read 2026-12-26)
+*.iforex.com # CFDs: https://www.iforex.com/ (read 2026-12-26)
+*.instaforex.com # forex, up to 5000 times leverage: https://www.instaforex.com/ (read 2026-12-26)
+*.justmarkets.com # forex and other trading with leverage: https://justmarkets.com/ (read 2026-12-26)
+*.libertex.com # CFDs, and some real shares: https://libertex.com/ (read 2026-12-26)
+*.litefinance.org # forex and CFDs: https://www.litefinance.org/ (read 2026-12-26)
+*.markets.com # CFDs: https://www.markets.com/ (read 2026-12-26)
+*.octabroker.com # CFDs: https://www.octabroker.com/ (read 2026-12-26)
+*.pepperstone.com # forex and CFDs: https://pepperstone.com/en-au (read 2026-12-26)
+*.plus500.com # CFDs, and some shares and futures: https://en.wikipedia.org/wiki/Plus500 (read 2026-12-26)
+*.puprime.com # forex and CFDs: https://www.puprime.com/ (read 2026-12-26)
+*.roboforex.com # forex and CFDs: https://roboforex.com/ (read 2026-12-26)
+*.spreadex.com # spread bets, CFDs and sports betting: https://www.spreadex.com/ (read 2026-12-26)
+*.tastyfx.com # forex: https://www.tastyfx.com/ (read 2026-12-26)
+*.tickmill.com # CFDs: https://www.tickmill.com/ (read 2026-12-26)
+*.tradenation.com # CFDs: https://tradenation.com/ (read 2026-12-26)
+*.vantagemarkets.com # forex and CFDs: https://www.daytrading.com/vantage (read 2026-12-26)
+*.vtmarkets.com # forex and CFDs: https://www.vtmarkets.com/en-ca (read 2026-12-26)
+*.xm.com # forex and CFDs: https://www.daytrading.com/xm (read 2026-12-26)
+*.xtrade.com # forex and CFDs: https://www.xtrade.com/en (read 2026-12-26)
+# Binary options and other fixed bets on a price
+*.binary.com # former name of deriv.com, leads there: https://deriv.com/ (read 2026-12-26)
+*.binolla.com # digital options: https://binolla.com/ (read 2026-12-26)
+*.binomo.com # fixed time trades: https://www.daytrading.com/binomo (read 2026-12-26)
+*.closeoption.com # binary options: https://www.daytrading.com/closeoption (read 2026-12-26)
+*.deriv.com # options and CFDs, also on made-up markets: https://deriv.com/ (read 2026-12-26)
+*.expertoption.com # trades that end in under 60 seconds: https://expertoption.com/ (read 2026-12-26)
+*.iqoption.com # binary options and CFDs: https://en.wikipedia.org/wiki/IQ_Option (read 2026-12-26)
+*.nadex.com # binary options: https://en.wikipedia.org/wiki/Nadex (read 2026-12-26)
+*.olymptrade.com # fixed time trades and forex: https://olymptrade.com/ (read 2026-12-26)
+*.pocketoption.com # binary options: https://www.daytrading.com/pocket-option (read 2026-12-26)
+*.quotex.com # binary options: https://investingintheweb.com/reviews/quotex-review (read 2026-12-26)
+*.quotex.io # binary options: https://investingintheweb.com/reviews/quotex-review (read 2026-12-26)
+*.qxbroker.com # other name of quotex.com: https://investingintheweb.com/reviews/quotex-review (read 2026-12-26)
+*.raceoption.com # binary options and CFDs: https://www.daytrading.com/raceoption (read 2026-12-26)
+# Paid trading challenges
+*.alphacapitalgroup.uk # paid evaluation: https://alphacapitalgroup.uk/ (read 2026-12-26)
+*.apextraderfunding.com # paid evaluation: https://www.luxalgo.com/prop-firms/apex-trader-funding (read 2026-12-26)
+*.audacity.capital # paid challenge: https://audacity.capital/ (read 2026-12-26)
+*.audacitycapital.co.uk # former name of audacity.capital, leads there: https://audacity.capital/ (read 2026-12-26)
+*.blueguardian.com # paid challenge: https://blueguardian.com/ (read 2026-12-26)
+*.breakoutprop.com # paid evaluation: https://www.breakoutprop.com/ (read 2026-12-26)
+*.brightfunded.com # paid evaluation: https://brightfunded.com/ (read 2026-12-26)
+*.bulenox.com # paid evaluation: https://bulenox.com/ (read 2026-12-26)
+*.citytradersimperium.com # paid challenge: https://citytradersimperium.com/ (read 2026-12-26)
+*.e8markets.com # paid challenge: https://e8markets.com/ (read 2026-12-26)
+*.earn2trade.com # paid evaluation: https://www.earn2trade.com/ (read 2026-12-26)
+*.ftmo.com # paid challenge: https://ftmo.com/en (read 2026-12-26)
+*.fundednext.com # paid challenge: https://fundednext.com/ (read 2026-12-26)
+*.fundedtradingplus.com # paid challenge: https://www.fundedtradingplus.com/ (read 2026-12-26)
+*.fundingpips.com # paid evaluation: https://propfirmmatch.com/prop-firms/funding-pips (read 2026-12-26)
+*.fxify.com # paid challenge: https://fxify.com/ (read 2026-12-26)
+*.goatfundedtrader.com # paid challenge: https://www.goatfundedtrader.com/ (read 2026-12-26)
+*.hyrotrader.com # paid challenge: https://www.hyrotrader.com/ (read 2026-12-26)
+*.instantfunding.com # paid challenge: https://instantfunding.com/ (read 2026-12-26)
+*.lucidtrading.com # paid evaluation: https://propfirmmatch.com/futures/prop-firms/lucid-trading (read 2026-12-26)
+*.maventrading.com # paid challenge: https://propfirmmatch.com/prop-firms/maven-trading (read 2026-12-26)
+*.myfundedfutures.com # paid evaluation: https://myfundedfutures.com/ (read 2026-12-26)
+*.takeprofittrader.com # paid test: https://takeprofittrader.com/ (read 2026-12-26)
+*.the5ers.com # paid challenge: https://the5ers.com/ (read 2026-12-26)
+*.thetradingpit.com # paid challenge: https://www.thetradingpit.com/ (read 2026-12-26)
+*.topstep.com # paid evaluation: https://www.topstep.com/ (read 2026-12-26)
+*.tradeday.com # paid evaluation: https://www.tradeday.com/ (read 2026-12-26)
+*.tradeify.co # paid evaluation: https://tradeify.co/ (read 2026-12-26)
