@@ -68,8 +68,8 @@ needs, then sets the version, all in one transaction: an upgrade that fails leav
 server does not start. A database with a newer version than the binary knows is refused and not changed. Releases
 from before the schema version do not check it. Step 1 is `log_chain::upgrade` in `db/log_chain.rs`, which adds
 the chain columns. Step 2 is `cross_check::upgrade` in `db/cross_check.rs`, which adds `evidence_json` to
-`cross_check_findings`. The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when
-it begins.
+`cross_check_findings`. Step 3 is `upgrade` in `db/usage.rs`, which adds the category to the key of `usage_records`.
+The database runs in WAL mode with foreign keys on, and every transaction takes the write lock when it begins.
 
 | Table | Holds |
 | --- | --- |

@@ -341,6 +341,26 @@ async fn a_repeated_report_is_counted_once_and_a_total_only_grows() {
 }
 
 #[tokio::test]
+async fn categories_that_share_an_app_id_keep_their_own_time() {
+    let h = harness();
+    let hour = T0 - HOUR;
+    let private = |category, seconds| record(hour, 0, category, "vigil.sensitive", seconds);
+    let both = [private("finance", 300), private("health", 500)];
+    h.report(LAPTOP, 1, &both, &[]).await;
+    h.report(LAPTOP, 2, &both, &[]).await;
+    h.report(LAPTOP, 3, &[private("finance", 400)], &[]).await;
+    h.report(LAPTOP, 4, &[private("system", 2_701)], &[]).await;
+    assert_eq!(h.refused().await, 1, "more than an hour");
+    assert_eq!(
+        h.seconds("").await,
+        [
+            row("2026-12-20", LAPTOP, "finance", 400),
+            row("2026-12-20", LAPTOP, "health", 500),
+        ]
+    );
+}
+
+#[tokio::test]
 async fn the_records_of_an_hour_cannot_add_up_to_more_than_an_hour() {
     let h = harness();
     let hour = T0 - HOUR;

@@ -457,7 +457,7 @@ There is no public suffix list, so a host below a suffix like `co.uk` has no dom
 #### Counting
 
 - **A record is the total for its hour so far**, not the change since the last report. The server keeps the highest
-  total for a device, hour, app and domain. A report that arrives twice or late therefore changes nothing. A
+  total for a device, hour, app, category and domain. A report that arrives twice or late therefore changes nothing. A
   device that forgets its total within an hour reports too little, never too much.
 - **Only the app with the input focus counts**, so everything in one hour adds up to at most 3,600 seconds. Round
   down. Time on a known website goes in a record with that domain and in no other record.
