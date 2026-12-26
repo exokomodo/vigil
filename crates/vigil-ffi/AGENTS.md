@@ -24,7 +24,8 @@ you are writing a rule here, it belongs in `vigil-core`.
   cannot enforce, before any handler sees it.
 - **An error text quotes nothing from the request**, which may hold a secret or a token.
 - **A missing blocklist is flagged, not ignored.** When a policy denies categories and names a list, the DNS, SNI and
-  URL functions block every domain that no other rule decides if `lists_blk_b64` is absent. The reason is
+  URL functions block every domain that no other rule decides if the request has neither `lists_blk_b64` nor a
+  `lists_blk_path` where a file is. The reason is
   `blocklist_missing`, with a tamper kind. The rule is `evaluate_domain_requiring_blocklist` in `vigil-core`. A list
   that is damaged or has another digest is an error. A place to get help (`is_help_site`) is allowed in all these cases,
   with the same reason and tamper kind, so a caller has to report the kind of an allowed answer too.
@@ -34,7 +35,8 @@ you are writing a rule here, it belongs in `vigil-core`.
 - **A moderator key is valid or an error.** `vigil_ffi_validate_moderator_key` uses the parser that verification
   uses. A shim pins a key only after it succeeds.
 - **No state is kept between calls.** Callers pass the version floor, the replay counter and the time each time,
-  and have to store the values that come back.
+  and have to store the values that come back. The one exception is the last blocklist read from a file, in `src/lists.rs`.
+  It is used only for the digest that it was checked against, so it changes no answer. Add no other.
 - **Evaluation functions do not check signatures.** They take a plain `policy` and `grants`. The caller must have
   got the policy from `vigil_ffi_verify_policy`, and each grant from `vigil_ffi_verify_grant`. They do not look at
   `single_use` either, which is what `vigil_ffi_begin_grant_use` is for.
@@ -68,8 +70,8 @@ A shipped app may contain an older shim than the library, or the reverse.
 
 Every one of these changes together:
 
-1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, or in
-   `src/device.rs` for what a device client needs besides decisions on traffic.
+1. The request and response structs, the handler and the `extern "C"` function in `src/lib.rs`, in
+   `src/device.rs` for what a device client needs besides decisions on traffic, or in `src/lists.rs` for a blocklist in a file.
 2. The declaration and request comment in `shims/apple/include/vigil_ffi.h`. It is written by hand, and nothing
    checks that it matches the Rust.
 3. The Swift wrapper, `shims/apple/Sources/VigilAppleShims/VigilFFI.swift`.

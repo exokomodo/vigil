@@ -43,13 +43,16 @@ Swift.
   to `VigilFindingReporter` in Swift, which bounds it by kind, or `reportFinding` in Kotlin, which does not. Read optional fields in Kotlin with
   `stringOrNull`: `optString` turns a JSON `null` into the text "null".
 - **Pass the blocklist to every evaluation call**, from the same snapshot as the policy. When it is missing, Rust
-  decides what to block and flags it. Do not check for it in the shim.
-- **Never use the wall clock as trusted time.** Count forward from the time handed over with the policy on a
-  monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to
-  `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`. The Android app calls the first before each heartbeat. The Apple
+  decides what to block and flags it. Do not check for it in the shim. Android passes the path of a file, and `VigilLists`
+  puts a file there only after Rust has checked it.
+- **Never use the wall clock as trusted time.** The Apple shims count forward from the time handed over with the policy
+  on a monotonic clock that runs during sleep. Judging whether the clock was tampered with belongs to
+  `vigil_ffi_check_clock` and `vigil_ffi_peek_clock`. The Android app calls the first before each heartbeat and the
+  second for each decision, both through `VigilRuntimeState.useClock`, so that no change of the clock is lost. The Apple
   shims call neither yet.
-- **Accept only a policy that Rust has verified** against the pinned moderator key. On Android the one way in is
-  `VigilRuntimeState.applySignedPolicy`, and `VigilDeviceClient` is its one caller. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
+- **Accept only a policy that Rust has verified** against the pinned moderator key. On Android only
+  `VigilRuntimeState.verify` makes a `VigilVerifiedPolicy`, and `enforce` takes nothing else. `VigilDeviceClient` is the one
+  caller of both, and stores a policy before it enforces it. On Apple only code inside the module can write to `VigilPolicyStore`. Accept
   a grant only from `vigil_ffi_verify_grant`. No shim does yet.
 - **The moderator key is pinned once, and only after Rust has accepted it.** Call `validateModeratorKey` before you
   store a key, and report a refusal. `VigilProvisioning.persistBootstrapConfig` does both, and refuses and reports a

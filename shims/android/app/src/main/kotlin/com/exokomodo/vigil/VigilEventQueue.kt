@@ -8,6 +8,7 @@ import android.content.Context
 import android.content.SharedPreferences
 import android.util.Log
 import java.util.UUID
+import org.json.JSONArray
 import org.json.JSONObject
 
 /** An event as a heartbeat carries it. It has the same [id] each time it is sent. */
@@ -19,6 +20,15 @@ internal class VigilQueuedEvent(
     val severity: String,
     val detail: String,
     val count: Long,
+)
+
+/** What [VigilEventQueue.nextBatch] chose. */
+internal class VigilEventBatch(
+    val events: List<VigilQueuedEvent>,
+    /** Whether some event has not gone out even after this batch. */
+    val moreAfterRefusal: Boolean,
+    /** For [VigilEventQueue.keepAfterRefusal]. */
+    val orderAfterRefusal: JSONObject,
 )
 
 /**
@@ -46,6 +56,12 @@ internal class VigilEventQueue(
     /** Keys of the entries written during [currentUnixSecs], so that a repeat in that second is counted. */
     private val currentKeys = HashMap<Event, String>()
     private var currentUnixSecs = 0L
+
+    /** How far the entries went out, as Rust returned it. Not stored: a restart begins with the oldest again. */
+    private var order: JSONObject? = null
+
+    /** The places of the entries that left since [order] was returned. */
+    private val removed = mutableListOf<Int>()
 
     /**
      * Store an event.
@@ -80,7 +96,7 @@ internal class VigilEventQueue(
         val dropped = HashMap<String, Long>()
         while (entries.size > MAX_ENTRIES) {
             val evictedKey = keyToEvict()
-            val evicted = entries.remove(evictedKey) ?: break
+            val evicted = remove(evictedKey) ?: break
             editor.remove(evictedKey)
             dropped.merge("$DROPPED_PREFIX${evicted.event.severity}_${evicted.event.kind}", evicted.count, Long::plus)
         }
@@ -96,43 +112,77 @@ internal class VigilEventQueue(
     }
 
     /**
-     * The oldest events, for a heartbeat. They stay in the queue until [forget].
+     * The events for the next heartbeat, which Rust chooses. They stay in the queue until [forget].
      *
      * An entry does not change any more once it was handed out, because the server takes a second
      * event with the same ID and other content for a conflict.
      */
     @Synchronized
-    fun nextBatch(): List<VigilQueuedEvent> {
+    fun nextBatch(): VigilEventBatch {
         currentKeys.clear()
         queueDroppedCounts()
-        return entries.entries.take(MAX_BATCH).map { (key, entry) ->
-            // An entry that cannot be read is still one that happened. These are the nearest kind that
-            // `TamperEventKind` knows, and its severity.
-            val readable = entry.event.kind.isNotEmpty() && entry.event.severity.isNotEmpty()
-            VigilQueuedEvent(
-                key = key,
-                id = "evt_" + key.substringAfterLast('_').replace("-", ""),
-                unixSecs = entry.event.unixSecs,
-                kind = if (readable) entry.event.kind else "FIREWALL_RULE_TAMPER",
-                severity = if (readable) entry.event.severity else "HIGH_TAMPER",
-                detail = if (readable) entry.event.detail else "An event in the queue could not be read",
-                count = entry.count,
-            )
-        }
+        val chosen = VigilNative.dataOf(
+            VigilNative.chooseReports(
+                JSONObject()
+                    .putOpt("order", order)
+                    .put("removed", JSONArray(removed))
+                    .put("len", entries.size)
+                    .put("room", MAX_BATCH)
+                    .toString(),
+            ),
+        )
+        order = chosen.getJSONObject("order")
+        removed.clear()
+        val keys = entries.keys.toList()
+        val places = chosen.getJSONArray("places")
+        return VigilEventBatch(
+            events = (0 until places.length()).map { queued(keys[places.getInt(it)]) },
+            moreAfterRefusal = chosen.getBoolean("more_after_refusal"),
+            orderAfterRefusal = chosen.getJSONObject("order_after_refusal"),
+        )
+    }
+
+    private fun queued(key: String): VigilQueuedEvent {
+        val entry = entries.getValue(key)
+        // An entry that cannot be read is still one that happened. These are the nearest kind that
+        // `TamperEventKind` knows, and its severity.
+        val readable = entry.event.kind.isNotEmpty() && entry.event.severity.isNotEmpty()
+        return VigilQueuedEvent(
+            key = key,
+            id = "evt_" + key.substringAfterLast('_').replace("-", ""),
+            unixSecs = entry.event.unixSecs,
+            kind = if (readable) entry.event.kind else "FIREWALL_RULE_TAMPER",
+            severity = if (readable) entry.event.severity else "HIGH_TAMPER",
+            detail = if (readable) entry.event.detail else "An event in the queue could not be read",
+            count = entry.count,
+        )
     }
 
     /** Remove what the server confirmed. If that cannot be saved, it is sent again with the same IDs. */
     @Synchronized
-    fun forget(batch: List<VigilQueuedEvent>) {
-        if (batch.isEmpty()) return
+    fun forget(batch: VigilEventBatch) {
+        if (batch.events.isEmpty()) return
         val editor = prefs.edit()
-        for (event in batch) {
-            entries.remove(event.key)
+        for (event in batch.events) {
+            remove(event.key)
             editor.remove(event.key)
         }
         if (!editor.commit()) {
             Log.e(LOG_TAG, "Could not remove events that the server has")
         }
+    }
+
+    /** Keep a batch whose answer confirmed nothing because of its time. What never went out goes first then. */
+    @Synchronized
+    fun keepAfterRefusal(batch: VigilEventBatch) {
+        order = batch.orderAfterRefusal
+    }
+
+    /** Take an entry out and note its place, which Rust has to know. */
+    private fun remove(key: String): Entry? {
+        // Before the first batch there is no order to keep up.
+        if (order != null) entries.keys.indexOf(key).takeIf { it >= 0 }?.let(removed::add)
+        return entries.remove(key)
     }
 
     @Synchronized

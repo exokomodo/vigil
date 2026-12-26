@@ -11,11 +11,11 @@ use serde::{Deserialize, Serialize};
 use vigil_core::{
     ClockHealth, CryptoError, DeviceClock, DevicePublicKey, EnrollmentAnswer, EnrollmentError,
     EnrollmentRequest, GrantNotUsable, GrantRefusal, GrantUses, HeartbeatPayload,
-    HeartbeatResponse, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
-    SignedEnvelope, TamperEventKind, TelemetrySeverity, UnlockGrant, attach_heartbeat_signature,
-    check_device_grant, check_grant_usable, check_release_holders, device_request_signing_message,
-    device_short_id, heartbeat_may_be_recorded, heartbeat_signing_message, next_heartbeat_wait,
-    records_use, verify_server_time,
+    HeartbeatResponse, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, SendOrder,
+    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetrySeverity, UnlockGrant,
+    attach_heartbeat_signature, check_device_grant, check_grant_usable, check_release_holders,
+    device_request_signing_message, device_short_id, heartbeat_may_be_recorded,
+    heartbeat_signing_message, next_heartbeat_wait, records_use, verify_server_time,
 };
 
 use crate::{BASE64_STANDARD, FfiError, requests, run_ffi_json};
@@ -38,6 +38,11 @@ impl From<CryptoError> for FfiError {
             CryptoError::KeyIdMismatch { .. } => "wrong_key",
             CryptoError::InvalidSignature => "invalid_signature",
             CryptoError::InvalidKey(_) => "invalid_key",
+            CryptoError::PolicyRollback(_) | CryptoError::PolicyVersionConflict { .. } => {
+                "rollback"
+            }
+            CryptoError::PolicyExpiredOrNotYetValid { .. } => "not_in_force",
+            CryptoError::PolicyForAnotherTarget { .. } => "another_device",
             _ => "unreadable",
         };
         Self::new(code, &err)
@@ -396,6 +401,7 @@ requests!(
     without_policy: ResumeClockRequest, CheckClockRequest, PrepareEnrollmentRequest, VerifyEnrollmentRequest,
         DeviceRequest, FinishDeviceRequest, PrepareHeartbeatRequest, FinishHeartbeatRequest,
         SettleFailedHeartbeatRequest, VerifyHeartbeatAnswerRequest, GrantRequest, BeginGrantUseRequest,
+        ChooseReportsRequest,
 );
 
 fn handle_resume_clock(req: &ResumeClockRequest) -> ClockReading {
@@ -605,21 +611,66 @@ fn handle_verify_heartbeat_answer(
         req.wall_unix_ts,
     );
     req.grant_uses.set_back(anchored.set_back_secs);
+    // A time from before the request does not belong to an answer to it.
+    let acknowledged = req.answer.server_unix_ts >= anchored.health.trusted_now();
     Ok(VerifyHeartbeatAnswerResponse {
-        // A time from before the request does not belong to an answer to it.
-        acknowledged: req.answer.server_unix_ts >= anchored.health.trusted_now(),
+        acknowledged,
         fetch_policy: req.answer.latest_policy_version > req.active_policy_version,
         fetch_grants: !req.answer.pending_grant_ids.is_empty(),
         usage_schema_version: req.answer.usage_schema_version,
         next_heartbeat_sec: next_heartbeat_wait(
             Duration::from_secs(req.heartbeat_interval_sec),
-            req.answer.next_heartbeat_sec,
+            // An answer from before the request says nothing about now.
+            req.answer.next_heartbeat_sec.filter(|_| acknowledged),
         )
         .as_secs(),
         grant_uses: req.grant_uses,
         set_back_secs: anchored.set_back_secs,
         reading: ClockReading::new(req.clock, anchored.health),
     })
+}
+
+/// JSON request payload for `vigil_ffi_choose_reports`.
+#[derive(Debug, Deserialize)]
+struct ChooseReportsRequest {
+    /// As an earlier call returned it. Left out after a start.
+    #[serde(default)]
+    order: SendOrder,
+    /// The places of the reports that left the list since then, each as it was when that report left.
+    #[serde(default)]
+    removed: Vec<usize>,
+    /// How many reports wait, the oldest first.
+    len: usize,
+    /// How many fit in one heartbeat.
+    room: usize,
+}
+
+/// JSON response data for `vigil_ffi_choose_reports`.
+#[derive(Debug, Serialize)]
+struct ChooseReportsResponse {
+    /// The places of the reports to send now, which rise.
+    places: Vec<usize>,
+    /// To hand back next time, unless the time of the answer is refused.
+    order: SendOrder,
+    /// To hand back next time if it is refused, so that the others go first.
+    order_after_refusal: SendOrder,
+    /// Whether some report has then never gone out.
+    more_after_refusal: bool,
+}
+
+fn handle_choose_reports(req: &ChooseReportsRequest) -> ChooseReportsResponse {
+    let mut order = req.order.clone();
+    for &place in &req.removed {
+        order.remove(place);
+    }
+    let mut kept = order.clone();
+    kept.keep(req.len, req.room);
+    ChooseReportsResponse {
+        places: order.next(req.len, req.room),
+        more_after_refusal: kept.has_never_sent(req.len),
+        order_after_refusal: kept,
+        order,
+    }
 }
 
 fn handle_verify_grant(req: &GrantRequest) -> Result<VerifyGrantResponse, FfiError> {
@@ -814,6 +865,20 @@ pub unsafe extern "C" fn vigil_ffi_verify_heartbeat_answer(
     request_json: *const c_char,
 ) -> *mut c_char {
     run_ffi_json(request_json, handle_verify_heartbeat_answer)
+}
+
+/// Say which of the events that wait go into the next heartbeat, when there are more than fit in one.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `ChooseReportsRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_choose_reports(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, |req| {
+        Ok::<_, FfiError>(handle_choose_reports(&req))
+    })
 }
 
 /// Check that the pinned moderator signed a grant for this device, and that it is not over or used up.

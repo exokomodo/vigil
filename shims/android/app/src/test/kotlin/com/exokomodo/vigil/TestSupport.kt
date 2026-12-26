@@ -6,7 +6,10 @@ package com.exokomodo.vigil
 
 import android.content.SharedPreferences
 import java.io.File
+import java.nio.ByteBuffer
+import java.nio.ByteOrder
 import java.security.KeyPairGenerator
+import java.security.MessageDigest
 import java.security.PrivateKey
 import java.security.Signature
 import java.util.Base64
@@ -54,6 +57,61 @@ internal class TestKey : VigilDeviceKey {
     }
 }
 
+/** A moderator who signs policies of their own. */
+internal class TestAlly {
+    private val key = TestKey()
+    val publicKey: String get() = key.publicKey
+
+    /** Canonical JSON, so the fields are in order. */
+    fun policy(
+        version: Long,
+        list: TestList? = null,
+        signedBy: TestAlly = this,
+        beginsAt: Long = Kat.now,
+        deny: String = "none.test",
+    ): JSONObject {
+        val categories = list?.let { "\"categories\":{\"deny\":[\"adult\"],\"list_bundle_sha256\":\"${it.digest}\"}," }
+        val payload = "{${categories.orEmpty()}\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
+            "\"issued_at\":${Kat.now},\"not_before\":$beginsAt,\"policy_id\":\"pol_test\"," +
+            "\"policy_version\":$version,\"user_id\":\"${Kat.USER_ID}\"}"
+        val message = "exokomodo-vigil:policy:v1\n".toByteArray() + sha256(payload.toByteArray())
+        val url = Base64.getUrlEncoder().withoutPadding()
+        val keyId = sha256(Base64.getUrlDecoder().decode(signedBy.publicKey)).copyOf(12)
+        return JSONObject()
+            .put("moderator_key_id", "modkey_" + url.encodeToString(keyId))
+            .put("payload_jcs", payload)
+            .put("signature_ed25519", url.encodeToString(signedBy.key.sign(message)))
+    }
+}
+
+/** A compiled list that has one site for the category `adult`. */
+internal class TestList(site: String) {
+    val bytes: ByteArray
+    val digest: String
+    val path: String get() = "/api/v1/device/category-lists/$digest"
+
+    init {
+        val name = site.split('.').reversed().joinToString(".").toByteArray()
+        val category = "adult".toByteArray()
+        val entries = 64 + 1 + category.size
+        val payload = little(1 + category.size + 14 + name.size) {
+            put(category.size.toByte()).put(category)
+            putInt(0).put(name.size.toByte()).put(0).putLong(1).put(name)
+        }
+        val header = little(32) {
+            put("VBLK0001".toByteArray())
+            putShort(1).putShort(0).putInt(1).putInt(64).putInt(entries).putInt(entries + 14).putInt(0)
+        }
+        bytes = header + sha256(payload) + payload
+        digest = sha256(payload).joinToString("") { "%02x".format(it) }
+    }
+
+    private fun little(size: Int, fill: ByteBuffer.() -> Unit): ByteArray =
+        ByteBuffer.allocate(size).order(ByteOrder.LITTLE_ENDIAN).apply(fill).array()
+}
+
+private fun sha256(bytes: ByteArray): ByteArray = MessageDigest.getInstance("SHA-256").digest(bytes)
+
 /** A phone whose two clocks a test moves. */
 internal class TestFacts : VigilDeviceFacts {
     var monotonic = 1_000L
@@ -91,14 +149,36 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     var enrolledModeratorPk = Kat.moderatorPk
     val next = ArrayDeque<() -> VigilReply>()
 
-    override fun post(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray): VigilReply {
-        received += Received(path, headers, JSONObject(String(body)))
+    /** What the server has for this device, and the lists by the path that it gives them out at. */
+    var policy: JSONObject? = null
+
+    /** What it hands out in place of the policy that it talks about. */
+    var handedOut: JSONObject? = null
+    val files = HashMap<String, ByteArray>()
+
+    override fun send(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray?): VigilReply {
+        received += Received(path, headers, body?.let { JSONObject(String(it)) } ?: JSONObject())
         next.removeFirstOrNull()?.let { return it() }
-        return if (path == "/api/v1/enroll") VigilReply.Answer(201, enrollment().toString()) else heartbeatAnswer()
+        return when (path) {
+            "/api/v1/enroll" -> VigilReply.Answer(201, enrollment().toString())
+            "/api/v1/policy/latest" ->
+                (handedOut ?: policy)?.let { VigilReply.Answer(200, it.toString()) } ?: VigilReply.Answer(404, "")
+            else -> heartbeatAnswer()
+        }
     }
 
+    override fun download(serverUrl: String, path: String, headers: Map<String, String>, into: File): VigilReply {
+        received += Received(path, headers, JSONObject())
+        val file = files[path] ?: return VigilReply.Answer(404, "")
+        into.writeBytes(file)
+        return VigilReply.Answer(200, "")
+    }
+
+    private fun versionOf(envelope: JSONObject?): Long =
+        envelope?.let { JSONObject(it.getString("payload_jcs")).optLong("policy_version") } ?: 0L
+
     private fun enrollment(): JSONObject {
-        val version = initialPolicy?.let { JSONObject(it.getString("payload_jcs")).optLong("policy_version") } ?: 0L
+        val version = versionOf(initialPolicy)
         return JSONObject()
             .put("device_id", Kat.deviceId)
             .put("user_id", Kat.USER_ID)
@@ -119,9 +199,9 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
         200,
         JSONObject()
             .put("server_unix_ts", unixSecs)
-            .put("latest_policy_version", 0L)
+            .put("latest_policy_version", versionOf(policy))
             .put("pending_grant_ids", JSONArray())
-            .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, 0L))
+            .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
             .apply(change)
             .toString(),
     )

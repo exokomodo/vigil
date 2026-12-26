@@ -23,6 +23,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_evaluate_sni(requestJson: String): Pointer?
     fun vigil_ffi_evaluate_url(requestJson: String): Pointer?
     fun vigil_ffi_evaluate_blocklist(requestJson: String): Pointer?
+    fun vigil_ffi_verify_blocklist_file(requestJson: String): Pointer?
     fun vigil_ffi_check_antibypass(requestJson: String): Pointer?
     fun vigil_ffi_verify_offline_response(requestJson: String): Pointer?
     fun vigil_ffi_verify_release(requestJson: String): Pointer?
@@ -38,6 +39,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_finish_heartbeat(requestJson: String): Pointer?
     fun vigil_ffi_settle_failed_heartbeat(requestJson: String): Pointer?
     fun vigil_ffi_verify_heartbeat_answer(requestJson: String): Pointer?
+    fun vigil_ffi_choose_reports(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
     fun vigil_ffi_string_free(ptr: Pointer?)
@@ -55,6 +57,7 @@ internal fun JSONObject.stringOrNull(name: String): String? =
 /** Rust refused a request, or its answer cannot be used. [tamperKind] is there if it has to be reported as such. */
 internal class VigilRefusal(
     override val message: String,
+    val code: String? = null,
     val tamperKind: String? = null,
     val tamperSeverity: String? = null,
 ) : Exception(message)
@@ -73,6 +76,7 @@ object VigilNative {
         }
         throw VigilRefusal(
             message = answer.stringOrNull("error") ?: "no reason given",
+            code = answer.stringOrNull("code"),
             tamperKind = answer.stringOrNull("tamper_kind"),
             tamperSeverity = answer.stringOrNull("tamper_severity"),
         )
@@ -93,7 +97,7 @@ object VigilNative {
         policyJson: String,
         grantsJson: String = "[]",
         packet: ByteArray,
-        listsBlkB64: String? = null,
+        listPath: String? = null,
         trustedNow: Long,
         clockTampered: Boolean = false,
     ): JSONObject {
@@ -103,9 +107,7 @@ object VigilNative {
             .put("packet_b64", Base64.encodeToString(packet, Base64.NO_WRAP))
             .put("trusted_now", trustedNow)
             .put("clock_tampered", clockTampered)
-        if (!listsBlkB64.isNullOrEmpty()) {
-            req.put("lists_blk_b64", listsBlkB64)
-        }
+        req.putOpt("lists_blk_path", listPath)
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_dns_packet(it) }
     }
 
@@ -118,7 +120,7 @@ object VigilNative {
         dstIp: String? = null,
         dstPort: Int = 443,
         isUdp: Boolean = false,
-        listsBlkB64: String? = null,
+        listPath: String? = null,
         trustedNow: Long,
         clockTampered: Boolean = false,
     ): JSONObject {
@@ -138,9 +140,7 @@ object VigilNative {
         if (!dstIp.isNullOrEmpty()) {
             req.put("dst_ip", dstIp)
         }
-        if (!listsBlkB64.isNullOrEmpty()) {
-            req.put("lists_blk_b64", listsBlkB64)
-        }
+        req.putOpt("lists_blk_path", listPath)
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_sni(it) }
     }
 
@@ -159,6 +159,12 @@ object VigilNative {
             req.put("expected_sha256", expectedSha256)
         }
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_blocklist(it) }
+    }
+
+    /** Check a downloaded list against the digest that the policy names. Keep the file only when the answer is `ok`. */
+    fun verifyBlocklistFile(path: String, expectedSha256: String): JSONObject {
+        val req = JSONObject().put("path", path).put("expected_sha256", expectedSha256)
+        return invokeJson(req.toString()) { lib.vigil_ffi_verify_blocklist_file(it) }
     }
 
     /** Check an outbound connection tuple against Layer 4 anti-bypass rules. */
@@ -239,6 +245,10 @@ object VigilNative {
     /** Check that the pinned server signed the answer for this device, and take over its time. */
     fun verifyHeartbeatAnswer(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_verify_heartbeat_answer(it) }
+
+    /** Get which of the events that wait go into the next heartbeat. */
+    fun chooseReports(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_choose_reports(it) }
 
     /** Check that the pinned moderator signed a grant for this device, and that it is not over or used up. */
     fun verifyGrant(requestJson: String): JSONObject =

@@ -11,15 +11,14 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use crate::send_order::{SendOrder, take_out};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::usage::{MAX_USAGE_EVENTS, local_day};
 use vigil_core::usage_collect::{categorize_app, reported_attributes};
 use vigil_core::{
     AppCategory, AppId, AppLimit, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
-    DecisionReason, LimitKind, LimitUsage, LocalTimeContext, PolicyEvaluator, UsageAttributes,
-    UsageEvent, UsageEventId, UsageEventName,
+    DecisionReason, LimitKind, LimitUsage, LocalTimeContext, PolicyEvaluator, SendOrder,
+    UsageAttributes, UsageEvent, UsageEventId, UsageEventName, take_out,
 };
 
 /// Most events that are kept for the server. Past it the oldest is dropped and logged.

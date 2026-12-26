@@ -27,6 +27,8 @@ extern "C" {
  * Verify a Moderator-signed policy envelope and enforce monotonic anti-rollback.
  * A device that knows its user_id and device_id must pass them. A policy that names another user or device is
  * refused, and so is one for a single device when device_id is left out.
+ * Response data: { list_to_fetch, policy, payload_sha256_hex, moderator_key_id }. list_to_fetch is the digest of the
+ * compiled list that the policy needs, or null.
  * Request JSON: { envelope, moderator_pk_b64, user_id?, device_id?, last_applied_version?, last_applied_sha256?, trusted_now? }
  */
 char *vigil_ffi_verify_policy(const char *request_json);
@@ -46,7 +48,9 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * other rule decides, with reason "blocklist_missing" and a tamper_kind. The same holds for
  * vigil_ffi_evaluate_sni and vigil_ffi_evaluate_url. A place to get help is allowed without a usable list, with the
  * same reason and tamper_kind.
- * Request JSON: { policy, grants?, packet_b64, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
+ * lists_blk_path can name a file with the list instead. A list is too large to pass along each time. The last file that
+ * was read stays in memory, up to 64 MiB, and is used again only for the digest that it was checked against.
+ * Request JSON: { policy, grants?, packet_b64, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 
@@ -54,7 +58,7 @@ char *vigil_ffi_evaluate_dns_packet(const char *request_json);
  * Evaluate a TCP TLS ClientHello or UDP QUIC Initial flow and SNI hostname.
  * When the policy blocks QUIC, a QUIC Initial without a readable name is blocked on every port, with a
  * tamper_kind.
- * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, payload_b64?, hostname?, dst_ip?, dst_port?, is_udp?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_sni(const char *request_json);
 
@@ -65,9 +69,17 @@ char *vigil_ffi_evaluate_sni(const char *request_json);
 char *vigil_ffi_evaluate_blocklist(const char *request_json);
 
 /**
+ * Check a downloaded lists.blk file against list_to_fetch before it is kept. An error has the code "missing",
+ * "unreadable", "damaged" or "different".
+ * Response data: { entry_count }
+ * Request JSON: { path, expected_sha256 }
+ */
+char *vigil_ffi_verify_blocklist_file(const char *request_json);
+
+/**
  * Evaluate a Layer 3 URL against domain policy, url_path_deny, search_query_deny_lists,
  * and active UnlockGrants.
- * Request JSON: { policy, grants?, url, domain_categories?, lists_blk_b64?, trusted_now, clock_tampered? }
+ * Request JSON: { policy, grants?, url, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_url(const char *request_json);
 
@@ -203,6 +215,18 @@ char *vigil_ffi_finish_heartbeat(const char *request_json);
  * Response data: { last_seq }
  */
 char *vigil_ffi_settle_failed_heartbeat(const char *request_json);
+
+/**
+ * Say which of the events that wait go into the next heartbeat, when there are more than fit in one. If an answer was
+ * not acknowledged because of its time, the server may have what was sent or not. Everything then stays, and what
+ * never went out goes first.
+ * removed has the places of the events that left the list since the last call, each as it was when that event left.
+ * Keep order for the next call, or order_after_refusal if the answer was not acknowledged because of its time. Neither
+ * is saved.
+ * Response data: { places, order, order_after_refusal, more_after_refusal }
+ * Request JSON: { order?, removed?, len, room }
+ */
+char *vigil_ffi_choose_reports(const char *request_json);
 
 /**
  * Check that the pinned server signed the answer for this device, and take over its time.

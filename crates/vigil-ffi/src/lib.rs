@@ -12,23 +12,26 @@
 //! - Failure: `{"ok":false,"error":"<message>"}`
 
 mod device;
+mod lists;
 
 use std::ffi::{CStr, CString, c_char};
 use std::net::IpAddr;
 use std::panic::{AssertUnwindSafe, catch_unwind};
+use std::path::PathBuf;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD as BASE64_STANDARD;
+use lists::{GivenList, VerifyBlocklistFileRequest, handle_verify_blocklist_file};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
-    AntiBypassDetector, BlocklistRef, Challenge, ClockHealth, ClockTamperReason, CosignedEnvelope,
-    Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret, OfflineVerifier,
-    PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard, QuicInspectResult,
-    ReleaseGrant, ReleaseKeyHolders, SafeSearchMap, SignedEnvelope, SniParseResult,
-    TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator, build_nxdomain_response,
-    build_safesearch_cname_response, extract_client_hello_sni, extract_cname_targets,
-    inspect_quic_initial, parse_query, refuse_unlisted_sites, strip_ech_from_response,
-    verify_key_holder_change, verify_release,
+    AntiBypassDetector, Blocklist, BlocklistRef, Challenge, ClockHealth, ClockTamperReason,
+    CosignedEnvelope, Decision, DecisionReason, DnsMessage, ModeratorPublicKey, OfflineSecret,
+    OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard,
+    QuicInspectResult, ReleaseGrant, ReleaseKeyHolders, SafeSearchMap, SignedEnvelope,
+    SniParseResult, TamperEventKind, TelemetrySeverity, UnlockGrant, UrlFilterEvaluator,
+    build_nxdomain_response, build_safesearch_cname_response, extract_client_hello_sni,
+    extract_cname_targets, inspect_quic_initial, parse_query, refuse_unlisted_sites,
+    strip_ech_from_response, verify_key_holder_change, verify_release,
 };
 
 #[derive(Debug, Serialize)]
@@ -102,6 +105,9 @@ struct VerifyPolicyRequest {
 /// JSON response data for `vigil_ffi_verify_policy`.
 #[derive(Debug, Serialize)]
 struct VerifyPolicyResponse {
+    /// SHA-256 of the compiled list without which the policy cannot be enforced as it is meant, in lowercase. Null
+    /// if it needs none, or names something that is not a digest and can never arrive.
+    list_to_fetch: Option<String>,
     policy: PolicyBundle,
     payload_sha256_hex: String,
     moderator_key_id: String,
@@ -150,7 +156,7 @@ requests!(
     with_policy: EvaluateDnsRequest, EvaluateSniRequest, EvaluateUrlRequest, CheckAntiBypassRequest;
     // `vigil_core` refuses the policy in a `VerifyPolicyRequest` once it has checked the signature.
     without_policy: VerifyPolicyRequest, ValidateModeratorKeyRequest, VerifyOfflineRequest, VerifyCosignedRequest,
-        EvaluateBlocklistRequest,
+        EvaluateBlocklistRequest, VerifyBlocklistFileRequest,
 );
 
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
@@ -166,6 +172,10 @@ struct EvaluateDnsRequest {
     /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
     #[serde(default)]
     lists_blk_b64: Option<String>,
+    /// Path of the file with the list, for a caller that cannot hand it over each time. It is read only if the
+    /// policy needs a list, and not if `lists_blk_b64` has one.
+    #[serde(default)]
+    lists_blk_path: Option<PathBuf>,
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
@@ -213,6 +223,10 @@ struct EvaluateSniRequest {
     /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
     #[serde(default)]
     lists_blk_b64: Option<String>,
+    /// Path of the file with the list, for a caller that cannot hand it over each time. It is read only if the
+    /// policy needs a list, and not if `lists_blk_b64` has one.
+    #[serde(default)]
+    lists_blk_path: Option<PathBuf>,
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
@@ -251,6 +265,10 @@ struct EvaluateUrlRequest {
     /// Optional compiled binary `lists.blk` artifact encoded as standard base64.
     #[serde(default)]
     lists_blk_b64: Option<String>,
+    /// Path of the file with the list, for a caller that cannot hand it over each time. It is read only if the
+    /// policy needs a list, and not if `lists_blk_b64` has one.
+    #[serde(default)]
+    lists_blk_path: Option<PathBuf>,
     trusted_now: u64,
     #[serde(default)]
     clock_tampered: bool,
@@ -477,7 +495,7 @@ fn decision_reason_label(reason: &DecisionReason) -> String {
     }
 }
 
-fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse, String> {
+fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse, FfiError> {
     let mod_pk = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)
         .map_err(|e| format!("invalid moderator public key: {e}"))?;
     let mut guard = PolicyVersionGuard::new(req.last_applied_version, req.last_applied_sha256);
@@ -485,10 +503,9 @@ fn handle_verify_policy(req: VerifyPolicyRequest) -> Result<VerifyPolicyResponse
         user_id: req.user_id.as_deref(),
         device_id: req.device_id.as_deref(),
     };
-    let verified = guard
-        .verify_and_apply(&req.envelope, &mod_pk, target, req.trusted_now)
-        .map_err(|e| e.to_string())?;
+    let verified = guard.verify_and_apply(&req.envelope, &mod_pk, target, req.trusted_now)?;
     Ok(VerifyPolicyResponse {
+        list_to_fetch: verified.policy.categories.list_to_fetch(),
         policy: verified.policy,
         payload_sha256_hex: verified.payload_sha256_hex,
         moderator_key_id: verified.moderator_key_id,
@@ -507,38 +524,6 @@ fn handle_validate_moderator_key(
     })
 }
 
-fn decode_optional_blocklist(
-    lists_blk_b64: Option<&str>,
-    expected_sha256: Option<&str>,
-) -> Result<Option<Vec<u8>>, String> {
-    let Some(raw_b64) = lists_blk_b64.map(str::trim).filter(|s| !s.is_empty()) else {
-        return Ok(None);
-    };
-    let bytes = BASE64_STANDARD
-        .decode(raw_b64)
-        .map_err(|e| format!("invalid base64 lists.blk: {e}"))?;
-    let bl = BlocklistRef::parse(&bytes).map_err(|e| format!("invalid lists.blk: {e}"))?;
-    if let Some(expected) = expected_sha256 {
-        bl.verify_expected_sha256(expected)
-            .map_err(|e| e.to_string())?;
-    }
-    Ok(Some(bytes))
-}
-
-/// The list of a request about `asked`. One that cannot be used is an error, unless `asked` stays open
-/// without it.
-fn list_for(
-    asked: &str,
-    lists_blk_b64: Option<&str>,
-    evaluator: &PolicyEvaluator,
-) -> Result<Option<Vec<u8>>, String> {
-    let categories = &evaluator.policy().categories;
-    match decode_optional_blocklist(lists_blk_b64, categories.list_bundle_sha256.as_deref()) {
-        Err(_) if evaluator.stays_open_without_blocklist(asked) => Ok(None),
-        list => list,
-    }
-}
-
 #[allow(clippy::too_many_lines)]
 fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
     let raw_packet = BASE64_STANDARD
@@ -550,12 +535,12 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
     let evaluator = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants);
     let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
-    let blocklist_bytes = list_for(asked, req.lists_blk_b64.as_deref(), &evaluator)?;
-    let blocklist_ref = blocklist_bytes
-        .as_deref()
-        .map(BlocklistRef::parse)
-        .transpose()
-        .map_err(|e| format!("invalid lists.blk: {e}"))?;
+    let blocklist = GivenList {
+        b64: req.lists_blk_b64.as_deref(),
+        path: req.lists_blk_path.as_deref(),
+    }
+    .for_domain(asked, &evaluator)?;
+    let blocklist_ref = blocklist.as_deref().map(Blocklist::view);
 
     if msg.header.is_response() {
         let queried = msg.questions.first().map(|q| q.name.clone());
@@ -790,12 +775,12 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
     // Evaluate SNI hostname against Layer 2 domain policy + lists.blk + UnlockGrants.
     if let Some(ref sni) = extracted_sni {
         let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
-        let blocklist_bytes = list_for(sni, req.lists_blk_b64.as_deref(), &evaluator)?;
-        let blocklist_ref = blocklist_bytes
-            .as_deref()
-            .map(BlocklistRef::parse)
-            .transpose()
-            .map_err(|e| format!("invalid lists.blk: {e}"))?;
+        let blocklist = GivenList {
+            b64: req.lists_blk_b64.as_deref(),
+            path: req.lists_blk_path.as_deref(),
+        }
+        .for_domain(sni, &evaluator)?;
+        let blocklist_ref = blocklist.as_deref().map(Blocklist::view);
 
         let clock = make_clock_health(req.trusted_now, req.clock_tampered);
         let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
@@ -858,12 +843,12 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
 
     let domain_eval = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants.clone());
-    let blocklist_bytes = list_for(&parsed.host, req.lists_blk_b64.as_deref(), &domain_eval)?;
-    let blocklist_ref = blocklist_bytes
-        .as_deref()
-        .map(BlocklistRef::parse)
-        .transpose()
-        .map_err(|e| format!("invalid lists.blk: {e}"))?;
+    let blocklist = GivenList {
+        b64: req.lists_blk_b64.as_deref(),
+        path: req.lists_blk_path.as_deref(),
+    }
+    .for_domain(&parsed.host, &domain_eval)?;
+    let blocklist_ref = blocklist.as_deref().map(Blocklist::view);
 
     // 1. Check domain policy first (so blocked domains are also blocked at URL layer).
     let domain_decision = domain_eval.evaluate_domain_requiring_blocklist(
@@ -1111,6 +1096,21 @@ pub unsafe extern "C" fn vigil_ffi_evaluate_url(request_json: *const c_char) -> 
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_check_antibypass(request_json: *const c_char) -> *mut c_char {
     run_ffi_json(request_json, handle_check_antibypass)
+}
+
+/// Check a downloaded `lists.blk` file against the digest that the verified policy names, before it is kept.
+///
+/// An error has the code `missing`, `unreadable`, `damaged` or `different`.
+///
+/// # Safety
+///
+/// `request_json` must be a valid pointer to a NUL-terminated UTF-8 JSON string.
+#[allow(unsafe_code)]
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn vigil_ffi_verify_blocklist_file(
+    request_json: *const c_char,
+) -> *mut c_char {
+    run_ffi_json(request_json, |req| handle_verify_blocklist_file(&req))
 }
 
 /// Query a compiled binary blocklist (`lists.blk`) for exact/wildcard domain category matches.
@@ -1486,6 +1486,7 @@ mod tests {
                 }),
             );
             assert_eq!(answer["ok"], accepted, "case {case}");
+            assert!(accepted || answer["code"] == "another_device");
         }
     }
 
@@ -2052,6 +2053,93 @@ mod tests {
             }),
         );
         assert_eq!(mismatch["ok"], false);
+    }
+
+    #[test]
+    fn a_list_in_a_file_counts_only_with_the_digest_that_the_policy_names() {
+        let compile = |domain: &str| {
+            let mut builder = BlocklistBuilder::new();
+            builder.add_rule(domain, "adult").expect("rule");
+            let bytes = builder.build().expect("build");
+            let digest = BlocklistRef::parse(&bytes)
+                .expect("parse")
+                .payload_sha256_hex();
+            (bytes, digest)
+        };
+        let (good, digest) = compile("listed.test");
+        let (other, other_digest) = compile("other.test");
+        let mut damaged = good.clone();
+        *damaged.last_mut().expect("byte") ^= 1;
+        let folder = tempfile::tempdir().expect("folder");
+        let path = folder.path().join("list.blk");
+        let verify = |digest: &str| {
+            call_ffi(
+                vigil_ffi_verify_blocklist_file,
+                &serde_json::json!({ "path": path, "expected_sha256": digest }),
+            )
+        };
+        let mut policy = sample_policy();
+        policy.categories.list_bundle_sha256 = Some(digest.clone());
+        let ask = |policy: &PolicyBundle, domain: &str| {
+            let packet = BASE64_STANDARD.encode(build_query(1, domain, TYPE_A).expect("query"));
+            [
+                (
+                    vigil_ffi_evaluate_dns_packet as unsafe extern "C" fn(_) -> _,
+                    serde_json::json!({ "packet_b64": packet }),
+                ),
+                (
+                    vigil_ffi_evaluate_sni,
+                    serde_json::json!({ "hostname": domain }),
+                ),
+                (
+                    vigil_ffi_evaluate_url,
+                    serde_json::json!({ "url": format!("https://{domain}/") }),
+                ),
+            ]
+            .map(|(function, mut request)| {
+                request["policy"] = serde_json::to_value(policy).expect("policy");
+                request["trusted_now"] = 2_000.into();
+                request["lists_blk_path"] = serde_json::to_value(&path).expect("path");
+                call_ffi(function, &request)
+            })
+        };
+
+        // Without a file it is as without a list.
+        assert_eq!(verify(&digest)["code"], "missing");
+        for answer in ask(&policy, "undecided.test") {
+            assert_eq!(answer["data"]["reason"], "blocklist_missing");
+            assert_eq!(answer["data"]["tamper_kind"], "FIREWALL_RULE_TAMPER");
+        }
+        // One that is there and cannot be used is an error, except for a place to get help.
+        for (bytes, code) in [(&damaged, "damaged"), (&other, "different")] {
+            std::fs::write(&path, bytes).expect("write");
+            assert_eq!(verify(&digest)["code"], code);
+            for answer in ask(&policy, "undecided.test") {
+                assert_eq!(answer["ok"], false);
+            }
+            for answer in ask(&policy, "988lifeline.org") {
+                assert_eq!(answer["data"]["reason"], "blocklist_missing");
+            }
+        }
+
+        std::fs::write(&path, &good).expect("write");
+        assert_eq!(verify(&digest)["data"]["entry_count"], 1);
+        for answer in ask(&policy, "listed.test") {
+            assert_eq!(answer["data"]["reason"], "category_deny:adult");
+        }
+        for answer in ask(&policy, "undecided.test") {
+            assert!(answer["data"]["tamper_kind"].is_null());
+            assert!(answer["data"]["action"] == "allow" || answer["data"]["allowed"] == true);
+        }
+        // The list that was read before is not used for a policy that names another one.
+        policy.categories.list_bundle_sha256 = Some(other_digest);
+        for answer in ask(&policy, "undecided.test") {
+            assert_eq!(answer["ok"], false);
+        }
+        std::fs::write(&path, &other).expect("write");
+        for answer in ask(&policy, "other.test") {
+            assert_eq!(answer["data"]["reason"], "category_deny:adult");
+        }
     }
 
     #[test]

@@ -1,6 +1,6 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
-// The policy that this app enforces, and what the VPN service counted under it.
+// The policy that this app enforces, trusted time, and what the VPN service counted.
 
 package com.exokomodo.vigil
 
@@ -16,119 +16,141 @@ internal class VigilPolicyPins(
     val lastSha256Hex: String?,
 )
 
+/** A policy that Rust has verified. Only [VigilRuntimeState.verify] makes one. */
+internal class VigilVerifiedPolicy(
+    val envelope: JSONObject,
+    val policyJson: String,
+    val version: Long,
+    val sha256Hex: String,
+    /** The wait between heartbeats that the policy sets. */
+    val heartbeatIntervalSecs: Long,
+    /** Digest of the list without which the policy cannot be enforced as it is meant, or `null` if it needs none. */
+    val listToFetch: String?,
+)
+
 /**
- * Holds the policy that the VPN service enforces.
+ * Holds the policy that the VPN service enforces, and trusted time.
  *
- * The only way in is [applySignedPolicy], which has Rust verify the signature against the pinned
- * moderator key. There is no way to supply grants yet.
+ * A policy has to come from [verify], which has Rust check the signature against the pinned moderator
+ * key. There is no way to supply grants yet.
  */
 internal object VigilRuntimeState {
-    data class Snapshot(
+    /** What one decision goes by. */
+    class Snapshot(
         val policyJson: String,
-        val listsBlkB64: String?,
+        /** The file with the list that the policy names, or `null` if it names none or the file is not here. */
+        val listPath: String?,
         val trustedNowUnixSecs: Long,
         val clockTampered: Boolean,
-        val version: Long,
-        val sha256Hex: String,
-        /** The wait between heartbeats that the policy sets. */
-        val heartbeatIntervalSecs: Long,
     )
 
-    private class Applied(val snapshot: Snapshot, val elapsedRealtimeMs: Long)
+    private class Enforced(val policy: VigilVerifiedPolicy, val listPath: String?)
 
-    private var current: Applied? = null
+    private var enforced: Enforced? = null
 
-    /** Time since boot, sleep included. Only a test replaces it. */
-    internal var elapsedRealtimeMs: () -> Long = SystemClock::elapsedRealtime
+    /** The clock as Rust returned it last. It is never stored: after a restart, `resume_clock` makes a new one. */
+    private var clock: JSONObject? = null
+
+    /** Seconds since boot, sleep included. Only a test replaces it, and the next one. */
+    internal var monotonicSecs: () -> Long = { SystemClock.elapsedRealtime() / 1_000L }
+    internal var wallUnixSecs: () -> Long = { System.currentTimeMillis() / 1_000L }
 
     /**
-     * Verify a moderator-signed policy envelope and enforce it from now on.
+     * Have Rust look at the clock or set it, and keep the clock that it returns.
      *
-     * Returns why it was refused, or `null` when it is enforced. After a refusal the previous policy
-     * stays. The caller reports the refusal.
-     *
-     * [store] saves the version and digest, without which an older policy could be applied after a
-     * restart. If it throws, the policy is not enforced.
-     *
-     * [listsBlkB64] is the blocklist that belongs to the policy. When the policy names one and this
-     * is `null`, Rust blocks what the policy does not decide by other rules and flags it.
+     * [call] gets the present clock, or `null` before the first one. All changes go through here, one after
+     * the other, so none is lost.
      */
     @Synchronized
-    fun applySignedPolicy(
-        pins: VigilPolicyPins,
-        envelope: JSONObject,
-        listsBlkB64: String?,
-        trustedNowUnixSecs: Long,
-        clockTampered: Boolean,
-        store: (version: Long, sha256Hex: String) -> Unit,
-    ): String? {
-        // Read first, so that the time spent below counts.
-        val appliedAt = elapsedRealtimeMs()
+    fun useClock(call: (JSONObject?) -> JSONObject): JSONObject {
+        val reading = VigilNative.dataOf(call(clock))
+        clock = reading.getJSONObject("clock")
+        return reading
+    }
+
+    /**
+     * Have Rust verify a moderator-signed policy envelope. Nothing is enforced yet. Throws [VigilRefusal].
+     *
+     * [trustedNowUnixSecs] is `null` for the stored policy: one whose validity ended stays in force until the
+     * next one, as it does without a restart.
+     */
+    fun verify(pins: VigilPolicyPins, envelope: JSONObject, trustedNowUnixSecs: Long?): VigilVerifiedPolicy {
         val request = JSONObject()
             .put("envelope", envelope)
             .put("moderator_pk_b64", pins.moderatorPkB64)
             .put("user_id", pins.userId)
             .put("device_id", pins.deviceId)
             .put("last_applied_version", pins.lastVersion)
-            .put("last_applied_sha256", pins.lastSha256Hex)
-            .put("trusted_now", trustedNowUnixSecs)
-        val data = try {
-            VigilNative.dataOf(VigilNative.verifyPolicy(request.toString()))
-        } catch (refusal: VigilRefusal) {
-            return refusal.message
-        }
+            .putOpt("last_applied_sha256", pins.lastSha256Hex)
+            .putOpt("trusted_now", trustedNowUnixSecs)
+        val data = VigilNative.dataOf(VigilNative.verifyPolicy(request.toString()))
         val policy = data.optJSONObject("policy")
         val sha256Hex = data.stringOrNull("payload_sha256_hex").orEmpty()
         val interval = policy?.optJSONObject("enforcement")?.optLong("heartbeat_interval_sec", -1L) ?: -1L
         if (policy == null || !policy.has("policy_version") || sha256Hex.isEmpty() || interval < 0) {
-            return "the answer from vigil-ffi was incomplete"
+            throw VigilRefusal("the answer from vigil-ffi was incomplete")
         }
-        val version = policy.optLong("policy_version")
-        store(version, sha256Hex)
-        val snapshot = Snapshot(
+        return VigilVerifiedPolicy(
+            envelope = envelope,
             policyJson = policy.toString(),
-            listsBlkB64 = listsBlkB64,
-            trustedNowUnixSecs = trustedNowUnixSecs,
-            clockTampered = clockTampered,
-            version = version,
+            version = policy.getLong("policy_version"),
             sha256Hex = sha256Hex,
             heartbeatIntervalSecs = interval,
+            listToFetch = data.stringOrNull("list_to_fetch"),
         )
-        current = Applied(snapshot, appliedAt)
-        return null
-    }
-
-    /** Take over what Rust said about the time just now. */
-    @Synchronized
-    fun setTrustedTime(trustedNowUnixSecs: Long, clockTampered: Boolean) {
-        val applied = current ?: return
-        val snapshot = applied.snapshot.copy(
-            trustedNowUnixSecs = trustedNowUnixSecs,
-            clockTampered = clockTampered,
-        )
-        current = Applied(snapshot, elapsedRealtimeMs())
     }
 
     /**
-     * The verified policy, or `null` when there is none. `null` means "block".
+     * Enforce [policy] from now on. The caller has stored it, or an older one could be applied after a restart.
      *
-     * Trusted time is what Rust last said, at the start or at a heartbeat, plus the time since boot
-     * that has passed since then. The wall clock has no part in it, so a wall clock that was changed
-     * is noticed at the next heartbeat.
+     * [listPath] is the file with the list that the policy names. Without it, Rust blocks what the policy does
+     * not decide by other rules and flags it.
+     */
+    @Synchronized
+    fun enforce(policy: VigilVerifiedPolicy, listPath: String?) {
+        enforced = Enforced(policy, listPath)
+    }
+
+    /** The policy in force, or `null` when there is none. */
+    @Synchronized
+    fun policy(): VigilVerifiedPolicy? = enforced?.policy
+
+    /** Whether the policy in force lacks the list that it names. */
+    @Synchronized
+    fun lacksList(): Boolean = enforced?.let { it.policy.listToFetch != null && it.listPath == null } == true
+
+    /**
+     * The verified policy and the time, for one decision. `null` when there is no policy, which means "block".
+     *
+     * Rust looks at both clocks each time, so a wall clock that was changed counts at once. Throws when it
+     * cannot say what time it is, which means "block" too.
      */
     @Synchronized
     fun snapshot(): Snapshot? {
-        val applied = current ?: return null
-        val elapsedSecs = (elapsedRealtimeMs() - applied.elapsedRealtimeMs) / 1000L
-        return applied.snapshot.copy(
-            trustedNowUnixSecs = applied.snapshot.trustedNowUnixSecs + elapsedSecs,
+        val now = enforced ?: return null
+        // What it finds is remembered in the clock, and the next heartbeat reports it.
+        val reading = useClock { clock ->
+            VigilNative.peekClock(
+                JSONObject()
+                    .put("clock", clock)
+                    .put("monotonic_secs", monotonicSecs())
+                    .put("wall_unix_ts", wallUnixSecs())
+                    .toString(),
+            )
+        }
+        return Snapshot(
+            policyJson = now.policy.policyJson,
+            listPath = now.listPath,
+            trustedNowUnixSecs = reading.getLong("trusted_now"),
+            clockTampered = reading.getBoolean("clock_tampered"),
         )
     }
 
     /** Only for tests: as after a restart of the app. */
     @Synchronized
     internal fun clear() {
-        current = null
+        enforced = null
+        clock = null
     }
 }
 
@@ -136,6 +158,9 @@ internal object VigilRuntimeState {
 internal class VigilCounts(private val counts: Map<String, Long> = emptyMap()) {
     operator fun plus(other: VigilCounts): VigilCounts =
         VigilCounts(NAMES.associateWith { (counts[it] ?: 0L) + (other.counts[it] ?: 0L) })
+
+    operator fun minus(other: VigilCounts): VigilCounts =
+        VigilCounts(NAMES.associateWith { (counts[it] ?: 0L) - (other.counts[it] ?: 0L) })
 
     fun toJson(): JSONObject =
         NAMES.fold(JSONObject()) { json, name -> json.put(name, counts[name] ?: 0L) }

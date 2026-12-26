@@ -297,6 +297,8 @@ field CheckInRecord.id: String
 field CheckInRecord.mood: String
 field CheckInRecord.note: String
 field CheckInRecord.user_id: String
+field ChooseReportsRequest.removed: Vec<usize>
+field ChooseReportsResponse.places: Vec<usize>
 field ClockReading.tamper_metadata: Option<serde_json::Value>
 field ComparePolicyReq.policy: Value
 field ComparePolicyResp.other_key_device_ids: Vec<String>
@@ -340,7 +342,6 @@ field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
-field DayCounters.order: SendOrder
 field DayCounters.reported: BTreeSet<String>
 field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
 field DeviceHeaders.device_id: String
@@ -399,6 +400,7 @@ field EvaluateBlocklistResponse.matched_categories: Vec<String>
 field EvaluateBlocklistResponse.payload_sha256: String
 field EvaluateDnsRequest.domain_categories: Vec<String>
 field EvaluateDnsRequest.lists_blk_b64: Option<String>
+field EvaluateDnsRequest.lists_blk_path: Option<PathBuf>
 field EvaluateDnsRequest.packet_b64: String
 field EvaluateDnsResponse.action: String
 field EvaluateDnsResponse.queried_domain: Option<String>
@@ -408,12 +410,14 @@ field EvaluateSniRequest.domain_categories: Vec<String>
 field EvaluateSniRequest.dst_ip: Option<String>
 field EvaluateSniRequest.hostname: Option<String>
 field EvaluateSniRequest.lists_blk_b64: Option<String>
+field EvaluateSniRequest.lists_blk_path: Option<PathBuf>
 field EvaluateSniRequest.payload_b64: Option<String>
 field EvaluateSniResponse.action: String
 field EvaluateSniResponse.reason: String
 field EvaluateSniResponse.sni: Option<String>
 field EvaluateUrlRequest.domain_categories: Vec<String>
 field EvaluateUrlRequest.lists_blk_b64: Option<String>
+field EvaluateUrlRequest.lists_blk_path: Option<PathBuf>
 field EvaluateUrlRequest.url: String
 field EvaluateUrlResponse.host: String
 field EvaluateUrlResponse.normalized_path: String
@@ -615,7 +619,6 @@ field OfflineCodeResp.response_code: String
 field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
-field Outbox.order: SendOrder
 field Outcome::Compared.not_compared: Vec<String>
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
@@ -838,6 +841,8 @@ field UserSummaryResp.status: String
 field UserSummaryResp.user_id: String
 field ValidateModeratorKeyRequest.moderator_pk_b64: String
 field ValidateModeratorKeyResponse.moderator_key_id: String
+field VerifyBlocklistFileRequest.expected_sha256: String
+field VerifyBlocklistFileRequest.path: PathBuf
 field VerifyCosignedRequest.device_id: String
 field VerifyEnrollmentRequest.moderator_pk_b64: String
 field VerifyEnrollmentResponse.device_id: String
@@ -864,6 +869,7 @@ field VerifyPolicyRequest.device_id: Option<String>
 field VerifyPolicyRequest.last_applied_sha256: Option<String>
 field VerifyPolicyRequest.moderator_pk_b64: String
 field VerifyPolicyRequest.user_id: Option<String>
+field VerifyPolicyResponse.list_to_fetch: Option<String>
 field VerifyPolicyResponse.moderator_key_id: String
 field VerifyPolicyResponse.payload_sha256_hex: String
 field VerifySummary.device_id: Option<String>

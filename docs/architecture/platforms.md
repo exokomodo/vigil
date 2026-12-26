@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims, enrollment and heartbeats. No policy sync, no traffic forwarding, tried once in an emulator, never on a phone |
+| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats and policy sync. No grants, no traffic forwarding. Tried in an emulator, never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, policy sync, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -82,6 +82,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_evaluate_sni` | Decide on a TLS or QUIC connection |
 | `vigil_ffi_evaluate_url` | Decide on a URL |
 | `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
+| `vigil_ffi_verify_blocklist_file` | Check a compiled blocklist in a file against the digest in the policy |
 | `vigil_ffi_check_antibypass` | Check a connection against anti-bypass rules |
 | `vigil_ffi_verify_offline_response` | Check an offline code |
 | `vigil_ffi_verify_release` | Check a release that several key holders signed |
@@ -97,12 +98,15 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_finish_heartbeat` | Check the signature and return the body |
 | `vigil_ffi_settle_failed_heartbeat` | Say which sequence number counts as used after a failure |
 | `vigil_ffi_verify_heartbeat_answer` | Check the server's signature in the answer and take over its time |
+| `vigil_ffi_choose_reports` | Say which waiting reports go into the next heartbeat |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 
 When a policy denies categories and names a compiled blocklist, the DNS, SNI and URL functions need that list. If
 the caller passes none, they block every domain that no other rule decides and return a tamper kind to report.
-Explicitly allowed domains still work. A policy that denies categories without naming a list is not covered: those
+Explicitly allowed domains still work. The list comes with the request, or as the path of a file (`lists_blk_path`). A real
+list has more than 15 MB, too much to pass with each packet, so the library keeps the last file that it read in memory. It
+uses that only for the digest that it was checked against. A policy that denies categories without naming a list is not covered: those
 categories then have no effect, and nothing is reported.
 
 When the policy blocks QUIC, the SNI function also blocks a QUIC connection without a readable server name, on any
@@ -118,7 +122,7 @@ the same way. The Apple shims bound what Rust flags along with a decision like t
 The C ABI has what a device client needs to enroll, sign requests and heartbeats, keep trusted time and check
 grants. The Linux daemon uses the same code in `vigil-core` for the enrollment answer, trusted time, the check of a
 grant and the choice of the next sequence number. **Of the shims, only the Android app calls these functions**, all but
-`peek_clock` and the two for grants. The Apple shims count trusted time forward from the time that came with the policy, on a
+the two for grants. The Apple shims count trusted time forward from the time that came with the policy, on a
 monotonic clock, and do not notice that the wall clock was changed.
 
 - **The device's private key does not cross the boundary.** A `prepare` function returns the bytes to sign. The
@@ -130,7 +134,8 @@ monotonic clock, and do not notice that the wall clock was changed.
 - **A refusal has a code**, such as `expired` or `another_device`. If it has to be reported, the answer also has the
   kind, severity and metadata of the event.
 - **An answer to a heartbeat with a time from before the request is not taken as an answer.** The clock then counts as
-  tampered with, and `acknowledged` is false, so the caller keeps its events and sends them again.
+  tampered with, and `acknowledged` is false, so the caller keeps its events and sends them again. Reports that never went out come first then, and the others take
+  turns after them. `vigil_ffi_choose_reports` picks them.
 - **The calls that change the clock or the grant uses run one after the other.** A result that is stored late would
   overwrite a newer one. State that cannot be read blocks, and is not replaced by an empty one.
 - **A heartbeat with a missing counter or an unknown field is refused** before it is signed.
@@ -584,7 +589,8 @@ cargo build --release -p vigil-daemon
 - `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
-- `VigilDeviceClient.kt` enrolls the device and sends heartbeats. `VigilHeartbeatReceiver.kt` says when.
+- `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
+  when. `VigilLists.kt` fetches and keeps category lists.
 
 **Enrollment.** The app needs Android 13, because that is the first version whose Keystore has Ed25519 keys. The device
 key is made there and cannot be read out. A phone that cannot make one pins nothing, gets no locks and reports it. The app
@@ -613,13 +619,30 @@ the [gap ledger](./server.md#gap-ledger) records that. One below a minute never 
 What Android does not say is left out too. Events and counters stay on the phone until the server confirmed them.
 Counters are in memory between two heartbeats, so Android ending the app loses what was counted since the last one.
 
+If the clock refuses the time in an answer, the events stay on the phone too, and those that never went out go first. The
+server may have the counters of that heartbeat already, so they are not sent again until an answer counts, and then go out once
+more. After a restart of the app they are sent again.
+
+**Policy sync.** When the answer to a heartbeat says that the server has a newer policy, the app fetches it at once. Rust
+checks the signature, the version, and the user and device it names. A policy that Rust refuses is never used. The one in force
+stays, and a `POLICY_ROLLBACK_ATTEMPT` event says why, once for each policy. One that has not begun yet is not reported. If the
+policy cannot be fetched, the next heartbeat leads to another attempt. The app stores a policy before it enforces it. After a
+restart, a stored policy whose validity has ended stays in force until the next one, as on Linux.
+
+**Category lists.** The app fetches the list that a policy names in the background, and Rust checks its digest and its form
+before the file is moved to its place. A new policy waits for its list, as [on Linux](#category-lists), with the same event if
+the list does not come. The first policy does not wait: until its list is here, Rust blocks what no other rule decides. A list
+that is not here is asked for again with each heartbeat. The app looks only for the list of the policy that waits, or else of
+the one in force. Lists that neither needs are deleted when a policy takes effect.
+
 **Known limits today.**
 
-- The app enforces the policy that came with the enrollment, and Rust verifies it again at each start. Nothing fetches
-  a newer one, a blocklist or grants. Without a policy the VPN service drops all packets and reports it. If the policy needs
-  a blocklist, Rust blocks what no other rule decides.
-- Trusted time comes from Rust at each start and heartbeat, and is counted forward on a monotonic clock in between. A wall
-  clock that was changed is therefore noticed at the next heartbeat, not at once.
+- Rust verifies the stored policy again at each start. Without a policy the VPN service drops all packets and reports it.
+- Nothing fetches grants, so a pause or an exception that the moderator signs has no effect.
+- Rust looks at the clock for each decision, so a wall clock that was changed counts at once. The report goes out with the next
+  heartbeat. If Rust cannot say what time it is, the packet is dropped and that is reported.
+- While a list is missing, each undecided name that is blocked is reported, and nothing bounds how many reports that makes.
+- The list of the policy in force stays in memory, which takes about 15 to 20 MB.
 - Rust checks the moderator key before it is pinned. A key that it refuses is not stored, no locks are applied, and
   that is reported.
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
