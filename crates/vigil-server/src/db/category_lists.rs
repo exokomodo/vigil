@@ -2,7 +2,7 @@
 
 use rusqlite::{OptionalExtension as _, params};
 
-use super::{Database, DbError, WriteTransaction, to_i64};
+use super::{Database, DbError, WriteTransaction, from_i64, to_i64};
 
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS category_lists (
@@ -35,6 +35,37 @@ impl Database {
         )
         .optional()
         .map_err(DbError::from)
+    }
+
+    /// When the list that a version of a device's policy names was uploaded. A policy for the device and
+    /// one for all devices can have the same version. Then the older list counts, and `None` is returned
+    /// if one of the lists is not stored, so that a list never looks newer than it is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub(super) fn category_list_uploaded_at(
+        &self,
+        device_id: &str,
+        policy_version: u64,
+    ) -> Result<Option<u64>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let uploaded_at: Option<i64> = conn.query_row(
+            "SELECT CASE WHEN COUNT(*) = COUNT(l.uploaded_at) THEN MIN(l.uploaded_at) END
+             FROM devices d
+             JOIN policies p ON p.user_id = d.user_id AND (p.device_id IS NULL OR p.device_id = d.id)
+             LEFT JOIN category_lists l ON l.user_id = d.user_id
+               AND l.sha256 = lower(trim(json_extract(p.payload_jcs, '$.categories.list_bundle_sha256')))
+             WHERE d.id = ?1 AND p.version = ?2
+               AND json_extract(p.payload_jcs, '$.categories.list_bundle_sha256') IS NOT NULL
+               AND NOT EXISTS (
+                   SELECT 1 FROM device_moderator_pins pin
+                   WHERE pin.device_id = d.id AND pin.moderator_key_id <> p.moderator_key_id
+               )",
+            params![device_id, to_i64(policy_version)],
+            |row| row.get(0),
+        )?;
+        Ok(uploaded_at.map(from_i64))
     }
 }
 

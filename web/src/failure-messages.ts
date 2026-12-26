@@ -133,6 +133,24 @@ const WORDINGS = {
       409: "The request was not approved. It was already answered, this grant was used before, or the device only takes grants from another moderator. Press Refresh Dashboard to see if it is still open.",
     },
   },
+  upload_list: {
+    failed: "The list of sites was not uploaded, and the rules were not published.",
+    view: "mod",
+    unsure: "the list was uploaded. The rules were not published",
+    byStatus: {
+      400: "The list of sites was refused, and the rules were not published. The file may be damaged. Make it again with vigilctl fetch-lists.",
+      413: "The list of sites is larger than this server takes, and the rules were not published. Tell the person who runs the server. The self-hosting guide says which nginx setting to raise.",
+    },
+  },
+  publish_rules: {
+    failed: "The rules were not published.",
+    view: "mod",
+    unsure: "the rules were published",
+    byStatus: {
+      400: "The rules were not published. They have to be signed with your own key, and keep to what Vigil allows. Check them with vigilctl, then sign them again.",
+      409: "The rules were not published. Their version has to be higher than the last one, their ID has to be new, and the devices have to take rules from your key. Change them and sign them again.",
+    },
+  },
   load_held_passcodes: { failed: "Could not load who holds passcodes.", view: "mod" },
   change_held_passcode: {
     failed: "The record was not changed.",

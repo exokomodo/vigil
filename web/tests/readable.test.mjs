@@ -251,7 +251,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
 
   test(`${name}: a denied category is never shown as blocked unless the device said so`, () => {
     const html = (report, version = 2) =>
-      categoryCoverageHtml({ device_id: "dev_1", reported_at: TS, report }, version, LONDON);
+      categoryCoverageHtml({ device_id: "dev_1", reported_at: TS, report, list_uploaded_at: TS }, version, LONDON, TS);
     const report = (list, not_blocked = []) => ({ policy_version: 2, list, not_blocked });
     assert.match(categoryCoverageHtml(undefined, 2), /not reported by this device.*unknown/);
     assert.match(html(null), /unknown, because the report could not be read/);
@@ -266,6 +266,19 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const uncovered = html(report("in_use", ["<img src=x>"]));
     assert.match(uncovered, /Not blocked<.*&lt;img.*has none for them/);
     assert.doesNotMatch(uncovered, /<img/);
+
+    const aged = (list_uploaded_at, days) =>
+      categoryCoverageHtml(
+        { device_id: "dev_1", reported_at: TS, report: report("in_use"), list_uploaded_at },
+        2,
+        LONDON,
+        TS + days * 86_400
+      );
+    assert.match(aged(TS, 59), /list was uploaded .*23 Dec 2026/);
+    assert.doesNotMatch(aged(TS, 59), /Old list/);
+    assert.match(aged(TS, 60), /Old list/);
+    assert.match(aged(null, 0), /unknown how old the list is/);
+    assert.doesNotMatch(html(report("not_named")), /uploaded/);
   });
 
   test(`${name}: a report about browsers never looks better than it is`, () => {

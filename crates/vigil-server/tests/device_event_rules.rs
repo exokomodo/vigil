@@ -699,7 +699,7 @@ async fn a_category_report_alerts_only_about_a_problem_and_the_latest_one_counts
     assert_eq!(h.alerted(), alerts);
     assert_eq!(
         coverage(),
-        json!([{ "device_id": LAPTOP, "reported_at": T0, "report": missing }])
+        json!([{ "device_id": LAPTOP, "reported_at": T0, "report": missing, "list_uploaded_at": null }])
     );
 
     let fixed = json!({ "policy_version": 2, "list": "in_use", "not_blocked": [] });
