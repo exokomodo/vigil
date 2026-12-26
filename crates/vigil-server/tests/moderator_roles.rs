@@ -3,6 +3,8 @@
 mod cosigned;
 
 use std::collections::HashMap;
+use std::fs;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::http::{Method, StatusCode};
@@ -10,9 +12,9 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, ModeratorKeypair,
-    OfflineSecret, PolicyBundle, ServerKeypair, UnlockGrant, device_short_id, sign_grant,
-    sign_policy,
+    BlocklistBuilder, Challenge, CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope,
+    ModeratorKeypair, OfflineSecret, PolicyBundle, ServerKeypair, UnlockGrant, device_short_id,
+    sign_grant, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{AccessRequestRecord, Database, NewDevice};
@@ -250,6 +252,8 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
             json!({ "user_id": SAM }),
         ),
         post("mod/policies".to_owned(), signed_policy(key)),
+        // Its body is a file, which `send` adds.
+        post(format!("mod/users/{SAM}/category-lists"), Value::Null),
         post(format!("mod/users/{SAM}/login-code"), json!({})),
         post(
             format!("mod/users/{SAM}/check-ins"),
@@ -291,6 +295,12 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
     ]
 }
 
+fn category_list() -> Vec<u8> {
+    let mut builder = BlocklistBuilder::new();
+    builder.add_rule("bets.test", "gambling").expect("rule");
+    builder.build().expect("list")
+}
+
 async fn send(h: &Harness, moderator: Option<&str>, call: &Call) -> StatusCode {
     let mut request = h
         .http
@@ -298,7 +308,9 @@ async fn send(h: &Harness, moderator: Option<&str>, call: &Call) -> StatusCode {
     if let Some(id) = moderator {
         request = request.bearer_auth(&h.moderators[id].session);
     }
-    if call.method != Method::GET {
+    if call.path.ends_with("/category-lists") {
+        request = request.body(category_list());
+    } else if call.method != Method::GET {
         request = request.json(&call.body);
     }
     request.send().await.expect("response").status()
@@ -608,30 +620,30 @@ fn remaining_calls() -> Vec<Call> {
 }
 
 /// The moderator routes that the source registers, apart from the two that need no session.
-fn registered_routes() -> Vec<&'static str> {
-    [
-        include_str!("../src/api.rs"),
-        include_str!("../src/held_passcodes.rs"),
-        include_str!("../src/release.rs"),
-    ]
-    .iter()
-    .flat_map(|source| source.split('"'))
-    .filter(|text| {
-        ["/api/v1/mod/", "/api/v1/enroll/start", "/api/v1/mdm/"]
-            .iter()
-            .any(|prefix| text.starts_with(prefix))
-    })
-    // Sign-in and sign-up have no session yet, and Apple devices send an enrollment secret.
-    .filter(|path| {
-        ![
-            "/api/v1/mod/login",
-            "/api/v1/mod/register",
-            "/api/v1/mdm/checkin",
-            "/api/v1/mdm/connect",
-        ]
-        .contains(path)
-    })
-    .collect()
+fn registered_routes() -> Vec<String> {
+    let sources = fs::read_dir(Path::new(env!("CARGO_MANIFEST_DIR")).join("src")).expect("src");
+    let files = sources.map(|entry| entry.expect("entry").path());
+    let mut routes = Vec::new();
+    for file in files.filter(|path| path.extension().is_some_and(|extension| extension == "rs")) {
+        let source = fs::read_to_string(&file).expect("source");
+        let quoted = source.split('"').filter(|text| {
+            ["/api/v1/mod/", "/api/v1/enroll/start", "/api/v1/mdm/"]
+                .iter()
+                .any(|prefix| text.starts_with(prefix))
+        });
+        // Sign-in and sign-up have no session yet, and Apple devices send an enrollment secret.
+        let with_session = quoted.filter(|path| {
+            ![
+                "/api/v1/mod/login",
+                "/api/v1/mod/register",
+                "/api/v1/mdm/checkin",
+                "/api/v1/mdm/connect",
+            ]
+            .contains(path)
+        });
+        routes.extend(with_session.map(str::to_owned));
+    }
+    routes
 }
 
 fn matches_route(route: &str, path: &str) -> bool {
@@ -653,7 +665,7 @@ async fn every_moderator_route_refuses_anonymous_callers() {
     assert!(routes.len() > 30, "{}", routes.len());
     for route in routes {
         assert!(
-            calls.iter().any(|call| matches_route(route, &call.path)),
+            calls.iter().any(|call| matches_route(&route, &call.path)),
             "no call covers {route}"
         );
     }
