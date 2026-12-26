@@ -510,6 +510,8 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
   `print-extension-setup` were tried with Chromium 159, Brave 1.101 and Firefox 162, not with Chrome or Edge. Brave
   reads the one for the helper from the directory of Chrome. A page
   that is open when a grant ends stays until it is loaded again or changes its address.
+- When it blocks one of the search engines above, the block page names those of DuckDuckGo, Google and Bing that its
+  own settings leave open. It does not know what the policy blocks on the network.
 - The image and video switches know only the engines above, and an engine may change its addresses. They are managed
   settings and not part of the signed policy (#275). Startpage may leave the kind of search out of its address, and
   then only the pictures are hidden. Pictures that a style sheet draws, or that are in a

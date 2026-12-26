@@ -203,7 +203,7 @@ const SETTINGS = {
   device_id: DEVICE,
   ally_public_key: ally.publicKey,
   server_public_key: timekeeper.publicKey,
-  domains_deny: ["denied.test", "*.denied.test"],
+  domains_deny: ["denied.test", "*.denied.test", "yandex.com"],
   url_path_deny: ["/blocked-path/"],
   custom_search_terms: ["forbidden words"],
   search_query_deny_lists: ["cc0-gambling-terms-v1"],
@@ -263,6 +263,14 @@ const CHECKS = {
     await other.assertBlocked("search_query_keyword_deny");
     await until("the block page has run its script", () => other.eval("document.readyState === 'complete'"));
     assert.equal(await other.eval(shownPlaces), "");
+  },
+
+  async "a blocked search engine comes with others to use"(browser) {
+    const tab = await browser.open("http://yandex.com/search?text=lighthouse");
+    await tab.assertBlocked("domain_deny");
+    const shown = `[...document.querySelectorAll("#blocked-engines a")]
+      .filter((link) => link.checkVisibility()).map((link) => link.textContent).join(" ")`;
+    await until("the names of engines", async () => (await tab.eval(shown)) === "DuckDuckGo Google Bing");
   },
 
   async "image search is blocked, and pictures among other results are hidden"(browser) {
