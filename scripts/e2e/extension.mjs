@@ -15,6 +15,8 @@ import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 
 const { CHROMIUM, EXTENSION, NATIVE_HOSTS, POLICIES, WORK } = process.env;
 const TIMEOUT_MS = 20_000;
+// The first start on a fresh CI machine reads the whole browser from a slow disk, which took up to 18 seconds.
+const START_TIMEOUT_MS = 60_000;
 
 // Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
 const extensionId = createHash("sha256")
@@ -25,8 +27,8 @@ const extensionId = createHash("sha256")
 const BLOCK_PAGE = `chrome-extension://${extensionId}/blocked.html`;
 
 /** Calls `probe` until it returns something, and fails with `what` when it never does. */
-async function until(what, probe) {
-  const deadline = Date.now() + TIMEOUT_MS;
+async function until(what, probe, timeout = TIMEOUT_MS) {
+  const deadline = Date.now() + timeout;
   while (Date.now() < deadline) {
     const found = await probe();
     if (found) return found;
@@ -66,9 +68,14 @@ class Browser {
     );
     browser.exited = new Promise((resolve) => browser.process.once("close", resolve));
     browser.process.stderr.on("data", (chunk) => (browser.log += chunk));
-    const [debugPort, path] = await until("the browser starts", async () => {
+    const devTools = async () => {
       const file = await readFile(join(browser.profile, "DevToolsActivePort"), "utf8").catch(() => "");
       return file.includes("\n") && file.split("\n");
+    };
+    const [debugPort, path] = await until("the browser starts", devTools, START_TIMEOUT_MS).catch((error) => {
+      const exit = browser.process.exitCode ?? browser.process.signalCode ?? "still running";
+      browser.process.kill("SIGKILL");
+      throw new Error(`the browser did not start (${exit})\n${browser.log}`, { cause: error });
     });
     browser.socket = new WebSocket(`ws://127.0.0.1:${debugPort}${path}`);
     browser.calls = new Map();
