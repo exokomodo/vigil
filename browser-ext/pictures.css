@@ -5,3 +5,8 @@
   :is(img, picture, video, canvas, input[type="image"], svg image, [style*="url("]) {
   visibility: hidden !important;
 }
+
+/* The same on a page that searches for videos: players that it opens in a frame, but not a form or a notice in one. */
+:root[data-vigil-hide-players] iframe:is([allowfullscreen], [allow*="fullscreen"], [allow*="autoplay"]) {
+  visibility: hidden !important;
+}
