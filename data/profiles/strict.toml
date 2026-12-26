@@ -31,7 +31,7 @@ block_image_search = true
 block_video_search = true
 
 [categories]
-deny = ["adult", "explicit-video", "proxy-bypass", "anonymizer", "search-engines"]
+deny = ["adult", "explicit-video", "proxy-bypass", "ai-companions", "anonymizer", "search-engines"]
 
 [domains]
 allow = []

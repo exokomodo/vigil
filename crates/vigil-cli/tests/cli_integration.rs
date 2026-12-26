@@ -1331,7 +1331,7 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     let (plain, _) = policy(&[]);
     assert_eq!(
         plain,
-        serde_json::json!(["adult", "explicit-video", "proxy-bypass"])
+        serde_json::json!(["adult", "explicit-video", "proxy-bypass", "ai-companions"])
     );
 
     let (deny, warnings) = policy(&["Gambling", "filter-bypass"]);
@@ -1339,6 +1339,7 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
         "adult",
         "explicit-video",
         "proxy-bypass",
+        "ai-companions",
         "gambling",
         "anonymizer",
     ];
@@ -1346,7 +1347,7 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     assert_eq!(warnings, "");
 
     let (deny, warnings) = policy(&["gamblng"]);
-    assert_eq!(deny[3], "gamblng");
+    assert_eq!(deny[4], "gamblng");
     assert!(warnings.contains("has no 'gamblng'"), "{warnings}");
     assert!(warnings.contains("nothing blocks it"), "{warnings}");
     assert!(

@@ -336,6 +336,8 @@ mod tests {
             "proxy-bypass",
             "gambling",
             "search-engines",
+            "ai-companions",
+            "ai-assistants",
         ] {
             let wanted = BTreeSet::from([category.to_owned()]);
             assert_eq!(bundled.for_categories(&wanted).len(), 1, "{category}");
@@ -369,6 +371,63 @@ mod tests {
             "strict.bing.com",
         ] {
             assert_eq!(list.lookup_mask(open), 0, "{open}");
+        }
+    }
+
+    #[test]
+    fn the_lists_of_ai_tools_pass_their_own_checks_and_have_no_tool_in_common() {
+        let bundled = ListSources::bundled().expect("valid");
+        let of = |category: &str| {
+            let wanted = BTreeSet::from([category.to_owned()]);
+            bundled.for_categories(&wanted)[0]
+        };
+        let companions = include_str!("../../../data/ai-companions.txt");
+        let assistants = include_str!("../../../data/ai-assistants.txt");
+        let (bytes, summaries) = bundled
+            .compile(&[
+                (of("ai-companions"), companions.to_owned()),
+                (of("ai-assistants"), assistants.to_owned()),
+            ])
+            .expect("compile");
+        assert!(summaries.iter().all(|s| s.unreadable_lines == 0));
+
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        for text in [companions, assistants] {
+            for name in text.lines().filter(|line| !line.starts_with('#')) {
+                let mask = list.lookup_mask(name.trim_start_matches("*."));
+                assert!(name.is_empty() || mask.is_power_of_two(), "{name}");
+            }
+        }
+        for open in [
+            "www.google.com",
+            "duckduckgo.com",
+            "huggingface.co",
+            "openai.com",
+            "www.meta.com",
+            "www.microsoft.com",
+            "x.com",
+        ] {
+            assert_eq!(list.lookup_mask(open), 0, "{open}");
+        }
+    }
+
+    #[test]
+    fn every_ai_assistant_names_the_rules_that_were_read_and_when() {
+        let text = include_str!("../../../data/ai-assistants.txt");
+        let tools = text.split_once("again.\n\n").expect("tools").1;
+        let mut tool = String::new();
+        let mut in_comment = false;
+        for line in tools.lines() {
+            if let Some(comment) = line.strip_prefix('#') {
+                if !in_comment {
+                    tool.clear();
+                }
+                tool.push_str(comment);
+            } else {
+                assert!(tool.contains("Rules: https://"), "{line}");
+                assert!(tool.contains("(read 20"), "{line}");
+            }
+            in_comment = line.starts_with('#');
         }
     }
 

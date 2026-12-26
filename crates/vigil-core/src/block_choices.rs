@@ -188,7 +188,14 @@ mod tests {
             .collect();
         assert_eq!(
             with_list,
-            ["adult", "gambling", "filter-bypass", "search-engines"]
+            [
+                "adult",
+                "gambling",
+                "filter-bypass",
+                "search-engines",
+                "ai-companions",
+                "ai-assistants"
+            ]
         );
     }
 }

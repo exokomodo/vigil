@@ -1,0 +1,35 @@
+# AI assistants for everyday questions, writing and work, for the category `ai-assistants`.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# A tool is here if its own published rules forbid sexually explicit content. Every other AI tool that talks or makes
+# pictures belongs in ai-companions.txt, also if its rules could not be read. The comment above each tool says which
+# rules were read and when. Only the rules were read. Nobody tried whether a tool keeps to them.
+#
+# Read the rules again every three months. They change, and a tool then moves to the other file.
+#
+# One name per line. `*.example.com` stands for example.com and everything below it, and `example.com` for that name
+# only. Where a company does more than this, only the names of its assistant are here. `vigilctl fetch-lists` downloads
+# this file from the main branch, so a change reaches people who fetch their lists again.
+
+# ChatGPT. Rules: https://model-spec.openai.com/2026-10-29.html (read 2026-12-26). An adult mode was announced and is
+# not in the release notes. If it comes, look at this entry again.
+*.chatgpt.com
+chat.openai.com
+# Claude. Rules: https://www.anthropic.com/legal/aup (read 2026-12-26)
+*.claude.ai
+# Copilot. Rules: https://www.microsoft.com/en-us/microsoft-copilot/for-individuals/termsofuse (read 2026-12-26)
+copilot.com
+www.copilot.com
+copilot.microsoft.com
+# DeepSeek. Rules: https://cdn.deepseek.com/policies/en-US/deepseek-terms-of-use.html (read 2026-12-26)
+chat.deepseek.com
+# Duck.ai. Rules: https://duckduckgo.com/duckai/privacy-terms (read 2026-12-26). It is on duckduckgo.com too.
+*.duck.ai
+# Gemini. Rules: https://gemini.google/policy-guidelines/ (read 2026-12-26)
+gemini.google.com
+# Meta AI. Rules: https://www.facebook.com/policies/other-policies/ais-terms (read 2026-12-26)
+*.meta.ai
+# Perplexity. Rules: https://www.perplexity.ai/hub/legal/aup (read 2026-12-26)
+*.perplexity.ai
+# Poe, which passes questions on to many models. Rules: https://poe.com/usage_guidelines (read 2026-12-26)
+*.poe.com
