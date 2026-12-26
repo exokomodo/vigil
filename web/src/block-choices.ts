@@ -61,7 +61,8 @@ function listHtml(choice: BlockChoice): string {
     : `<span class="badge badge-warn">No list yet</span> Nothing blocks this until somebody makes a list for it.`;
 }
 
-function askFirstHtml(choice: BlockChoice): string {
+/** The question to settle before the rules are signed, or nothing if the choice has none. */
+export function askFirstHtml(choice: BlockChoice): string {
   return choice.ask_first ? `<p><strong>Ask first:</strong> ${escapeHtml(choice.ask_first)}</p>` : "";
 }
 

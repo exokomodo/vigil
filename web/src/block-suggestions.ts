@@ -1,7 +1,7 @@
 // The user suggests something to block, and an ally answers. A suggestion changes no rules by itself: the ally
 // adds it with vigilctl and signs with their own key. It has nothing to do with requests for access.
 
-import { type BlockChoice, choiceWithId, knownChoices } from "./block-choices.js";
+import { type BlockChoice, askFirstHtml, choiceWithId, knownChoices } from "./block-choices.js";
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
@@ -203,11 +203,18 @@ export function setupOwnSuggestions(page: SuggestConsole) {
   const form = find<HTMLFormElement>("user-suggest-form");
   const choice = find<HTMLSelectElement>("user-suggest-choice");
   const note = find<HTMLTextAreaElement>("user-suggest-note");
+  const askFirst = find<HTMLDivElement>("user-suggest-ask-first");
   const submitButton = find<HTMLButtonElement>("user-suggest-btn");
   const result = find<HTMLParagraphElement>("user-suggest-result");
   const list = find<HTMLDivElement>("user-suggestions-list");
   let userId: string | null = null;
   let latestLoad = 0;
+  choice.addEventListener("change", showAskFirst);
+
+  function showAskFirst(): void {
+    const chosen = choiceWithId(choice.value);
+    askFirst.innerHTML = chosen ? askFirstHtml(chosen) : "";
+  }
 
   async function show(shownUser: string): Promise<void> {
     const thisLoad = ++latestLoad;
@@ -216,6 +223,7 @@ export function setupOwnSuggestions(page: SuggestConsole) {
     const choices = knownChoices();
     choice.innerHTML = `<option value="">${choices.length > 0 ? "Choose one…" : "Not loaded"}</option>${choiceOptionsHtml(choices)}`;
     if (choices.some(({ id }) => id === previous)) choice.value = previous;
+    showAskFirst();
     submitButton.disabled = choices.length === 0;
     list.innerHTML = `<p class="muted">Loading your suggestions…</p>`;
     try {
@@ -237,6 +245,7 @@ export function setupOwnSuggestions(page: SuggestConsole) {
 
   function clear(): void {
     form.reset();
+    showAskFirst();
     result.hidden = true;
   }
 
@@ -380,6 +389,11 @@ export function setupSuggestionAnswers(page: SuggestConsole) {
       ),
       steps,
     ];
+    if (choice.ask_first) {
+      const askFirst = document.createElement("div");
+      askFirst.innerHTML = askFirstHtml(choice);
+      parts.unshift(askFirst);
+    }
     const command = newRulesCommand(choice, person.id);
     if (command !== null) {
       parts.push(
