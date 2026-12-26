@@ -25,6 +25,7 @@ use vigil_core::{
 
 use crate::AppState;
 use crate::access_requests::{self, CreateAccessRequestReq};
+use crate::alert_groups;
 use crate::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use crate::category_lists;
 use crate::closed_setups;
@@ -2770,6 +2771,7 @@ fn audit_removed_media(
 }
 
 /// Record the events that a device reported, and return the alerts to send once `tx` is committed.
+/// Repeated alerts are only [counted](alert_groups).
 ///
 /// Image data is taken out of an event before anything else reads it. The event itself is kept, because
 /// it may report tampering.
@@ -2785,10 +2787,11 @@ fn ingest_device_events(
     for reported in events {
         let mut reported = reported.clone();
         removed.add(reported.remove_media(new_event_id));
-        alerts.extend(match &reported {
+        let alert = match &reported {
             ReportedEvent::Known(event) => ingest_device_event(tx, device, seq, event, now)?,
             ReportedEvent::Unknown(event) => ingest_unknown_event(tx, device, seq, event, now)?,
-        });
+        };
+        alerts.extend(alert.filter(|alert| !alert_groups::is_counted(tx, alert, now)));
     }
     audit_removed_media(tx, &device.id, "events", removed, now)?;
     Ok(alerts)

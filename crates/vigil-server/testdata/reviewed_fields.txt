@@ -16,6 +16,11 @@ column alert_channels.id TEXT
 column alert_channels.kind TEXT
 column alert_channels.min_severity TEXT
 column alert_channels.moderator_id TEXT
+column alert_groups.delivered_to TEXT
+column alert_groups.device_id TEXT
+column alert_groups.held_severity TEXT
+column alert_groups.kind TEXT
+column alert_groups.sent_severity TEXT
 column analysis_gaps.device_id TEXT
 column analysis_gaps.state TEXT
 column audit_log.action TEXT
