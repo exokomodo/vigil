@@ -48,6 +48,7 @@ continue with the [system resolver](#system-resolver). What it installs:
 | `/usr/bin/vigil-daemon`, `/usr/bin/vigilctl` | The programs |
 | `/usr/lib/systemd/system/vigil-daemon.service` | The unit. It is not enabled or started until you do so |
 | `/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules` | The Polkit rule. It needs Polkit 0.106 or later, which Ubuntu 22.04 does not have |
+| `/usr/share/gnome-shell/extensions/vigil-foreground@exokomodo.com` | An extension for [screen time in GNOME](#screen-time-in-a-wayland-session). It is off until a user turns it on |
 | `/etc/vigil/daemon.env` | The settings, readable by `root` only. Created once and never replaced |
 | `/var/lib/vigil` | The device's key and unsent reports, readable by `_vigil` only |
 | `policies/managed/vigil.json` below the directories of Chromium, Chrome, Brave, Edge, Vivaldi, Opera and Whale in [section 4](#managed-browser-policies) | Browser policies. `dpkg` asks before it replaces a file that differs |
@@ -336,15 +337,26 @@ Taking the ring out of the bar again changes nothing about filtering or reportin
 
 ### Screen Time in a Wayland Session
 
-On Wayland the daemon cannot see which app is in front. On Hyprland and sway a small program in the user's session can tell it:
+On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE Plasma 6 and GNOME 45 to 51 a small program in the user's session can tell it:
 
 1. Set `VIGIL_FOREGROUND_SOCKET=/run/vigil/foreground.sock` in `/etc/vigil/daemon.env`, and run `sudo systemctl restart vigil-daemon`.
-2. Start `vigil-daemon report-foreground` with the session. For Hyprland, add `exec-once = vigil-daemon report-foreground` to `~/.config/hypr/hyprland.conf`. For sway, add `exec vigil-daemon report-foreground` to `~/.config/sway/config`.
+2. Start `vigil-daemon report-foreground` with the session. For Hyprland, add `exec-once = vigil-daemon report-foreground` to `~/.config/hypr/hyprland.conf`. For sway, add `exec vigil-daemon report-foreground` to `~/.config/sway/config`. For KDE Plasma and GNOME, save this as `~/.config/autostart/vigil-foreground.desktop`:
+
+   ```ini
+   [Desktop Entry]
+   Type=Application
+   Name=Vigil screen time
+   Exec=vigil-daemon report-foreground
+   ```
+
+   GNOME also needs an extension. The Debian package brings it. Without the package, copy `crates/vigil-daemon/desktop/gnome` from the source code to `~/.local/share/gnome-shell/extensions/vigil-foreground@exokomodo.com`. Sign out and in, then run `gnome-extensions enable vigil-foreground@exokomodo.com`.
 3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured.
 
-The program sends the process and the class of the focused window, never its title. When it does not run, the time is unknown, and the weekly report says for how long.
+On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, only against stand-ins, so check step 3 with care.
 
-On GNOME, KDE Plasma and other Wayland desktops this does not work yet (#271). There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) appears in the user's own numbers, and all time is unknown in reports.
+The program sends the process and the class of the focused window, never its title. When it does not run, or the GNOME extension is off, the time is unknown, and the weekly report says for how long.
+
+On other Wayland desktops, and on Plasma 5, this does not work. There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) appears in the user's own numbers, and all time is unknown in reports.
 
 ---
 

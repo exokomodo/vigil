@@ -113,7 +113,7 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in X11, Hyprland and sway sessions, not enforced. [Websites](#linux) are measured in every session | No | No |
+| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session | No | No |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
@@ -167,7 +167,15 @@ do not notice that the wall clock was changed.
   keeps it awake, by the `ext-idle-notify-v1` protocol. The last app gets those 5 minutes, and a
   locked screen is not noticed. The daemon takes reports only for the session that is active at `seat0`, and from its account, reads the name of the
   process itself, and refuses a process of another account. Without a report for 20 seconds, and in every other
-  Wayland session, such as GNOME and KDE Plasma (#271), the foreground is unknown.
+  Wayland session, the foreground is unknown.
+- **KDE Plasma 6 and GNOME** answer no such question, so a script of ours runs inside the desktop and calls
+  `report-foreground` on the session bus every 5 seconds (`desktop_front.rs`, `session_bus.rs`). It sends the process and
+  the class and never reads the title. For Plasma, `report-foreground` loads `desktop/kwin-foreground.js` into KWin
+  itself, and idle time comes from `ext-idle-notify-v1`. For GNOME 45 to 51 the user turns on the extension in
+  `desktop/gnome`, which also says when there was no input for 5 minutes and no app keeps the session awake. While the
+  screen is locked it says that no window is in front. Only calls from KWin or GNOME Shell count. If the script is
+  missing, stops or says something that cannot be read, the foreground is unknown and never idle. The scripts were tested against stand-ins only:
+  nobody has run them on a real Plasma or GNOME desktop yet.
 - With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
   (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
@@ -175,7 +183,7 @@ do not notice that the wall clock was changed.
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
-  Where the foreground cannot be read, as in a GNOME session on Wayland, the [browser extension](#browser-extension) says when
+  Where the foreground cannot be read, as in a Wayland session that does not report it, the [browser extension](#browser-extension) says when
   the active tab has the user's attention, and that time counts for browsers. The daemon never learns the website. This
   time is shown here and counts toward limits that include websites. A report says that it could not be read.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for

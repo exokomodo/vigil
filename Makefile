@@ -148,7 +148,7 @@ serve/site: ## Serve the homepage on localhost (SITE_PORT=8000)
 test: test/unit test/integration ## Run every unit and integration test
 
 .PHONY: test/unit
-test/unit: test/unit/rust test/unit/browser-ext test/unit/web ## Run unit tests
+test/unit: test/unit/rust test/unit/browser-ext test/unit/web test/unit/desktop ## Run unit tests
 
 .PHONY: test/unit/rust
 test/unit/rust: ## Run workspace unit and documentation tests
@@ -162,6 +162,10 @@ test/unit/browser-ext: ## Run browser extension filter tests
 .PHONY: test/unit/web
 test/unit/web: ## Run web console tests
 	node --test web/tests/*.test.mjs
+
+.PHONY: test/unit/desktop
+test/unit/desktop: ## Run the tests of the KWin script and the GNOME Shell extension
+	node --test crates/vigil-daemon/desktop/tests/*.test.mjs
 
 # The test bundle links vigil-ffi, which `swift build` of the package does not. Needs Xcode for XCTest.
 .PHONY: test/unit/shims/apple

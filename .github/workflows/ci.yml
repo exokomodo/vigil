@@ -84,6 +84,10 @@ jobs:
         if: needs.changes.outputs.rust != 'false'
         run: make test/unit/rust
 
+      - name: Run tests of the desktop helpers
+        if: needs.changes.outputs.rust != 'false'
+        run: make test/unit/desktop
+
       - name: Run integration tests
         if: needs.changes.outputs.rust != 'false'
         run: make test/integration
