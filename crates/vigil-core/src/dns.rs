@@ -928,6 +928,11 @@ mod tests {
             map.lookup_rewrite("WWW.GOOGLE.COM.", &cfg),
             Some("forcesafesearch.google.com")
         );
+        for domain in ["google.co.nz", "www.google.co.nz", "www.google.com.br"] {
+            let target = map.lookup_rewrite(domain, &cfg);
+            assert_eq!(target, Some("forcesafesearch.google.com"), "{domain}");
+        }
+        assert_eq!(map.lookup_rewrite("mail.google.com", &cfg), None);
         assert_eq!(
             map.lookup_rewrite("m.youtube.com", &cfg),
             Some("restrictmoderate.youtube.com")
