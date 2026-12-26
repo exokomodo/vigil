@@ -200,6 +200,12 @@ the policy in force, so the version floor survives a restart. The other clients 
 The server also refuses to store a version that is not higher than the latest with the same signing key for the same
 user and device (`insert_policy` in `crates/vigil-server/src/db.rs`).
 
+A version may be a counter, a date or a time. As hardening, the server and `vigilctl sign-policy` refuse one that is
+far above the last: it may be at most 1,000,000 above the highest version so far, or above 100,000,000,000,000 if that is
+higher (`check_policy_version_step` in `crates/vigil-core/src/policy_version.rs`). The server takes the highest version
+that the same key signed for the user or any of their devices. `vigilctl` takes the one named with `--replaces`. A device
+does not check this.
+
 ## Grants
 
 The payload is an `UnlockGrant` (`crates/vigil-core/src/policy.rs`): a grant ID, the device ID, the

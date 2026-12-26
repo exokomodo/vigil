@@ -23,6 +23,19 @@ export function proofHtml(proof) {
     }
     return `<span class="badge badge-bad">Unknown</span> ${last}`;
 }
+function changeHtml(change, device) {
+    const asked = `${escapeHtml(change.asked_by)} asked on ${timeHtml(change.asked_at)} to change who can release ${escapeHtml(device)}.`;
+    if (change.state === "waiting") {
+        return `<p><span class="badge badge-warn">Change requested</span> ${asked} Others can sign it until ${timeHtml(change.expires_at)}. If you did not expect this, talk to your allies now.</p>`;
+    }
+    if (change.state === "signed") {
+        return `<p><span class="badge badge-warn">Change signed</span> ${asked} Enough people signed it for the device to accept it.</p>`;
+    }
+    if (change.state === "not_signed") {
+        return `<p><span class="badge badge-info">Change not signed</span> ${asked} Not enough people signed it in time, so nothing changed.</p>`;
+    }
+    return `<p><span class="badge badge-bad">Unknown</span> ${asked} This page does not know what became of it.</p>`;
+}
 export function holdersHtml(known, deviceLabel) {
     const names = (ids) => ids.map((id) => escapeHtml(deviceLabel(id))).join(", ");
     const rows = known.holders.map((holder) => {
@@ -35,7 +48,8 @@ export function holdersHtml(known, deviceLabel) {
     if (known.unknown_device_ids.length > 0) {
         rows.push(`<p><span class="badge badge-warn">Unknown</span> Who can release these devices was not reported, so holders may be missing here: ${names(known.unknown_device_ids)}.</p>`);
     }
-    return rows.join("");
+    const changes = known.holder_changes.map((change) => changeHtml(change, deviceLabel(change.device_id)));
+    return [...changes, ...rows].join("");
 }
 /** The command to run, or null if the text could do something else in a terminal. */
 export function proveKeyCommand(challenge) {

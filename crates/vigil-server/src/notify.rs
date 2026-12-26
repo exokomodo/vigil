@@ -70,6 +70,8 @@ pub enum NoticeKind {
     UnknownEventKind,
     /// Nobody confirmed for a long time that a passcode is still held.
     HeldPasscodeCheckDue,
+    /// A moderator asked for a change of the key holders of a device.
+    KeyHolderChangeRequested,
     /// A device pinned other key holders, as enough of the previous ones had signed.
     ReleaseKeysChanged,
     /// The weekly summary of a user's time use, gaps and pauses.
@@ -88,6 +90,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
+            Self::Notice(NoticeKind::KeyHolderChangeRequested) => "KEY_HOLDER_CHANGE_REQUESTED",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
@@ -117,6 +120,9 @@ impl AlertKind {
                 "Device reported something this server is too old to understand"
             }
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
+            Self::Notice(NoticeKind::KeyHolderChangeRequested) => {
+                "Somebody asked to change the keys that can release a device"
+            }
             Self::Notice(NoticeKind::ReleaseKeysChanged) => {
                 "The keys that can release a device changed"
             }
@@ -1780,6 +1786,7 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
             AlertKind::Notice(NoticeKind::ChannelTest),
         ] {

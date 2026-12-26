@@ -215,6 +215,7 @@ async fn seed_degraded_device(moderator: &Moderator, user_id: &str) -> Result<()
     let tier = ProtectionTier::Tier1Standard;
     let mut device = enroll_and_beat(moderator, user_id, "Family desktop", "windows", tier).await?;
     device.sync_release(&key_holders(false)?).await?;
+    moderator.ask_for_second_holder(device.id()).await?;
     let health = HealthFlags {
         network_filter_active: Some(false),
         ..HealthFlags::healthy()

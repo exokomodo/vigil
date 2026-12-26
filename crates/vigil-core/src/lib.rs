@@ -33,6 +33,7 @@ pub mod never_closed;
 pub mod offline;
 pub mod policy;
 pub mod policy_changes;
+pub mod policy_version;
 pub mod profiles;
 pub mod protocol;
 pub mod quic;
@@ -152,6 +153,9 @@ pub use policy::{
     Weekday, merge_policy_layers, normalize_domain,
 };
 pub use policy_changes::{ChangeEffect, OtherUser, PolicyChange, policy_changes, unknown_settings};
+pub use policy_version::{
+    FREE_POLICY_VERSIONS, MAX_POLICY_VERSION_STEP, PolicyVersionTooHigh, check_policy_version_step,
+};
 pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
 };

@@ -115,6 +115,10 @@ fn check_coverage(dashboard: &Value, summary: &Value) {
         strings(&summary["key_checks"]["holders"], "state"),
         BTreeSet::from(["never_checked", "proven"])
     );
+    assert_eq!(
+        strings(&summary["key_checks"]["holder_changes"], "state"),
+        BTreeSet::from(["waiting"])
+    );
 }
 
 fn release_key_counts(dashboard: &Value) -> BTreeMap<&str, usize> {

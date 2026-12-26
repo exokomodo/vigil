@@ -23,11 +23,11 @@ use vigil_core::{
     KeyTextError, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
     OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
     StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, blocked_help_site,
-    build_starter_policy, check_grant_limits, check_policy_limits, compute_response_code,
-    denied_help_sites, keep_help_sites_open, moderator_key_json, moderator_key_text,
-    parse_moderator_key, refuse_unlisted_sites, render_mobileconfig, sign_grant, sign_policy,
-    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
-    validate_web_url, verify_policy,
+    build_starter_policy, check_grant_limits, check_policy_limits, check_policy_version_step,
+    compute_response_code, denied_help_sites, keep_help_sites_open, moderator_key_json,
+    moderator_key_text, parse_moderator_key, refuse_unlisted_sites, render_mobileconfig,
+    sign_grant, sign_policy, validate_apk_checksum, validate_device_id, validate_https_url,
+    validate_sha256_hex, validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -900,6 +900,16 @@ fn cmd_sign_policy(
     check_policy_limits(policy).map_err(|e| {
         format!("the server will not accept this policy: {e}. Fix the limit and sign again")
     })?;
+    let old = replaces.map(policy_changes::read).transpose()?;
+    let last = old.as_ref().map(|old| old.policy.policy_version);
+    check_policy_version_step(policy.policy_version, last).map_err(|e| {
+        let hint = if last.is_none() {
+            ". If the last policy has such a high version, name it with --replaces"
+        } else {
+            ""
+        };
+        format!("the server will not accept this policy: {e}{hint}")
+    })?;
     if let Some(warning) = category_warning(policy, category_list)? {
         eprintln!("warning: {warning}");
     }
@@ -919,9 +929,9 @@ fn cmd_sign_policy(
             help_sites.join(", ")
         );
     }
-    if let Some(old) = replaces {
-        let changes = policy_changes::describe(&policy_changes::read(old)?, &read)?;
-        eprint!("{changes}");
+
+    if let Some(old) = old {
+        eprint!("{}", policy_changes::describe(&old, &read)?);
     }
 
     let keypair = key.load()?;

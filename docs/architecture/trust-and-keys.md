@@ -375,6 +375,10 @@ A change cancels every release signed before it, because a release names the ver
 The server alerts the moderators when a device reports a new set. If no approved change leads to that set, it
 records a `POLICY_ROLLBACK_ATTEMPT` at `HIGH_TAMPER`.
 
+It also alerts them as soon as somebody asks for a change, with `KEY_HOLDER_CHANGE_REQUESTED` at `WARN`. The user and
+their moderators see every request of the last 30 days in the console, under **Who Still Has Their Key**: who asked,
+when, for which device, and whether enough people signed it.
+
 ### A device with one key holder
 
 Every device that was enrolled before there were key holders trusts one key, and a new one may be enrolled with one,

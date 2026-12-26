@@ -895,6 +895,17 @@ pub(crate) fn requested_ttl(
     Ok(ttl)
 }
 
+/// Refuse a policy whose version is far above the last one that `key_id` signed for the user.
+pub(crate) fn check_version_step(
+    state: &AppState,
+    policy: &vigil_core::PolicyBundle,
+    key_id: &str,
+) -> Result<(), ApiError> {
+    let last = state.db.highest_policy_version(&policy.user_id, key_id)?;
+    vigil_core::check_policy_version_step(policy.policy_version, last)
+        .map_err(|e| ApiError::BadRequest(e.to_string()))
+}
+
 #[derive(Debug, Serialize)]
 struct PublishPolicyResp {
     policy: PolicyRecord,
@@ -937,6 +948,7 @@ async fn mod_publish_policy(
                 .to_owned(),
         ));
     }
+    check_version_step(&state, &verified.policy, &verified.moderator_key_id)?;
 
     let now = state.clock.now_unix_ts();
     let record = PolicyRecord {

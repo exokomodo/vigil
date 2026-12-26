@@ -219,13 +219,36 @@ async fn mod_open_key_holder_change(
     Json(req): Json<OpenRequestReq>,
 ) -> Result<(StatusCode, Json<QuorumActionResp>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    open_request(
+    let opened = open_request(
         &state,
         &moderator,
         &device_id,
         CosignedKind::KeyHolders,
         &req,
-    )
+    )?;
+    let quorum = &opened.1.quorum;
+    let alert = holders_alert(
+        TelemetrySeverity::Warn,
+        NoticeKind::KeyHolderChangeRequested.into(),
+        &quorum.device_id,
+        &quorum.user_id,
+        quorum.created_at,
+    );
+    let _ = state
+        .dispatcher
+        .dispatch_for_user(&state.db, &quorum.user_id, &alert)
+        .await;
+    Ok(opened)
+}
+
+fn holders_alert(
+    severity: TelemetrySeverity,
+    kind: AlertKind,
+    device_id: &str,
+    user_id: &str,
+    now: u64,
+) -> AlertMessage {
+    AlertMessage::new(severity, kind, device_id, user_id, now, &AlertDetails::None)
 }
 
 fn open_request(
@@ -613,16 +636,8 @@ fn note_new_holders(
     if before.is_none() {
         return Ok(None);
     }
-    let alert = |severity, kind: AlertKind| {
-        AlertMessage::new(
-            severity,
-            kind,
-            device.id.clone(),
-            device.user_id.clone(),
-            now,
-            &AlertDetails::None,
-        )
-    };
+    let alert =
+        |severity, kind: AlertKind| holders_alert(severity, kind, &device.id, &device.user_id, now);
     if expected {
         return Ok(Some(alert(
             TelemetrySeverity::Warn,

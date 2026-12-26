@@ -474,7 +474,8 @@ and no route can assign a moderator to a user who has none with an acting role.
 `POST /api/v1/mod/policies` returns 403 for a policy that names a device of another user, and 400 for one
 whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `categories.list_bundle_sha256` is not a
 SHA-256 digest. This route and the next also return 400 for a policy with
-[`unlisted_sites`](./protocol.md#unlisted-sites), which no device can enforce yet.
+[`unlisted_sites`](./protocol.md#unlisted-sites), which no device can enforce yet, and for one whose version is
+[far above the last](./protocol.md#anti-rollback).
 
 `POST /api/v1/mod/policies/compare` says what a new policy loosens and tightens, for a moderator who may publish it. It
 stores nothing. The body is `{"policy": {…}}`, without the signature, so that the server cannot use a policy that
@@ -494,6 +495,9 @@ session in a header.
 | `POST /api/v1/mod/key-checks` | Makes a challenge for the caller. An earlier one stops working. At most 10 an hour |
 | `POST /api/v1/mod/key-checks/answer` | Takes `{"signature": "…"}` for the open challenge and uses it up. 400 for a wrong signature, 409 if none is open or it has expired |
 | `GET /api/v1/mod/users/{user_id}/key-checks` | Lists the keys that the user depends on. Any assignment to the user will do, and it counts as a view of their devices |
+
+The list also has `holder_changes`, the requests of the last 30 days to change who can release a device. The `state` of each
+is `waiting`, `signed` or `not_signed`.
 
 The user gets the same list as `key_checks` in their summary. A key's `state` is `never_checked`, `overdue` or `proven`.
 `unknown_device_ids` names the devices that did not report their key holders.
@@ -1066,7 +1070,7 @@ findings with their evidence. A moderator asks for it by setting a channel to `I
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_KEYS_CHANGED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+`KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console.
 

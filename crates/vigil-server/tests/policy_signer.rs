@@ -9,9 +9,10 @@ use reqwest::Client;
 use serde_json::{Value, json};
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, HealthFlags, HeartbeatPayload, ModeratorKeypair, OfflineSecret, PolicyBundle,
-    ProtectionTier, ServerKeypair, StarterProfileKind, TelemetryCounters, build_starter_policy,
-    sign_device_request, sign_heartbeat, sign_policy,
+    DeviceKeypair, FREE_POLICY_VERSIONS, HealthFlags, HeartbeatPayload, MAX_POLICY_VERSION_STEP,
+    ModeratorKeypair, OfflineSecret, PolicyBundle, ProtectionTier, ServerKeypair,
+    StarterProfileKind, TelemetryCounters, build_starter_policy, sign_device_request,
+    sign_heartbeat, sign_policy,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{Database, NewDevice, PolicyRecord};
@@ -540,4 +541,62 @@ async fn only_an_ally_who_may_publish_rules_can_compare_them() {
     other = policy(1, None);
     other.enforcement.heartbeat_grace_sec = u64::MAX;
     assert_eq!(status(session, &other).await, StatusCode::BAD_REQUEST);
+}
+
+#[tokio::test]
+async fn a_version_far_above_the_last_one_is_refused() {
+    let h = harness().await;
+    let session = Some(h.pinned_session.as_str());
+    let device = h.device.clone();
+    let highest = FREE_POLICY_VERSIONS + MAX_POLICY_VERSION_STEP;
+    for version in [highest + 1, 9_223_372_036_854_775_807, u64::MAX] {
+        for target in [None, Some(device.as_str())] {
+            let refused = policy(version, target);
+            assert_eq!(h.publish(true, &refused).await, StatusCode::BAD_REQUEST);
+            let (status, body) = h.compare(session, &refused).await;
+            assert_eq!(status, StatusCode::BAD_REQUEST);
+            assert!(body.to_string().contains("is too high"), "{body}");
+        }
+    }
+    assert_eq!(h.latest_version().await, None);
+
+    // The step counts from the highest version for the user, whichever device that policy is for.
+    for (version, target, expected) in [
+        (highest, None, StatusCode::CREATED),
+        (
+            highest + MAX_POLICY_VERSION_STEP,
+            Some(device.as_str()),
+            StatusCode::CREATED,
+        ),
+        (
+            highest + 2 * MAX_POLICY_VERSION_STEP + 1,
+            None,
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            highest + 2 * MAX_POLICY_VERSION_STEP,
+            None,
+            StatusCode::CREATED,
+        ),
+    ] {
+        assert_eq!(h.publish(true, &policy(version, target)).await, expected);
+    }
+}
+
+#[tokio::test]
+async fn counters_dates_and_a_restored_backup_are_not_too_far() {
+    let h = harness().await;
+    for version in [1, 2, 20_261_226, 1_797_600_000, 20_261_226_143_000] {
+        let status = h.publish(true, &policy(version, None)).await;
+        assert_eq!(status, StatusCode::CREATED, "{version}");
+    }
+    // This server knows only what an older backup had, and the moderator goes on from the last version.
+    let restored = harness().await;
+    assert_eq!(
+        restored.publish(true, &policy(1, None)).await,
+        StatusCode::CREATED
+    );
+    let next = policy(20_261_226_143_001, None);
+    assert_eq!(restored.publish(true, &next).await, StatusCode::CREATED);
+    assert_eq!(restored.latest_version().await, Some(20_261_226_143_001));
 }

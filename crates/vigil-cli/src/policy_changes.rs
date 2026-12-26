@@ -6,7 +6,10 @@ use std::fs;
 use std::path::Path;
 
 use serde_json::Value;
-use vigil_core::{ChangeEffect, PolicyBundle, SignedEnvelope, policy_changes, unknown_settings};
+use vigil_core::{
+    ChangeEffect, PolicyBundle, SignedEnvelope, check_policy_version_step, policy_changes,
+    unknown_settings,
+};
 
 use crate::parse_policy_file;
 
@@ -60,6 +63,9 @@ pub(crate) fn describe(old: &ReadPolicy, new: &ReadPolicy) -> Result<String, Str
     };
     if refused {
         text.push_str("  has no higher version, so devices with the old one will refuse it\n");
+    }
+    if let Err(e) = check_policy_version_step(new_version, Some(old_version)) {
+        let _ = writeln!(text, "  will not be accepted by the server: {e}");
     }
     for (which, policy) in [("old", old), ("new", new)] {
         if let Some(names) = policy.unknown_names() {

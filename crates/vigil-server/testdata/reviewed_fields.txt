@@ -457,6 +457,8 @@ field HeldPasscodeRecord.holder_id: String
 field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
+field HolderChange.asked_by: String
+field HolderChange.device_id: String
 field HoldersRecord.holders: Vec<String>
 field HyprlandWindow.class: Option<String>
 field KeyHolderChange.device_id: String

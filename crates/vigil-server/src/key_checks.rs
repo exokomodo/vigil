@@ -34,6 +34,9 @@ const KEY_CHECK_LIMIT: RateLimit = RateLimit {
     window_secs: 3_600,
 };
 
+/// How long a request to change the key holders stays in the list (30 days).
+const HOLDER_CHANGES_SHOWN_SECS: u64 = 30 * 86_400;
+
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new()
         .route(
@@ -86,6 +89,51 @@ pub(crate) struct KeyHolders {
     holders: Vec<KeyHolder>,
     /// Devices that did not say who can release them, so that `holders` may lack some.
     unknown_device_ids: Vec<String>,
+    /// Requests of the last 30 days to change who can release a device, newest first.
+    holder_changes: Vec<HolderChange>,
+}
+
+/// What became of a request to change the key holders.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+enum HolderChangeState {
+    /// More key holders have to sign it.
+    Waiting,
+    /// Enough of them signed it, so the device accepts it.
+    Signed,
+    /// Too few of them signed it in time.
+    NotSigned,
+}
+
+#[derive(Debug, Serialize)]
+struct HolderChange {
+    device_id: String,
+    /// Name of the moderator who asked for it.
+    asked_by: String,
+    asked_at: u64,
+    /// Until when the others can sign.
+    expires_at: u64,
+    state: HolderChangeState,
+}
+
+fn holder_changes(state: &AppState, user_id: &str) -> Result<Vec<HolderChange>, ApiError> {
+    let now = state.clock.now_unix_ts();
+    let since = now.saturating_sub(HOLDER_CHANGES_SHOWN_SECS);
+    let asked = state.db.asked_holder_changes(user_id, since)?;
+    Ok(asked
+        .into_iter()
+        .map(|change| HolderChange {
+            state: match change.status.as_str() {
+                "approved" => HolderChangeState::Signed,
+                "pending" if now <= change.expires_at => HolderChangeState::Waiting,
+                _ => HolderChangeState::NotSigned,
+            },
+            device_id: change.device_id,
+            asked_by: change.asked_by,
+            asked_at: change.asked_at,
+            expires_at: change.expires_at,
+        })
+        .collect())
 }
 
 /// The keys of the moderators who may act for `user_id`, and those that `devices` pinned.
@@ -128,6 +176,7 @@ pub(crate) fn key_holders_of(
     Ok(KeyHolders {
         holders,
         unknown_device_ids,
+        holder_changes: holder_changes(state, user_id)?,
     })
 }
 
