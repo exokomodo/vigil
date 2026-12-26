@@ -200,6 +200,9 @@ Therefore:
 - A `v1` policy with the section and a `v2` policy without it are refused. So is a section that is `null`.
 - `verify_policy` refuses both kinds of policy with the section. Only a caller that enforces it may use
   `verify_policy_with_unlisted_sites`. Nothing does yet.
+- A device that enforces the section sends `"enforces_unlisted_sites": true` when it enrolls. Without it, the server
+  refuses to enroll a device whose first policy would have the section, because the device would refuse the policy and
+  filter almost nothing. No client sends it yet, and no server route stores such a policy yet.
 - A field inside the section that a client does not know is ignored. A later field that has to be enforced needs
   another way to keep older clients out.
 

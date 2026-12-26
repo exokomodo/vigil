@@ -99,8 +99,8 @@ impl WriteTransaction<'_> {
         Ok(inserted == 1)
     }
 
-    /// Remove a user's old lists: all but the newest ones and those that a stored policy names which no
-    /// later policy for the same devices, signed with the same key, has replaced.
+    /// Remove a user's old lists: all but the newest ones and those that a stored policy names, for its
+    /// categories or as its list of known sites, which no later policy for the same devices, signed with the same key, has replaced.
     ///
     /// # Errors
     ///
@@ -110,10 +110,13 @@ impl WriteTransaction<'_> {
             "DELETE FROM category_lists
              WHERE user_id = ?1
                AND sha256 NOT IN (
-                   SELECT lower(trim(json_extract(p.payload_jcs, '$.categories.list_bundle_sha256')))
-                   FROM policies p
+                   SELECT lower(trim(named.value))
+                   FROM policies p, json_each(json_array(
+                       json_extract(p.payload_jcs, '$.categories.list_bundle_sha256'),
+                       json_extract(p.payload_jcs, '$.unlisted_sites.list_sha256')
+                   )) named
                    WHERE p.user_id = ?1
-                     AND json_extract(p.payload_jcs, '$.categories.list_bundle_sha256') IS NOT NULL
+                     AND named.value IS NOT NULL
                      AND NOT EXISTS (
                          SELECT 1 FROM policies later
                          WHERE later.user_id = p.user_id AND later.device_id IS p.device_id

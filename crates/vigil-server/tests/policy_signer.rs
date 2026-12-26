@@ -11,8 +11,8 @@ use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, FREE_POLICY_VERSIONS, HealthFlags, HeartbeatPayload, MAX_POLICY_VERSION_STEP,
     ModeratorKeypair, OfflineSecret, PolicyBundle, ProtectionTier, ServerKeypair,
-    StarterProfileKind, TelemetryCounters, build_starter_policy, sign_device_request,
-    sign_heartbeat, sign_policy,
+    StarterProfileKind, TelemetryCounters, UnlistedSites, UnlistedSitesMode, build_starter_policy,
+    sign_device_request, sign_heartbeat, sign_policy,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock};
 use vigil_server::db::{Database, NewDevice, PolicyRecord};
@@ -226,6 +226,32 @@ impl Harness {
                 created_at: T0,
             })
             .expect("store");
+    }
+
+    /// Try to enroll a device with `token`, which says `enforces` about `unlisted_sites`, or nothing.
+    async fn enroll(&self, token: &str, enforces: Option<Value>) -> (StatusCode, Value) {
+        self.enroll_as(token, "linux", enforces).await
+    }
+
+    async fn enroll_as(
+        &self,
+        token: &str,
+        platform: &str,
+        enforces: Option<Value>,
+    ) -> (StatusCode, Value) {
+        let mut body = json!({
+            "enrollment_token": token,
+            "device_name": "laptop",
+            "platform": platform,
+            "device_pk_b64": DeviceKeypair::generate().public_key().to_base64url(),
+        });
+        if let Some(enforces) = enforces {
+            body["enforces_unlisted_sites"] = enforces;
+        }
+        let url = format!("{}/api/v1/enroll", self.base);
+        let response = self.http.post(url).json(&body).send().await.expect("send");
+        let status = response.status();
+        (status, response.json().await.unwrap_or_default())
     }
 
     /// Version of the policy that the device is given.
@@ -599,4 +625,66 @@ async fn counters_dates_and_a_restored_backup_are_not_too_far() {
     let next = policy(20_261_226_143_001, None);
     assert_eq!(restored.publish(true, &next).await, StatusCode::CREATED);
     assert_eq!(restored.latest_version().await, Some(20_261_226_143_001));
+}
+
+/// No route stores a policy with `unlisted_sites` yet, so these are written to the database.
+#[tokio::test]
+async fn a_device_that_cannot_block_unlisted_sites_does_not_use_up_its_token() {
+    let h = harness().await;
+    let mut listed = policy(2, None);
+    listed.unlisted_sites = Some(UnlistedSites {
+        mode: UnlistedSitesMode::ApprovedOnly,
+        list_sha256: "a".repeat(64),
+        starts_at: None,
+        part_hosts: Vec::new(),
+        step_hosts: Vec::new(),
+    });
+    let refused = h.publish(true, &listed).await;
+    assert_eq!(refused, StatusCode::BAD_REQUEST);
+    let db = &h.state.db;
+    let token = |moderator: &str| {
+        let token = random();
+        db.create_enrollment_token(&token, SAM, moderator, "TIER_2_HARDENED", T0 + 60)
+            .expect("token");
+        token
+    };
+    let devices = || db.list_devices_for_user(SAM).expect("devices").len();
+
+    h.store(&policy(1, None), &h.pinned);
+    h.store(&listed, &h.pinned);
+    let first = token(PINNED);
+    for says in [None, Some(json!(false))] {
+        let (status, body) = h.enroll(&first, says).await;
+        assert_eq!(status, StatusCode::CONFLICT);
+        assert!(body.to_string().contains("Update Vigil"), "{body}");
+    }
+    // A device that only MDM manages cannot do it either.
+    let (status, _) = h.enroll_as(&first, "ios", None).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    let (status, _) = h.enroll(&first, Some(json!("yes"))).await;
+    assert!(status.is_client_error());
+    // The moderator can see that somebody tried, once an hour.
+    let log = db.list_audit_log_for_moderator(PINNED, 100).expect("audit");
+    let refused = log.iter().filter(|e| e.action == "ENROLLMENT_REFUSED");
+    let reasons: Vec<_> = refused.map(|e| e.details_json.as_str()).collect();
+    assert_eq!(reasons, [r#"{"reason":"unlisted_sites_not_enforced"}"#]);
+    // Somebody without a token learns nothing about the policy.
+    let (status, body) = h.enroll(&random(), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND, "{body}");
+    assert_eq!(devices(), 1);
+
+    let (status, body) = h.enroll(&first, Some(json!(true))).await;
+    assert_eq!(status, StatusCode::CREATED);
+    let payload = body["initial_policy"]["payload_jcs"].as_str();
+    assert!(payload.expect("policy").contains("unlisted_sites"));
+    let (status, _) = h.enroll(&first, Some(json!(true))).await;
+    assert_eq!(status, StatusCode::CONFLICT, "the token is used up");
+
+    // A device that pins another key is not given this policy. Nor is any, once a later one replaced it.
+    let (status, body) = h.enroll(&token(COSIGNER), None).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert!(body["initial_policy"].is_null());
+    h.store(&policy(3, None), &h.pinned);
+    let (status, _) = h.enroll(&token(PINNED), None).await;
+    assert_eq!(status, StatusCode::CREATED);
 }

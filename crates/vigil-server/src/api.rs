@@ -2161,6 +2161,9 @@ struct EnrollReq {
     protection_tier: ProtectionTier,
     /// Optional client-contributed 32-byte key exchange secret (base64url) for deriving `K_offline`.
     offline_ikm_b64: Option<String>,
+    /// Whether the device enforces the section `unlisted_sites` of a policy. No client says so yet.
+    #[serde(default)]
+    enforces_unlisted_sites: bool,
 }
 
 /// Not `Debug`, so that the secret it carries cannot be printed.
@@ -2224,7 +2227,7 @@ async fn device_enroll(
         .as_ref()
         .and_then(|p| serde_json::from_str::<vigil_core::PolicyBundle>(&p.payload_jcs).ok());
     if let Some(policy) = &initial_bundle {
-        refuse_unusable_rules(&state, policy, &token.user_id, &req.platform, now)?;
+        refuse_unusable_rules(&state, policy, &token.user_id, &req, now)?;
     }
 
     let token_rec = state
@@ -2296,18 +2299,27 @@ async fn device_enroll(
 /// Without any rules a device enrolls and waits for the first ones, so that is not refused. Neither is an Apple
 /// device: one that only MDM manages never reads the rules, and works whatever their dates are. A device that says
 /// it is one gains nothing, because it checks the dates itself.
+///
+/// Rules with `unlisted_sites` are refused for every device that does not say that it enforces them. It would refuse
+/// the rules and filter almost nothing, and MDM alone cannot block every site that nobody listed.
 fn refuse_unusable_rules(
     state: &AppState,
     policy: &vigil_core::PolicyBundle,
     user_id: &str,
-    platform: &str,
+    req: &EnrollReq,
     now: u64,
 ) -> Result<(), ApiError> {
-    if matches!(platform, "ios" | "macos") || vigil_core::check_policy_validity(policy, now).is_ok()
-    {
+    let dates_matter = !matches!(req.platform.as_str(), "ios" | "macos");
+    let (reason, message) = if policy.unlisted_sites.is_some() && !req.enforces_unlisted_sites {
+        (
+            "unlisted_sites_not_enforced",
+            "the rules for this person block every site that nobody listed, and this version of Vigil on the device \
+             cannot do that. Update Vigil there and try again, or ask the moderator to publish other rules. The \
+             enrollment token was not used up",
+        )
+    } else if !dates_matter || vigil_core::check_policy_validity(policy, now).is_ok() {
         return Ok(());
-    }
-    let (reason, message) = if now < policy.not_before {
+    } else if now < policy.not_before {
         (
             "rules_not_begun",
             "the rules for this person have not begun yet, so the setup could not finish. Try again once they \

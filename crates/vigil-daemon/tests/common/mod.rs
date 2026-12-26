@@ -426,12 +426,17 @@ impl World {
     }
 
     pub async fn try_enroll(&self, dir: &Path) -> Result<DaemonAgent, DaemonError> {
+        let options = self.options(self.enrollment_token());
+        self.start_with(dir, options, UPTIME, T0).await
+    }
+
+    pub fn enrollment_token(&self) -> String {
         let token = random();
         self.state
             .db
             .create_enrollment_token(&token, USER, ALLY, "TIER_2_HARDENED", T0 + 600)
             .expect("token");
-        self.start_with(dir, self.options(token), UPTIME, T0).await
+        token
     }
 
     /// Start again without a token, as after a restart.

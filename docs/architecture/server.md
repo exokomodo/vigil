@@ -186,14 +186,18 @@ access request or a check-in (`DEVICE_FORM_BODY_LIMIT`). `tests/device_route_lim
   the latest rules that the device would get, with the same check as the device (`check_policy_validity` in
   `vigil-core`). It answers with 409 and says what the moderator has to do. The first refusal of each user and reason in an
   hour is recorded as `ENROLLMENT_REFUSED`, [with the number of the others](#repeated-refusals).
+- **Rules with [`unlisted_sites`](./protocol.md#unlisted-sites)**, unless the request has `"enforces_unlisted_sites": true`.
+  The device would refuse the rules and filter almost nothing. No client sends that yet, and no route stores such rules
+  yet. This is answered and recorded like the first case, and holds for `ios` and `macos` too, because MDM alone cannot
+  block every site that nobody listed.
 - **A request that cannot be read**, such as a wrong `offline_ikm_b64`, gets 400.
 
 These are not refused:
 
 - **A user without rules**, or with none signed by the key that the device will pin. The device enrolls and waits for the
   first rules. Until then it blocks nothing and shows as `degraded`.
-- **An enrollment that names `ios` or `macos` as its platform.** A device that only MDM manages never reads the rules. A
-  device that names one of them wrongly still checks the rules itself.
+- **An enrollment that names `ios` or `macos` as its platform.** A device that only MDM manages never reads the rules, so
+  their dates do not matter. A device that names one of them wrongly still checks the rules itself.
 
 Whoever has no usable token is told only what is wrong with the token.
 
@@ -533,7 +537,8 @@ that `vigilctl` wrote, up to 64 MiB.
   else in it, such as an image. The list is stored in the clear, like the policy that names its categories.
 - The answer has the digest, the number of entries and the categories. A list that is stored already is a 200 and changes
   nothing. A new one is a 201 and writes `CATEGORY_LIST_UPLOADED` to the audit log.
-- **Old lists are removed** with each new one: all but the two newest and those that a policy in force names.
+- **Old lists are removed** with each new one: all but the two newest and those that a policy in force names, for its
+  denied categories or as its [list of known sites](./protocol.md#unlisted-sites).
 - `GET /api/v1/category-lists/{sha256}` gives a device the list if it was uploaded for the device's user, and otherwise a 404.
 
 #### Who opened a record

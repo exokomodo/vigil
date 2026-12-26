@@ -39,7 +39,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 /// What the server found in an uploaded list.
 #[derive(Debug, Serialize)]
 struct UploadCategoryListResp {
-    /// What `categories.list_bundle_sha256` has to be in a policy that uses the list.
+    /// What `categories.list_bundle_sha256` has to be in a policy that uses the list, or `unlisted_sites.list_sha256`
+    /// for a list of known sites.
     payload_sha256: String,
     entry_count: usize,
     categories: Vec<String>,
