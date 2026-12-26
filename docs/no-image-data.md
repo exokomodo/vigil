@@ -32,7 +32,7 @@ Keys, digests and signatures are shorter than that and stay as they are.
 | --- | --- |
 | Event metadata | The event is stored and alerts as usual, because it may report tampering. The value is replaced by `{"removed": "image_data", "bytes": 48213}` |
 | An event ID or the health flags in a heartbeat | The report is accepted and the text is replaced |
-| An access request, a check-in, the release key holders that a device reports, or the name and platform of a new device | Refused with a `400` that does not repeat the text |
+| An access request, a check-in, a suggestion of what to block, the release key holders that a device reports, or the name and platform of a new device | Refused with a `400` that does not repeat the text |
 | An Apple MDM check-in | Refused with a `400`, except that a `CheckOut` is recorded without the text |
 | The response to an Apple MDM command | The result is recorded without the response. Only the first two kinds of data in the list above are recognized here, because these responses may hold certificates |
 
@@ -44,7 +44,7 @@ number and size of the values and nothing about their content.
 - **The server recognizes how images usually look.** It does not recognize one that is encrypted, cut into short
   pieces, or encoded in an unusual way. The check guards against mistakes in a client, not against someone who is
   determined to send a picture.
-- **What a moderator writes is not checked**, apart from check-ins: names, reasons, policies, alert channel settings
+- **What a moderator writes is not checked**, apart from check-ins and the reason for declining a suggestion: names, reasons, policies, alert channel settings
   and the profiles they install on Apple devices.
 - **Rows that an earlier version stored are not searched.**
 - **The list of fields covers the Rust crates.** The Swift and Kotlin shims, the browser extension and the web console

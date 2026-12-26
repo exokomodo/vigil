@@ -290,6 +290,19 @@ async fn seed_check_ins(api: &Api, moderator: &Moderator, user_id: &str) -> Resu
     let session = api
         .sign_in_user(&moderator.create_login_code(user_id).await?)
         .await?;
+    let declined = api
+        .suggest_block(&session, user_id, "search-engines", "")
+        .await?;
+    moderator
+        .decline_suggestion(user_id, &declined, "You need one of them for work.")
+        .await?;
+    api.suggest_block(
+        &session,
+        user_id,
+        "gambling",
+        "The adverts during the match get to me.",
+    )
+    .await?;
     api.user_check_in(&session, user_id, "strong", "Good week, slept well.")
         .await?;
     moderator

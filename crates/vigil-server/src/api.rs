@@ -228,6 +228,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/add-device.js", get(web::add_device_js))
         .route("/assets/alert-channels.js", get(web::alert_channels_js))
         .route("/assets/block-choices.js", get(web::block_choices_js))
+        .route(
+            "/assets/block-suggestions.js",
+            get(web::block_suggestions_js),
+        )
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
@@ -381,6 +385,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/grants/active", get(device_active_grants))
         .route("/api/v1/device/grants/active", get(device_active_grants))
         .merge(access_requests::routes())
+        .merge(crate::block_suggestions::routes())
         .merge(email_alerts::routes())
         .merge(category_lists::routes())
         .merge(crate::policy_compare::routes())

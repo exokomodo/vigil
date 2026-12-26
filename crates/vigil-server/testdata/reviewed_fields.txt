@@ -25,6 +25,13 @@ column audit_log.details_json TEXT
 column audit_log.entry_hash TEXT
 column audit_log.prev_hash TEXT
 column audit_log.target_id TEXT
+column block_suggestions.answer_reason TEXT
+column block_suggestions.answered_by TEXT
+column block_suggestions.choice_id TEXT
+column block_suggestions.id TEXT
+column block_suggestions.note TEXT
+column block_suggestions.status TEXT
+column block_suggestions.user_id TEXT
 column category_lists.list BLOB
 column category_lists.sha256 TEXT
 column category_lists.uploaded_by TEXT
@@ -210,6 +217,7 @@ field AlertMessage.user_id: String
 field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AnswerKeyCheckReq.signature: String
+field AnswerSuggestionReq::Declined.reason: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
 field AppDay.categories: Vec<String>
 field AppDay.denied_by: Option<String>
@@ -251,6 +259,13 @@ field BlockChoice.id: String
 field BlockChoice.leaves_open: String
 field BlockChoice.name: String
 field BlockChoices.license: String
+field BlockSuggestionRecord.answer_reason: Option<String>
+field BlockSuggestionRecord.answered_by: Option<String>
+field BlockSuggestionRecord.choice_id: String
+field BlockSuggestionRecord.id: String
+field BlockSuggestionRecord.note: Option<String>
+field BlockSuggestionRecord.status: String
+field BlockSuggestionRecord.user_id: String
 field BrowserCoverage.device_id: String
 field BrowserCoverage.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
@@ -682,6 +697,8 @@ field StoredUsageEvent.day: String
 field StoredUsageEvent.device_id: String
 field StoredUsageEvent.domain: Option<String>
 field StoredUsageEvent.name: String
+field SuggestBlockReq.choice_id: String
+field SuggestBlockReq.note: Option<String>
 field SwayNode.app_id: Option<String>
 field SwayNode.floating_nodes: Vec<Self>
 field SwayNode.kind: String

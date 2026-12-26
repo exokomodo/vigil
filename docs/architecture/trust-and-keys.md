@@ -81,7 +81,7 @@ key, and the public signing key. If the keys are absent or do not match, neither
 
 Secrets are encrypted by `encrypt_secret` in `crates/vigil-server/src/db.rs`, using a SHA-256 counter
 keystream with an HMAC-SHA256 tag. Only offline secrets and alert channel settings are encrypted.
-Events, check-ins and policies are stored in the clear. End-to-end encryption is planned in #38.
+Events, check-ins, suggestions of what to block and policies are stored in the clear. End-to-end encryption is planned in #38.
 
 ### Lost keys
 
@@ -141,7 +141,7 @@ reverse proxy that logs full URLs therefore logs the secret.
 | Moderator assigned as `viewer` | Read that user's data and receive alerts | Change policy, grants, release, requests, devices or assignments, get an offline code or login code, or read signed grants and MDM command contents |
 | Server | Relay or withhold envelopes, sign time, compute offline codes | Forge a policy, a grant or a release |
 | Device | Report its own state | Change policy, or mark itself released without a release that enough key holders signed |
-| User | See their summary, post check-ins, request exceptions for their own devices | Approve their own request |
+| User | See their summary, post check-ins, request exceptions for their own devices, suggest what to block | Approve their own request |
 
 ### Assignment rules
 

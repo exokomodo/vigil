@@ -47,6 +47,8 @@ pub enum RecordKind {
     Audit,
     /// The policy in force, as compared with a new one.
     Policy,
+    /// What the user suggested to block.
+    BlockSuggestions,
 }
 
 impl RecordKind {
@@ -66,6 +68,7 @@ impl RecordKind {
             Self::HeldPasscodes => "held_passcodes",
             Self::Audit => "audit",
             Self::Policy => "policy",
+            Self::BlockSuggestions => "block_suggestions",
         }
     }
 }

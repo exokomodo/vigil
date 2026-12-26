@@ -21,6 +21,15 @@ export function rememberChoices(choices: BlockChoice[]): void {
   known = choices;
 }
 
+/** The choices that were loaded. Empty if they could not be. */
+export function knownChoices(): BlockChoice[] {
+  return known;
+}
+
+export function choiceWithId(id: string): BlockChoice | undefined {
+  return known.find((choice) => choice.id === id);
+}
+
 /** The names of the choices that `categories` belong to. A category without a choice stays as written. */
 export function categoryNames(categories: string[]): string[] {
   const names = categories.map((category) => {

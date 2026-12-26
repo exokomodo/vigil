@@ -6,6 +6,7 @@
 
 pub mod access_requests;
 pub mod api;
+pub mod block_suggestions;
 pub mod bootstrap;
 pub mod category_lists;
 pub mod clock;

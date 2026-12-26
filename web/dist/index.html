@@ -215,6 +215,12 @@
       </div>
 
       <div class="card">
+        <h2>Suggestions to Block Something</h2>
+        <p class="muted">The people you support can ask you to block more for them. Nothing changes until you add it to their rules and sign them. Each suggestion says how.</p>
+        <div id="suggestions-list"><p class="muted">Sign in to see suggestions.</p></div>
+      </div>
+
+      <div class="card">
         <h2>Publish Signed Rules</h2>
         <p class="muted">Rules are signed on your own computer with <code>vigilctl sign-policy</code>, and published here. If they deny categories such as gambling, choose the list of sites that belongs to them too. You see what they loosen and tighten before you publish them.</p>
         <form id="rules-form" method="post" class="form-stack">
@@ -493,8 +499,31 @@
 
       <div class="card">
         <h2>What Can Be Blocked</h2>
-        <p class="muted">Your ally sees the same list. If you want one of these blocked, tell them. They sign the rules, and you see under Device Health what each device really blocks.</p>
+        <p class="muted">Your ally sees the same list. If you want one of these blocked, suggest it below. They sign the rules, and you see under Device Health what each device really blocks.</p>
         <div id="user-block-choices" class="profiles-grid"><p class="muted">Loading what can be blocked…</p></div>
+      </div>
+
+      <div class="grid-2">
+        <div class="card">
+          <h2>Suggest Something to Block</h2>
+          <p class="muted">Ask your ally to block more for you. Nothing changes until they add it to your rules. To have something opened, use Ask for Access.</p>
+          <form id="user-suggest-form" method="post" class="form-stack">
+            <label>Please block this for me
+              <select id="user-suggest-choice" name="choice" required><option value="">Sign in above first</option></select>
+            </label>
+            <label>A note to your ally, if you want
+              <textarea id="user-suggest-note" name="note" rows="2" maxlength="500"></textarea>
+            </label>
+            <button id="user-suggest-btn" type="submit" class="btn btn-primary" disabled>Send Suggestion</button>
+          </form>
+          <p id="user-suggest-result" class="saved-note" hidden></p>
+        </div>
+
+        <div class="card">
+          <h2>Your Suggestions</h2>
+          <p class="muted">The latest 25, and those without an answer first. Your allies see the same list. Under Device Health you see what each device really blocks.</p>
+          <div id="user-suggestions-list"><p class="muted">Sign in above to see your suggestions.</p></div>
+        </div>
       </div>
 
       <div class="card">
