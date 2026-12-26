@@ -243,7 +243,7 @@ Vigil does not stop these:
 - **Apps.** No client closes a betting app or keeps it from being installed. An app whose servers are on the list may stop
   working, which nobody has measured (#334, and #262 for Linux).
 - **Searches**, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
-  `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#260). The terms are
+  `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#275). The terms are
   phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
   most searches for help stay open. A search for help that contains one of the phrases, such as "online casino
   addiction", is blocked, and the block page names places to get help.
@@ -596,13 +596,15 @@ processes, and nothing else about them. A connection of `vigil-browser-helper` b
 started it.
 
 - **Missing:** a browser process ran for five minutes without a connection. That alerts the ally as the problem
-  `extension_missing`, and lasts until the browser runs with the extension. Closing the browser does not end it.
-- **Connected:** every process of that browser had a connection when it ran last. Another program of the user can make
-  one too, so this is a sign and not proof.
+  `extension_missing`, also
+  when the browser has another problem already. It lasts until the browser runs with the extension. Closing the browser does not end it.
+- **Connected:** every process of that browser had a connection when it ran last. That is a
+  sign and not proof.
 - **Not seen:** the browser has not run for long enough since the daemon began to look. The console calls that
   unknown.
-- **Not noticed:** a browser that runs for less than five minutes at a time, one profile without the extension beside
-  another that has it, a browser that is not one of the five, and one whose process was given another name.
+- **What "missing" does not say:** why. The extension can be off or not set up, and the daemon can have failed to open
+  its socket.
+- **Not looked at:** other browsers than the five, and which profile of a browser has the extension.
 - A browser that a program starts for its own tests counts too.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.

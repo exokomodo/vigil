@@ -376,13 +376,20 @@ pub fn browser_report(
             Some((name.clone(), resolution))
         })
         .collect();
-    let kind = if not_covered
+    let is_missing = |states: Option<&ExtensionStates>, name: &str| {
+        states.and_then(|states| states.get(name)) == Some(&ExtensionState::Missing)
+    };
+    // Another problem of the same browser may hide this one.
+    let lost_extension = survey
+        .keys()
+        .any(|name| is_missing(extension.as_ref(), name) && !is_missing(extension_reported, name));
+    let new_problem = not_covered
         .iter()
-        .all(|(name, p)| before.get(name) == Some(p))
-    {
-        TamperEventKind::BrowsersCovered
-    } else {
+        .any(|(name, problem)| before.get(name) != Some(problem));
+    let kind = if new_problem || lost_extension {
         TamperEventKind::BrowserNotCovered
+    } else {
+        TamperEventKind::BrowsersCovered
     };
     Some((
         kind,
@@ -676,6 +683,13 @@ mod tests {
             missing.not_covered["Brave"],
             BrowserProblem::ExtensionMissing
         );
+
+        // Opera has another problem, which stays.
+        let opera = |state| Some(ExtensionStates::from([("Opera".to_owned(), state)]));
+        let (_, before) = report(None, opera(Connected)).expect("report");
+        let (kind, after) = report(Some(&before), opera(Missing)).expect("report");
+        assert_eq!(kind, TamperEventKind::BrowserNotCovered);
+        assert_eq!(after.not_covered, before.not_covered);
 
         for (extension, expected) in [
             (

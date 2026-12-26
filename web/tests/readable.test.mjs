@@ -299,12 +299,12 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const extension = (states, resolved) => browserCoverageHtml({ ...report({}), extension: states, resolved });
     assert.match(fixed, /extension: this device does not look for it/);
     const known = extension({ Chromium: "connected", Edge: "missing", Firefox: "not_seen", "<b>": "<i>" });
-    assert.match(known, /Chromium connected when it ran last; Edge missing; Firefox unknown, because/);
+    assert.match(known, /Chromium connected when it ran last; Edge not connected; Firefox unknown, because/);
     assert.ok(!known.includes("<b>") && !known.includes("<i>"));
     const unchecked = extension(null, { Chromium: "extension_not_checked" });
     assert.match(unchecked, /Unknown now: whether Chromium has Vigil's extension/);
     assert.doesNotMatch(unchecked, /No longer a problem/);
-    assert.match(html({ Edge: "extension_missing" }, true), /ran without Vigil's extension\. Turn the extension on/);
+    assert.match(html({ Edge: "extension_missing" }, true), /ran without a connection from Vigil's extension\. Check that the extension/);
 
     const odd = html({ "<img src=x>": "<b>", toString: "constructor" }, true);
     assert.ok(!odd.includes("<img") && !odd.includes("<b>"));

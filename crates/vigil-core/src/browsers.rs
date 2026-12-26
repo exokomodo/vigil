@@ -16,7 +16,7 @@ pub enum BrowserProblem {
     NotSupported,
     /// The browser is a Snap or Flatpak package. Nobody checked that it reads the settings.
     UnverifiedPackage,
-    /// The browser ran for a while without the Vigil extension. Sent only to a server that said it reads this.
+    /// The browser ran for a while without a connection from the Vigil extension. Sent only to a server that said it reads this.
     ExtensionMissing,
     /// The device could not find out.
     Unknown,
@@ -26,9 +26,9 @@ pub enum BrowserProblem {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ExtensionState {
-    /// It was connected when the browser ran last. Another program can pretend to be it.
+    /// It was connected when the browser ran last. That is a sign and not proof.
     Connected,
-    /// The browser ran for a while without it.
+    /// The browser ran for a while without a connection from it.
     Missing,
     /// The browser has not run for long enough to tell.
     NotSeen,

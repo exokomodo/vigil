@@ -329,7 +329,8 @@ pub enum TamperEventKind {
     BypassDnsAttempt,
     /// Attempted launch of an unauthorized browser.
     UnauthorizedBrowserLaunched,
-    /// A known browser on the device is not confirmed to have Vigil's settings.
+    /// A known browser on the device is not confirmed to have Vigil's settings, or runs without a connection from the
+    /// extension.
     BrowserNotCovered,
     /// Every known browser has Vigil's settings, or fewer lack them than in the last report.
     BrowsersCovered,

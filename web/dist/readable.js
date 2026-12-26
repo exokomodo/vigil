@@ -37,8 +37,8 @@ const BROWSER_PROBLEMS = {
         "Install the package of your distribution or of the browser's maker instead.",
     ],
     extension_missing: [
-        "It ran without Vigil's extension",
-        "Turn the extension on again, or set it up as the hardening guide describes.",
+        "It ran without a connection from Vigil's extension",
+        "Check that the extension is turned on and set up as the hardening guide describes.",
     ],
     unknown: ["The device could not check it", "Check that the settings files for it can be read and are valid JSON."],
 };
@@ -49,7 +49,7 @@ const BROWSER_RESOLUTIONS = {
 };
 const EXTENSION_STATES = {
     connected: "connected when it ran last",
-    missing: "missing",
+    missing: "not connected",
     not_seen: "unknown, because it was not seen running for long enough",
     unknown: "unknown, because the device cannot see which programs run",
 };
@@ -279,7 +279,7 @@ export function browserCoverageHtml(coverage, howToFix = false, format = {}) {
     const resolved = Object.entries(coverage.resolved ?? {})
         .map(([name, raw]) => {
         if (raw === "extension_not_checked") {
-            return `<div>Unknown now: whether ${escapeHtml(name)} has Vigil's extension. It was missing before.</div>`;
+            return `<div>Unknown now: whether ${escapeHtml(name)} has Vigil's extension. It was not connected before.</div>`;
         }
         const text = Object.hasOwn(BROWSER_RESOLUTIONS, raw) ? BROWSER_RESOLUTIONS[raw] : raw;
         return `<div class="muted">No longer a problem: ${escapeHtml(name)}, ${escapeHtml(text)}</div>`;

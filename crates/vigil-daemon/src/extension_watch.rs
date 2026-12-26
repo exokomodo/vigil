@@ -2,7 +2,7 @@
 //!
 //! Browsers start `vigil-browser-helper` for the extension, so a connection from it belongs to the browser process
 //! above it. Only the names and parents of processes are read, and only the browsers in [`BROWSERS`] are looked for.
-//! A program of the user can make such a connection too, so "connected" is a sign and not proof.
+//! A connection is a sign and not proof.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
@@ -57,12 +57,12 @@ impl BrowserLinks {
         }
     }
 
-    fn processes(&self) -> BTreeSet<u32> {
+    /// The nearest of `browsers` above each connection. One browser can have started another.
+    fn nearest(&self, browsers: &BTreeSet<u32>) -> BTreeSet<u32> {
         let links = self.0.lock().expect("browser links lock");
-        links
-            .iter()
-            .flat_map(|above| above.iter().copied())
-            .collect()
+        let nearest =
+            |above: &Arc<Vec<u32>>| above.iter().copied().find(|pid| browsers.contains(pid));
+        links.iter().filter_map(nearest).collect()
     }
 }
 
@@ -74,7 +74,7 @@ impl Drop for BrowserLink {
     }
 }
 
-/// The browsers that run now, and the processes that a connection belongs to.
+/// The browsers that run now, and those of their processes that have a connection.
 #[derive(Debug, Clone, Default)]
 pub struct ExtensionLook {
     /// The first process of each running browser, by name. `None` if the processes cannot be seen.
@@ -89,10 +89,9 @@ impl ExtensionLook {
         let running = running_browsers(proc)
             .inspect_err(|err| tracing::debug!(error = %err, "could not look for running browsers"))
             .ok();
-        Self {
-            running,
-            linked: links.processes(),
-        }
+        let first = running.iter().flat_map(BTreeMap::values).flatten();
+        let linked = links.nearest(&first.copied().collect());
+        Self { running, linked }
     }
 }
 
@@ -100,6 +99,7 @@ impl ExtensionLook {
 #[derive(Debug, Default)]
 pub struct ExtensionWatch {
     looks_without: BTreeMap<u32, u32>,
+    failed_before: bool,
 }
 
 impl ExtensionWatch {
@@ -111,6 +111,12 @@ impl ExtensionWatch {
         installed: impl IntoIterator<Item = &'static str>,
         before: &ExtensionStates,
     ) -> ExtensionStates {
+        // One failure is no reason to forget what is known.
+        let failed_again = look.running.is_none() && self.failed_before;
+        self.failed_before = look.running.is_none();
+        if look.running.is_none() && !failed_again {
+            return before.clone();
+        }
         let running = look.running.as_ref();
         let alone: BTreeMap<u32, u32> = running
             .into_iter()
@@ -143,7 +149,9 @@ impl ExtensionWatch {
         processes: Option<&BTreeSet<u32>>,
         before: Option<ExtensionState>,
     ) -> ExtensionState {
-        let before = before.unwrap_or(ExtensionState::NotSeen);
+        let before = before
+            .filter(|state| *state != ExtensionState::Unknown)
+            .unwrap_or(ExtensionState::NotSeen);
         let Some(processes) = processes else {
             return before;
         };
@@ -353,6 +361,22 @@ mod tests {
         let _link = device.connect(12);
         assert_eq!(device.look(1), Connected);
         device.proc.stop(1);
+        assert_eq!(device.look(1), Connected, "once can be an accident");
         assert_eq!(device.look(1), Unknown);
+        device.proc.stop(11);
+        device.proc.start(1, "systemd", 0);
+        assert_eq!(device.look(1), NotSeen);
+    }
+
+    #[test]
+    fn a_connection_counts_for_the_nearest_browser_only() {
+        let mut device = Device::new();
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(21, "firefox", 11);
+        device.proc.start(22, "vigil-browser-h", 21);
+        let _link = device.connect(22);
+        assert_eq!(device.look(PATIENCE + 1), Missing);
+        let look = ExtensionLook::take(device.proc.0.path(), &device.links);
+        assert_eq!(look.linked, BTreeSet::from([21]));
     }
 }
