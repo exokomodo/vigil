@@ -391,7 +391,7 @@ On KDE Plasma the program loads a small script into the window manager, KWin. Th
 
 The program sends the process and the class of the focused window, never its title. When it does not run, or the GNOME extension is off, the time is unknown, and the weekly report says for how long.
 
-On other Wayland desktops, and on Plasma 5, this does not work. There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) appears in the user's own numbers, and all time is unknown in reports.
+On other Wayland desktops, and on Plasma 5, this does not work. There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) is known, by category and without the website. The user's own numbers and the reports both have it. All other time is unknown.
 
 ---
 
