@@ -770,7 +770,7 @@ enforces depends on it. The user sees the new name. The audit log gets `DEVICE_R
 name, and alerts have only the ID of the device, as before.
 
 Two devices can have the same name. The console then says so in the list of devices, and adds a part of the ID wherever
-else it names one of them. The app limits under **Time Use** are the exception: they show the name alone.
+else it names one of them.
 
 ### Closing a setup that never finished
 
