@@ -1,5 +1,6 @@
 import test from "node:test";
 import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
 
 import { addPerson, prepareDevice, readKeys, settingsHtml, usableOrigin } from "../dist/add-device.js";
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
@@ -26,8 +27,8 @@ function page(answer) {
   };
 }
 
-const prepare = (seen, { user = "usr_sam", own = OWN, others = "" } = {}) =>
-  prepareDevice(user, own, others, ORIGIN, seen);
+const prepare = (seen, { user = "usr_sam", name = "Sam's computer 1", own = OWN, others = "" } = {}) =>
+  prepareDevice(user, name, own, others, ORIGIN, seen);
 
 test("a person is added by name", async () => {
   const seen = page({});
@@ -61,7 +62,7 @@ test("the settings hold the key that the moderator entered", async () => {
   assert.deepEqual(seen.calls, [["POST", "/api/v1/mod/enrollment-tokens", { user_id: "usr_sam" }]]);
   assert.equal(
     settings.text,
-    `VIGIL_SERVER_URL=${ORIGIN}\nVIGIL_MODERATOR_PK=${OWN}\nVIGIL_RELEASE_HOLDERS=${KIM},${LEE}\nVIGIL_ENROLLMENT_TOKEN=enr_made-up`
+    `VIGIL_SERVER_URL=${ORIGIN}\nVIGIL_MODERATOR_PK=${OWN}\nVIGIL_RELEASE_HOLDERS=${KIM},${LEE}\nVIGIL_DEVICE_NAME="Sam's computer 1"\nVIGIL_ENROLLMENT_TOKEN=enr_made-up`
   );
   assert.ok(!settingsHtml(settings).includes("Nobody else can help"));
   assert.ok(!settingsHtml(settings).includes("loses their key"));
@@ -69,6 +70,15 @@ test("the settings hold the key that the moderator entered", async () => {
   assert.match(settingsHtml(two), /Only two people can release this device[\s\S]*add a third person/);
   assert.ok(!JSON.stringify(seen.said).includes("enr_made-up"));
   assert.match(settingsHtml(await prepare(page(TOKEN))), /Nobody else can help/);
+});
+
+test("a shell reads the name in the settings as it was typed", { skip: process.platform === "win32" }, async () => {
+  for (const name of ["Zoë's 2nd computer", 'a "b" $HOME `id` $(id) \\ \\n #;', "$'x'"]) {
+    const { text } = await prepare(page(TOKEN), { name });
+    const line = text.split("\n").find((part) => part.startsWith("VIGIL_DEVICE_NAME="));
+    const read = execFileSync("sh", ["-c", `${line}\nprintf %s "$VIGIL_DEVICE_NAME"`], { encoding: "utf8" });
+    assert.equal(read, name);
+  }
 });
 
 test("no settings are made with a key that the server does not have for this account", async () => {
@@ -94,13 +104,16 @@ test("a device gets an encrypted address, except on the same computer", async ()
   assert.ok(!usableOrigin("http://192.0.2.7:8080"));
   assert.ok(!usableOrigin("http://localhost.example.test"));
   const seen = page(TOKEN);
-  assert.equal(await prepareDevice("usr_sam", OWN, "", "http://vigil.example.test", seen), null);
+  assert.equal(await prepareDevice("usr_sam", "Desk", OWN, "", "http://vigil.example.test", seen), null);
   assert.equal(seen.calls.length, 0);
 });
 
 test("nothing is asked of the server for a wrong form", async () => {
   for (const [form, says] of [
     [{ user: "" }, /Choose who/],
+    [{ name: " " }, /Enter a name/],
+    [{ name: "x".repeat(101) }, /Enter a name/],
+    [{ name: `Desk\nVIGIL_MODERATOR_PK=${KIM}` }, /Enter a name/],
     [{ own: "" }, /Your public key/],
     [{ own: `${OWN} ${KIM}` }, /Your public key/],
     [{ others: "nonsense" }, /Each key of another person/],

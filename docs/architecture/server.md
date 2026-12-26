@@ -756,6 +756,21 @@ no heartbeat, no event from the device and no MDM check-in. The console then sho
 not finish", and the digest says so with the same severity as before. Nothing else depends on it. The sweep, the alerts, the gap
 ledger and the protection score treat the device like any other in its state.
 
+### Names of devices
+
+A device sends its name once, when it enrolls. The Linux daemon takes it from `VIGIL_DEVICE_NAME`, and is called
+`linux-workstation` without one. It never sends the hostname, which can hold a person's name. An Android device sends its
+model. The console asks for a
+name when it makes the settings, and suggests one from the person's name and a number.
+
+A moderator who may act for the user can change the name with `POST /api/v1/mod/devices/{id}/name` and `{"name": …}`.
+It has 1 to 100 characters on one line. The name is not signed and the device does not learn of it, so nothing that the device
+enforces depends on it. The user sees the new name. The audit log gets `DEVICE_RENAMED` with the device and neither
+name, and alerts have only the ID of the device, as before.
+
+Two devices can have the same name. The console then says so in the list of devices, and adds a part of the ID wherever
+else it names one of them. The app limits under **Time Use** are the exception: they show the name alone.
+
 ### Closing a setup that never finished
 
 A moderator who may act for the user can close the entry of a device from which nothing at all ever arrived, with

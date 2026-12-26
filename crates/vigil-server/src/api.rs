@@ -40,6 +40,7 @@ use crate::db::{
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
+use crate::device_names;
 use crate::dns_gateway;
 use crate::email_alerts;
 use crate::gaps::{self, GapPage, SilenceSummary};
@@ -219,6 +220,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/failure-messages.js", get(web::failure_messages_js))
         .route("/assets/answer-request.js", get(web::answer_request_js))
         .route("/assets/close-setup.js", get(web::close_setup_js))
+        .route("/assets/device-names.js", get(web::device_names_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
         .route("/assets/approve-panel.js", get(web::approve_panel_js))
         .route("/assets/readable.js", get(web::readable_js))
@@ -303,6 +305,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/devices/{id}/close-setup",
             post(closed_setups::mod_close_setup),
+        )
+        .route(
+            "/api/v1/mod/devices/{id}/name",
+            post(device_names::mod_rename_device),
         )
         .route("/api/v1/mod/requests", get(mod_list_requests))
         .route(
@@ -704,7 +710,7 @@ fn record_refused_login(
 }
 
 /// Longest name of a protected person, in characters.
-const MAX_USER_NAME_CHARS: usize = 100;
+pub(crate) const MAX_NAME_CHARS: usize = 100;
 
 #[derive(Debug, Deserialize)]
 struct CreateUserReq {
@@ -719,9 +725,9 @@ async fn mod_create_user(
 ) -> Result<(StatusCode, Json<UserRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
     let display_name = req.display_name.trim();
-    if display_name.is_empty() || display_name.chars().count() > MAX_USER_NAME_CHARS {
+    if display_name.is_empty() || display_name.chars().count() > MAX_NAME_CHARS {
         return Err(ApiError::BadRequest(format!(
-            "display_name must have 1 to {MAX_USER_NAME_CHARS} characters"
+            "display_name must have 1 to {MAX_NAME_CHARS} characters"
         )));
     }
     let now = state.clock.now_unix_ts();

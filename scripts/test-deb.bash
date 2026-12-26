@@ -216,11 +216,13 @@ inside() {
   sed -i -e "s#^VIGIL_SERVER_URL=.*#VIGIL_SERVER_URL=${server}#" \
     -e "s#^VIGIL_MODERATOR_PK=.*#VIGIL_MODERATOR_PK=$(cat moderator.pub)#" \
     -e "s#^VIGIL_RELEASE_HOLDERS=.*#VIGIL_RELEASE_HOLDERS=$(cat second.pub)#" \
+    -e "s#^VIGIL_DEVICE_NAME=.*#VIGIL_DEVICE_NAME=\"Sam's computer 1\"#" \
     -e "s#^VIGIL_ENROLLMENT_TOKEN=.*#VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens \
       -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)#" "${settings}"
   systemctl enable --now "${unit}"
   wait_for "the server accepts its heartbeats" 30 heartbeat_after 1
   device=$(devices '.[0].id')
+  [[ $(devices '.[0].name') == "Sam's computer 1" ]] || fail "the device does not have the name from the settings"
   wait_for "the firewall rules are in place" 10 rules
   sed -i '/^VIGIL_ENROLLMENT_TOKEN=/d' "${settings}"
   [[ ! -e /run/vigil/browser.sock ]] || fail "the socket for browsers is open without being asked for"

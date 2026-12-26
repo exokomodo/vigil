@@ -175,12 +175,13 @@ after_stop() {
 
 step "Enroll a device"
 VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
-export VIGIL_ENROLLMENT_TOKEN
+export VIGIL_ENROLLMENT_TOKEN VIGIL_DEVICE_NAME="Sam's computer 1"
 start_daemon
-unset VIGIL_ENROLLMENT_TOKEN
+unset VIGIL_ENROLLMENT_TOKEN VIGIL_DEVICE_NAME
 wait_for "the server accepts its heartbeats" 30 heartbeat_after 1
 [[ $(device active_policy_version) == 1 ]] || fail "the device does not report policy version 1"
 ok "it reports the signed policy as active"
+[[ $(device name) == "Sam's computer 1" ]] || fail "the device does not have the name from its settings"
 device_id=$(device id)
 
 step "Enforce the policy"

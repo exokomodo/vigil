@@ -7,6 +7,7 @@ import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
 import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
 import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
+import { renameDevice, renameFormHtml, sharedNameHtml, withDistinctNames } from "./device-names.js";
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
@@ -190,22 +191,24 @@ async function loadDashboard(notice) {
         const users = data.users ?? [];
         moderatorUsers = users;
         moderatorDevices = data.devices;
+        // Everywhere but in the table of devices, which shows the whole ID.
+        const distinct = withDistinctNames(data.devices);
         renderModeratorKpis(data);
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
         renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? []);
-        renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
-        byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, data.devices, Date.now() / 1000);
+        renderRequests(data.pending_requests, distinct, users, data.moderator_id);
+        byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, distinct, Date.now() / 1000);
         renderEvents(data);
         renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
-        publishRules.show(data.moderator_id, users, data.devices);
-        addDevice.show(data.moderator_id, users);
+        publishRules.show(data.moderator_id, users, distinct);
+        addDevice.show(data.moderator_id, users, data.devices);
         void alertChannels.show(data.moderator_id);
         void keyChecks.show();
         void suggestionAnswers.show(users);
-        void heldPasscodes.load(data.moderator_id, users, data.devices);
-        renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
+        void heldPasscodes.load(data.moderator_id, users, distinct);
+        renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
         setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
     }
     catch (err) {
@@ -485,7 +488,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
     tbody.innerHTML = devices
         .map((d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -494,6 +497,18 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
       </tr>`)
         .join("");
+    tbody.querySelectorAll("form[data-rename-id]").forEach((form) => {
+        onSubmit(form, async () => {
+            const device = devices.find((d) => d.id === form.dataset.renameId);
+            const name = form.querySelector("input");
+            const button = form.querySelector("button");
+            if (!device || !name || !button)
+                return;
+            button.disabled = true;
+            await renameDevice(device, name.value, answerConsole);
+            button.disabled = false;
+        });
+    });
     tbody.querySelectorAll("button[data-close-setup-id]").forEach((btn) => {
         btn.addEventListener("click", async () => {
             const device = devices.find((d) => d.id === btn.dataset.closeSetupId);

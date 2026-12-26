@@ -971,6 +971,7 @@ if [[ ! -f "$CONFIG_PATH" ]]; then
   echo "  VIGIL_SERVER_URL=<address of the server>" >&2
   echo "  VIGIL_MODERATOR_PK=<the moderator's public key>" >&2
   echo "  VIGIL_RELEASE_HOLDERS=<public keys of the others who can release this Mac with the moderator, separated by commas>" >&2
+  echo "  VIGIL_DEVICE_NAME='<name of this Mac in the console, between single quotes>'" >&2
   echo "  VIGIL_ENROLLMENT_TOKEN=<enrollment token, needed for the first start only>" >&2
   exit 1
 fi

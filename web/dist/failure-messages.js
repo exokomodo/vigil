@@ -150,6 +150,15 @@ const WORDINGS = {
             409: "The entry was not closed. Something arrived from this device, or somebody closed the entry already. Press Refresh Dashboard to see how it stands. A device that reported ends with a signed release.",
         },
     },
+    rename_device: {
+        failed: "The device was not renamed.",
+        view: "mod",
+        unsure: "the device was renamed",
+        byStatus: {
+            400: "The device was not renamed. Enter a name of at most 100 characters.",
+            403: "The device was not renamed. Your role for this person can only read.",
+        },
+    },
     deny_request: {
         failed: "The request was not denied.",
         view: "mod",

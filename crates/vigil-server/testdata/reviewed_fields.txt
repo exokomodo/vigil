@@ -704,6 +704,7 @@ field ReleaseKeyStatus.holders: Vec<String>
 field ReleaseProof.device_id: String
 field ReleaseSyncResponse.key_holder_change: Option<serde_json::Value>
 field ReleaseSyncResponse.release: Option<serde_json::Value>
+field RenameDeviceReq.name: String
 field ReportedAnalysisState.0: String
 field RequestPageResp.device_name: String
 field RequestPageResp.moderator_id: String

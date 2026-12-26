@@ -1,5 +1,12 @@
 // Adds a person to protect, and writes the settings with which a computer of theirs joins Vigil.
 
+import {
+  LONGEST_NAME,
+  NOT_A_DEVICE_NAME,
+  type NamedDevice,
+  readDeviceName,
+  suggestDeviceName,
+} from "./device-names.js";
 import { reportFailure } from "./failure-messages.js";
 import { type KnownUser } from "./publish-rules.js";
 import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
@@ -26,7 +33,6 @@ export interface DeviceSettings {
   holders: number;
 }
 
-const LONGEST_NAME = 100;
 // The settings name no threshold, so the device uses this one: MIN_RELEASE_THRESHOLD in vigil-core.
 const RELEASE_THRESHOLD = 2;
 
@@ -48,6 +54,11 @@ const BAD_TOKEN = "The server's answer was not a token for a device, so no setti
 export function usableOrigin(origin: string): boolean {
   const { protocol, hostname } = new URL(origin);
   return protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
+}
+
+/** A value for the settings file. systemd and a shell both read what is between the quotes as it was typed. */
+function quoted(value: string): string {
+  return `"${value.replace(/["\\$`]/g, "\\$&")}"`;
 }
 
 /** The keys in `text`, one for each line or separated by commas. */
@@ -81,20 +92,23 @@ export async function addPerson(name: string, page: AddConsole): Promise<boolean
  */
 export async function prepareDevice(
   userId: string,
+  nameText: string,
   ownKeyText: string,
   otherKeysText: string,
   origin: string,
   page: AddConsole
 ): Promise<DeviceSettings | null> {
+  const name = readDeviceName(nameText);
   const [ownKey, ...more] = readKeys(ownKeyText) ?? [];
   const others = readKeys(otherKeysText);
   let problem: string | null = null;
   if (!usableOrigin(origin)) problem = NOT_ENCRYPTED;
   else if (!userId) problem = NO_PERSON;
+  else if (name === null) problem = NOT_A_DEVICE_NAME;
   else if (ownKey === undefined || more.length > 0) problem = NOT_A_KEY;
   else if (others === null) problem = NOT_OTHER_KEYS;
   else if (new Set([ownKey, ...others]).size !== others.length + 1) problem = SAME_KEY;
-  if (problem !== null || ownKey === undefined || others === null) {
+  if (problem !== null || name === null || ownKey === undefined || others === null) {
     page.setStatus(problem ?? NOT_A_KEY, true);
     return null;
   }
@@ -123,6 +137,7 @@ export async function prepareDevice(
       `VIGIL_SERVER_URL=${origin}`,
       `VIGIL_MODERATOR_PK=${ownKey}`,
       `VIGIL_RELEASE_HOLDERS=${others.join(",")}`,
+      `VIGIL_DEVICE_NAME=${quoted(name)}`,
       `VIGIL_ENROLLMENT_TOKEN=${token.enrollment_token}`,
     ].join("\n"),
     expiresAt: token.expires_at,
@@ -168,6 +183,7 @@ export function setupAddDevice(page: AddConsole) {
   const personButton = find<HTMLButtonElement>("person-submit-btn");
   const deviceForm = find<HTMLFormElement>("device-form");
   const person = find<HTMLSelectElement>("device-person");
+  const deviceName = find<HTMLInputElement>("device-name");
   const ownKey = find<HTMLInputElement>("device-own-key");
   const otherKeys = find<HTMLTextAreaElement>("device-other-keys");
   const deviceButton = find<HTMLButtonElement>("device-submit-btn");
@@ -175,6 +191,10 @@ export function setupAddDevice(page: AddConsole) {
   let moderatorId: string | null = null;
   // Changes with the session, so that an answer to the last one shows nothing in the next.
   let session = 0;
+  let devices: NamedDevice[] = [];
+  // Names in settings that were made here. Those devices may not have joined yet.
+  let given: string[] = [];
+  let suggested = "";
   let hideTimer: ReturnType<typeof setTimeout> | undefined;
 
   function hideSettings(): void {
@@ -186,9 +206,21 @@ export function setupAddDevice(page: AddConsole) {
   function clear(): void {
     session++;
     moderatorId = null;
+    devices = [];
+    given = [];
+    suggested = "";
     personForm.reset();
     deviceForm.reset();
     hideSettings();
+  }
+
+  /** Fills in a name for the next computer of the chosen person, and leaves alone what the moderator typed. */
+  function suggestName(): void {
+    if (deviceName.value !== suggested) return;
+    const owner = person.selectedOptions[0];
+    const taken = [...devices.map(({ name }) => name), ...given];
+    suggested = owner?.value ? suggestDeviceName(owner.text, taken) : "";
+    deviceName.value = suggested;
   }
 
   function setPeople(users: KnownUser[], whenNone: string): void {
@@ -198,12 +230,14 @@ export function setupAddDevice(page: AddConsole) {
     person.replaceChildren(...(options.length > 0 ? options : [new Option(whenNone, "")]));
     if (own.some(({ id }) => id === previous)) person.value = previous;
     deviceButton.disabled = own.length === 0;
+    suggestName();
   }
 
   /** Takes over who the moderator may add a device for. Another one does not see the last one's settings. */
-  function show(signedInId: string, users: KnownUser[]): void {
+  function show(signedInId: string, users: KnownUser[], known: NamedDevice[]): void {
     if (moderatorId !== null && moderatorId !== signedInId) clear();
     moderatorId = signedInId;
+    devices = known;
     personButton.disabled = false;
     setPeople(users, "Add a person first");
   }
@@ -240,8 +274,10 @@ export function setupAddDevice(page: AddConsole) {
     const startedIn = session;
     hideSettings();
     deviceButton.disabled = true;
+    const name = deviceName.value.trim();
     const ready = await prepareDevice(
       person.value,
+      name,
       ownKey.value,
       otherKeys.value,
       window.location.origin,
@@ -250,11 +286,15 @@ export function setupAddDevice(page: AddConsole) {
     if (startedIn !== session) return;
     deviceButton.disabled = false;
     if (!ready) return;
+    given.push(name);
+    deviceName.value = suggested;
+    suggestName();
     settings.innerHTML = settingsHtml(ready);
     settings.hidden = false;
     hideTimer = setTimeout(hideSettings, Math.max(0, ready.expiresAt * 1000 - Date.now()));
   }
 
+  person.addEventListener("change", suggestName);
   settings.addEventListener("click", (event) => {
     if (event.target instanceof HTMLElement && event.target.closest("[data-settings-done]")) hideSettings();
   });

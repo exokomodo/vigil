@@ -183,9 +183,11 @@ enum Commands {
         #[arg(long, default_value_t = vigil_core::MIN_RELEASE_THRESHOLD)]
         release_threshold: u32,
 
-        /// Human-readable device name.
-        #[arg(long, default_value_t = default_device_name())]
-        device_name: String,
+        /// The name of this device in the console, used at enrollment only. When omitted, `VIGIL_DEVICE_NAME` is
+        /// read from the environment. Without either, it is `linux-workstation` on Linux. It is never the hostname,
+        /// which can hold a person's name.
+        #[arg(long)]
+        device_name: Option<String>,
 
         /// Platform identifier (`linux | macos | windows`).
         #[arg(long, default_value_t = default_platform().to_owned())]
@@ -478,7 +480,10 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 enroll: EnrollOptions {
                     server_url,
                     enrollment_token,
-                    device_name,
+                    device_name: resolve_device_name(
+                        device_name,
+                        std::env::var(DEVICE_NAME_ENV).ok(),
+                    ),
                     platform,
                     os_version: std::env::consts::OS.to_owned(),
                     protection_tier: ProtectionTier::Tier2Hardened,
@@ -1138,6 +1143,17 @@ fn resolve_enrollment_token(flag: Option<String>, from_env: Option<String>) -> S
         .unwrap_or_default()
 }
 
+const DEVICE_NAME_ENV: &str = "VIGIL_DEVICE_NAME";
+
+fn resolve_device_name(flag: Option<String>, from_env: Option<String>) -> String {
+    [flag, from_env]
+        .into_iter()
+        .flatten()
+        .map(|name| name.trim().to_owned())
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(default_device_name)
+}
+
 fn handle_print_macos_templates(
     kind: &str,
     binary_path: &str,
@@ -1355,6 +1371,27 @@ expires_at = 1
         assert_eq!(resolved_token, expected_token);
         assert_eq!(state_dir, Path::new(expected_dir));
         assert_eq!(category_list, Path::new("/etc/vigil/lists.blk"));
+    }
+
+    #[test]
+    fn the_name_of_the_device_comes_from_the_settings() {
+        let some = |name: &str| Some(name.to_owned());
+        assert_eq!(resolve_device_name(None, some(" Desk ")), "Desk");
+        assert_eq!(resolve_device_name(some("Flag"), some("Desk")), "Flag");
+        // A settings file from before there was a name, and one where the line is empty.
+        for from_env in [None, some(""), some("  ")] {
+            assert_eq!(
+                resolve_device_name(None, from_env),
+                format!("{}-workstation", default_platform())
+            );
+        }
+        // The daemon reads the file's environment, so the unit has nothing that an older file lacks.
+        let command = SYSTEMD_UNIT_TEMPLATE
+            .lines()
+            .find(|line| line.starts_with("ExecStart="))
+            .expect("ExecStart");
+        assert!(!command.contains(DEVICE_NAME_ENV));
+        assert!(SYSTEMD_UNIT_TEMPLATE.contains(DEVICE_NAME_ENV));
     }
 
     #[test]
