@@ -3,8 +3,7 @@
 use rusqlite::{OptionalExtension as _, params};
 
 use super::{
-    Database, DbError, KEY_HOLDERS_ACTION, ModeratorAssignment, WriteTransaction, from_i64,
-    list_assignments, to_i64,
+    Database, DbError, ModeratorAssignment, WriteTransaction, from_i64, list_assignments, to_i64,
 };
 
 /// A moderator has at most one open challenge. `key_proofs` is by key, because another key proves nothing
@@ -22,21 +21,6 @@ pub(super) const SCHEMA: &str = "
         proven_at         INTEGER NOT NULL
     );
 ";
-
-/// A request to change the key holders of a device.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AskedHolderChange {
-    /// The device.
-    pub device_id: String,
-    /// Name of the moderator who asked.
-    pub asked_by: String,
-    /// When they asked (Unix seconds).
-    pub asked_at: u64,
-    /// Until when the others can sign (Unix seconds).
-    pub expires_at: u64,
-    /// `status` of the request.
-    pub status: String,
-}
 
 /// The open challenge of a moderator, without what follows from their account and from the server.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -176,36 +160,5 @@ impl Database {
                 })
             })
             .collect()
-    }
-
-    /// Changes of the key holders of the user's devices that were asked for at `since` or later, newest
-    /// first.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn asked_holder_changes(
-        &self,
-        user_id: &str,
-        since: u64,
-    ) -> Result<Vec<AskedHolderChange>, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        let mut stmt = conn.prepare(
-            "SELECT q.device_id, m.display_name, q.created_at, q.expires_at, q.status
-             FROM quorum_requests q JOIN moderators m ON m.id = q.requested_by
-             WHERE q.user_id = ?1 AND q.action = ?2 AND q.created_at >= ?3
-             ORDER BY q.created_at DESC, q.id",
-        )?;
-        let rows = stmt.query_map(params![user_id, KEY_HOLDERS_ACTION, to_i64(since)], |r| {
-            Ok(AskedHolderChange {
-                device_id: r.get(0)?,
-                asked_by: r.get(1)?,
-                asked_at: from_i64(r.get(2)?),
-                expires_at: from_i64(r.get(3)?),
-                status: r.get(4)?,
-            })
-        })?;
-        rows.collect::<Result<_, _>>().map_err(DbError::from)
     }
 }

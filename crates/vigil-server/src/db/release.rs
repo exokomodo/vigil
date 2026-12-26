@@ -1,6 +1,7 @@
 //! Key holders that devices reported, and the signatures collected for releases and key holder changes.
 
 use rusqlite::{Connection, OptionalExtension, params};
+use serde::Serialize;
 use vigil_core::{
     CosignedEnvelope, CosignedKind, KeyHolderChange, KeySignature, ModeratorPublicKey,
     ReleaseError, ReleaseGrant, ReleaseKeyHolders, verify_key_holder_change, verify_release,
@@ -37,6 +38,75 @@ pub struct CollectedSignatures {
     pub counted: Vec<String>,
     /// Moderators who signed and may not act for the user any more.
     pub lapsed: Vec<String>,
+}
+
+/// What became of a request that needs several signatures.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeyRequestState {
+    /// More key holders have to sign it.
+    Waiting,
+    /// Enough of them signed it for the device to accept it.
+    Signed,
+    /// Too few of them signed it in time.
+    NotSigned,
+    /// Enough of them signed the release, and the device was released.
+    Released,
+    /// Enough of them signed the release, and the device would not accept it any more.
+    Lapsed,
+}
+
+/// A request to release a device or to change its key holders, without the reason and the signatures.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct KeyRequest {
+    /// The device.
+    pub device_id: String,
+    /// [`RELEASE_ACTION`] or [`KEY_HOLDERS_ACTION`].
+    pub action: String,
+    /// Name of the moderator who asked.
+    pub asked_by: String,
+    /// When they asked (Unix seconds).
+    pub asked_at: u64,
+    /// Until when the others can sign (Unix seconds).
+    pub expires_at: u64,
+    /// What became of it.
+    pub state: KeyRequestState,
+}
+
+fn key_request_state(
+    conn: &Connection,
+    request: &QuorumRequestRecord,
+    is_released: bool,
+    now_ts: u64,
+) -> Result<KeyRequestState, DbError> {
+    if request.status != "approved" {
+        let is_open = request.status == "pending" && now_ts <= request.expires_at && !is_released;
+        return Ok(if is_open {
+            KeyRequestState::Waiting
+        } else {
+            KeyRequestState::NotSigned
+        });
+    }
+    if request.action != RELEASE_ACTION {
+        return Ok(KeyRequestState::Signed);
+    }
+    if is_released {
+        return Ok(KeyRequestState::Released);
+    }
+    let is_valid = match (
+        key_holders(conn, &request.device_id)?,
+        collected(conn, request)?,
+    ) {
+        (Some(holders), Some(signed)) => {
+            verify_release(&signed.envelope, &holders, &request.device_id, now_ts).is_ok()
+        }
+        _ => false,
+    };
+    Ok(if is_valid {
+        KeyRequestState::Signed
+    } else {
+        KeyRequestState::Lapsed
+    })
 }
 
 fn reported_holders(
@@ -384,6 +454,50 @@ impl WriteTransaction<'_> {
 }
 
 impl Database {
+    /// Requests since `since` to release a device of the user or to change its key holders, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn key_requests(
+        &self,
+        user_id: &str,
+        since: u64,
+        now_ts: u64,
+    ) -> Result<Vec<KeyRequest>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT q.id, q.device_id, q.user_id, q.action, q.reason, q.requested_by,
+                    q.required_approvals, q.status, q.grant_id, q.created_at, q.expires_at, q.resolved_at,
+                    m.display_name, d.unenrolled_at IS NOT NULL
+             FROM quorum_requests q
+             JOIN moderators m ON m.id = q.requested_by
+             JOIN devices d ON d.id = q.device_id
+             WHERE q.user_id = ?1 AND q.action IN (?2, ?3) AND q.created_at >= ?4
+             ORDER BY q.created_at DESC, q.id",
+        )?;
+        let found = stmt
+            .query_map(
+                params![user_id, RELEASE_ACTION, KEY_HOLDERS_ACTION, to_i64(since)],
+                |r| Ok((map_quorum_request(r)?, r.get(12)?, r.get(13)?)),
+            )?
+            .collect::<Result<Vec<(_, String, bool)>, _>>()?;
+        found
+            .into_iter()
+            .map(|(request, asked_by, is_released)| {
+                Ok(KeyRequest {
+                    state: key_request_state(&conn, &request, is_released, now_ts)?,
+                    device_id: request.device_id,
+                    action: request.action,
+                    asked_by,
+                    asked_at: request.created_at,
+                    expires_at: request.expires_at,
+                })
+            })
+            .collect()
+    }
+
     /// The key holders that `device_id` last reported. `None` if it never did, as with an old client.
     ///
     /// # Errors

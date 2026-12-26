@@ -249,6 +249,19 @@ impl Harness {
             .await
     }
 
+    /// What the list of keys says about requests.
+    async fn shown_requests(&self, moderator: &str) -> Value {
+        let path = format!("users/{SAM}/key-checks");
+        let (status, body) = self.call(Method::GET, moderator, &path, &Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        body["requests"].clone()
+    }
+
+    fn alerted(&self) -> Vec<AlertKind> {
+        let alerts = self.notifier.snapshot();
+        alerts.iter().map(|alert| alert.kind).collect()
+    }
+
     fn requests(&self) -> usize {
         let requests = self.state.db.list_quorum_requests_for_moderator(ANN);
         requests.expect("requests").len()
@@ -365,6 +378,8 @@ async fn a_request_that_the_device_would_refuse_is_not_opened() {
     }
     assert_eq!(h.requests(), 0);
     assert_eq!(h.audited("UNENROLL_QUORUM_REQUESTED").len(), 0);
+    assert_eq!(h.alerted().len(), 0);
+    assert_eq!(h.shown_requests(ANN).await, json!([]));
 }
 
 #[tokio::test]
@@ -391,6 +406,8 @@ async fn a_second_signature_counts_only_from_another_holder_over_the_same_messag
         let (status, _) = h.post(caller, &path, &envelope).await;
         assert_eq!(status.as_u16(), expected);
     }
+    let requested = AlertKind::from(NoticeKind::ReleaseRequested);
+    assert_eq!(h.alerted(), [requested], "none for a refused signature");
     let approvals = h.state.db.list_quorum_approvals(id).expect("db");
     assert_eq!(approvals.len(), 1);
     assert!(!h.state.db.has_approved_release(LAPTOP, T0).expect("db"));
@@ -507,15 +524,9 @@ async fn a_change_of_the_holders_needs_two_of_them_and_every_new_one() {
 #[tokio::test]
 async fn a_request_to_change_the_holders_is_announced_at_once() {
     let h = reported().await;
-    let changes = async |moderator| {
-        let path = format!("users/{SAM}/key-checks");
-        let (status, body) = h.call(Method::GET, moderator, &path, &Value::Null).await;
-        assert_eq!(status, StatusCode::OK);
-        body["holder_changes"].clone()
-    };
+    let changes = async |moderator| h.shown_requests(moderator).await;
     let refused = h.open_change(ANN, &h.change(&[ANN, BEN], 1)).await;
     assert_eq!(refused.0, StatusCode::BAD_REQUEST);
-    h.open(ANN, &h.signed(&release(), &[ANN])).await;
     assert_eq!(h.notifier.snapshot().len(), 0);
     assert_eq!(changes(BEN).await, json!([]));
 
@@ -530,7 +541,7 @@ async fn a_request_to_change_the_holders_is_announced_at_once() {
     assert_eq!(alerts[0].device_id, LAPTOP);
     assert_eq!(alerts[0].user_id, SAM);
     let mut expected = json!([{
-        "device_id": LAPTOP, "asked_by": ANN, "asked_at": T0, "expires_at": T0 + DAY,
+        "device_id": LAPTOP, "action": "change_key_holders", "asked_by": ANN, "asked_at": T0, "expires_at": T0 + DAY,
         "state": "waiting",
     }]);
     assert_eq!(changes(BEN).await, expected);
@@ -548,6 +559,39 @@ async fn a_request_to_change_the_holders_is_announced_at_once() {
     assert_eq!(changes(ANN).await[1]["state"], "signed");
     h.clock.advance(30 * DAY);
     assert_eq!(changes(ANN).await, json!([]));
+}
+
+#[tokio::test]
+async fn a_release_is_announced_when_it_is_asked_for_and_when_it_is_signed() {
+    let h = reported().await;
+    let (_, opened) = h.open(ANN, &h.signed(&release(), &[ANN])).await;
+    let mut expected = json!([{
+        "device_id": LAPTOP, "action": "unenroll", "asked_by": ANN, "asked_at": T0,
+        "expires_at": T0 + DAY, "state": "waiting",
+    }]);
+    let requested = AlertKind::from(NoticeKind::ReleaseRequested);
+    assert_eq!(h.alerted(), [requested]);
+    assert_eq!(h.shown_requests(BEN).await, expected);
+
+    h.approve(BEN, CosignedKind::Release, &opened).await;
+    let signed = AlertKind::from(NoticeKind::ReleaseSigned);
+    assert_eq!(h.alerted(), [requested, signed]);
+    expected[0]["state"] = json!("signed");
+    assert_eq!(h.shown_requests(BEN).await, expected);
+    for alert in h.notifier.snapshot() {
+        assert_eq!(alert.severity, TelemetrySeverity::Warn);
+        assert_eq!(
+            (alert.device_id.as_str(), alert.user_id.as_str()),
+            (LAPTOP, SAM)
+        );
+        let sent = serde_json::to_string(&alert).expect("alert");
+        assert!(!sent.contains(&release().reason), "{sent}");
+    }
+
+    // The device did not take it before it ended.
+    h.clock.advance(DAY + 1);
+    expected[0]["state"] = json!("lapsed");
+    assert_eq!(h.shown_requests(BEN).await, expected);
 }
 
 #[tokio::test]

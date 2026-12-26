@@ -457,13 +457,14 @@ field HeldPasscodeRecord.holder_id: String
 field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
-field HolderChange.asked_by: String
-field HolderChange.device_id: String
 field HoldersRecord.holders: Vec<String>
 field HyprlandWindow.class: Option<String>
 field KeyHolderChange.device_id: String
 field KeyHolderChange.holders: Vec<String>
 field KeyHolderChange.reason: String
+field KeyRequest.action: String
+field KeyRequest.asked_by: String
+field KeyRequest.device_id: String
 field KeySignature.moderator_key_id: String
 field KeySignature.signature_ed25519: String
 field JournalEntry.entry_hash: String

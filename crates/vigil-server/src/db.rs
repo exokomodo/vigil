@@ -43,8 +43,8 @@ pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
 pub use release::{
-    CollectedSignatures, KEY_HOLDERS_ACTION, RELEASE_ACTION, ReportedKeyHolders, cosigned_kind,
-    is_complete,
+    CollectedSignatures, KEY_HOLDERS_ACTION, KeyRequest, KeyRequestState, RELEASE_ACTION,
+    ReportedKeyHolders, cosigned_kind, is_complete,
 };
 mod pauses;
 mod record_views;
