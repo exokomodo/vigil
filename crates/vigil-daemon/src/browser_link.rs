@@ -164,6 +164,7 @@ mod socket {
     use tokio::net::{UnixListener, UnixStream};
     use tokio::sync::watch;
     use tokio::task::JoinSet;
+    use vigil_core::AppCategory;
 
     use super::BrowserState;
     use crate::dns_proxy::DnsProxy;
@@ -305,8 +306,10 @@ mod socket {
             until: u64,
         },
         Front {
-            /// Whether the user looks at the browser.
-            front: bool,
+            /// What the page that the user looks at is for, or `None` if they do not look at the browser. The
+            /// attribute makes serde refuse a message without it.
+            #[serde(deserialize_with = "Option::deserialize")]
+            front: Option<AppCategory>,
         },
     }
 

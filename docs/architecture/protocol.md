@@ -452,7 +452,7 @@ server sums usage up in the [weekly time-use digest](./server.md#weekly-time-use
 | Attribute | Value | In a record |
 | --- | --- | --- |
 | `vigil.app.id` | The operating system's ID for the app: up to 128 letters, digits and `.-_+!` | Required |
-| `vigil.app.category` | A name from `data/app-categories.toml` | Optional, stored as `uncategorized` |
+| `vigil.app.category` | A name from `data/app-categories.toml`. For a browser it can be that of the website, by `data/site-categories.toml` | Optional, stored as `uncategorized` |
 | `url.registered_domain` | The website shown, reduced to two labels as `RegistrableDomain::from_host` does | Optional |
 
 An event names at least one of them. The events are `vigil.limit.reached`, `vigil.limit.overridden` and

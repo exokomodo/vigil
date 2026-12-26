@@ -941,17 +941,18 @@ impl DaemonAgent {
         wall_unix_ts: u64,
     ) {
         let utc_offset_min = sample.map(|sample| sample.utc_offset_min);
-        self.record_usage_beside(sample, false, utc_offset_min, monotonic_secs, wall_unix_ts);
+        self.record_usage_beside(sample, None, utc_offset_min, monotonic_secs, wall_unix_ts);
     }
 
-    /// As [`Self::record_usage`]. `browser_front` is whether a browser says that the user looks at it. Where there
-    /// is no `sample`, [`Self::usage_today`] then counts the time for browsers. Limits leave it out, and a report
-    /// says that the time could not be read. `utc_offset_min` is how many minutes local time is ahead of UTC, if
+    /// As [`Self::record_usage`]. `browsing` is what the page is for that the user looks at, if a browser says that
+    /// they look at it. Time that `sample` finds in a browser counts for that category. Where there is no `sample`,
+    /// only [`Self::usage_today`] counts it, and a report says that the time could not be read. Limits go by the app
+    /// alone. `utc_offset_min` is how many minutes local time is ahead of UTC, if
     /// that is known.
     pub fn record_usage_beside(
         &mut self,
         sample: Option<&ForegroundSample>,
-        browser_front: bool,
+        browsing: Option<AppCategory>,
         utc_offset_min: Option<i32>,
         monotonic_secs: u64,
         wall_unix_ts: u64,
@@ -972,11 +973,8 @@ impl DaemonAgent {
                 .record_unread(wall_unix_ts, utc_offset_min, elapsed_secs);
             self.usage_unread |= elapsed > 0;
             self.usage_unsaved = true;
-            match utc_offset_min.filter(|_| browser_front) {
-                Some(offset) => {
-                    let browsers = Some(AppCategory::Browsers);
-                    self.usage_day.note(browsers, elapsed, wall_unix_ts, offset);
-                }
+            match utc_offset_min.filter(|_| browsing.is_some()) {
+                Some(offset) => self.usage_day.note(browsing, elapsed, wall_unix_ts, offset),
                 None => self.usage_day.note_unknown(elapsed),
             }
             return;
@@ -993,20 +991,23 @@ impl DaemonAgent {
                 .map(|app| identify_app(app, sample.window_class.as_ref(), named)),
             ..sample.clone()
         };
-        self.usage.record(
-            wall_unix_ts,
-            sample.utc_offset_min,
-            u32::try_from(elapsed).unwrap_or(u32::MAX),
-            sample.app.as_ref(),
-            sample.idle,
-        );
+        let app = sample.app.as_ref().filter(|_| !sample.idle);
+        let own_category = app.map(|app| categorize_app(app).0);
+        let browsing = browsing.filter(|_| own_category == Some(AppCategory::Browsers));
+        let elapsed_secs = u32::try_from(elapsed).unwrap_or(u32::MAX);
+        let offset = sample.utc_offset_min;
+        if let (Some(app), Some(category)) = (app, browsing) {
+            self.usage
+                .record_browsing(wall_unix_ts, offset, elapsed_secs, app, category);
+        } else {
+            self.usage
+                .record(wall_unix_ts, offset, elapsed_secs, app, sample.idle);
+        }
         self.usage_measured = true;
         self.usage_unsaved = true;
         self.usage_unjournaled = true;
-        let app = sample.app.as_ref().filter(|_| !sample.idle);
-        let category = app.map(|app| categorize_app(app).0);
         self.usage_day
-            .note(category, elapsed, wall_unix_ts, sample.utc_offset_min);
+            .note(browsing.or(own_category), elapsed, wall_unix_ts, offset);
         self.follow_foreground(sample, elapsed, monotonic_secs, wall_unix_ts);
     }
 

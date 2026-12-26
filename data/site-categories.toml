@@ -1,0 +1,148 @@
+# Vigil Site Categories
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# Well-known websites and the category of app-categories.toml that each is mainly for. The browser extension sorts the
+# user's time by it, so that only a category leaves the browser. A site that is not here counts for browsers.
+#
+# Write the last two labels of the name, as `registrableDomain` in browser-ext/src/usage.ts returns them. Leave out
+# sites that are for many things at once, such as google.com, and every site whose category alone says something
+# private: finance, health, dating and gambling. browser-ext/src/site-categories.ts has a copy, and a test compares
+# them.
+
+schema_version = 1
+license = "CC0-1.0"
+
+[categories]
+social = [
+    "facebook.com",
+    "instagram.com",
+    "x.com",
+    "twitter.com",
+    "reddit.com",
+    "tiktok.com",
+    "pinterest.com",
+    "tumblr.com",
+    "threads.com",
+    "threads.net",
+    "bsky.app",
+    "mastodon.social",
+    "snapchat.com",
+    "linkedin.com",
+    "quora.com",
+    "9gag.com",
+    "imgur.com",
+    "vk.com",
+    "nextdoor.com",
+]
+messaging = [
+    "discord.com",
+    "whatsapp.com",
+    "telegram.org",
+    "messenger.com",
+    "slack.com",
+    "outlook.com",
+    "proton.me",
+    "zoom.us",
+]
+video = [
+    "youtube.com",
+    "netflix.com",
+    "twitch.tv",
+    "hulu.com",
+    "disneyplus.com",
+    "primevideo.com",
+    "hbomax.com",
+    "max.com",
+    "peacocktv.com",
+    "paramountplus.com",
+    "crunchyroll.com",
+    "vimeo.com",
+    "dailymotion.com",
+    "kick.com",
+    "rumble.com",
+    "tubitv.com",
+    "pluto.tv",
+    "plex.tv",
+    "bilibili.com",
+]
+audio = [
+    "spotify.com",
+    "soundcloud.com",
+    "pandora.com",
+    "deezer.com",
+    "tidal.com",
+    "bandcamp.com",
+    "audible.com",
+]
+games = [
+    "steampowered.com",
+    "roblox.com",
+    "epicgames.com",
+    "minecraft.net",
+    "battle.net",
+    "chess.com",
+    "lichess.org",
+    "itch.io",
+    "poki.com",
+    "crazygames.com",
+    "miniclip.com",
+    "coolmathgames.com",
+]
+shopping = [
+    "amazon.com",
+    "ebay.com",
+    "etsy.com",
+    "walmart.com",
+    "target.com",
+    "bestbuy.com",
+    "aliexpress.com",
+    "temu.com",
+    "shein.com",
+]
+news = [
+    "nytimes.com",
+    "washingtonpost.com",
+    "theguardian.com",
+    "cnn.com",
+    "bbc.com",
+    "foxnews.com",
+    "reuters.com",
+    "apnews.com",
+    "npr.org",
+]
+reading = [
+    "goodreads.com",
+    "wattpad.com",
+    "webtoons.com",
+]
+education = [
+    "khanacademy.org",
+    "coursera.org",
+    "edx.org",
+    "udemy.com",
+    "duolingo.com",
+    "quizlet.com",
+]
+productivity = [
+    "office.com",
+    "notion.so",
+    "trello.com",
+    "asana.com",
+    "atlassian.net",
+    "dropbox.com",
+]
+development = [
+    "github.com",
+    "gitlab.com",
+    "stackoverflow.com",
+]
+creativity = [
+    "figma.com",
+    "canva.com",
+]
+travel = [
+    "booking.com",
+    "airbnb.com",
+    "expedia.com",
+    "tripadvisor.com",
+]

@@ -5,6 +5,7 @@
 // server. How long ago the server signed it is not signed.
 
 import type { ClockContext, ExtensionPolicy } from "./filter.js";
+import type { SiteCategory } from "./site-categories.js";
 import { SignedClock, verifyGrant, verifyServerTime, type VerifiedGrant } from "./grants.js";
 
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
@@ -87,8 +88,8 @@ export class DaemonLink {
   #grants: readonly VerifiedGrant[] = [];
   /** Settles when the daemon has answered, or will not. */
   #answered: Promise<void> = Promise.resolve();
-  /** Whether the user looks at this browser. */
-  #front = false;
+  /** What the page that the user looks at is for, or null if they do not look at this browser. */
+  #front: SiteCategory | null = null;
   /** An older daemon ends the connection over a message that it does not know. */
   #readsFront = false;
 
@@ -151,8 +152,11 @@ export class DaemonLink {
     this.#forget();
   }
 
-  /** Tells the daemon whether the user looks at this browser, for the screen time of today. It learns no website. */
-  tellFront(front: boolean): void {
+  /**
+   * Tells the daemon what the page that the user looks at is for, or null if they do not look at this browser. It
+   * learns no website.
+   */
+  tellFront(front: SiteCategory | null): void {
     this.#front = front;
     if (!this.#readsFront) return;
     try {

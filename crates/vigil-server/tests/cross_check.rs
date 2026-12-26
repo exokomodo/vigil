@@ -299,6 +299,27 @@ async fn a_silence_is_explained_by_the_gateway_and_by_usage_reported_for_it() {
 }
 
 #[tokio::test]
+async fn time_in_a_browser_is_browsing_whatever_the_website_is_for() {
+    let h = harness();
+    h.clock.set(T0 + HOUR);
+    let mut on_video_site = record(T0, "video", 100);
+    on_video_site["attributes"]["vigil.app.id"] = json!("firefox");
+    let records = [
+        on_video_site,
+        record(T0, "browsers", 20),
+        record(T0, "video", 3),
+    ];
+    h.heartbeat(0, &records).await;
+    let timeline = h.state.db.cross_check_timeline(LAPTOP, T0, false);
+    let usage = timeline.expect("timeline").usage;
+    let secs = |in_browser| -> u32 {
+        let some = usage.iter().filter(|u| u.in_browser == in_browser);
+        some.map(|u| u.foreground_seconds).sum()
+    };
+    assert_eq!((secs(true), secs(false)), (120, 3));
+}
+
+#[tokio::test]
 async fn heavy_use_without_lookups_is_found_once_and_kept() {
     let h = harness();
     for quarter in 1..=4 {

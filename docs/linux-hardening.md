@@ -286,7 +286,7 @@ The user can see how today's screen time is split up without waiting for the wee
 1. Set `VIGIL_USAGE_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, and run `sudo systemctl restart vigil-daemon`.
 2. As that user, run `vigil-daemon usage-today`. With `--json` the output suits a widget of the desktop.
 
-The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). In a Wayland session the daemon needs [help from the session](#screen-time-in-a-wayland-session).
+The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). With the [connected extension](#exceptions-in-the-browser-extension), time on a well-known website counts for what the website is for, such as video, here and in the weekly report. Neither names the website. In a Wayland session the daemon needs [help from the session](#screen-time-in-a-wayland-session).
 
 **A ring in the desktop bar.** `vigil-daemon usage-today --svg ring` prints a small picture, and `--svg chart` a larger one with the hours and minutes of each category and what is used of each limit. Any bar that runs a command and shows an image can use them. The ring has six colors, clockwise from the top: browsers, social and messaging, video and audio, games, work and learning, and the rest. The striped slice is unknown time. An exclamation mark in the middle means that the firewall rules were not in force at the last check, or that the server has not confirmed a report for an hour. A question mark means that the daemon gave no numbers.
 

@@ -9,6 +9,7 @@ import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents } from "./filter.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import { categoryOfSite } from "./site-categories.js";
 import { readUsageState, subjectOf, switchTo } from "./usage.js";
 /** The policy in force, or null when it cannot be read. Null blocks every page. */
 function loadPolicy() {
@@ -44,8 +45,8 @@ const linkHost = {
     saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
 };
 let link = null;
-/** Whether the user looks at this browser. */
-let front = false;
+/** The category of the page that the user looks at, or null if they do not look at this browser. */
+let front = null;
 function setFront(now) {
     front = now;
     link?.tellFront(front);
@@ -216,7 +217,7 @@ function recordUsage() {
     usageUpdates = usageUpdates
         .then(async () => {
         const subject = await currentSubject();
-        setFront(subject !== null);
+        setFront(subject && categoryOfSite(subject["url.registered_domain"]));
         const stored = await chrome.storage.local.get(USAGE_KEY);
         const next = switchTo(readUsageState(stored[USAGE_KEY]), subject, Date.now());
         await chrome.storage.local.set({ [USAGE_KEY]: next });
@@ -224,7 +225,7 @@ function recordUsage() {
         // Fail loud: the time is lost, and the console says so.
         .catch((error) => {
         console.error("vigil: usage not recorded", error);
-        setFront(false);
+        setFront(null);
     });
 }
 chrome.idle.setDetectionInterval(IDLE_SECS);

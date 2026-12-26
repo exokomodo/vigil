@@ -10,6 +10,7 @@ import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents, type ExtensionPolicy } from "./filter.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import { type SiteCategory, categoryOfSite } from "./site-categories.js";
 import { readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
 
 /** What content.ts of one frame is told. */
@@ -121,10 +122,10 @@ const linkHost: LinkHost = {
   saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
 };
 let link: DaemonLink | null = null;
-/** Whether the user looks at this browser. */
-let front = false;
+/** The category of the page that the user looks at, or null if they do not look at this browser. */
+let front: SiteCategory | null = null;
 
-function setFront(now: boolean): void {
+function setFront(now: SiteCategory | null): void {
   front = now;
   link?.tellFront(front);
 }
@@ -319,7 +320,7 @@ function recordUsage(): void {
   usageUpdates = usageUpdates
     .then(async () => {
       const subject = await currentSubject();
-      setFront(subject !== null);
+      setFront(subject && categoryOfSite(subject["url.registered_domain"]));
       const stored = await chrome.storage.local.get(USAGE_KEY);
       const next = switchTo(readUsageState(stored[USAGE_KEY]), subject, Date.now());
       await chrome.storage.local.set({ [USAGE_KEY]: next });
@@ -327,7 +328,7 @@ function recordUsage(): void {
     // Fail loud: the time is lost, and the console says so.
     .catch((error: unknown) => {
       console.error("vigil: usage not recorded", error);
-      setFront(false);
+      setFront(null);
     });
 }
 

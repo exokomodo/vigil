@@ -2,7 +2,8 @@
 
 use rusqlite::{Connection, params};
 use vigil_core::cross_check::{Finding, HeartbeatSignal, Silence, Timeline, UsageSignal};
-use vigil_core::usage::USAGE_BUCKET_SECS;
+use vigil_core::usage::{AppId, USAGE_BUCKET_SECS};
+use vigil_core::usage_collect::categorize_app;
 use vigil_core::{AppCategory, HealthFlags, TelemetryCounters};
 
 use super::{Database, DbError, from_i64, to_i64};
@@ -93,9 +94,9 @@ impl Database {
             .collect::<Result<_, DbError>>()?;
         let usage = conn
             .prepare(
-                "SELECT bucket_start, app_category, SUM(foreground_seconds) FROM usage_records
+                "SELECT bucket_start, app_category, app_id, SUM(foreground_seconds) FROM usage_records
                  WHERE device_id = ?1 AND bucket_start >= ?2
-                 GROUP BY bucket_start, app_category",
+                 GROUP BY bucket_start, app_category, app_id",
             )?
             .query_map(
                 params![
@@ -104,13 +105,14 @@ impl Database {
                 ],
                 |r| {
                     let category = r.get::<_, String>(1)?;
+                    let app = r.get::<_, Option<String>>(2)?;
+                    let app = app.and_then(|app| AppId::try_from(app).ok());
+                    let browsers = AppCategory::Browsers;
                     Ok(UsageSignal {
                         bucket_start: from_i64(r.get(0)?),
-                        category: AppCategory::ALL
-                            .into_iter()
-                            .find(|c| c.as_str() == category)
-                            .unwrap_or(AppCategory::Uncategorized),
-                        foreground_seconds: u32::try_from(r.get::<_, i64>(2)?).unwrap_or(u32::MAX),
+                        in_browser: category == browsers.as_str()
+                            || app.is_some_and(|app| categorize_app(&app).0 == browsers),
+                        foreground_seconds: u32::try_from(r.get::<_, i64>(3)?).unwrap_or(u32::MAX),
                     })
                 },
             )?
