@@ -29,7 +29,7 @@ const FLATPAK_DIR: &str = "var/lib/flatpak/app";
 /// A browser that is looked for.
 struct KnownBrowser {
     name: &'static str,
-    /// The template of the settings it reads, or `None` if Vigil has none for it.
+    /// The template of the settings that cover it, or `None` if there are none.
     settings: Option<&'static str>,
     /// Names of its program, and of its Snap package.
     programs: &'static [&'static str],
@@ -127,7 +127,8 @@ const KNOWN_BROWSERS: &[KnownBrowser] = &[
         &["mullvad-browser"],
         &["net.mullvad.MullvadBrowser"],
     ),
-    browser("Opera", Some("opera"), &["opera"], &["com.opera.Opera"]),
+    // Its own VPN works with the settings of the template in place, and it has no setting against that.
+    browser("Opera", None, &["opera"], &["com.opera.Opera"]),
     browser("Pale Moon", None, &["palemoon"], &[]),
     browser(
         "qutebrowser",
@@ -481,8 +482,20 @@ mod tests {
             assert_eq!(device.problem(browser.name), expected, "{}", browser.name);
         }
         let used = |kind| KNOWN_BROWSERS.iter().any(|b| b.settings == Some(kind));
-        assert!(CHROMIUM_BROWSERS.iter().all(|b| used(b.kind)));
+        // The template of Opera is installed because it helps, but does not cover it.
+        let templates = CHROMIUM_BROWSERS.iter().filter(|b| b.kind != "opera");
+        assert!(templates.into_iter().all(|b| used(b.kind)));
         assert!(FIREFOX_BROWSERS.iter().all(|b| used(b.kind)));
+    }
+
+    #[test]
+    fn opera_is_not_called_covered_with_all_settings_in_place() {
+        let device = Device::new();
+        device.install("opera");
+        let opera = CHROMIUM_BROWSERS.iter().find(|b| b.kind == "opera");
+        let opera = opera.expect("opera");
+        device.write(opera.path, &opera.policy(None).expect("policy"));
+        assert_eq!(device.problem("Opera"), Some(NotSupported));
     }
 
     #[test]

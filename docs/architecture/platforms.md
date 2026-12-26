@@ -518,6 +518,8 @@ cargo build --release -p vigil-daemon
 
 **Known limits today.**
 
+- Nobody has tried the browser settings of `print-macos-templates` on a Mac. Those of Chrome and Firefox have every
+  setting of the [Linux ones](#managed-policies-on-linux), which a test checks.
 - `vigil-daemon run` uses the `nftables` backend on every platform, so it cannot apply a policy on
   macOS.
 - `MacosWatchdog` in `crates/vigil-daemon/src/macos.rs` detects removed extensions and profiles, but
@@ -551,7 +553,9 @@ The release workflow builds the menu bar app this way in release mode. The shim 
 **What exists.** `crates/vigil-daemon/src/windows.rs` compiles a policy into a Windows Filtering
 Platform ruleset. The direct DNS ports, the known DNS-over-HTTPS resolver addresses and the ports blocked on them
 come from the same lists in `vigil-core` as the Linux rules, in both address families. It also renders service
-permissions, hardening commands, and Chrome, Edge and Firefox policies.
+permissions, hardening commands, and Chrome, Edge and Firefox policies. The policies have every setting of the
+[Linux ones](#managed-policies-on-linux), which a test checks, with the names and types that the vendors document for
+Windows.
 
 **Known limits today.**
 
@@ -562,6 +566,7 @@ permissions, hardening commands, and Chrome, Edge and Firefox policies.
   or WSL. The forwarding layers of the Windows Filtering Platform have no protocol or port condition, so the
   Linux `forward` rules have no direct equivalent there.
 - No daemon command prints the Windows templates. They are available as Rust functions.
+- Nobody has tried the browser policies on Windows.
 
 **Build.** The release workflow builds this on Windows:
 
@@ -785,7 +790,7 @@ worker, except where the table says otherwise.
 | Brave | 1.101.68 | `/etc/brave/policies/managed` | Tor windows and VPN off | |
 | Edge | 159.0.4402.72 | `/etc/opt/edge/policies/managed` | SafeSearch for Bing | No policy for its built-in VPN was found. Microsoft says that managed devices do not have it, and Edge calls itself managed with these settings. The VPN was not tried |
 | Vivaldi | 8.3.4191.64 | `/etc/vivaldi/policies/managed` | VPN off | |
-| Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | No policy for its built-in VPN was found. It has no page that lists policies. Of the policies, only DNS over HTTPS and the one against proxies were seen to apply |
+| Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | Its built-in VPN, which works with these settings. No policy for it was found, so Opera is [reported as not covered](#browsers-that-are-not-covered). It has no page that lists policies. Of the policies, only DNS over HTTPS and the one against proxies were seen to apply |
 | Whale | 5.41.429.7 | `/etc/opt/whale/policies/managed` | | A stopped service worker was not checked, because the test could not stop it. The check of a frame that changes its address ran with `--site-per-process`, because the test cannot reach the frame without it |
 | Helium | 0.23.4.1 | `/etc/chromium/policies/managed` | | |
 | Thorium | 138.0.7204.303 | `/etc/chromium/policies/managed` | | |
@@ -818,7 +823,7 @@ These cannot be covered by a policy:
 | Yandex Browser | 26.12.1.2530 | It reads `/etc/opt/yandex/browser/policies/managed` but ignores the policy that turns DNS over HTTPS off |
 
 The Chromium and Chrome policies were not tried this way. Neither were Snap and Flatpak packages, time per website,
-and whether the VPN and Tor features are really gone: the browsers accepted those policies, which is all that was
+and whether the VPN and Tor features of the other browsers than Opera are really gone: the browsers accepted those policies, which is all that was
 checked. [Which browsers a device reports](#browsers-that-are-not-covered) is below.
 
 ### Browsers that are not covered
@@ -835,6 +840,8 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
 - **Where it looks:** `/usr/bin`, `/usr/local/bin`, and the Snap and Flatpak packages installed for everyone. It does not
   look in home directories, and it does not know a browser that is not in the list, such as a beta build of any but
   Chrome.
+- **Opera** is reported as `not_supported` even with its settings in place, because they do not turn off its
+  built-in VPN. That was tried with Opera 142.0.6098.63, with and without the settings.
 - **Snap and Flatpak packages** are reported as `unverified_package`, because nobody tried whether they read the settings.
 - **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
   browser in the list.

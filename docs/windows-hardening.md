@@ -103,6 +103,9 @@ Windows Registry Editor Version 5.00
 "QuicAllowed"=dword:00000000
 "BrowserGuestModeEnabled"=dword:00000000
 "IncognitoModeAvailability"=dword:00000001
+"ProxySettings"="{\"ProxyMode\":\"direct\"}"
+"ForceGoogleSafeSearch"=dword:00000001
+"ForceYouTubeRestrict"=dword:00000001
 
 [HKEY_LOCAL_MACHINE\SOFTWARE\Policies\Microsoft\Edge]
 "DnsOverHttpsMode"="off"
@@ -110,6 +113,10 @@ Windows Registry Editor Version 5.00
 "QuicAllowed"=dword:00000000
 "BrowserGuestModeEnabled"=dword:00000000
 "InPrivateModeAvailability"=dword:00000001
+"ProxySettings"="{\"ProxyMode\":\"direct\"}"
+"ForceGoogleSafeSearch"=dword:00000001
+"ForceYouTubeRestrict"=dword:00000001
+"ForceBingSafeSearch"=dword:00000002
 ```
 
 For Mozilla Firefox, place the JSON rendered by `render_windows_firefox_policies_json` at `C:\Program Files\Mozilla Firefox\distribution\policies.json` (read-only for Standard Users):
@@ -121,18 +128,26 @@ For Mozilla Firefox, place the JSON rendered by `render_windows_firefox_policies
       "Enabled": false,
       "Locked": true
     },
-    "DisablePrivateBrowsing": true
+    "Proxy": {
+      "Mode": "none",
+      "Locked": true
+    },
+    "IPProtectionAvailable": false,
+    "DisablePrivateBrowsing": true,
+    "DisableTelemetry": true
   }
 }
 ```
+
+These are the settings of the [Linux templates](./architecture/platforms.md#managed-policies-on-linux), and `QuicAllowed` in addition. The browsers use no proxy with them, so on a network that needs one they cannot open pages. **Nobody has tried these files on Windows.** The names and types come from the documentation of the vendors, so check them in each browser as below. Whoever installed an earlier version has to install the new one.
 
 To enable Layer 3 URL-path and search-query keyword filtering without TLS MITM, configure `ExtensionInstallForcelist` (Chrome/Edge) or `ExtensionSettings` (Firefox) to force-install the Vigil WebExtension from [`browser-ext/`](../browser-ext/).
 
 Verify inside browsers:
 
-- Chrome: `chrome://policy` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`)
-- Edge: `edge://policy` (`DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`)
-- Firefox: `about:policies` (`DNSOverHTTPS.Enabled = false`, `Locked = true`)
+- Chrome: `chrome://policy` (every policy has the status `OK`, `DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`, `ProxySettings = {"ProxyMode":"direct"}`)
+- Edge: `edge://policy` (the same)
+- Firefox: `about:policies` (`DNSOverHTTPS.Enabled = false`, `Locked = true`, `Proxy.Mode = none`, `Locked = true`, `IPProtectionAvailable = false`)
 
 ---
 

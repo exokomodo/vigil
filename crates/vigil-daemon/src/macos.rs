@@ -669,7 +669,8 @@ pub fn render_launchdaemon_plist(binary_path: &str, config_path: &str) -> String
 }
 
 /// Render macOS managed Chrome/Chromium plist (`/Library/Managed Preferences/com.google.Chrome.plist`)
-/// disabling built-in DNS/DoH, QUIC bypasses, and Guest mode (plus optional forced `WebExtension`).
+/// disabling built-in DNS/DoH, QUIC, proxies, and private and guest windows, with `SafeSearch` on (plus optional
+/// forced `WebExtension`).
 #[must_use]
 pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> String {
     let mut extra = String::new();
@@ -695,6 +696,15 @@ pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> Str
 	<false/>
 	<key>IncognitoModeAvailability</key>
 	<integer>1</integer>
+	<key>ProxySettings</key>
+	<dict>
+		<key>ProxyMode</key>
+		<string>direct</string>
+	</dict>
+	<key>ForceGoogleSafeSearch</key>
+	<true/>
+	<key>ForceYouTubeRestrict</key>
+	<integer>1</integer>
 {extra}</dict>
 </plist>
 "#
@@ -702,7 +712,7 @@ pub fn render_macos_chrome_doh_plist(force_extension_entry: Option<&str>) -> Str
 }
 
 /// Render macOS managed Firefox plist (`/Library/Managed Preferences/org.mozilla.firefox.plist`)
-/// locking `DoH` off and optionally force-installing the Vigil `WebExtension`.
+/// locking `DoH`, proxies and the built-in VPN off, without private windows, and optionally force-installing the Vigil `WebExtension`.
 #[must_use]
 pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> String {
     let mut ext_block = String::new();
@@ -736,7 +746,18 @@ pub fn render_macos_firefox_doh_plist(force_extension_url: Option<&str>) -> Stri
 		<key>Locked</key>
 		<true/>
 	</dict>
+	<key>Proxy</key>
+	<dict>
+		<key>Mode</key>
+		<string>none</string>
+		<key>Locked</key>
+		<true/>
+	</dict>
+	<key>IPProtectionAvailable</key>
+	<false/>
 	<key>DisablePrivateBrowsing</key>
+	<true/>
+	<key>DisableTelemetry</key>
 	<true/>
 {ext_block}</dict>
 </plist>
@@ -1025,6 +1046,48 @@ mod tests {
 
         let safari = render_macos_safari_restrictions_plist();
         assert!(safari.contains("PrivacyProxyEnabled"));
+    }
+
+    /// Whether the dictionary `plist` has `name` with `value`, below `indent`.
+    fn has_setting(plist: &str, indent: &str, name: &str, value: &serde_json::Value) -> bool {
+        use serde_json::Value;
+        let start = format!("\n{indent}<key>{name}</key>\n{indent}");
+        let Some((_, rest)) = plist.split_once(&start) else {
+            return false;
+        };
+        match value {
+            Value::Bool(on) => rest.starts_with(if *on { "<true/>\n" } else { "<false/>\n" }),
+            Value::Number(number) => rest.starts_with(&format!("<integer>{number}</integer>\n")),
+            Value::String(text) => rest.starts_with(&format!("<string>{text}</string>\n")),
+            Value::Object(fields) => {
+                let end = format!("\n{indent}</dict>");
+                let inner = rest.strip_prefix("<dict>").and_then(|r| r.split_once(&end));
+                inner.is_some_and(|(inner, _)| {
+                    let inner = format!("{inner}\n");
+                    let deeper = format!("{indent}\t");
+                    fields
+                        .iter()
+                        .all(|(k, v)| has_setting(&inner, &deeper, k, v))
+                })
+            }
+            _ => false,
+        }
+    }
+
+    #[test]
+    fn every_setting_of_the_linux_templates_is_in_the_macos_ones() {
+        use crate::templates::linux_settings;
+        for (kind, plist) in [
+            ("chrome", render_macos_chrome_doh_plist(None)),
+            ("firefox", render_macos_firefox_doh_plist(None)),
+        ] {
+            for (name, value) in linux_settings(kind) {
+                assert!(
+                    has_setting(&plist, "\t", &name, &value),
+                    "{kind} lacks {name}"
+                );
+            }
+        }
     }
 
     #[test]

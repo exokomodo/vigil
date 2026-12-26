@@ -12,7 +12,7 @@ pub enum BrowserProblem {
     SettingsMissing,
     /// The settings are there, but at least one has another value than Vigil's.
     SettingsChanged,
-    /// Vigil has no settings for this browser.
+    /// Vigil has no settings for this browser, or none that cover it.
     NotSupported,
     /// The browser is a Snap or Flatpak package. Nobody checked that it reads the settings.
     UnverifiedPackage,
