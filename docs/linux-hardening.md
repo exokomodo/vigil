@@ -275,7 +275,7 @@ done
 
 **Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. The Debian package replaces files that nobody changed for the Chromium browsers. It leaves every existing file of the Firefox browsers and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
 
-Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
+Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. The Flatpak packages of Chromium and Firefox do not read these files (#426). [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
 
 Verify inside browsers:
 
@@ -305,7 +305,8 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Other rules for the extension** (`domains_deny` and the others in `managed_schema.json`) belong in the same settings file, beside the keys.
 - **Other extensions can lose their helper programs** in the Chromium browsers, because `NativeMessagingUserLevelHosts` allows only those that an administrator installed. The browser integration of some password managers is one. An administrator can copy its file from the user's `NativeMessagingHosts` directory to the one that holds `org.exokomodo.vigil.json`. Do not take the setting out.
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
-- **Snap and Flatpak browsers** may not start the helper. Nobody has tried them.
+- **Snap and Flatpak browsers** may not start the helper. Nobody has tried that.
+- **Other browsers** can run the extension, but `print-extension-setup` does not know them yet (#427).
 
 ### Today's Screen Time
 

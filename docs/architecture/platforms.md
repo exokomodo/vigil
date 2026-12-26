@@ -820,9 +820,28 @@ worker, except where the table says otherwise.
 | Thorium | 138.0.7204.303 | `/etc/chromium/policies/managed` | | |
 | Ungoogled Chromium | 159.0.8154.112 | `/etc/chromium/policies/managed` | | |
 
-The setting against proxies was tried on its own, with the versions above of Brave, Edge, Vivaldi and Opera, with
-Chromium 159 and with Firefox 162. With it, each opened a page directly although a proxy was
-set. It was not tried in Whale, Helium, Thorium, Ungoogled Chromium and the browsers built on Firefox.
+**Proxies.** Each browser was started with our file and without it, and opened a page of a local server while a proxy was
+set. Without the file, the page came through the proxy. With it, the page came directly.
+
+| Browsers | How the proxy was set |
+| --- | --- |
+| Chromium 159.0.8154.112 and the eight in the table | On the command line, in the environment, and by an extension with `chrome.proxy.settings`, as a fixed server and as a script |
+| Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10, Floorp 12.21.6 | In the profile, and by an extension with `browser.proxy.settings` |
+
+**Tor and VPN.** Tried with a window on a hidden desktop, with the file and without it:
+
+- **Brave:** without the file, `brave --tor` opened a window that loaded a page through Tor. With it, the settings and the
+  list of shortcuts no longer mention Tor, and `brave --tor` opened no window: the browser that was running crashed, and no
+  Tor process started. The main menu was not looked at.
+- **Brave's VPN** was in neither the toolbar, the settings nor the shortcuts, even without the file. So this says nothing about
+  the policy against it.
+- **Vivaldi:** the button of its VPN is in the toolbar without the file and gone with it. Connecting needs an account and
+  was not tried.
+
+**Time per website.** With the extension, every browser named above kept the time of two test websites, headless. One
+that was open for 12 seconds got 7 to 12, and one that was open for 6 seconds got 6. In the first of two runs, Helium
+counted most of that as browser time without a website. Why was not looked into. The extension also told a stand-in
+for `vigil-browser-helper` that the user looks at the browser. For browsers that `print-extension-setup` does not know, the test wrote the files itself (#427).
 
 What the vendors' own documentation says about Linux, as of 2026-12-26:
 
@@ -846,9 +865,19 @@ These cannot be covered by a policy:
 | Tor Browser, Mullvad Browser | 16.0.4 | They ignore managed policies |
 | Yandex Browser | 26.12.1.2530 | It reads `/etc/opt/yandex/browser/policies/managed` but ignores the policy that turns DNS over HTTPS off |
 
-The Chromium and Chrome policies were not tried this way. Neither were Snap and Flatpak packages, time per website,
-and whether the VPN and Tor features of the other browsers than Opera are really gone: the browsers accepted those policies, which is all that was
-checked. [Which browsers a device reports](#browsers-that-are-not-covered) is below.
+**Flatpak.** Three packages from Flathub were tried, installed for one user. Only the setting against proxies was checked:
+
+| Package | Version | Reads our file in `/etc` |
+| --- | --- | --- |
+| `com.brave.Browser` | 1.101.68 | Yes |
+| `org.chromium.Chromium` | 159.0.8154.112 | No |
+| `org.mozilla.firefox` | 162.0.2 | No |
+
+The last two read the same files from Flatpak's own directory for administrators, where Vigil does not put them yet (#426).
+The extension was not tried in a Flatpak package.
+
+**Not tried:** Chrome, which was in none of these trials, Snap packages, which need the `snapd` service, and other Flatpak
+packages. [Which browsers a device reports](#browsers-that-are-not-covered) is below.
 
 ### Browsers that are not covered
 
@@ -866,7 +895,8 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
   Chrome.
 - **Opera** is reported as `not_supported` even with its settings in place, because they do not turn off its
   built-in VPN. That was tried with Opera 142.0.6098.63, with and without the settings.
-- **Snap and Flatpak packages** are reported as `unverified_package`, because nobody tried whether they read the settings.
+- **Snap and Flatpak packages** are reported as `unverified_package`, whatever their settings. Some [do not read the files
+  in `/etc`](#managed-policies-on-linux), and most were not tried.
 - **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
   browser in the list.
 - **What "covered" does not mean:** the extension is there. That is checked only where an administrator
