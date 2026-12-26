@@ -115,7 +115,8 @@ do not notice that the wall clock was changed.
 | `apps` | Measured and reported in an X11 session, not enforced | No | No |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
-  client, and nothing reports that. The starter profiles are such policies.
+  client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
+  profiles are such policies.
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
   On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262). The Apple and
   Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
@@ -216,6 +217,29 @@ complete. The console shows the ally and the user the latest report of each devi
 none or whose report is about another version of the policy. It adds when the list of that version was uploaded, or that this
 is unknown because the server does not have it. `vigilctl sign-policy` warns about the same before the policy
 is signed, and compares it with the list that it gets with `--category-list`.
+
+### What blocking gambling covers
+
+Denying `gambling` blocks websites, and nothing else. This is what the recommended list had when some well-known names
+were looked up in December 2026. It is a sample, and the list changes every day.
+
+| Kind | Blocked | What stays open |
+| --- | --- | --- |
+| Bookmakers, casinos, lotteries, fantasy sports for money, prediction markets | 26 of 26 | Sites that nobody has listed yet |
+| Odds pages, tipsters and other sites that earn from sending people to bookmakers | 6 of 9 | Adverts for betting on ordinary sites, such as sports news |
+| Betting with items from games | 3 of 4 | Markets where such items are bought and sold |
+| Casino games without a payout | 2 of 3 | The same games as an app |
+| Trading and crypto exchanges | 1 of 7 | Meant to stay open. The one blocked is an ordinary broker, `webull.com`. Allow it in `domains.allow` if it is needed |
+
+Vigil does not stop these:
+
+- **Apps.** No client closes a betting app or keeps it from being installed. An app whose servers are on the list may stop
+  working, which nobody has measured (#334, and #262 for Linux).
+- **Searches.** The extension has no list of gambling terms (#333).
+- **Gambling inside a game**, such as paid chances for a random prize. It looks like the rest of the game to Vigil.
+- **Payments.** Vigil neither sees nor stops one. Some banks can block payments for gambling, and some countries have a
+  register with which people exclude themselves from betting sites. Both work where Vigil cannot, so use them as well.
+  [GambleAware](https://www.gambleaware.org/gambling-blocking-software) explains them for Great Britain.
 
 ### Firewall checks and DNS routing
 
