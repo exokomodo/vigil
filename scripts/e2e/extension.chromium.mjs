@@ -19,6 +19,13 @@ const extensionId = createHash("sha256")
   .replace(/./g, (digit) => String.fromCharCode(97 + Number.parseInt(digit, 16)));
 const BLOCK_PAGE = `chrome-extension://${extensionId}/blocked.html`;
 
+/** The result of `call`, or undefined if its target has ended since the browser listed it. */
+function unlessGone(call) {
+  return call.catch((error) => {
+    if (error.message !== "No target with given id found") throw error;
+  });
+}
+
 /** A browser whose extension has `settings` as its managed settings, and may start `helper`. */
 export class Browser {
   static async start(settings, helper, port) {
@@ -100,7 +107,8 @@ export class Browser {
     // A late event of the page before starts it again, so it may have to be stopped more than once.
     await until("the service worker has stopped", async () => {
       const worker = await this.worker();
-      if (worker) await this.send("Target.closeTarget", { targetId: worker.targetId });
+      // It takes a moment to end, and is listed until then. Whether it has ended is for the next list to say.
+      if (worker) await unlessGone(this.send("Target.closeTarget", { targetId: worker.targetId }));
       return !worker;
     });
   }
@@ -142,6 +150,6 @@ class ChromiumPage extends Page {
   /** The frame that shows an address beginning with `urlPrefix`, if there is one. It is from another website. */
   async frame(urlPrefix) {
     const target = await this.browser.target("iframe", urlPrefix);
-    return target && this.browser.attach(target.targetId);
+    return target && unlessGone(this.browser.attach(target.targetId));
   }
 }

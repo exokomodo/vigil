@@ -96,6 +96,7 @@ ordinary_sites = [
     "discord.com",
     "duckduckgo.com",
     "espn.com",
+    "fidelity.com",
     "fifa.com",
     "github.com",
     "google.com",
@@ -108,8 +109,10 @@ ordinary_sites = [
     "paypal.com",
     "reddit.com",
     "robinhood.com",
+    "schwab.com",
     "steampowered.com",
     "theknot.com",
+    "vanguard.com",
     "wikipedia.org",
     "yahoo.com",
     "youtube.com",
@@ -297,3 +300,24 @@ must_have = [
     "x.com",
 ]
 blocks_ordinary_sites = ["reddit.com"]
+
+# Vigil's own list, data/high-risk-trading.txt. coinbase.com is a crypto exchange, so this list is meant to block it.
+[[sources]]
+id = "vigil-high-risk-trading"
+categories = ["high-risk-trading"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/high-risk-trading.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 120
+must_have = [
+    "binance.com",
+    "bybit.com",
+    "coinbase.com",
+    "ftmo.com",
+    "kraken.com",
+    "plus500.com",
+    "pocketoption.com",
+    "pump.fun",
+]
+blocks_ordinary_sites = ["coinbase.com"]

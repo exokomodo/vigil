@@ -279,7 +279,7 @@ were looked up in December 2026. It is a sample, and the list changes every day.
 | Odds pages, tipsters and other sites that earn from sending people to bookmakers | 6 of 9 | Adverts for betting on ordinary sites, such as sports news |
 | Betting with items from games | 3 of 4 | Markets where such items are bought and sold |
 | Casino games without a payout | 2 of 3 | The same games as an app |
-| Trading and crypto exchanges | 1 of 7 | Meant to stay open. The one blocked is an ordinary broker, `webull.com`. Allow it in `domains.allow` if it is needed |
+| Trading and crypto exchanges | 1 of 7 | Meant to stay open here, and [a choice of its own](#what-blocking-high-risk-trading-covers). The one blocked is an ordinary broker, `webull.com`. Allow it in `domains.allow` if it is needed |
 
 Vigil does not stop these:
 
@@ -332,6 +332,34 @@ looked up in December 2026. The list changes often.
   counts websites only where the browser extension is connected.
 - **Apps** are not closed (#262, and #319 for phones). One whose servers are on the list may stop working, which nobody
   has measured. Short videos inside YouTube cannot be told apart by the name of the site.
+
+### What blocking high-risk trading covers
+
+Denying `high-risk-trading` blocks the 159 names in Vigil's own list,
+[`data/high-risk-trading.txt`](../../data/high-risk-trading.txt). The list says what decides whether a site belongs on it,
+and for each name which page was read and when.
+
+| Kind | Closes | Stays open |
+| --- | --- | --- |
+| Crypto | Exchanges such as Coinbase, Binance, Kraken, Bybit and OKX. Sites for trading with borrowed money, such as Hyperliquid. Places for new and meme coins, such as pump.fun | Projects such as `bitcoin.org`, wallets such as MetaMask and Ledger, swap sites such as Uniswap, news, prices and charts |
+| Forex, contracts for difference and spread bets | Sites that mainly offer these, such as Plus500, Pepperstone and FOREX.com | Companies that offer ordinary shares or savings as well: eToro, IG, CMC Markets, Trading 212, XTB and Saxo. OANDA, for its exchange rates |
+| Short bets on a price | Binary options and the like, such as Pocket Option, Quotex and Deriv | |
+| Paid trading challenges | FTMO, Topstep and others | |
+| Ordinary money | | Banks, pensions, funds, tax services, and brokers such as Fidelity, Schwab, Vanguard, Robinhood, Webull and Interactive Brokers |
+
+- **Money on an exchange cannot be reached while its site is blocked.** `vigilctl sign-policy` and the console therefore say
+  what to settle before the rules are signed. The ally can also allow a site by name, for example `*.coinbase.com`.
+- **All of an exchange closes**, also for somebody who only saves there, and with it a wallet that runs under its name,
+  such as `wallet.coinbase.com`. Vigil cannot block only the trading with borrowed money. Buying or selling inside
+  another wallet may fail too, if the wallet uses a site on the list. Nobody has measured that.
+- **Some brokers that stay open sell risky products too**, such as options, contracts for difference or crypto. If that is
+  the problem, name them in `domains.deny`, for example `*.robinhood.com`.
+- **The list is short and not complete.** It has well-known names, chosen by hand in December 2026 and mostly in English.
+  Nobody has counted how many such sites exist. New ones appear every week, and some brokers change their address often.
+  ThinkMarkets and STARTRADER are missing because no page could be read that confirms what they offer.
+- **`gambling` is a separate choice.** Its list also has 10 of the 159 names, such as pump.fun and Pocket Option.
+- **Apps** are not closed (#262, and #319 for phones). One whose servers are on the list may stop working, which nobody
+  has measured.
 
 ### Firewall checks and DNS routing
 

@@ -8,7 +8,29 @@ import vm from "node:vm";
 
 import { grantText, newSigner } from "./signing.mjs";
 
+/** Lets everything run that waits for nothing outside of JavaScript. The browser's stand-in answers at once. */
 const settled = () => new Promise((resolve) => setImmediate(resolve));
+
+/** How many calls of WebCrypto are under way. They run on other threads, which may get no processor for a while. */
+let cryptoCalls = 0;
+for (const name of ["importKey", "verify", "digest"]) {
+  const call = crypto.subtle[name];
+  crypto.subtle[name] = async (...args) => {
+    cryptoCalls += 1;
+    try {
+      return await call.apply(crypto.subtle, args);
+    } finally {
+      cryptoCalls -= 1;
+    }
+  };
+}
+
+/** Waits until the extension has checked every signature, and has done what follows from that. */
+async function checked() {
+  do {
+    await settled();
+  } while (cryptoCalls > 0);
+}
 
 const event = () => {
   const listeners = [];
@@ -27,6 +49,10 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
   const redirects = [];
   const frameMessages = [];
   const ports = [];
+  const timers = [];
+  // The extension gives the daemon a limited time to answer. Here it is over when a test says so, however slow the
+  // computer is.
+  globalThis.setTimeout = (cb) => void timers.push(cb);
   const chrome = {
     runtime: {
       getURL: (path) => `chrome-extension://vigil/${path}`,
@@ -75,6 +101,8 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
     redirects,
     frameMessages,
     ports,
+    /** Ends the time that the daemon has to answer. */
+    endWait: () => timers.splice(0).forEach((cb) => cb()),
     async answer(items, error) {
       chrome.runtime.lastError = error ? { message: error } : undefined;
       reads.shift()(items);
@@ -231,13 +259,20 @@ function signedGrant(scope, changes = {}, signer = ally) {
 }
 const SITE = { type: "allow_domain", value: "*.denied.test" };
 
-/** Checking signatures takes the browser more than one turn. */
-const checked = () => new Promise((resolve) => setTimeout(resolve, 30));
-
 /** What becomes of a page: the reason why it is blocked, or null. */
 async function judge(browser, url = DENIED) {
   const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url });
   return blockedUrl && new URL(blockedUrl).searchParams.get("reason");
+}
+
+/** The same for a page that waits for a daemon that does not answer. */
+async function judgeWithoutAnswer(browser, url) {
+  let isJudged = false;
+  const reason = judge(browser, url).finally(() => (isJudged = true));
+  await settled();
+  assert.equal(isJudged, false, "the page waits for the daemon");
+  browser.endWait();
+  return reason;
 }
 
 async function sendFromDaemon(browser, grants, time = server.signTime("dev_1", now()), uses = {}) {
@@ -364,11 +399,11 @@ test("a policy that the ally signed turns searches off, and stays when the daemo
 
   await sendPolicy(browser, null);
   browser.ports.at(-1).onDisconnect.fire();
-  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+  assert.equal(await judgeWithoutAnswer(browser, IMAGES), "image_search_deny");
 
   const second = await startBackground({ local: browser.local });
   await second.answer(KEYS);
-  assert.equal(await judge(second, IMAGES), "image_search_deny", "before the daemon answers");
+  assert.equal(await judgeWithoutAnswer(second, IMAGES), "image_search_deny", "before the daemon answers");
   await sendPolicy(second, ally.signRules({ version: 2, block_video_search: true }));
   assert.equal(await judge(second, IMAGES), null);
   assert.equal(await judge(second, VIDEOS), "video_search_deny");
@@ -408,7 +443,7 @@ test("with a user in the managed settings, only a policy for them counts", async
   const second = await startBackground({ local });
   await second.answer(settings);
   second.ports[0].onDisconnect.fire();
-  assert.equal(await judge(second, IMAGES), null);
+  assert.equal(await judgeWithoutAnswer(second, IMAGES), null);
   await sendPolicy(second, ally.signRules({ block_image_search: true }));
   assert.equal(await judge(second, IMAGES), "image_search_deny");
 });
@@ -450,7 +485,7 @@ test("stored rules count only for the keys that they were checked with", async (
     const browser = await startBackground({ local: { vigil_signed_rules: rules } });
     await browser.answer(KEYS);
     browser.ports[0].onDisconnect.fire();
-    assert.equal(await judge(browser, IMAGES), reason, JSON.stringify(rules));
+    assert.equal(await judgeWithoutAnswer(browser, IMAGES), reason, JSON.stringify(rules));
   }
 });
 
@@ -462,6 +497,7 @@ const sendUses = (browser, uses, grants = [once()]) =>
 test("a single-use grant begins with the first page that needs it, and lasts an hour", async () => {
   const browser = await startBackground();
   await browser.answer(RULES);
+  const earliest = now();
   await sendUses(browser, {});
   assert.equal(await judge(browser, "https://docs.rs/"), null);
   await browser.ask({ type: "vigil:get_safe_mode_selectors", host: "www.denied.test" });
@@ -469,10 +505,11 @@ test("a single-use grant begins with the first page that needs it, and lasts an 
 
   const pages = [judge(browser), judge(browser, "https://other.denied.test/")];
   assert.deepEqual(await Promise.all(pages), [null, null]);
+  const latest = now();
   const [[id, end]] = browser.local.vigil_grant_uses;
   assert.deepEqual(browser.ports[0].sent, [{ use: "grt_test", until: end }]);
   assert.equal(id, "grt_test");
-  assert.ok(Math.abs(end - now() - HOUR) <= 2);
+  assert.ok(earliest + HOUR <= end && end <= latest + HOUR, `${earliest} ${end} ${latest}`);
 
   // After a restart of the worker, the daemon has not heard of the use and is told again.
   const second = await startBackground({ local: browser.local });
@@ -579,9 +616,11 @@ test("a grant needs a recent time that the server signed", async () => {
 test("the time that was reached is kept across restarts of the worker", async () => {
   const first = await startBackground();
   await first.answer(RULES);
+  const earliest = now();
   await sendFromDaemon(first, []);
   const reached = first.local.vigil_time;
-  assert.ok(Math.abs(reached - now()) <= 1);
+  const latest = now();
+  assert.ok(earliest <= reached && reached <= latest, `${earliest} ${reached} ${latest}`);
 
   const second = await startBackground();
   second.local.vigil_time = reached + 1000;
@@ -814,11 +853,10 @@ test("active-tab time is kept per domain, and stops while idle or unfocused", as
   try {
     const browser = await startBackground();
     const { chrome, browserState } = browser;
-    const wait = () => new Promise((resolve) => setTimeout(resolve, 10));
     const visit = async (url) => {
       browserState.window.tabs = [{ active: false, url: "https://other.example.com/" }, { active: true, url }];
       chrome.tabs.onActivated.fire({ tabId: 1 });
-      await wait();
+      await settled();
     };
     const domains = () =>
       Object.fromEntries(
@@ -831,24 +869,24 @@ test("active-tab time is kept per domain, and stops while idle or unfocused", as
     await visit("https://www.example.com/private/page?q=term");
     now += 60_000;
     chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
-    await wait();
+    await settled();
     now += 30_000;
     await visit("https://www.chase.com/accounts");
     now += 10_000;
     browserState.idle = "idle";
     chrome.idle.onStateChanged.fire("idle");
-    await wait();
+    await settled();
     now += 600_000;
     browserState.idle = "active";
     chrome.idle.onStateChanged.fire("active");
-    await wait();
+    await settled();
     now += 20_000;
     browserState.window.focused = false;
     chrome.windows.onFocusChanged.fire(-1);
-    await wait();
+    await settled();
     now += 600_000;
     chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
-    await wait();
+    await settled();
 
     assert.deepEqual(domains(), { "example.com": 90_000, finance: 30_000 });
     assert.doesNotMatch(JSON.stringify(browser.local), /chase|private|term/);
