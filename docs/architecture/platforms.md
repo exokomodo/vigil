@@ -940,7 +940,10 @@ started it.
 On 2026-12-26 these ten were tried headless with the real daemon, the real helper and the files of
 `print-extension-setup`, all at the same time. The daemon counted each as connected: Vivaldi 8.3.4191.64,
 Opera 142.0.6098.63, Whale 5.41.429.7, Helium 0.23.4.1, Ungoogled Chromium 159.0.8154.112, Thorium 138.0.7204.303,
-LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6. The names of their processes were read then too.
+LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6. Another run
+left out the file that names the helper for Thorium and the one for Whale. After five minutes Thorium was missing the
+extension, and the others still had it. Whale did too, because without a file of its own it reads the one in
+`/etc/opt/chrome`.
 
 **Build.** Browsers load the committed files in `browser-ext/dist/`, so no build is needed to use it.
 Running the tests needs only Node.js 22:

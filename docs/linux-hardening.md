@@ -319,7 +319,7 @@ From then on the Moderator is told when one of these browsers [runs without the 
 - **Without the package**, install `vigil-browser-helper` from the release archive and pass its path with `--helper-path`.
 - **Snap and Flatpak browsers** may not start the helper. Nobody has tried that.
 - **Browsers that share a file** need the same extension ID, because the file holds one. An extension that is loaded from the same directory has the same ID in each of them. If the IDs differ, writing the file for one browser disconnects the others.
-- **To take one browser out,** remove the browser and leave a file that another installed browser shares. For the Firefox browsers that is both files. Nothing removes a file for one browser only: [a release](#7-after-a-release) removes all of them.
+- **To take one browser out,** remove the browser and leave a file that another installed browser shares. For the Firefox browsers that is both files. Whale also uses the helper file in `/etc/opt/chrome` when its own is gone. Nothing removes a file for one browser only: [a release](#7-after-a-release) removes all of them.
 - **The Debian package** neither writes nor removes these files, because they need the enrolled device and the ID.
 
 ### Today's Screen Time
