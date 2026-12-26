@@ -183,6 +183,24 @@ step "Report the denied categories that nothing blocks"
 categories() { api mod/dashboard | jq -e '.category_coverage[0].report | .list == "not_named" and (.not_blocked | index("adult"))'; }
 wait_for "the device says that no list blocks them" 40 categories
 
+step "Deliver a category list through the server"
+echo 'listed.test' >adult.txt
+vigilctl compile-lists --input adult=adult.txt --out lists.blk >lists.json
+sed -i -e 's/^policy_version = 1$/policy_version = 2/' -e 's/^policy_id = .*/policy_id = "pol_with_list"/' \
+  -e "/^\[categories\]/a list_bundle_sha256 = \"$(jq -r .payload_sha256 lists.json)\"" policy.toml
+vigilctl sign-policy --policy policy.toml --key moderator.key --category-list lists.blk --out policy.json >/dev/null 2>&1
+resolves "${proxy}" listed.test || fail "the listed name was blocked before there was a list"
+[[ $(api mod/policies -d @policy.json | jq .policy.version) == 2 ]] || fail "the second policy was not stored"
+seq=$(device last_heartbeat_seq)
+wait_for "the device goes on reporting" 30 heartbeat_after "$((seq + 1))"
+[[ $(device active_policy_version) == 1 ]] || fail "the device applied a policy without its list"
+resolves "${proxy}" ordinary.test || fail "the device blocks everything while it waits for the list"
+ok "it keeps the old policy until the list is there"
+api "mod/users/${user}/category-lists" --data-binary @lists.blk >/dev/null
+blocks_listed() { [[ $(device active_policy_version) == 2 ]] && ! resolves "${proxy}" listed.test; }
+wait_for "it fetches the list and applies the new policy" 90 blocks_listed
+resolves "${proxy}" ordinary.test || fail "the list blocks a name that it does not have"
+
 step "Notice and repair removed firewall rules"
 nft delete table inet vigil
 wait_for "the server has a FIREWALL_RULE_TAMPER event" 15 event FIREWALL_RULE_TAMPER

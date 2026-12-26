@@ -136,6 +136,11 @@ async fn limits_outside_the_bounds_are_refused() {
         assert!(error.contains("apps.limits[0]"), "{field}: {error}");
         assert!(error.contains(field), "{field}: {error}");
     }
+    let mut policy = starter(StarterProfileKind::Strict, 1);
+    policy.categories.list_bundle_sha256 = Some("newest".to_owned());
+    let (status, body) = h.publish(&policy).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("list_bundle_sha256"), "{body}");
     // Nothing was stored, so the first valid version is accepted.
     assert_eq!(
         h.publish(&starter(StarterProfileKind::Strict, 1)).await.0,

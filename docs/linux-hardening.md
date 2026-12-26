@@ -161,13 +161,14 @@ sudo chattr +i /etc/resolv.conf
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
    ```
 
-2. **Install the file** where the daemon looks for it. The Protected User should not be able to read it, because it names the sites to avoid, or to change it:
+2. **Upload the list** to the server, for this user, from the machine that has the file. `$TOKEN` is the Moderator's session token:
 
    ```sh
-   sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
+   curl -fsS "$VIGIL/api/v1/mod/users/$USER_ID/category-lists" -H "Authorization: Bearer $TOKEN" \
+     --data-binary @lists.blk
    ```
 
-   `vigil-daemon run --category-list <path>` reads another path.
+   The devices fetch it from there. They use it only if its digest is the one in the signed policy, so the server cannot give them another. Behind nginx, `client_max_body_size` has to allow the size, as in [self-hosting.md](./self-hosting.md#nginx).
 
 3. **Put the digest in the policy**, raise `policy_version`, then sign and publish it. The digest is the `payload_sha256` that `fetch-lists` or `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
 
@@ -179,9 +180,15 @@ sudo chattr +i /etc/resolv.conf
 
    Sign it with `--category-list lists.blk`. `vigilctl sign-policy` then warns about every denied category that has no sites in the list, and if the digest is that of another list.
 
-To change the list, install the new file first and publish the new digest right after. The daemon keeps the old list in memory until the new policy arrives and needs no restart. If it restarts in between, it treats the new file as the wrong one.
+To change the list, do the same again. **A new policy waits until its list is on the device.** Until then the old policy and its list stay in force, and the console shows that the device has the old version. If the list cannot be fetched twice in a row, for example because nobody uploaded it, the device reports `FIREWALL_RULE_TAMPER` with the problem `not_delivered`, again every day, and goes on trying once a minute.
 
-**If the daemon has no list with that digest**, it blocks every site that the policy does not allow by name, except the `vigil-server` host, and reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER` with the reason `blocklist_missing`. Time servers and software updates are blocked too. Once the right file is in place, the daemon picks it up within 15 seconds. Add the `vigil-server` host to `domains.allow`, so that an entry in the list cannot cut the daemon off from it. [platforms.md](./architecture/platforms.md#category-lists) has the exact rules.
+**Without the server**, copy the file to the device instead. The Protected User should not be able to read it, because it names the sites to avoid, or to change it. `vigil-daemon run --category-list <path>` reads another path:
+
+```sh
+sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
+```
+
+**If the daemon has no older policy to go by, or the list of the one in force is gone**, it blocks every site that the policy does not allow by name, except the `vigil-server` host, and reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER` with the reason `blocklist_missing`. Time servers and software updates are blocked too. Once the right file is in place, the daemon picks it up within 15 seconds. Add the `vigil-server` host to `domains.allow`, so that an entry in the list cannot cut the daemon off from it. [platforms.md](./architecture/platforms.md#category-lists) has the exact rules.
 
 #### Recommended lists
 

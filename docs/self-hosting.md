@@ -257,6 +257,9 @@ server {
     access_log /var/log/nginx/vigil.log vigil;
     error_log /var/log/nginx/vigil-error.log crit;
 
+    # Lists of sites to block are larger than nginx accepts by default.
+    client_max_body_size 64m;
+
     add_header Strict-Transport-Security "max-age=31536000" always;
 
     location /dns-query {
