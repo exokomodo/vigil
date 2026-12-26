@@ -10,6 +10,7 @@ import { type BlockChoice, blockChoicesHtml, inPlainWords, rememberChoices } fro
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
+import { type RunningApproval, runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { looksLikeVigilKey } from "./key-text.js";
@@ -194,6 +195,7 @@ interface DashboardResponse {
   category_coverage?: CategoryCoverage[];
   limit_enforcement?: LimitEnforcement[];
   pending_requests: AccessRequestSummary[];
+  running_approvals: RunningApproval[];
   recent_events: EventSummary[];
   events_not_shown: number;
   severe_events_not_shown: number;
@@ -449,6 +451,11 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.limit_enforcement ?? []
     );
     renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
+    byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
+      data.running_approvals,
+      data.devices,
+      Date.now() / 1000
+    );
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     publishRules.show(data.moderator_id, users, data.devices);
@@ -517,6 +524,9 @@ function renderModeratorUnavailable(): void {
     "Could not load devices."
   );
   byId<HTMLDivElement>("requests-list").innerHTML = mutedText("Could not load access requests.");
+  byId<HTMLDivElement>("approvals-list").innerHTML = mutedText(
+    "Could not load approvals, so it is unknown whether the devices have them."
+  );
   byId<HTMLTableSectionElement>("events-tbody").innerHTML = mutedRow(
     5,
     "Could not load tamper events."

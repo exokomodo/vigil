@@ -210,8 +210,10 @@ char *vigil_ffi_settle_failed_heartbeat(const char *request_json);
  * heartbeat, with its status.
  * The first answer after a restart can set trusted time back, if the wall clock was ahead. data.grant_uses then ends
  * sooner, so save it with the clock. End everything else that you timed by trusted time data.set_back_secs sooner.
- * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, grant_uses }
- * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, grant_uses, set_back_secs, + the data of check_clock }
+ * Send the next heartbeat after data.next_heartbeat_sec. heartbeat_interval_sec is the one of the verified policy, and
+ * the server can only shorten it.
+ * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, next_heartbeat_sec, grant_uses, set_back_secs, + the data of check_clock }
  */
 char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 

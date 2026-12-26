@@ -6,7 +6,7 @@ mod common;
 
 use std::cell::Cell;
 
-use common::{Link, T0, UPTIME, World};
+use common::{ALLY, Link, T0, UPTIME, World};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use vigil_core::{
@@ -318,6 +318,53 @@ async fn an_unreadable_grant_is_reported_once_and_stops_no_other() {
     let report = agent.send_heartbeat(uptime + 60, now).await;
     assert!(report.expect("heartbeat").unenrolled);
     assert_eq!(world.device(&device_id).deadman_state, "unenrolled");
+}
+
+#[tokio::test]
+async fn the_ally_of_a_request_sees_whether_the_device_fetched_or_refused_the_grant() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let device_id = agent.device_id().to_owned();
+    let mut uptime = UPTIME;
+    let mut heartbeat = async |world: &World| {
+        uptime += 60;
+        let now = world.clock.advance(60);
+        let report = agent.send_heartbeat(uptime, now).await.expect("heartbeat");
+        (now, report.next_heartbeat_sec)
+    };
+    assert_eq!(heartbeat(&world).await.1, None);
+
+    let good = World::unsigned_grant(
+        &device_id,
+        "grt_good",
+        GrantScope::AllowDomain("docs.example".to_owned()),
+    );
+    let forged = World::unsigned_grant(&device_id, "grt_forged", GrantScope::PauseFiltering);
+    world.ask(&device_id, "grt_good");
+    world.ask(&device_id, "grt_forged");
+    assert_eq!(heartbeat(&world).await.1, Some(60));
+    for (grant, signer) in [
+        (&good, &world.moderator),
+        (&forged, &ModeratorKeypair::generate()),
+    ] {
+        let envelope = sign_grant(grant, signer).expect("sign");
+        world.approve_request(&grant.grant_id, grant.clone(), envelope);
+    }
+    let pickup = |request: &str| {
+        let found = world.state.db.find_assigned_request(request, ALLY);
+        let granted = found.expect("read").expect("request").granted;
+        let granted = granted.expect("granted");
+        (granted.fetched_at, granted.refused_at)
+    };
+    assert_eq!(pickup("grt_good"), (None, None));
+
+    let (fetched, _) = heartbeat(&world).await;
+    // The refusal is queued now, and goes out with the next heartbeat.
+    assert_eq!(pickup("grt_forged"), (Some(fetched), None));
+    let (refused, _) = heartbeat(&world).await;
+    assert_eq!(pickup("grt_good"), (Some(fetched), None));
+    assert_eq!(pickup("grt_forged"), (Some(fetched), Some(refused)));
 }
 
 /// Sign `grant` with a scope that does not exist in this version.

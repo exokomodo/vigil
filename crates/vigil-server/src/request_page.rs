@@ -11,18 +11,50 @@ use vigil_core::GrantScope;
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_moderator, record_view};
-use crate::db::{AccessRequestRecord, RecordKind, is_acting_role};
+use crate::db::{AccessRequestRecord, ApprovedRequest, RecordKind, StoredApproval, is_acting_role};
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/v1/mod/requests/{id}", get(mod_get_request))
 }
 
-/// What an approval allowed. It can be less than the request asked for.
+/// What an approval allowed, which can be less than the request asked for, and whether the device has it.
 #[derive(Debug, Serialize)]
 struct GrantedAccess {
     /// `None` if this server cannot read the stored scope.
     scope: Option<GrantScope>,
     expires_at: u64,
+    /// When the device first fetched the grant. `None` means that this server has not seen it happen.
+    fetched_at: Option<u64>,
+    /// When the device reported that it does not apply the grant. An older one can refuse a grant without
+    /// saying which one it was, and this stays `None`.
+    refused_at: Option<u64>,
+}
+
+impl From<StoredApproval> for GrantedAccess {
+    fn from(stored: StoredApproval) -> Self {
+        Self {
+            scope: serde_json::from_str(&stored.scope_json).ok(),
+            expires_at: stored.expires_at,
+            fetched_at: stored.fetched_at,
+            refused_at: stored.refused_at,
+        }
+    }
+}
+
+/// An approved request whose grant has not ended, for the dashboard.
+#[derive(Debug, Serialize)]
+pub(crate) struct RunningApproval {
+    request: AccessRequestRecord,
+    granted: GrantedAccess,
+}
+
+impl From<ApprovedRequest> for RunningApproval {
+    fn from(approved: ApprovedRequest) -> Self {
+        Self {
+            request: approved.request,
+            granted: approved.granted.into(),
+        }
+    }
 }
 
 #[derive(Debug, Serialize)]
@@ -30,6 +62,8 @@ struct RequestPageResp {
     request: AccessRequestRecord,
     user_name: String,
     device_name: String,
+    /// When the device last sent a heartbeat.
+    device_last_seen: Option<u64>,
     /// The moderator who is signed in.
     moderator_id: String,
     /// Whether their role lets them answer. The route that takes the answer checks it again.
@@ -59,11 +93,9 @@ async fn mod_get_request(
         request: found.request,
         user_name: found.user_name,
         device_name: found.device_name,
+        device_last_seen: found.device_last_seen,
         moderator_id: moderator.id,
         may_answer: is_acting_role(&found.role),
-        granted: found.granted.map(|(scope_json, expires_at)| GrantedAccess {
-            scope: serde_json::from_str(&scope_json).ok(),
-            expires_at,
-        }),
+        granted: found.granted.map(Into::into),
     }))
 }

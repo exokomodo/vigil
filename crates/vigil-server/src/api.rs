@@ -15,11 +15,12 @@ use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
     BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope, HeartbeatResponse,
-    ListSources, MAX_HEARTBEAT_GRACE_SECS, MobileConfigOptions, ModeratorPublicKey, OfflineAction,
-    ProtectionTier, RemovedMedia, ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata,
-    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
-    contains_binary_data, derive_offline_secret, device_short_id, render_mobileconfig,
-    sign_server_time, starter_profile_catalog, verify_device_request, verify_grant, verify_policy,
+    ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS, MobileConfigOptions,
+    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, ReportedAnalysisState,
+    SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
+    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
+    render_mobileconfig, sign_server_time, starter_profile_catalog, verify_device_request,
+    verify_grant, verify_policy,
 };
 
 use crate::AppState;
@@ -32,8 +33,8 @@ use crate::db::{
     AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage, CheckInRecord, Database,
     DbError, DeviceEventOutcome, DeviceRecord, LimitEnforcement, ModeratorAssignment,
     ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord, RecordKind,
-    TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
-    is_acting_role,
+    RefusedGrant, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord, WindowSummary,
+    WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -55,6 +56,7 @@ use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
+use crate::request_page::RunningApproval;
 use crate::web;
 use crate::{time_use, usage};
 
@@ -242,6 +244,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/request-page.js", get(web::request_page_js))
         .route("/assets/request-details.js", get(web::request_details_js))
         .route("/assets/server-request.js", get(web::server_request_js))
+        .route("/assets/grant-pickup.js", get(web::grant_pickup_js))
         .route("/assets/elements.js", get(web::elements_js))
         // Health & starter profiles catalog
         .route("/api/v1/health", get(health))
@@ -975,6 +978,8 @@ struct DashboardResp {
     users: Vec<AssignedUserRecord>,
     devices: Vec<DeviceRecord>,
     pending_requests: Vec<AccessRequestRecord>,
+    /// Requests whose approval still runs, with what became of the grant.
+    running_approvals: Vec<RunningApproval>,
     recent_events: Vec<TamperEventRecord>,
     /// Events that `recent_events` leaves out.
     events_not_shown: u64,
@@ -1015,6 +1020,8 @@ async fn mod_dashboard(
         }
     }
 
+    let running_approvals = state.db.list_running_approvals(&moderator.id, now)?;
+    let running_approvals = running_approvals.into_iter().map(Into::into).collect();
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
     let browser_coverage = state.db.browser_coverage(&devices)?;
     let category_coverage = state.db.category_coverage(&devices)?;
@@ -1026,6 +1033,7 @@ async fn mod_dashboard(
         users,
         devices,
         pending_requests,
+        running_approvals,
         recent_events: events.shown,
         events_not_shown: events.not_shown,
         severe_events_not_shown: events.severe_not_shown,
@@ -2379,6 +2387,10 @@ async fn device_heartbeat(
     send_alerts(&state, &device.user_id, &alerts).await;
     let usage_schema_version = usage::store_reported(&state, &device.id, usage, now);
 
+    let next_heartbeat_sec = state
+        .db
+        .awaits_answer(&device.id, now)?
+        .then_some(MIN_ASKED_HEARTBEAT_SECS);
     let active_grants = state.db.list_active_grants(&device.id, now)?;
     let pending_grant_ids = active_grants.into_iter().map(|g| g.id).collect();
     let server_time_sig = sign_server_time(
@@ -2398,6 +2410,7 @@ async fn device_heartbeat(
         reads_extension_reports: true,
         reads_category_reports: true,
         reads_limit_reports: true,
+        next_heartbeat_sec,
     }))
 }
 
@@ -2531,13 +2544,26 @@ async fn device_active_grants(
 ) -> Result<Json<ActiveGrantsResp>, ApiError> {
     let device = authenticate_device_request(&state, &headers, "GET", uri.path(), &[])?;
     let now = state.clock.now_unix_ts();
-    let grants = state
-        .db
-        .list_active_grants(&device.id, now)?
-        .into_iter()
-        .filter(|g| !is_single_signature_release(&g.scope_json))
-        .map(|g| g.to_envelope())
-        .collect();
+    // Recorded before the answer is sent. If that fails, the device gets an error and asks again.
+    let grants = state.db.in_transaction(|tx| {
+        let mut grants = tx.list_active_grants(&device.id, now)?;
+        grants.retain(|g| !is_single_signature_release(&g.scope_json));
+        for grant in &grants {
+            if tx.record_grant_fetch(&grant.id, now)? {
+                // Whoever signs a grant chooses its ID, so the ID is not the target of the entry.
+                tx.append_audit_log(
+                    "device",
+                    &device.id,
+                    "GRANT_FETCHED",
+                    Some(&device.id),
+                    &serde_json::json!({ "grant_id": grant.id }),
+                    now,
+                )?;
+            }
+        }
+        Ok::<_, ApiError>(grants)
+    })?;
+    let grants = grants.iter().map(UnlockGrantRecord::to_envelope).collect();
     Ok(Json(ActiveGrantsResp {
         grants,
         server_unix_ts: now,
@@ -2801,6 +2827,10 @@ fn ingest_device_event(
         }
     }
 
+    if let Some(refused) = refused_grant(reported) {
+        tx.record_grant_refusal(&device.id, &refused, now)?;
+    }
+
     if malformed_content {
         tx.append_audit_log(
             "device",
@@ -2835,6 +2865,20 @@ fn ingest_device_event(
             &AlertDetails::None,
         )
     }))
+}
+
+/// The grant that a device says it did not apply, if `event` is such a report and says which one.
+fn refused_grant(event: &TelemetryEvent) -> Option<RefusedGrant<'_>> {
+    let text = |field: &str| event.metadata.get(field).and_then(|value| value.as_str());
+    if event.kind != TamperEventKind::PolicyRollbackAttempt
+        || text("reason") != Some("grant_not_applied")
+    {
+        return None;
+    }
+    // An older daemon names a grant only if its ally signed it, and sends no digest.
+    text("grant_payload_sha256")
+        .map(RefusedGrant::PayloadSha256)
+        .or_else(|| text("grant_id").map(RefusedGrant::Id))
 }
 
 /// Whether a stored grant is a release from an earlier version, which had one signature.

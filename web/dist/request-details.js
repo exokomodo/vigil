@@ -1,5 +1,6 @@
 // Puts one access request and its answer into words. Names, sites and reasons come from the person who asks,
 // so the page shows everything here as plain text.
+import { pickup } from "./grant-pickup.js";
 import { readScope, wholeSiteName } from "./grant-text.js";
 import { localTime, scopeText } from "./readable.js";
 /** The ID in the address of the page, or null if the address has none. */
@@ -52,13 +53,11 @@ export function answerLines(opened, nowSecs) {
         return [`Vigil does not know the state "${request.status}" of this request.`, answered];
     if (granted === null)
         return ["Approved. It is unknown for how long.", answered];
-    if (granted.expires_at <= nowSecs) {
-        return [`Approved until ${localTime(granted.expires_at)}. That time is over.`, grantedText(granted), answered];
-    }
+    const over = granted.expires_at <= nowSecs ? " That time is over." : "";
     return [
-        `Approved until ${localTime(granted.expires_at)}.`,
+        `Approved until ${localTime(granted.expires_at)}.${over}`,
         grantedText(granted),
-        "The device gets it at its next check-in. This page cannot see whether it already has.",
+        pickup(granted, opened.device_last_seen, nowSecs).text,
         answered,
     ];
 }

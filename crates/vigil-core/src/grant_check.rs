@@ -1,6 +1,10 @@
 //! Whether a device takes a grant that the server handed over, and whether the grant can still be used.
 
-use crate::crypto::{CryptoError, ModeratorPublicKey, SignedEnvelope, VerifiedGrant, verify_grant};
+use sha2::{Digest, Sha256};
+
+use crate::crypto::{
+    CryptoError, ModeratorPublicKey, SignedEnvelope, VerifiedGrant, hex_encode, verify_grant,
+};
 use crate::grant_use::{GrantUse, GrantUses, records_use};
 use crate::policy::{GrantScope, UnlockGrant};
 
@@ -49,19 +53,27 @@ impl GrantRefusal {
         }
     }
 
-    /// The metadata of the event that reports the refusal, or `None` if there is nothing to report.
+    /// The metadata of the event that reports the refusal of `entry`, or `None` if there is nothing to report.
+    ///
+    /// The digest of the payload says which text it was, because without a good signature nothing in it can be
+    /// believed, not even its ID.
     ///
     /// No event kind names this. `POLICY_ROLLBACK_ATTEMPT` is the closest: rules arrived that the device refused.
     #[must_use]
-    pub fn report(&self) -> Option<serde_json::Value> {
+    pub fn report(&self, entry: &serde_json::Value) -> Option<serde_json::Value> {
         if matches!(self, Self::AnotherDevice) {
             return None;
         }
         let grant_id = self.signed_grant_id();
+        let payload_sha256 = entry
+            .get("payload_jcs")
+            .and_then(serde_json::Value::as_str)
+            .map(payload_sha256_hex);
         Some(serde_json::json!({
             "reason": "grant_not_applied",
             "signed_by_moderator": grant_id.is_some(),
             "grant_id": grant_id,
+            "grant_payload_sha256": payload_sha256,
             "error": self.to_string(),
         }))
     }
@@ -100,6 +112,10 @@ pub fn check_device_grant(
         return Err(GrantRefusal::AnotherDevice);
     }
     Ok((verified, envelope))
+}
+
+fn payload_sha256_hex(payload: &str) -> String {
+    hex_encode(&Sha256::digest(payload.as_bytes()))
 }
 
 fn grant_id_in(signed_payload: &str) -> String {
@@ -204,7 +220,7 @@ mod tests {
 
         let other = check_device_grant(&good, pinned, "dev_other").expect_err("another device");
         assert!(matches!(other, GrantRefusal::AnotherDevice));
-        assert_eq!(other.report(), None);
+        assert_eq!(other.report(&good), None);
 
         let stranger = entry(&site(), &ModeratorKeypair::generate());
         // The key ID is not signed, so it may name the pinned key.
@@ -220,12 +236,17 @@ mod tests {
         for refused in [stranger, disguised, changed] {
             let refusal = check_device_grant(&refused, pinned, "dev_check").expect_err("refused");
             assert!(matches!(refusal, GrantRefusal::NotSigned(_)));
-            let report = refusal.report().expect("reported");
+            let report = refusal.report(&refused).expect("reported");
             assert_eq!(report["signed_by_moderator"], false);
             assert_eq!(report["grant_id"], serde_json::Value::Null);
+            let payload = refused["payload_jcs"].as_str().expect("payload");
+            assert_eq!(report["grant_payload_sha256"], payload_sha256_hex(payload));
         }
-        let refusal = check_device_grant(&serde_json::json!({}), pinned, "dev_check");
-        assert!(matches!(refusal, Err(GrantRefusal::NotAnEnvelope(_))));
+        let empty = serde_json::json!({});
+        let refusal = check_device_grant(&empty, pinned, "dev_check").expect_err("no envelope");
+        assert!(matches!(refusal, GrantRefusal::NotAnEnvelope(_)));
+        let report = refusal.report(&empty).expect("reported");
+        assert_eq!(report["grant_payload_sha256"], serde_json::Value::Null);
     }
 
     #[test]
@@ -235,7 +256,10 @@ mod tests {
         let refusal = check_device_grant(&release, moderator.public_key(), "dev_check")
             .expect_err("one signature releases nothing");
         assert_eq!(refusal.signed_grant_id(), Some("grt_check"));
-        assert_eq!(refusal.report().expect("reported")["grant_id"], "grt_check");
+        assert_eq!(
+            refusal.report(&release).expect("reported")["grant_id"],
+            "grt_check"
+        );
 
         let mut unknown = serde_json::json!(site());
         unknown["scope"] = serde_json::json!({ "type": "from_the_future" });

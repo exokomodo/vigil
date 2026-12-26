@@ -222,7 +222,9 @@ A device fetches active grants from `GET /api/v1/grants/active` when a heartbeat
 pending grant IDs. It verifies each one against the pinned moderator key and skips those for another
 device. A grant that it cannot verify or read, such as one with a scope from a newer version, does not affect
 the others. The daemon reports it once, as a `POLICY_ROLLBACK_ATTEMPT` with the reason `grant_not_applied`,
-because no event kind says exactly that. The metadata tells whether the moderator signed it. A policy that cannot
+because no event kind says exactly that. The metadata tells whether the moderator signed it, and has the SHA-256 of the
+payload as received (`grant_payload_sha256`), so that the server can tell
+[which grant was refused](./server.md#whether-the-device-has-the-grant). A policy that cannot
 be applied does not hold back the grants either.
 
 The server has a `revoked_at` column, but no route sets it.
@@ -686,8 +688,13 @@ journal that does not verify is refused with 409 and nothing in it is stored. Wh
 ## Server time anchor
 
 The heartbeat response (`HeartbeatResponse`) contains `server_unix_ts`, `latest_policy_version`,
-`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_category_reports`, `reads_limit_reports` and a server signature over the device ID, time and policy version. The enrollment
-response carries the same kind of signature.
+`pending_grant_ids`, `usage_schema_version`, `reads_browser_reports`, `reads_extension_reports`, `reads_category_reports`, `reads_limit_reports`, sometimes `next_heartbeat_sec`, and a server signature over the device ID, time and policy
+version. The enrollment response carries the same kind of signature.
+
+`next_heartbeat_sec` is the server's wish for [a sooner heartbeat](./server.md#dead-mans-switch). The signature does not
+cover it. `next_heartbeat_wait` in `vigil-core` therefore lets it only shorten the usual wait, and never below 60 seconds.
+Rules that ask for more frequent heartbeats than that still count. A server that has no wish leaves the field out, as older
+ones do, and an older daemon ignores it.
 
 The device verifies it with the server key it received at enrollment, then re-anchors its
 `ClockGuard` (`crates/vigil-core/src/clock.rs`), through `DeviceClock` in `device_clock.rs`. The guard works out

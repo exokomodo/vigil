@@ -23,7 +23,9 @@ use vigil_daemon::{
     NftablesConfig, StateError, StateStore, UpstreamResolver,
 };
 use vigil_server::clock::{ManualServerClock, ServerClock as _};
-use vigil_server::db::{Database, DeviceRecord, PolicyRecord, UnlockGrantRecord};
+use vigil_server::db::{
+    AccessRequestRecord, Database, DeviceRecord, PolicyRecord, UnlockGrantRecord,
+};
 use vigil_server::deadman::{spawn_deadman_scheduler, update_gap_ledger};
 use vigil_server::keys::{KeySource, open_database};
 use vigil_server::notify::AlertDispatcher;
@@ -317,7 +319,43 @@ impl World {
 
     /// Store `envelope` as the signed form of `grant`, whether it is or not.
     pub fn store_grant(&self, grant: UnlockGrant, envelope: SignedEnvelope) {
-        let record = UnlockGrantRecord {
+        let record = Self::grant_record(grant, envelope);
+        self.state.db.insert_unlock_grant(&record).expect("grant");
+    }
+
+    /// Store an open request for the device.
+    pub fn ask(&self, device_id: &str, request_id: &str) {
+        let request = AccessRequestRecord {
+            id: request_id.to_owned(),
+            device_id: device_id.to_owned(),
+            user_id: USER.to_owned(),
+            requested_scope: "domain:docs.example".to_owned(),
+            requested_ttl_s: 600,
+            user_reason: "test".to_owned(),
+            status: "pending".to_owned(),
+            resolved_by: None,
+            grant_id: None,
+            created_at: T0,
+            resolved_at: None,
+        };
+        self.state
+            .db
+            .create_access_request(&request)
+            .expect("request");
+    }
+
+    /// Approve an open request with `envelope`, whether it is the signed form of `grant` or not.
+    pub fn approve_request(&self, request_id: &str, grant: UnlockGrant, envelope: SignedEnvelope) {
+        let record = Self::grant_record(grant, envelope);
+        let approved = self
+            .state
+            .db
+            .in_transaction(|tx| tx.approve_access_request(request_id, &record, T0));
+        approved.expect("approve");
+    }
+
+    fn grant_record(grant: UnlockGrant, envelope: SignedEnvelope) -> UnlockGrantRecord {
+        UnlockGrantRecord {
             id: grant.grant_id,
             device_id: grant.device_id,
             moderator_id: ALLY.to_owned(),
@@ -330,8 +368,7 @@ impl World {
             signature_b64: envelope.signature_ed25519,
             revoked_at: None,
             created_at: T0,
-        };
-        self.state.db.insert_unlock_grant(&record).expect("grant");
+        }
     }
 
     /// The keys of both moderators, as pinned at enrollment.

@@ -164,6 +164,7 @@ async fn a_moderator_of_the_user_sees_the_request_and_the_user_sees_that_they_di
         assert_eq!(opened["moderator_id"], moderator);
         assert_eq!(opened["may_answer"], may_answer);
         assert_eq!(opened["granted"], Value::Null);
+        assert_eq!(opened["device_last_seen"], Value::Null);
     }
     let sam = Some(SAM.to_owned());
     let mut views = h.views();
@@ -226,6 +227,8 @@ async fn an_approval_for_less_than_was_asked_shows_what_it_allowed() {
         json!({
             "scope": { "type": "allow_domain", "value": "example.com" },
             "expires_at": T0 + 600,
+            "fetched_at": null,
+            "refused_at": null,
         })
     );
 }

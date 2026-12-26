@@ -5,6 +5,7 @@
 //! bytes, the caller signs them, and a second one checks the signature against the public key before it is used.
 
 use std::ffi::c_char;
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use vigil_core::{
@@ -13,8 +14,8 @@ use vigil_core::{
     HeartbeatResponse, ModeratorPublicKey, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
     SignedEnvelope, TamperEventKind, TelemetrySeverity, UnlockGrant, attach_heartbeat_signature,
     check_device_grant, check_grant_usable, check_release_holders, device_request_signing_message,
-    device_short_id, heartbeat_may_be_recorded, heartbeat_signing_message, records_use,
-    verify_server_time,
+    device_short_id, heartbeat_may_be_recorded, heartbeat_signing_message, next_heartbeat_wait,
+    records_use, verify_server_time,
 };
 
 use crate::{BASE64_STANDARD, FfiError, requests, run_ffi_json};
@@ -53,17 +54,18 @@ impl From<EnrollmentError> for FfiError {
     }
 }
 
-impl From<GrantRefusal> for FfiError {
-    fn from(err: GrantRefusal) -> Self {
-        let code = match &err {
+impl FfiError {
+    /// The error for a refused `envelope`, with what has to be reported about it.
+    fn refused_grant(err: &GrantRefusal, envelope: &serde_json::Value) -> Self {
+        let code = match err {
             GrantRefusal::NotAnEnvelope(_) | GrantRefusal::Unreadable { .. } => "unreadable",
             GrantRefusal::NotSigned(CryptoError::KeyIdMismatch { .. }) => "wrong_key",
             GrantRefusal::NotSigned(_) => "invalid_signature",
             GrantRefusal::SingleSignatureRelease { .. } => "needs_cosigned_release",
             GrantRefusal::AnotherDevice => "another_device",
         };
-        let mut error = Self::new(code, &err);
-        if let Some(metadata) = err.report() {
+        let mut error = Self::new(code, err);
+        if let Some(metadata) = err.report(envelope) {
             error.tamper_kind = Some(TamperEventKind::PolicyRollbackAttempt);
             error.tamper_severity = Some(TelemetrySeverity::HighTamper);
             error.tamper_metadata = Some(metadata);
@@ -321,6 +323,8 @@ struct VerifyHeartbeatAnswerRequest {
     answered_after_secs: u64,
     wall_unix_ts: u64,
     active_policy_version: u64,
+    /// The wait between heartbeats that the device's verified policy sets.
+    heartbeat_interval_sec: u64,
     /// The uses that the device has saved.
     grant_uses: GrantUses,
 }
@@ -335,6 +339,8 @@ struct VerifyHeartbeatAnswerResponse {
     /// Whether the server has grants for the device.
     fetch_grants: bool,
     usage_schema_version: Option<u32>,
+    /// How long to wait before the next heartbeat. The server can only shorten the interval of the policy.
+    next_heartbeat_sec: u64,
     /// To save together with the time. Uses end sooner if time was set back.
     grant_uses: GrantUses,
     /// By how much the server's time set trusted time back.
@@ -605,6 +611,11 @@ fn handle_verify_heartbeat_answer(
         fetch_policy: req.answer.latest_policy_version > req.active_policy_version,
         fetch_grants: !req.answer.pending_grant_ids.is_empty(),
         usage_schema_version: req.answer.usage_schema_version,
+        next_heartbeat_sec: next_heartbeat_wait(
+            Duration::from_secs(req.heartbeat_interval_sec),
+            req.answer.next_heartbeat_sec,
+        )
+        .as_secs(),
         grant_uses: req.grant_uses,
         set_back_secs: anchored.set_back_secs,
         reading: ClockReading::new(req.clock, anchored.health),
@@ -613,7 +624,8 @@ fn handle_verify_heartbeat_answer(
 
 fn handle_verify_grant(req: &GrantRequest) -> Result<VerifyGrantResponse, FfiError> {
     let moderator = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)?;
-    let (verified, _) = check_device_grant(&req.envelope, &moderator, &req.device_id)?;
+    let (verified, _) = check_device_grant(&req.envelope, &moderator, &req.device_id)
+        .map_err(|err| FfiError::refused_grant(&err, &req.envelope))?;
     let active = match check_grant_usable(&verified.grant, &req.grant_uses, req.trusted_now) {
         Ok(()) => true,
         Err(GrantNotUsable::NotYetValid { .. }) => false,
@@ -637,7 +649,8 @@ fn handle_begin_grant_use(req: BeginGrantUseRequest) -> Result<BeginGrantUseResp
     }
     let mut req = req.request;
     let moderator = ModeratorPublicKey::from_base64url(&req.moderator_pk_b64)?;
-    let (verified, _) = check_device_grant(&req.envelope, &moderator, &req.device_id)?;
+    let (verified, _) = check_device_grant(&req.envelope, &moderator, &req.device_id)
+        .map_err(|err| FfiError::refused_grant(&err, &req.envelope))?;
     let grant = verified.grant;
     check_grant_usable(&grant, &req.grant_uses, req.trusted_now)?;
     if records_use(&grant) {

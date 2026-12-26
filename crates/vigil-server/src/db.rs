@@ -5,6 +5,7 @@ mod block_suggestions;
 mod category_lists;
 mod cross_check;
 mod gaps;
+mod grant_pickups;
 mod release;
 
 use std::collections::BTreeMap;
@@ -34,8 +35,9 @@ mod journal;
 mod key_checks;
 mod log_chain;
 
-pub use assigned_request::AssignedRequest;
+pub use assigned_request::{ApprovedRequest, AssignedRequest, StoredApproval};
 pub use block_suggestions::BlockSuggestionRecord;
+pub use grant_pickups::RefusedGrant;
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
@@ -1482,6 +1484,7 @@ impl Database {
         tx.execute_batch(category_lists::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
+        tx.execute_batch(grant_pickups::SCHEMA)?;
         backfill_device_pins(&tx)?;
         for step in &UPGRADES[found as usize..] {
             step(&tx)?;

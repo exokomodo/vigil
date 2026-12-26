@@ -25,6 +25,7 @@ function opened({ request = {}, ...changes } = {}) {
     user_name: "Sam",
     device_name: "Work laptop",
     moderator_id: "mod_1",
+    device_last_seen: NOW - 300,
     may_answer: true,
     granted: null,
     ...changes,
@@ -64,12 +65,18 @@ test("an open request says who can answer", () => {
   assert.match(said({ may_answer: false }), /Another ally has to do that/);
 });
 
-test("an answered request says what was allowed, and never that the device has it", () => {
+test("an answered request says what was allowed, and that the device has it only if it was seen to fetch it", () => {
   const approved = { status: "approved", resolved_by: "mod_1", resolved_at: NOW - 10 };
   const scope = { type: "allow_domain", value: "example.com" };
-  const now = said({ request: approved, granted: { scope, expires_at: NOW + 60 } });
+  const none = { fetched_at: null, refused_at: null };
+  const now = said({ request: approved, granted: { scope, expires_at: NOW + 60, ...none } });
   assert.match(now, /^Approved until .*Allowed: example\.com\. Only this exact name/);
-  assert.match(now, /cannot see whether it already has/);
+  assert.match(now, /has not fetched it yet/);
+  const fetched = { scope, expires_at: NOW + 60, fetched_at: NOW - 5, refused_at: null };
+  assert.match(said({ request: approved, granted: fetched }), /The device fetched it on/);
+  const refused = said({ request: approved, granted: { ...fetched, refused_at: NOW } });
+  assert.match(refused, /The device refused this approval/);
+  assert.doesNotMatch(refused, /fetched/);
   assert.match(now, /You answered/);
   assert.match(said({ request: approved, granted: { scope, expires_at: NOW } }), /That time is over/);
   assert.match(said({ request: { ...approved, resolved_by: "mod_2" } }), /unknown for how long.*Another ally answered/);

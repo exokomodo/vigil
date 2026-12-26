@@ -197,6 +197,8 @@ pub struct HeartbeatTickReport {
     /// Whether the next heartbeat should follow at once: the queue holds more events than one heartbeat
     /// can carry, or the clock was reported as unverified and the answer has just verified it.
     pub more_to_report: bool,
+    /// When the server would like the next heartbeat. [`vigil_core::next_heartbeat_wait`] limits it.
+    pub next_heartbeat_sec: Option<u64>,
 }
 
 /// A heartbeat that was not acknowledged.
@@ -1455,16 +1457,7 @@ impl DaemonAgent {
         let clock_health = self.check_clock(monotonic_secs, wall_unix_ts);
         let clock_tamper_detected = clock_health.is_tampered();
         let trusted_now = clock_health.trusted_now();
-        let firewall_tamper_remediated = match self.reconcile_firewall(trusted_now) {
-            Ok(remediated) => {
-                self.firewall_unreadable = false;
-                remediated
-            }
-            Err(err) => {
-                self.report_unreadable_firewall(&err, trusted_now);
-                false
-            }
-        };
+        let firewall_tamper_remediated = self.check_firewall(trusted_now);
 
         let health_flags = self.measure_health().await;
         let clock_was_unknown = !self.clock.is_confirmed();
@@ -1555,7 +1548,23 @@ impl DaemonAgent {
             unenrolled,
             more_to_report: self.has_unsent_events()
                 || (clock_was_unknown && self.clock.is_confirmed()),
+            next_heartbeat_sec: hb_resp.next_heartbeat_sec,
         })
+    }
+
+    /// Repair the firewall rules if they were changed, and return whether they were. Rules that cannot be read
+    /// are reported.
+    fn check_firewall(&mut self, now: u64) -> bool {
+        match self.reconcile_firewall(now) {
+            Ok(remediated) => {
+                self.firewall_unreadable = false;
+                remediated
+            }
+            Err(err) => {
+                self.report_unreadable_firewall(&err, now);
+                false
+            }
+        }
     }
 
     /// Note what the server reads, and forget the usage in `sent` if `answer` confirms that it stored it. `records_sent` says
@@ -1893,7 +1902,7 @@ impl DaemonAgent {
             let (verified, envelope) = match checked {
                 Ok(verified) => verified,
                 Err(refusal) => {
-                    let Some(metadata) = refusal.report() else {
+                    let Some(metadata) = refusal.report(&entry) else {
                         continue;
                     };
                     let fingerprint = sha256_hex(entry.to_string().as_bytes());

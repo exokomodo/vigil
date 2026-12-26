@@ -2,6 +2,7 @@
 //! and server-signed timestamp anchor verification (Design 0001 Sections 4.3 & 4.5).
 
 use std::fmt::Write as _;
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::URL_SAFE_NO_PAD;
@@ -364,6 +365,22 @@ pub struct HeartbeatResponse {
     /// The same for `APP_LIMIT_NOT_ENFORCED` and `APP_LIMITS_ENFORCED`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_limit_reports: bool,
+    /// Seconds after which the server would like the next heartbeat, because somebody waits for an answer
+    /// to a request. No signature covers it, so a device only uses it through [`next_heartbeat_wait`].
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub next_heartbeat_sec: Option<u64>,
+}
+
+/// Shortest wait between heartbeats that a server can ask for.
+pub const MIN_ASKED_HEARTBEAT_SECS: u64 = 60;
+
+/// How long a device waits before its next heartbeat, if it would wait `usual` and the server asked for
+/// `asked_secs`. Asking can only shorten the wait, and not below [`MIN_ASKED_HEARTBEAT_SECS`].
+#[must_use]
+pub fn next_heartbeat_wait(usual: Duration, asked_secs: Option<u64>) -> Duration {
+    asked_secs.map_or(usual, |asked| {
+        Duration::from_secs(asked.max(MIN_ASKED_HEARTBEAT_SECS)).min(usual)
+    })
 }
 
 /// Sign a [`HeartbeatPayload`] using the device's Ed25519 identity keypair.
@@ -779,6 +796,22 @@ mod tests {
     }
 
     #[test]
+    fn a_server_can_only_shorten_the_wait_and_not_below_the_floor() {
+        let wait = |usual, asked| next_heartbeat_wait(Duration::from_secs(usual), asked).as_secs();
+        assert_eq!(wait(900, None), 900);
+        assert_eq!(wait(900, Some(60)), 60);
+        assert_eq!(wait(900, Some(300)), 300);
+        for asked in [901, 86_400, u64::MAX] {
+            assert_eq!(wait(900, Some(asked)), 900);
+        }
+        for asked in [0, 1, 59] {
+            assert_eq!(wait(900, Some(asked)), MIN_ASKED_HEARTBEAT_SECS);
+            // Rules that ask for more frequent heartbeats than the floor still count.
+            assert_eq!(wait(30, Some(asked)), 30);
+        }
+    }
+
+    #[test]
     fn an_answer_says_that_usage_is_read_only_if_the_server_reads_it() {
         let old = OldHeartbeatResponse {
             server_unix_ts: 1,
@@ -789,8 +822,12 @@ mod tests {
         let mut answer: HeartbeatResponse =
             serde_json::from_str(&serde_json::to_string(&old).expect("json")).expect("old answer");
         assert_eq!(answer.usage_schema_version, None);
+        assert_eq!(answer.next_heartbeat_sec, None);
+        let unasked = serde_json::to_string(&answer).expect("json");
+        assert!(!unasked.contains("next_heartbeat_sec"));
 
         answer.usage_schema_version = Some(crate::usage::USAGE_SCHEMA_VERSION);
+        answer.next_heartbeat_sec = Some(60);
         let sent = serde_json::to_string(&answer).expect("json");
         assert!(sent.contains("usage_schema_version"));
         let read: OldHeartbeatResponse =

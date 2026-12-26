@@ -37,6 +37,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `api.rs` | Router, handlers and authentication |
 | `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
 | `request_page.rs`, `db/assigned_request.rs` | One request, for [the page that an alert links to](#the-page-for-one-request) |
+| `db/grant_pickups.rs` | [Whether a device has a grant](#whether-the-device-has-the-grant), and when to ask it for the next heartbeat soon |
 | `public_address.rs` | The address that links in alerts start with |
 | `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
 | `bootstrap.rs` | The token that registers the first moderator |
@@ -92,6 +93,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `policies` | Every published signed policy version |
 | `unlock_grants` | Signed grants |
 | `access_requests` | Exceptions requested for a device, by the device or by its user, and their outcome |
+| `grant_pickups` | When a device first [fetched a grant or refused it](#whether-the-device-has-the-grant). No row means that neither was seen |
 | `heartbeats` | One row per accepted heartbeat, with health flags and counters as JSON |
 | `tamper_events` | Events reported by devices or created by the server |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
@@ -355,11 +357,32 @@ set `--public-address`.
 - **A request of somebody else's user looks like one that does not exist.** Both get the same 404. Without a session both
   get the same 401. Opening a request counts as [a view of the record](#who-opened-a-record).
 - **It shows** who asks, on which device, for what, for how long and why, and marks a whole site differently from a single
-  name. After an answer it shows what the grant allowed and until when, which can be less than was asked. The server does
-  not record whether the device has the grant, and the page says so.
+  name. After an answer it shows what the grant allowed and until when, which can be less than was asked,
+  and [whether the device has it](#whether-the-device-has-the-grant).
 - **Answering is the same as in the console**, with the same route. Deny needs a confirmation. Approve needs a grant that
   was signed with `vigilctl` on a computer and pasted into the page. No key is used or stored on the phone (#270).
 - A `viewer` can read the request and gets no buttons.
+
+#### Whether the device has the grant
+
+The page for one request says what became of an approved grant, and the console says it for each approval that still
+runs. Both rest on what the device did with its own [signed requests](./protocol.md#device-request-signing).
+
+| Shown | What the server recorded |
+| --- | --- |
+| Not yet | Nothing, and the grant still runs. The page adds when the device last checked in |
+| Unknown | Nothing, and the grant has ended |
+| Fetched | The device fetched its grants while this one was among them, and did not report that it refused it |
+| Refused | The device reported the grant as [not applied](./protocol.md#grants) |
+
+- **The first time counts**, because a device fetches its running grants at every heartbeat. It is logged as
+  `GRANT_FETCHED`.
+- **Fetched is not a proof that the grant works.** The answer can be lost on its way, and then the device asks again
+  at its next heartbeat. A refusal arrives with the heartbeat after the fetch.
+- **An older daemon does not say which grant it refused** if it could not verify the signature. Such a grant stays
+  "Fetched", and the refusal is only among the events.
+- A device that fetched a grant before the server was updated to record this is shown from its next heartbeat on, if the
+  grant still runs then.
 
 #### Console errors
 
@@ -759,6 +782,12 @@ The grace window comes from the user's policy and is refreshed on each heartbeat
 | `focus` profile | 10 minutes | 2 hours |
 | `strict` profile | 5 minutes | 30 minutes |
 | Longest that a policy may ask for | 1 hour | 24 hours |
+
+**Sooner while somebody waits.** While an access request for a device is open, and for an hour after an approval, the
+answer to its heartbeat asks for the next one after a minute (`next_heartbeat_sec`). This changes neither the grace
+window nor the interval that the [gap ledger](#gap-ledger) expects, so a device that goes back to its usual interval, or
+an older one that ignores the wish, is not reported sooner. A device learns of a new request at its next usual
+heartbeat at the latest. A request that nobody answers stays open, and so do the frequent heartbeats.
 
 The server refuses a policy above these limits with 400, and `vigilctl sign-policy` does not sign one. They are
 defined in `crates/vigil-core/src/silence_limits.rs`. Where an earlier version stored a longer time, the server uses
@@ -1291,7 +1320,8 @@ A change that the assignment rules refuse is logged as `ASSIGNMENT_CHANGE_REFUSE
 not complete a release is logged as `UNENROLL_QUORUM_NOT_COMPLETED`, with the moderators whose signatures
 counted and those whose role had lapsed. Changes of the key holders have the same three entries, starting with
 `KEY_HOLDER_CHANGE_`. A set that a device reports for the first time is logged as `RELEASE_KEYS_REPORTED`. A grant stored
-for a device whose pinned moderator key the server does not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
+for a device whose pinned moderator key the server does not know is logged as `GRANT_PINNED_KEY_UNKNOWN`. The first time
+that a device fetches a grant is logged as `GRANT_FETCHED`, with the ID of the grant.
 
 A [key check-up](./trust-and-keys.md#key-check-ups) is logged as `KEY_CHECK_STARTED`, and its result as `KEY_PROVEN` or
 `KEY_CHECK_FAILED`, with the key ID and, for a failure, `expired` or `wrong_signature`. The result has one entry for each

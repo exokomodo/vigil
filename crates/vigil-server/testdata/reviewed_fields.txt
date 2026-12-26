@@ -73,6 +73,7 @@ column heartbeats.counters_json TEXT
 column heartbeats.device_id TEXT
 column heartbeats.health_flags_json TEXT
 column heartbeats.protection_tier TEXT
+column grant_pickups.grant_id TEXT
 column held_passcodes.device_id TEXT
 column held_passcodes.handover_to TEXT
 column held_passcodes.holder_id TEXT
