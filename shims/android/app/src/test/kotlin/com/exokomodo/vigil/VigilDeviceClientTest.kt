@@ -4,6 +4,9 @@ package com.exokomodo.vigil
 
 import java.io.File
 import java.util.Base64
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
 import org.json.JSONObject
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -120,6 +123,51 @@ class VigilDeviceClientTest {
         client.run()
         assertEquals(7L, VigilRuntimeState.snapshot()?.version)
         assertEquals(7L, server.heartbeats.last().body.getLong("active_policy_version"))
+    }
+
+    /** Run the client, and [meanwhile] on another thread while the server does not answer. */
+    private fun whileTheServerIsSilent(meanwhile: () -> Unit) {
+        val asked = CountDownLatch(1)
+        val answer = CountDownLatch(1)
+        server.next += {
+            asked.countDown()
+            answer.await()
+            VigilReply.NoAnswer("test")
+        }
+        val threads = Executors.newFixedThreadPool(2)
+        try {
+            val run = threads.submit { client.run() }
+            assertTrue(asked.await(10, TimeUnit.SECONDS))
+            threads.submit(meanwhile).get(10, TimeUnit.SECONDS)
+            assertFalse(run.isDone)
+            answer.countDown()
+            run.get(10, TimeUnit.SECONDS)
+        } finally {
+            answer.countDown()
+            threads.shutdown()
+        }
+    }
+
+    @Test
+    fun `the filter gets the stored policy while a request has no answer`() {
+        enroll(Kat.accepted("image search"))
+        restart()
+        whileTheServerIsSilent {
+            client.enforceStored()
+            assertEquals(7L, VigilRuntimeState.snapshot()?.version)
+        }
+        assertEquals(1, server.heartbeats.size)
+    }
+
+    @Test
+    fun `the filter does not wait for the enrollment`() {
+        server.initialPolicy = Kat.accepted("image search")
+        whileTheServerIsSilent {
+            client.enforceStored()
+            assertNull(VigilRuntimeState.snapshot())
+        }
+        client.run()
+        assertEquals(7L, VigilRuntimeState.snapshot()?.version)
     }
 
     @Test

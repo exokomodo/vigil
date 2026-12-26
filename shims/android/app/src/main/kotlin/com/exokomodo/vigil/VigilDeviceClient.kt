@@ -92,7 +92,17 @@ internal class VigilDeviceClient(
     private val events: VigilEventQueue,
     private val log: (String) -> Unit,
 ) {
-    /** What is on disk, or `null` until it was read or the device enrolled. */
+    /**
+     * Held while the stored state is read or first written, and its policy applied. Never during a request,
+     * because [enforceStored] waits for it. [run] holds the lock of this object as well, for all it does.
+     */
+    private val startLock = Any()
+
+    /**
+     * What is on disk, or `null` until it was read or the device enrolled. It is set for the first time under
+     * [startLock], and after that only [run] changes it.
+     */
+    @Volatile
     private var saved: JSONObject? = null
 
     /** The clock as Rust returned it last. It is never stored: after a restart, `resume_clock` makes a new one. */
@@ -153,25 +163,26 @@ internal class VigilDeviceClient(
 
     /** Read the state, or enroll. Returns `false` when the app was never provisioned. */
     private fun start(): Boolean {
-        val state = store.load()
-        if (state == null) {
-            enroll(settings() ?: return false)
-        } else {
-            resume(state)
-        }
+        if (!resumeStored()) enroll(settings() ?: return false)
         return true
     }
+
+    /** Take over the stored state, unless that has happened. Returns `false` when there is none. */
+    private fun resumeStored(): Boolean =
+        synchronized(startLock) {
+            if (saved == null) store.load()?.let(::resume)
+            saved != null
+        }
 
     /**
      * Enforce the stored policy after a start of the app, without a connection.
      *
-     * [run] does this too, and reports what goes wrong. The VPN service must not have to wait for that.
+     * [run] does this too, and reports what goes wrong. The VPN service must not have to wait for that, so
+     * this does not wait for a request that [run] has under way.
      */
-    @Synchronized
     fun enforceStored() {
-        if (saved != null) return
         try {
-            store.load()?.let(::resume)
+            resumeStored()
         } catch (problem: Exception) {
             log("no stored policy: ${problem.javaClass.simpleName}")
         } catch (problem: LinkageError) {
@@ -250,11 +261,13 @@ internal class VigilDeviceClient(
         for (name in listOf("device_id", "user_id", "server_pk_b64", "offline_secret_b64", "device_short_id_hex")) {
             state.put(name, enrolled.getString(name))
         }
-        // The token is used up by now, so this comes before anything else.
-        save(state.withTimesOf(enrolled))
-        takeOver(enrolled)
-        enrolled.optJSONObject("initial_policy")?.let { envelope ->
-            applyPolicy(envelope, enrolled)?.let(::reportRefusedPolicy)
+        synchronized(startLock) {
+            // The token is used up by now, so this comes before anything else.
+            save(state.withTimesOf(enrolled))
+            takeOver(enrolled)
+            enrolled.optJSONObject("initial_policy")?.let { envelope ->
+                applyPolicy(envelope, enrolled)?.let(::reportRefusedPolicy)
+            }
         }
     }
 
