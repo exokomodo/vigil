@@ -177,3 +177,38 @@ must_have = [
     "www.startpage.com",
     "yandex.com",
 ]
+
+# Vigil's own lists of AI tools, data/ai-companions.txt and data/ai-assistants.txt. They say which entries cover
+# subdomains, too.
+[[sources]]
+id = "vigil-ai-companions"
+categories = ["ai-companions"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/ai-companions.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 50
+must_have = [
+    "candy.ai",
+    "character.ai",
+    "crushon.ai",
+    "janitorai.com",
+    "replika.com",
+    "spicychat.ai",
+]
+
+[[sources]]
+id = "vigil-ai-assistants"
+categories = ["ai-assistants"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/ai-assistants.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 10
+must_have = [
+    "chatgpt.com",
+    "claude.ai",
+    "copilot.microsoft.com",
+    "gemini.google.com",
+    "www.perplexity.ai",
+]

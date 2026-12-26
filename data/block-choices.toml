@@ -39,6 +39,20 @@ covers = "Bing, Yahoo, Yandex, Brave Search, Startpage and about 60 more, with s
 leaves_open = "Search inside other websites, AI assistants, and search engines that are on no list yet."
 
 [[choices]]
+id = "ai-companions"
+name = "AI companions and adult AI tools"
+categories = ["ai-companions"]
+covers = "Websites of AI partners and characters to talk to, AI tools for explicit stories and pictures, and assistants whose rules do not clearly forbid explicit content, such as Grok and Le Chat. An assistant that somebody needs can be allowed by name."
+leaves_open = "Apps, AI tools inside other websites and apps such as X and Hugging Face, and tools that are on no list yet."
+
+[[choices]]
+id = "ai-assistants"
+name = "AI assistants such as ChatGPT"
+categories = ["ai-assistants"]
+covers = "Websites of ChatGPT, Claude, Copilot, DeepSeek, Duck.ai, Gemini, Meta AI, Perplexity and Poe. Their rules forbid explicit content, and many people need them for school or work."
+leaves_open = "Apps, and assistants inside other websites and apps, such as search engines, office programs and WhatsApp."
+
+[[choices]]
 id = "image-search"
 name = "Image search"
 switch = "block_image_search"

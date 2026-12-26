@@ -1,0 +1,87 @@
+# AI companions, AI tools for adult content, and AI tools with loose or unknown rules, for the category `ai-companions`.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# A companion plays a partner, a friend or a character to talk to, and belongs here whatever its rules say. Another AI
+# tool that talks or makes pictures is here if its published rules do not forbid sexually explicit content, or if nobody
+# could read them. The others are in ai-assistants.txt. An ally who wants to keep one open names it in `domains.allow`.
+#
+# Look at the tools and their rules again every three months. Last time: 2026-12-26.
+#
+# One name per line. `*.example.com` stands for example.com and everything below it, and `example.com` for that name
+# only. `vigilctl fetch-lists` downloads this file from the main branch, so a change reaches people who fetch their lists
+# again.
+
+# Companions and characters
+*.c.ai
+*.candy.ai
+*.candyai.gg
+*.chai-research.com
+*.character.ai
+*.characterhub.org
+*.charsnap.ai
+*.chub.ai
+*.crushie.ai
+*.crushon.ai
+*.dreamgf.ai
+*.evaapp.ai
+*.fantasygf.ai
+*.fantasygf.com
+*.flirton.ai
+*.girlfriendgpt.com
+*.harpy.chat
+*.herahaven.ai
+*.herahaven.com
+*.hiwaifu.com
+*.janitorai.com
+*.joi.com
+*.juicychat.ai
+*.kindroid.ai
+*.kupid.ai
+*.lovescape.com
+*.luvr.ai
+*.moescape.ai
+*.muah.ai
+*.myanima.ai
+*.nastia.ai
+*.nomi.ai
+*.ourdream.ai
+*.paradot.ai
+*.pephop.ai
+*.polybuzz.ai
+*.replika.ai
+*.replika.com
+*.romanticai.com
+*.sakura.fm
+*.saucepan.ai
+*.secretdesires.ai
+*.spicychat.ai
+*.swipey.ai
+*.talkie-ai.com
+*.tipsy.chat
+*.yodayo.com
+*.zeta-ai.io
+# Stories and pictures, where users make or share explicit ones
+*.aidungeon.com
+*.civitai.com
+*.civitai.red
+*.novelai.net
+*.seaart.ai
+*.soulgen.ai
+*.soulgen.net
+*.tensor.art
+*.unstability.ai
+# Tools that take the clothes off people in pictures
+*.clothoff.net
+*.nudify.online
+*.undress.app
+*.undressaitool.com
+*.undresswith.ai
+# Assistants whose rules leave explicit content open: https://legal.mistral.ai/terms/usage-policy and
+# https://venice.ai/legal/tos (both read 2026-12-26)
+chat.mistral.ai
+*.venice.ai
+# Assistants whose rules could not be read on 2026-12-26. Grok has also been reported to make explicit pictures.
+*.grok.com
+*.kimi.com
+*.pi.ai
+chat.qwen.ai

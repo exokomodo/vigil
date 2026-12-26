@@ -168,7 +168,7 @@ async fn seed_healthy_device(moderator: &Moderator, user_id: &str) -> Result<()>
                 json!({
                     "policy_version": 1,
                     "list": "not_named",
-                    "not_blocked": ["adult", "explicit-video", "proxy-bypass"],
+                    "not_blocked": ["adult", "explicit-video", "proxy-bypass", "ai-companions"],
                 }),
             ),
         ])
