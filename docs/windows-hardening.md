@@ -134,12 +134,17 @@ For Mozilla Firefox, place the JSON rendered by `render_windows_firefox_policies
     },
     "IPProtectionAvailable": false,
     "DisablePrivateBrowsing": true,
-    "DisableTelemetry": true
+    "DisableTelemetry": true,
+    "ExtensionSettings": {
+      "*": {
+        "blocked_permissions": ["proxy"]
+      }
+    }
   }
 }
 ```
 
-These are the settings of the [Linux templates](./architecture/platforms.md#managed-policies-on-linux), and `QuicAllowed` in addition. The browsers use no proxy with them, so on a network that needs one they cannot open pages. **Nobody has tried these files on Windows.** The names and types come from the documentation of the vendors, so check them in each browser as below. Whoever installed an earlier version has to install the new one.
+These are the settings of the [Linux templates](./architecture/platforms.md#managed-policies-on-linux), and `QuicAllowed` in addition. The browsers use no proxy with them, so on a network that needs one they cannot open pages. Add-ons cannot set a proxy in Firefox 153 and later, so [proxy and VPN add-ons stop working](./linux-hardening.md#managed-browser-policies). **Nobody has tried these files on Windows.** The names and types come from the documentation of the vendors, so check them in each browser as below. Whoever installed an earlier version has to install the new one.
 
 To enable Layer 3 URL-path and search-query keyword filtering without TLS MITM, configure `ExtensionInstallForcelist` (Chrome/Edge) or `ExtensionSettings` (Firefox) to force-install the Vigil WebExtension from [`browser-ext/`](../browser-ext/).
 
@@ -147,7 +152,7 @@ Verify inside browsers:
 
 - Chrome: `chrome://policy` (every policy has the status `OK`, `DnsOverHttpsMode = off`, `BuiltInDnsClientEnabled = false`, `ProxySettings = {"ProxyMode":"direct"}`)
 - Edge: `edge://policy` (the same)
-- Firefox: `about:policies` (`DNSOverHTTPS.Enabled = false`, `Locked = true`, `Proxy.Mode = none`, `Locked = true`, `IPProtectionAvailable = false`)
+- Firefox: `about:policies` (`DNSOverHTTPS.Enabled = false`, `Locked = true`, `Proxy.Mode = none`, `Locked = true`, `IPProtectionAvailable = false`, `blocked_permissions` with `proxy` for all add-ons)
 
 ---
 

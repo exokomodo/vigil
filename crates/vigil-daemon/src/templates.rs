@@ -126,8 +126,16 @@ impl ChromiumBrowser {
 }
 
 /// The managed policy of Firefox and of every browser built on it: `DoH`, proxies and the built-in VPN
-/// locked off, and no private windows.
+/// locked off, no add-ons that can set a proxy, and no private windows.
 pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
+
+/// What [`FIREFOX_POLICY_TEMPLATE`] was before, oldest first. Such a file is still Vigil's own.
+const EARLIER_FIREFOX_POLICIES: [&str; 4] = [
+    include_str!("../templates/earlier/firefox-policies-1.json"),
+    include_str!("../templates/earlier/firefox-policies-2.json"),
+    include_str!("../templates/earlier/firefox-policies-3.json"),
+    include_str!("../templates/earlier/firefox-policies-4.json"),
+];
 
 /// [`FIREFOX_POLICY_TEMPLATE`], with `search_engine` as the default one if there is one. Firefox lets the user
 /// choose another afterwards.
@@ -136,10 +144,30 @@ pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-pol
 ///
 /// Returns [`serde_json::Error`] if the bundled template is not a JSON object.
 pub fn firefox_policy(search_engine: Option<SearchEngine>) -> Result<String, serde_json::Error> {
+    with_search_engine(FIREFOX_POLICY_TEMPLATE, search_engine)
+}
+
+/// What [`firefox_policy`] returned in earlier versions.
+///
+/// # Errors
+///
+/// Returns [`serde_json::Error`] if a bundled template is not a JSON object.
+pub fn earlier_firefox_policies(
+    search_engine: Option<SearchEngine>,
+) -> impl Iterator<Item = Result<String, serde_json::Error>> {
+    EARLIER_FIREFOX_POLICIES
+        .into_iter()
+        .map(move |template| with_search_engine(template, search_engine))
+}
+
+fn with_search_engine(
+    template: &str,
+    search_engine: Option<SearchEngine>,
+) -> Result<String, serde_json::Error> {
     let Some(engine) = search_engine else {
-        return Ok(FIREFOX_POLICY_TEMPLATE.to_owned());
+        return Ok(template.to_owned());
     };
-    let mut policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE)?;
+    let mut policy: Value = serde_json::from_str(template)?;
     policy["policies"]["SearchEngines"] = json!({ "Default": engine.name() });
     serde_json::to_string_pretty(&policy)
 }
@@ -247,6 +275,10 @@ mod tests {
         assert_eq!(policies["DNSOverHTTPS"]["Locked"], true);
         assert_eq!(policies["Proxy"], json!({ "Mode": "none", "Locked": true }));
         assert_eq!(policies["IPProtectionAvailable"], false);
+        assert_eq!(
+            policies["ExtensionSettings"],
+            json!({ "*": { "blocked_permissions": ["proxy"] } })
+        );
         assert_eq!(policies["DisablePrivateBrowsing"], true);
     }
 

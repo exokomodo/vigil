@@ -1,0 +1,11 @@
+{
+  "policies": {
+    "DNSOverHTTPS": {
+      "Enabled": false,
+      "Locked": true
+    },
+    "IPProtectionAvailable": false,
+    "DisablePrivateBrowsing": true,
+    "DisableTelemetry": true
+  }
+}

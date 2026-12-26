@@ -21,7 +21,7 @@ use vigil_daemon::system_restore::{
 };
 use vigil_daemon::templates::{
     CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, POLKIT_RULE_TEMPLATE,
-    SearchEngine, firefox_policy,
+    SearchEngine, earlier_firefox_policies, firefox_policy,
 };
 use vigil_daemon::{FirewallBackend as _, InMemoryFirewallBackend, StateStore};
 
@@ -365,6 +365,15 @@ fn a_firefox_policy_from_before_comes_back_and_one_of_somebody_else_stays() {
     let report = computer.restore();
     assert_eq!(outcome(&report, FIREFOX), Some(Outcome::NotRestored));
     assert_eq!(computer.read(FIREFOX), merged.to_string());
+
+    // An earlier version installed it.
+    for engine in [None, Some(SearchEngine::DuckDuckGo)] {
+        for earlier in earlier_firefox_policies(engine) {
+            computer.write(FIREFOX, &earlier.expect("policy"));
+            assert!(computer.restore().is_complete());
+            assert!(!computer.at(FIREFOX).exists());
+        }
+    }
 
     // The commands of the guide were run twice, so the copy is Vigil's as well.
     computer.write(FIREFOX, FIREFOX_POLICY_TEMPLATE);

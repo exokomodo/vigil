@@ -9,6 +9,11 @@
       "Locked": true
     },
     "IPProtectionAvailable": false,
+    "ExtensionSettings": {
+      "*": {
+        "blocked_permissions": ["proxy"]
+      }
+    },
     "DisablePrivateBrowsing": true,
     "DisableTelemetry": true
   }

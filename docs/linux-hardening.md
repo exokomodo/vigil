@@ -279,6 +279,8 @@ done
 
 **A network that needs a proxy.** These browsers do not use one, so on such a network they cannot open pages. Vigil could not filter what goes through a proxy.
 
+**Add-ons that set a proxy.** In Firefox and the browsers built on it, add-ons cannot set a proxy from Firefox 153 on. So proxy and VPN add-ons stop working, and so does any other that requires the permission `proxy`. The browser turns off those that are installed. All others stay as they are, and so do themes, dictionaries and language packs. After a release, such an add-on may have to be installed again. Earlier versions, such as Firefox ESR 140, do not know the setting. If an administrator adds an entry under `ExtensionSettings` for one add-on, it replaces the entry for all, so it needs `"blocked_permissions": ["proxy"]` too. Without that, Vigil reports the settings as changed.
+
 **Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. The Debian package replaces files that nobody changed for the Chromium browsers. It leaves every existing file of the Firefox browsers and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
 
 Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. The Flatpak packages of Chromium and Firefox do not read these files (#426). [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
@@ -287,7 +289,7 @@ Verify inside browsers:
 
 - Chromium, Chrome, Brave, Vivaldi, Edge, Whale, Helium and Thorium: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off` and `ProxySettings = {"ProxyMode":"direct"}`.
 - Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed. Its built-in VPN works even so, and no setting against it is known. Vigil therefore reports Opera as not covered. Remove it.
-- Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `Proxy.Mode = none` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
+- Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `Proxy.Mode = none` (`Locked: true`), `IPProtectionAvailable = false`, `DisablePrivateBrowsing = true` and, under `ExtensionSettings`, `blocked_permissions` with `proxy` for `*`.
 
 ### Exceptions in the Browser Extension
 
@@ -457,7 +459,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | --- | --- |
 | Firewall table `inet vigil` | Removed |
 | `/etc/resolv.conf` | The file kept in `/etc/vigil/resolv.conf.before` is back, if the settings are still those of [section 4](#system-resolver) |
-| Browser policies | Removed if they are what this version installs, with or without a search engine. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
+| Browser policies | Removed if they are what this version installs, with or without a search engine. For the Firefox browsers, what an earlier version installed counts too. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed |
 | The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list |
