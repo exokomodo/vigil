@@ -1124,7 +1124,7 @@ fn normalize_rule_pattern(pattern: &str) -> String {
 }
 
 /// Match a normalized domain against a normalized rule pattern (`example.test` or `*.example.test`).
-fn domain_matches_pattern(domain: &str, pattern: &str) -> bool {
+pub(crate) fn domain_matches_pattern(domain: &str, pattern: &str) -> bool {
     if let Some(suffix) = pattern.strip_prefix("*.") {
         domain == suffix
             || (domain.len() > suffix.len()

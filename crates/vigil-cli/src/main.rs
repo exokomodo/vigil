@@ -19,10 +19,11 @@ use vigil_core::{
     BlocklistBuilder, BlocklistRef, CategoryListState, CategoryReport, Challenge, GrantScope,
     KeyTextError, MobileConfigOptions, ModeratorKeypair, ModeratorPublicKey, OfflineAction,
     OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
-    StarterProfileKind, UnlockGrant, build_starter_policy, check_grant_limits, check_policy_limits,
-    compute_response_code, moderator_key_json, moderator_key_text, parse_moderator_key,
-    render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum, validate_device_id,
-    validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
+    StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, build_starter_policy,
+    check_grant_limits, check_policy_limits, compute_response_code, moderator_key_json,
+    moderator_key_text, parse_moderator_key, render_mobileconfig, sign_grant, sign_policy,
+    validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
+    validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -846,6 +847,14 @@ fn cmd_sign_policy(
     })?;
     if let Some(warning) = category_warning(&policy, category_list)? {
         eprintln!("warning: {warning}");
+    }
+    let engines = allowed_engines_without_safesearch(&policy);
+    if !engines.is_empty() {
+        eprintln!(
+            "warning: domains.allow opens search engines on which nothing turns SafeSearch on: {}. Google, \
+             DuckDuckGo and www.bing.com are the ones for which the policy can",
+            engines.join(", ")
+        );
     }
 
     let keypair = key.load()?;
