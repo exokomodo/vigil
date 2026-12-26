@@ -4,6 +4,7 @@
 // evaluating Layer 3 URL-path & search-query keyword rules, and redirecting blocked
 // navigations to `blocked.html`. It also keeps active-tab time per registrable domain (`usage.ts`).
 // Zero page content or screenshots are ever captured.
+import { DaemonLink } from "./daemon-link.js";
 import { collectSafeModeSelectors, evaluateUrl, parseUrlComponents } from "./filter.js";
 import { hidesPictures, judgeMediaSearch } from "./media-search.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
@@ -30,22 +31,60 @@ function loadPolicy() {
 // The browser stops an idle worker and starts it again for the next event. Everything that decides
 // waits for this, so the first navigation after a start is judged by the managed policy too.
 let policy = loadPolicy();
-/** The address of the page to show in place of `url`, or null when `url` is allowed. */
-async function blockedUrlFor(url) {
+const TIME_KEY = "vigil_time";
+const linkHost = {
+    connect: (name) => chrome.runtime.connectNative(name),
+    // Reading the error marks it as handled. There is one whenever the daemon does not run.
+    handleDisconnect: () => void chrome.runtime.lastError,
+    loadTime: async () => (await chrome.storage.local.get(TIME_KEY))[TIME_KEY],
+    saveTime: (time) => chrome.storage.local.set({ [TIME_KEY]: time }),
+};
+let link = null;
+/** Keeps the connection that has the keys of `current`, and opens one if there is none. */
+function linkFor(current) {
+    if (!link?.isFor(current)) {
+        link?.close();
+        link = DaemonLink.forPolicy(current, linkHost);
+    }
+    link?.connect();
+    return link;
+}
+function connectDaemon() {
+    void policy.then(linkFor);
+}
+/**
+ * What an ally allows now. Right after a start the daemon needs a moment to say so. Only something that stays
+ * hidden meanwhile may `wait` for it.
+ */
+async function exceptions(wait) {
+    return (await linkFor(await policy)?.exceptions(wait)) ?? null;
+}
+/** Whether an ally allows `url`. */
+async function isExcepted(url, current, wait) {
+    const allowed = await exceptions(wait);
+    return allowed !== null && evaluateUrl(url, current, allowed.grants, allowed.clock).reason === "active_grant";
+}
+/** The address of the page to show in place of `url`, or null when `url` is allowed. For `wait`, see `exceptions`. */
+async function blockedUrlFor(url, wait) {
     if (!/^https?:\/\//i.test(url)) {
         return null;
     }
     const current = await policy;
-    // The extension has no way to verify a grant, so it accepts none.
     if (!current) {
         return blockPage(new URL(url).hostname, "policy_unreadable", "managed settings");
     }
     const decision = evaluateUrl(url, current);
-    if (!decision.allowed) {
-        return blockPage(decision.host, decision.reason, decision.detail);
+    const blocked = decision.allowed ? judgeMediaSearch(parseUrlComponents(url), current) : decision;
+    if (!blocked || (await isExcepted(url, current, wait))) {
+        return null;
     }
-    const mediaSearch = judgeMediaSearch(parseUrlComponents(url), current);
-    return mediaSearch && blockPage(decision.host, mediaSearch.reason, mediaSearch.detail);
+    return blockPage(decision.host, blocked.reason, blocked.detail);
+}
+async function mustHidePictures(url, wait) {
+    const current = await policy;
+    return (current !== null &&
+        hidesPictures(parseUrlComponents(url), current) &&
+        !(await isExcepted(url, current, wait)));
 }
 function blockPage(host, reason, detail) {
     const blockedUrl = new URL(chrome.runtime.getURL("blocked.html"));
@@ -56,20 +95,18 @@ function blockPage(host, reason, detail) {
 }
 /** What a document that asks for itself is told: the page to show in its place, or how to show it. */
 async function checkDocument(url) {
-    const blockedUrl = await blockedUrlFor(url);
-    const current = await policy;
-    return { blockedUrl, hidePictures: current !== null && hidesPictures(parseUrlComponents(url), current) };
+    return { blockedUrl: await blockedUrlFor(url, true), hidePictures: await mustHidePictures(url, true) };
 }
 /** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
 const judging = new Map();
-async function blockTab({ tabId, frameId, url }) {
+async function blockTab({ tabId, frameId, url }, wait) {
     // Each document also asks for itself, through content.ts, before it shows anything. For an embedded
     // frame that is enough.
     if (frameId !== 0) {
         return;
     }
     judging.set(tabId, url);
-    const blockedUrl = await blockedUrlFor(url);
+    const blockedUrl = await blockedUrlFor(url, wait);
     if (judging.get(tabId) !== url) {
         return;
     }
@@ -78,12 +115,12 @@ async function blockTab({ tabId, frameId, url }) {
         chrome.tabs.update(tabId, { url: blockedUrl });
     }
 }
-/** A page changed its own address without loading a new document. */
+/** A page changed its own address without loading a new document, and is on the screen. */
 async function blockRouteChange(details) {
     if (details.frameId === 0) {
-        return blockTab(details);
+        return blockTab(details, false);
     }
-    const blockedUrl = await blockedUrlFor(details.url);
+    const blockedUrl = await blockedUrlFor(details.url, false);
     if (blockedUrl) {
         tellFrame(details, { type: "vigil:block_frame", blockedUrl });
     }
@@ -92,7 +129,7 @@ async function blockRouteChange(details) {
 async function updatePictures(details) {
     const current = await policy;
     if (current?.block_image_search) {
-        const hidePictures = hidesPictures(parseUrlComponents(details.url), current);
+        const hidePictures = await mustHidePictures(details.url, false);
         tellFrame(details, { type: "vigil:hide_pictures", hidePictures });
     }
 }
@@ -100,10 +137,14 @@ function tellFrame({ tabId, frameId }, message) {
     // Reading the error marks it as handled. The frame is gone when there is one.
     chrome.tabs.sendMessage(tabId, message, { frameId }, () => void chrome.runtime.lastError);
 }
-chrome.storage.onChanged.addListener(() => {
+chrome.storage.onChanged.addListener((_changes, area) => {
+    if (area !== "managed")
+        return;
     policy = loadPolicy();
+    connectDaemon();
 });
-chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details));
+connectDaemon();
+chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details, true));
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
     void blockRouteChange(details);
     void updatePictures(details);
@@ -114,8 +155,9 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             void checkDocument(sender.url ?? "").then(sendResponse);
             return true;
         case "vigil:get_safe_mode_selectors":
-            void policy.then((current) => {
-                const selectors = collectSafeModeSelectors(current ?? DEFAULT_POLICY, [], message.host ?? "");
+            void Promise.all([policy, exceptions(false)]).then(([current, allowed]) => {
+                const applied = current ?? DEFAULT_POLICY;
+                const selectors = collectSafeModeSelectors(applied, allowed?.grants, message.host ?? "", allowed?.clock);
                 sendResponse({ selectors });
             });
             return true;
@@ -158,8 +200,12 @@ void chrome.alarms.get(USAGE_ALARM).then((alarm) => {
         chrome.alarms.create(USAGE_ALARM, { periodInMinutes: 1 });
 });
 chrome.alarms.onAlarm.addListener(({ name }) => {
-    if (name === USAGE_ALARM)
-        recordUsage();
+    if (name !== USAGE_ALARM)
+        return;
+    recordUsage();
+    void link?.saveTime();
+    // The daemon may have started since.
+    connectDaemon();
 });
 chrome.idle.onStateChanged.addListener(recordUsage);
 chrome.windows.onFocusChanged.addListener(recordUsage);

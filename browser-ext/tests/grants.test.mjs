@@ -8,6 +8,7 @@ import fs from "node:fs";
 import * as distGrants from "../dist/grants.js";
 import { evaluateUrl } from "../src/filter.ts";
 import * as tsGrants from "../src/grants.ts";
+import { newSigner } from "./signing.mjs";
 
 // vigil-core judges the same examples in `crypto.rs`.
 const { examples, weak_keys: weakKeys } = JSON.parse(
@@ -85,18 +86,8 @@ for (const [label, mod] of [
   });
 
   test(`[${label}] a text that Rust would write or read in another way is refused, whoever signed it`, async () => {
-    const pair = await crypto.subtle.generateKey("Ed25519", true, ["sign", "verify"]);
-    const base64Url = (bytes) => Buffer.from(bytes).toString("base64url");
-    const sha256 = (bytes) => crypto.subtle.digest("SHA-256", bytes);
-    const rawKey = await crypto.subtle.exportKey("raw", pair.publicKey);
-    const keyId = `modkey_${base64Url((await sha256(rawKey)).slice(0, 12))}`;
-    const verify = async (payload_jcs) => {
-      const hash = Buffer.from(await sha256(Buffer.from(payload_jcs)));
-      const message = Buffer.concat([Buffer.from("exokomodo-vigil:grant:v1\n"), hash]);
-      const signature_ed25519 = base64Url(await crypto.subtle.sign("Ed25519", pair.privateKey, message));
-      const envelope = { payload_jcs, moderator_key_id: keyId, signature_ed25519 };
-      return mod.verifyGrant(envelope, base64Url(rawKey), device);
-    };
+    const signer = newSigner();
+    const verify = (text) => mod.verifyGrant(signer.signGrantText(text), signer.publicKey, device);
     const good = examples.accepted["a site"].payload_jcs;
     const pause = examples.accepted["a pause"].payload_jcs;
     assert.ok(await verify(good));
@@ -156,6 +147,23 @@ for (const [label, mod] of [
     }
     wall += 200;
     assert.equal(clock.now(), now + 3601, "the clock of the computer does not count");
+  });
+
+  test(`[${label}] a time that arrives late counts from when it was signed`, () => {
+    let steady = 0;
+    const newClock = () => new mod.SignedClock(0, () => steady, () => now + 900 + steady);
+    const clock = newClock();
+    assert.ok(clock.accept(now));
+    assert.equal(clock.now(), null, "15 minutes behind");
+    assert.ok(clock.accept(now, 900));
+    assert.equal(clock.now(), now + 900);
+    steady = 2700;
+    assert.equal(clock.now(), now + 3600);
+    steady = 2701;
+    assert.equal(clock.now(), null, "more than an hour old");
+    for (const age of [-1, 0.5, "900", null, 3601]) {
+      assert.ok(!newClock().accept(now, age), String(age));
+    }
   });
 
   test(`[${label}] an old signed time does not turn the time back, also after a restart`, () => {

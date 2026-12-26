@@ -6,12 +6,14 @@
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, rm, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-const { CHROMIUM, EXTENSION, POLICIES, WORK } = process.env;
+import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
+
+const { CHROMIUM, EXTENSION, NATIVE_HOSTS, POLICIES, WORK } = process.env;
 const TIMEOUT_MS = 20_000;
 
 // Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
@@ -145,7 +147,50 @@ class Tab {
   }
 }
 
+const DEVICE = "dev_e2e";
+const [ally, timekeeper, stranger] = [newSigner(), newSigner(), newSigner()];
+
+/** Stands in for `vigil-browser-helper` and the daemon behind it: sends one message and stays. */
+async function installHelper() {
+  const now = Math.floor(Date.now() / 1000);
+  const grant = (site, { signer = ally, expires_at = now + 600 } = {}) =>
+    signer.signGrantText(
+      grantText({
+        device_id: DEVICE,
+        scope: { type: "allow_domain", value: site },
+        not_before: now - 600,
+        expires_at,
+      }),
+    );
+  const grants = [
+    grant("allowed-again.denied.test"),
+    grant("forged.denied.test", { signer: stranger }),
+    grant("ended.denied.test", { expires_at: now - 1 }),
+  ];
+  const json = Buffer.from(JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants }));
+  const length = Buffer.alloc(4);
+  // Browsers use the byte order of the machine.
+  new Uint32Array(length.buffer, length.byteOffset, 1)[0] = json.length;
+  const [helper, message] = [join(WORK, "helper"), join(WORK, "message")];
+  await writeFile(message, Buffer.concat([length, json]));
+  await writeFile(helper, `#!/bin/sh\ncat '${message}' -\n`, { mode: 0o755 });
+  await mkdir(NATIVE_HOSTS, { recursive: true });
+  await writeFile(
+    join(NATIVE_HOSTS, "org.exokomodo.vigil.json"),
+    JSON.stringify({
+      name: "org.exokomodo.vigil",
+      description: "Test",
+      path: helper,
+      type: "stdio",
+      allowed_origins: [`chrome-extension://${extensionId}/`],
+    }),
+  );
+}
+
 const SETTINGS = {
+  device_id: DEVICE,
+  ally_public_key: ally.publicKey,
+  server_public_key: timekeeper.publicKey,
   domains_deny: ["denied.test", "*.denied.test"],
   url_path_deny: ["/blocked-path/"],
   custom_search_terms: ["forbidden words"],
@@ -161,6 +206,14 @@ const CHECKS = {
   async "a denied website is blocked"(browser) {
     for (const url of ["http://denied.test/", "http://www.denied.test/some/page"]) {
       await (await browser.open(url)).assertBlocked("domain_deny");
+    }
+  },
+
+  async "a denied website opens when the ally allowed it, and only then"(browser) {
+    const allowed = "http://allowed-again.denied.test/";
+    await (await browser.open(allowed)).assertShown(allowed);
+    for (const name of ["forged", "ended"]) {
+      await (await browser.open(`http://${name}.denied.test/`)).assertBlocked("domain_deny");
     }
   },
 
@@ -279,6 +332,7 @@ const server = createServer((request, response) => {
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 
+await installHelper();
 const browser = await Browser.start(SETTINGS, server.address().port);
 try {
   for (const [name, check] of Object.entries(CHECKS)) {

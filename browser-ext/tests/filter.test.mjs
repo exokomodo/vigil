@@ -171,7 +171,7 @@ test("manifest.json and managed_schema.json are valid MV3 Chromium + Firefox con
   assert.equal(manifest.manifest_version, 3);
   // Only what background.ts uses. Moving a tab to the block page needs no "tabs" permission, and the
   // host permission already shows the address of the active tab for usage.
-  assert.deepEqual(manifest.permissions, ["alarms", "idle", "storage", "webNavigation"]);
+  assert.deepEqual(manifest.permissions, ["alarms", "idle", "nativeMessaging", "storage", "webNavigation"]);
   assert.equal(manifest.content_scripts[0].all_frames, true);
   assert.equal(manifest.content_scripts[0].run_at, "document_start");
   assert.equal(manifest.storage.managed_schema, "managed_schema.json");
@@ -182,5 +182,7 @@ test("manifest.json and managed_schema.json are valid MV3 Chromium + Firefox con
   );
   assert.equal(schema.type, "object");
   assert.ok(schema.properties.url_path_deny);
+  assert.ok(schema.properties.ally_public_key);
+  assert.ok(schema.properties.server_public_key);
   assert.ok(schema.properties.search_query_deny_lists);
 });

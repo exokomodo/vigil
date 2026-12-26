@@ -192,7 +192,8 @@ the server relays again nor a restart moves it, and a grant ID whose use is over
 The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
 same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
 
-The C ABI and the browser extension do not look at `single_use`. No shim passes them a grant today.
+The C ABI does not look at `single_use`, and no shim passes it a grant today. The browser extension takes no
+single-use grant.
 
 ## Device request signing
 

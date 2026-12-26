@@ -6,6 +6,8 @@ import assert from "node:assert/strict";
 import fs from "node:fs";
 import vm from "node:vm";
 
+import { grantText, newSigner } from "./signing.mjs";
+
 const settled = () => new Promise((resolve) => setImmediate(resolve));
 
 const event = () => {
@@ -25,8 +27,18 @@ async function startBackground({ unsupported = false } = {}) {
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
   const frameMessages = [];
+  const ports = [];
   const chrome = {
-    runtime: { getURL: (path) => `chrome-extension://vigil/${path}`, onMessage: event() },
+    runtime: {
+      getURL: (path) => `chrome-extension://vigil/${path}`,
+      onMessage: event(),
+      connectNative: (name) => {
+        assert.equal(name, "org.exokomodo.vigil");
+        const port = { onMessage: event(), onDisconnect: event(), disconnect: () => (port.closed = true) };
+        ports.push(port);
+        return port;
+      },
+    },
     storage: {
       managed: unsupported ? undefined : { get: (_keys, cb) => reads.push(cb) },
       onChanged: event(),
@@ -57,6 +69,7 @@ async function startBackground({ unsupported = false } = {}) {
     browserState,
     redirects,
     frameMessages,
+    ports,
     async answer(items, error) {
       chrome.runtime.lastError = error ? { message: error } : undefined;
       reads.shift()(items);
@@ -168,7 +181,7 @@ test("every page is blocked when the managed policy cannot be read", async () =>
     const { selectors } = await browser.ask({ type: "vigil:get_safe_mode_selectors", host: "docs.rs" });
     assert.ok(selectors.length > 0);
 
-    browser.chrome.storage.onChanged.fire();
+    browser.chrome.storage.onChanged.fire({}, "managed");
     await browser.answer({});
     browser.redirects.length = 0;
     await browser.navigate("https://docs.rs/");
@@ -176,12 +189,179 @@ test("every page is blocked when the managed policy cannot be read", async () =>
   }
 });
 
-test("a stored grant that nobody verified opens nothing", async () => {
+const ally = newSigner();
+const server = newSigner();
+const KEYS = { device_id: "dev_1", ally_public_key: ally.publicKey, server_public_key: server.publicKey };
+const RULES = { ...KEYS, domains_deny: ["*.denied.test"], block_image_search: true };
+const now = () => Math.floor(Date.now() / 1000);
+const DENIED = "https://www.denied.test/";
+
+function signedGrant(scope, changes = {}, signer = ally) {
+  const times = { not_before: now() - 60, expires_at: now() + 60 };
+  return signer.signGrantText(grantText({ device_id: "dev_1", scope, ...times, ...changes }));
+}
+const SITE = { type: "allow_domain", value: "*.denied.test" };
+
+/** Checking signatures takes the browser more than one turn. */
+const checked = () => new Promise((resolve) => setTimeout(resolve, 30));
+
+/** What becomes of a page: the reason why it is blocked, or null. */
+async function judge(browser, url = DENIED) {
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_document" }, { url });
+  return blockedUrl && new URL(blockedUrl).searchParams.get("reason");
+}
+
+async function sendFromDaemon(browser, grants, time = server.signTime("dev_1", now())) {
+  browser.ports.at(-1).onMessage.fire({ time, grants });
+  await checked();
+}
+
+test("a site that the ally allows opens, for as long as the daemon is there", async () => {
   const browser = await startBackground();
-  // Local storage holds only usage. A grant stored there is never read.
-  await browser.answer({ device_id: "dev_1" });
-  await browser.navigate("https://social.example.test/r/nsfw");
-  assert.deepEqual(reasons(browser), ["url_path_deny"]);
+  await browser.answer(RULES);
+  assert.equal(browser.ports.length, 1);
+  // The page asks before the daemon has answered.
+  const early = judge(browser);
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  assert.equal(await early, null);
+  await browser.navigate(DENIED);
+  assert.deepEqual(browser.redirects, []);
+  assert.equal(await judge(browser, "https://social.example.test/r/nsfw"), "url_path_deny");
+  const { selectors } = await browser.ask({ type: "vigil:get_safe_mode_selectors", host: "www.denied.test" });
+  assert.deepEqual(selectors, []);
+
+  await sendFromDaemon(browser, []);
+  assert.equal(await judge(browser), "domain_deny", "the ally took it back");
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  assert.equal(await judge(browser), null);
+
+  browser.ports[0].onDisconnect.fire();
+  const later = judge(browser);
+  await settled();
+  assert.equal(browser.ports.length, 2, "it connects again");
+  browser.ports[1].onDisconnect.fire();
+  assert.equal(await later, "domain_deny");
+});
+
+test("a pause opens everything, also image search", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  const images = "https://www.google.com/search?q=lighthouse&udm=2";
+  const results = "https://www.google.com/search?q=lighthouse";
+  await sendFromDaemon(browser, []);
+  assert.equal(await judge(browser, images), "image_search_deny");
+  await sendFromDaemon(browser, [signedGrant({ type: "pause_filtering" })]);
+  assert.equal(await judge(browser), null);
+  assert.equal(await judge(browser, images), null);
+  assert.deepEqual(await browser.ask({ type: "vigil:check_document" }, { url: results }), {
+    blockedUrl: null,
+    hidePictures: false,
+  });
+});
+
+test("the daemon cannot allow anything by itself", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  const stranger = newSigner();
+  const good = signedGrant(SITE);
+  for (const [name, ...message] of [
+    ["signed by a stranger", [signedGrant(SITE, {}, stranger)]],
+    ["for another device", [signedGrant(SITE, { device_id: "dev_2" })]],
+    ["ended", [signedGrant(SITE, { expires_at: now() - 1 })]],
+    ["for a single use", [signedGrant(SITE, { single_use: true })]],
+    ["of a kind for other parts of Vigil", [signedGrant({ type: "captive_portal_bypass" })]],
+    ["not signed", [JSON.parse(good.payload_jcs)]],
+    ["not a list", good],
+    ["nothing", undefined],
+  ]) {
+    await sendFromDaemon(browser, ...message);
+    assert.equal(await judge(browser), "domain_deny", name);
+  }
+  await sendFromDaemon(browser, [good]);
+  assert.equal(await judge(browser), null);
+});
+
+test("a grant needs a recent time that the server signed", async () => {
+  const good = signedGrant(SITE);
+  for (const [name, time, reason] of [
+    ["no time", null, "domain_deny"],
+    ["signed by a stranger", newSigner().signTime("dev_1", now()), "domain_deny"],
+    ["for another device", server.signTime("dev_2", now()), "domain_deny"],
+    ["an old one that looks new", server.signTime("dev_1", now() - 1800), "domain_deny"],
+    ["one from the last heartbeat", server.signTime("dev_1", now() - 600, 600), null],
+  ]) {
+    const browser = await startBackground();
+    await browser.answer(RULES);
+    await sendFromDaemon(browser, [good], time);
+    assert.equal(await judge(browser), reason, name);
+  }
+});
+
+test("the time that was reached is kept across restarts of the worker", async () => {
+  const first = await startBackground();
+  await first.answer(RULES);
+  await sendFromDaemon(first, []);
+  const reached = first.local.vigil_time;
+  assert.ok(Math.abs(reached - now()) <= 1);
+
+  const second = await startBackground();
+  second.local.vigil_time = reached + 1000;
+  await second.answer(RULES);
+  await sendFromDaemon(second, [signedGrant(SITE)]);
+  assert.equal(await judge(second), "domain_deny");
+});
+
+test("a time that cannot be saved does not keep a grant that the ally took back", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  assert.equal(await judge(browser), null);
+  browser.chrome.storage.local.set = async () => {
+    throw new Error("disk full");
+  };
+  await sendFromDaemon(browser, []);
+  assert.equal(await judge(browser), "domain_deny");
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  assert.equal(await judge(browser), null, "later messages still count");
+});
+
+test("a page on the screen does not wait for the daemon", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await browser.changeRoute(DENIED);
+  assert.deepEqual(reasons(browser), ["domain_deny"]);
+});
+
+test("without all keys, nobody is asked for grants", async () => {
+  for (const missing of Object.keys(KEYS)) {
+    const browser = await startBackground();
+    await browser.answer({ ...RULES, [missing]: undefined });
+    assert.equal(await judge(browser), "domain_deny");
+    assert.equal(browser.ports.length, 0, missing);
+  }
+  const browser = await startBackground();
+  await browser.answer({ ...RULES, ally_public_key: 1 });
+  assert.equal(await judge(browser), "policy_unreadable");
+});
+
+test("other keys end the connection, and other rules do not", async () => {
+  const browser = await startBackground();
+  await browser.answer(RULES);
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  const change = async (rules) => {
+    browser.chrome.storage.onChanged.fire({}, "managed");
+    await browser.answer(rules);
+  };
+  await change({ ...RULES, url_path_deny: [] });
+  assert.equal(browser.ports.length, 1);
+  assert.equal(await judge(browser), null);
+
+  await change({ ...RULES, ally_public_key: newSigner().publicKey });
+  assert.ok(browser.ports[0].closed);
+  assert.equal(browser.ports.length, 2);
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  assert.equal(await judge(browser), "domain_deny");
 });
 
 /** Run the content script in an embedded frame, or in a tab when `isTop` is set. */

@@ -13,11 +13,13 @@ export const DEFAULT_POLICY = {
  */
 export function readPolicy(managed) {
     const policy = { ...DEFAULT_POLICY };
-    const { device_id: deviceId } = managed;
-    if (deviceId !== undefined) {
-        if (typeof deviceId !== "string")
+    for (const key of ["device_id", "ally_public_key", "server_public_key"]) {
+        const value = managed[key];
+        if (value === undefined)
+            continue;
+        if (typeof value !== "string")
             return null;
-        policy.device_id = deviceId;
+        policy[key] = value;
     }
     for (const key of ["fail_closed_on_clock_tamper", "block_image_search", "block_video_search"]) {
         const value = managed[key];

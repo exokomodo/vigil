@@ -162,6 +162,8 @@ export interface UnlockGrant {
 
 export interface ExtensionPolicy {
   device_id?: string;
+  ally_public_key?: string;
+  server_public_key?: string;
   fail_closed_on_clock_tamper?: boolean;
   domains_allow?: string[];
   domains_deny?: string[];

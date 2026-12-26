@@ -39,5 +39,6 @@ if [[ -n ${SUDO_UID:-} ]]; then
   chown -R "${SUDO_UID}:${SUDO_GID}" "${work}"
   as_caller=(setpriv --reuid="${SUDO_UID}" --regid="${SUDO_GID}" --clear-groups)
 fi
-CHROMIUM=$1 EXTENSION=$(realpath "$2") POLICIES=${work}/etc/policies/managed WORK=${work} HOME=${work}/home \
+CHROMIUM=$1 EXTENSION=$(realpath "$2") POLICIES=${work}/etc/policies/managed \
+  NATIVE_HOSTS=${work}/etc/native-messaging-hosts WORK=${work} HOME=${work}/home \
   XDG_CONFIG_HOME=${work}/home "${as_caller[@]}" node "$(dirname "${BASH_SOURCE[0]}")/extension.mjs"
