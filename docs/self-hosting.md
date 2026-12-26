@@ -808,8 +808,23 @@ Afterwards:
 ## Release a device
 
 A release ends the protection of a device for good and puts its settings back. It takes the signatures of two of the
-people whose keys the device learned at its setup. The console has no page for it yet, so both use `vigilctl` on their
-own computer, with their own signing key.
+people whose keys the device learned at its setup. Both sign on their own computer, with `vigilctl` and their own signing
+key. Talk with the person whose device it is first, and press nobody to sign.
+
+1. **The first person** opens the console and goes to **Release a Device**. They choose the device and write the reason,
+   which the other moderators can read. Then they run the command shown there, paste what it prints, and press
+   **Ask for This Release**. The other moderators get an alert that a release is waiting. It waits for 24 hours.
+2. **The second person** signs in with their own account. The same place in the console shows the release and why it was
+   asked for. They save the file, run the command shown, and compare the device and the reason. Then they paste what it
+   printed and press **Sign This Release**.
+
+If somebody cannot sign, the console says why. Once both have signed, the device ends its protection after its next
+report, which can take 15 minutes. It then shows as **Released**.
+[After a release](./linux-hardening.md#7-after-a-release) says what a Linux computer looks like afterwards.
+
+### Release a device from the command line
+
+The same steps without the console:
 
 1. **The first person** [signs in on the command line](#sign-in-on-the-command-line) and finds the ID of the device:
 
@@ -846,9 +861,6 @@ own computer, with their own signing key.
    ```
 
    It should print `"approved"`.
-
-The device ends its protection after its next report, which can take 15 minutes, and then shows as **Released**.
-[After a release](./linux-hardening.md#7-after-a-release) says what a Linux computer looks like afterwards.
 
 ## Accounts and keys
 

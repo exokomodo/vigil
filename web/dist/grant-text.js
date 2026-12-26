@@ -35,11 +35,12 @@ const COMMAND_SCOPES = {
 const LONGEST_REASON = 200;
 // The characters that sh, fish, PowerShell or cmd.exe treat specially inside double quotes, and those that
 // a terminal acts on when text is pasted. The rest of the command holds no text that a user can write.
+export function textForCommand(text) {
+    const safe = text.replace(/[\p{C}\p{Z}"“”„\\$`!%]+/gu, " ").trim();
+    return [...safe].slice(0, LONGEST_REASON).join("").trim();
+}
 function reasonForCommand(request) {
-    const safe = request.user_reason
-        .replace(/[\p{C}\p{Z}"“”„\\$`!%]+/gu, " ")
-        .trim();
-    return [...safe].slice(0, LONGEST_REASON).join("").trim() || `Approved ${request.id}`;
+    return textForCommand(request.user_reason) || `Approved ${request.id}`;
 }
 /** The name of the site, when a request is for a site and everything under it. */
 export function wholeSiteName(scope) {

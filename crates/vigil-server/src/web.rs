@@ -24,6 +24,8 @@ const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js"
 const BLOCK_SUGGESTIONS_JS: &str = include_str!("../../../web/dist/block-suggestions.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
+const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
+const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
 const RULE_CHANGES_JS: &str = include_str!("../../../web/dist/rule-changes.js");
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
 const APPROVE_PANEL_JS: &str = include_str!("../../../web/dist/approve-panel.js");
@@ -173,6 +175,16 @@ pub async fn block_suggestions_js() -> Response {
 /// Serve the module that publishes signed rules and the list of sites that they name.
 pub async fn publish_rules_js() -> Response {
     script(PUBLISH_RULES_JS)
+}
+
+/// Serve the module with which moderators ask for the release of a device, and sign it.
+pub async fn release_device_js() -> Response {
+    script(RELEASE_DEVICE_JS)
+}
+
+/// Serve the module that says how the release of a device stands and checks a pasted one.
+pub async fn release_text_js() -> Response {
+    script(RELEASE_TEXT_JS)
 }
 
 /// Serve the module that shows a user what each version of their rules changed.

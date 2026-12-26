@@ -352,6 +352,15 @@ belong to two people. That is for the moderators to make sure of.
    with the added signature to `POST /api/v1/mod/quorum/{id}/approve`.
 3. When there are enough signatures, the device gets the message after its next heartbeat and checks it.
 
+The console guides both of them through this, under **Release a Device**. It shows the command to run, the reason, who
+asked, who signed and how many are missing, and takes the signed message as pasted text. It never takes a key. It
+offers no signature that the device would not count, and says why: the reader may only read, their key is not one of
+the key holders, the key holders changed, or the request expired. If something that it needs is unknown, it says so and
+offers no signature either. The device is shown as released only after it confirmed it.
+
+The user sees who asked and when, but not the reason. The console says so beside the field, and asks the moderator to
+tell them. It also says that nobody should be pressed to ask or to sign, because Vigil cannot see pressure.
+
 The server alerts the user's moderators at `WARN` when somebody asks for a release (`RELEASE_REQUESTED`), so that they know
 that their signature is wanted, and when enough people signed it (`RELEASE_SIGNED`). The alerts do not repeat the reason.
 The user and their moderators see every request of the last 30 days in the console, under **Who Still Has Their Key**: who

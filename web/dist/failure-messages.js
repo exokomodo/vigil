@@ -319,6 +319,30 @@ const WORDINGS = {
             409: "Your key was not proven. This check-up has expired, was already answered, or was replaced by a newer one. Start a new one.",
         },
     },
+    load_releases: {
+        failed: "It is not known whether a release waits for signatures, because it could not be loaded.",
+        view: "mod",
+    },
+    ask_release: {
+        failed: "The release was not asked for.",
+        view: "mod",
+        unsure: "the release was asked for",
+        byStatus: {
+            400: "The release was not asked for. It has to be signed with your own key, for this device, and still be valid. Sign a new one.",
+            404: "The release was not asked for, because Vigil does not know this device any more. Press Refresh Dashboard.",
+            409: "The release was not asked for. The device was released already, or the people who can release it changed. Press Refresh Dashboard to see how it stands, then sign a new one if you still need it.",
+        },
+    },
+    sign_release: {
+        failed: "Your signature was not added.",
+        view: "mod",
+        unsure: "your signature was added",
+        byStatus: {
+            400: "Your signature was not added. It has to be made with your own key, over exactly this release, while it is valid. Save the message again and sign that one.",
+            404: "Your signature was not added, because this release no longer exists. Press Refresh Dashboard.",
+            409: "Your signature was not added. The release has expired, was already completed or signed by you, or the people who can release the device changed. Press Refresh Dashboard to see how it stands.",
+        },
+    },
     load_held_passcodes: { failed: "Could not load who holds passcodes.", view: "mod" },
     change_held_passcode: {
         failed: "The record was not changed.",
