@@ -19,6 +19,7 @@ export class NoAnswerError extends Error {
 const TOO_LONG_OR_FILE = "Write something, keep it under 2000 characters, and do not paste a picture or a file.";
 const WORDINGS = {
     load_profiles: { failed: "Could not load the starter profiles." },
+    load_block_choices: { failed: "Could not load what can be blocked." },
     load_dashboard: {
         failed: "Could not load the dashboard.",
         view: "mod",

@@ -35,6 +35,7 @@ const TOO_LONG_OR_FILE =
 
 const WORDINGS = {
   load_profiles: { failed: "Could not load the starter profiles." },
+  load_block_choices: { failed: "Could not load what can be blocked." },
   load_dashboard: {
     failed: "Could not load the dashboard.",
     view: "mod",

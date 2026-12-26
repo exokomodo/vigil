@@ -2,14 +2,14 @@
 
 use std::collections::BTreeSet;
 
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 
 use crate::list_sources::ListSources;
 
 const BUNDLED_BLOCK_CHOICES_TOML: &str = include_str!("../../../data/block-choices.toml");
 
 /// Something to block, and the categories that stand for it in a policy.
-#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BlockChoice {
     /// Short name to type.

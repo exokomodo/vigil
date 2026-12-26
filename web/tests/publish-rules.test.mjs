@@ -72,13 +72,13 @@ function page(failures = {}) {
 test("the page says in words what is about to be published", () => {
   const lines = summaryLines(rules(), USERS, DEVICES).join("\n");
   assert.match(lines, /Version 7, for every device of Sam\./);
-  assert.match(lines, /adult, gambling\. The rules name a list/);
+  assert.match(lines, /Blocked: adult, gambling\. The rules name a list/);
   assert.match(lines, /1 allowed, 0 blocked/);
   const oneDevice = rules({ device_id: "dev_sam", categories: { deny: ["gambling"] } });
   const others = summaryLines(oneDevice, USERS, DEVICES).join("\n");
   assert.match(others, /for Sam's laptop, a device of Sam\./);
-  assert.match(others, /nothing blocks these categories/);
-  assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category is denied/);
+  assert.match(others, /nothing blocks these yet/);
+  assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
 });
 
 test("a file that is no signed policy is refused, and a key is named as one", () => {

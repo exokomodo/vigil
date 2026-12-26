@@ -129,7 +129,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Group | Routes | Authentication |
 | --- | --- | --- |
 | Console | `/`, `/key-setup`, `/assets/*`, `/favicon.ico` | None |
-| Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
+| Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
