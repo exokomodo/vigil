@@ -1,0 +1,41 @@
+{
+  "blocked": [
+    "https://find.example/?s=porn",
+    "https://find.example/?k=porn+clips",
+    "https://find.example/s?wd=porn",
+    "https://find.example/?term=porn",
+    "https://find.example/?keywords=porn",
+    "https://find.example/?site_search=porn",
+    "https://find.example/?searchTerm=porn",
+    "https://find.example/?filter%5Bquery%5D=porn",
+    "https://find.example/?lang=en&Suchbegriff=porn",
+    "https://find.example/search/porn",
+    "https://find.example/en/Search/free+porn/2",
+    "https://find.example/search/adult%20videos",
+    "https://find.example/search/images/adult-videos",
+    "https://find.example/buscar/porno",
+    "https://find.example/?q=%D0%BF%D0%BE%D1%80%D0%BD%D0%BE",
+    "https://find.example/#q=porn",
+    "https://find.example/#gsc.tab=0&gsc.q=porn",
+    "https://find.example/app#/search?q=porn",
+    "https://find.example/#!/search/porn",
+    "https://find.example/?q=kind#/search/porn"
+  ],
+  "open": [
+    "https://find.example/?s=lighthouse",
+    "https://find.example/search/lighthouse",
+    "https://find.example/search",
+    "https://find.example/search/",
+    "https://find.example/search/sex-education",
+    "https://find.example/articles/porn-and-the-brain",
+    "https://find.example/articles/research/porn",
+    "https://find.example/?id=porn",
+    "https://find.example/?utm_term=porn",
+    "https://find.example/?next=%2Farticles%2Fporn-and-the-brain",
+    "https://find.example/article#porn",
+    "https://find.example/article#:~:text=porn&text=porn",
+    "https://find.example/#/articles/7?tab=notes",
+    "https://find.example/#",
+    "https://find.example/?q=порнография"
+  ]
+}

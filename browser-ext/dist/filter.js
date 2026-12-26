@@ -8,8 +8,48 @@ export const SEARCH_QUERY_PARAMS = [
     "search_query",
     "p",
     "text",
+    // cspell:disable
+    "s",
+    "k",
+    "wd",
+    "kw",
+    "term",
+    "terms",
+    "word",
+    "words",
+    "phrase",
+    "gsc.q",
+    "buscar",
+    "busca",
+    "busqueda",
+    "suche",
+    "suchbegriff",
+    "recherche",
+    "ricerca",
+    "cerca",
+    "zoek",
+    "szukaj",
+    // cspell:enable
+];
+/** A query parameter whose name contains one of these holds a search too, such as `site_search` or `filter[query]`. */
+const SEARCH_NAME_PARTS = ["search", "query", "keyword"];
+/** After a path segment with one of these names, the rest of the path is a search, as in `/search/some+words`. */
+const SEARCH_PATH_SEGMENTS = [
+    // cspell:disable
+    "search",
+    "buscar",
+    "busca",
+    "suche",
+    "recherche",
+    "ricerca",
+    "cerca",
+    "zoeken",
+    "szukaj",
+    // cspell:enable
 ];
 export const BUILTIN_KEYWORD_LISTS = {
+    // Names and other languages.
+    // cspell:disable
     "cc0-explicit-terms-v1": [
         "porn",
         "pornhub",
@@ -34,7 +74,128 @@ export const BUILTIN_KEYWORD_LISTS = {
         "youporn",
         "xhamster",
         "rule34",
+        "porno",
+        "pornos",
+        "pornô",
+        "porns",
+        "pornn",
+        "porm",
+        "p0rn",
+        "p0rno",
+        "pr0n",
+        "pornub",
+        "pornhubs",
+        "porhub",
+        "pronhub",
+        "xvideo",
+        "xvidoes",
+        "xvidios",
+        "xnxxx",
+        "hentia",
+        "hentay",
+        "onlyfan",
+        "xhampster",
+        "xhamsters",
+        "x hamster",
+        "chaterbate",
+        "chaturbait",
+        "brazzer",
+        "brazers",
+        "youpron",
+        "spankbang",
+        "eporner",
+        "tnaflix",
+        "youjizz",
+        "tube8",
+        "porntube",
+        "nhentai",
+        "hanime",
+        "fansly",
+        "bongacams",
+        "livejasmin",
+        "camsoda",
+        "myfreecams",
+        "literotica",
+        "redgifs",
+        "thothub",
+        "camwhores",
+        "cam girl",
+        "cam girls",
+        "sexcam",
+        "sexcams",
+        "sex cam",
+        "sex cams",
+        "sex chat",
+        "sex video",
+        "sex videos",
+        "sex movies",
+        "sex clips",
+        "sex pics",
+        "sex gifs",
+        "sex stories",
+        "sex tube",
+        "live sex show",
+        "live sex shows",
+        "sexy video",
+        "sexy videos",
+        "sexy pics",
+        "sexy photos",
+        "naked girls",
+        "nude girls",
+        "nude celebrities",
+        "nude celebs",
+        "celebrity nudes",
+        "adult webcam",
+        "adult webcams",
+        "adult cams",
+        "adult tube",
+        "free adult movies",
+        "erotic video",
+        "erotic videos",
+        "erotic movies",
+        "erotic stories",
+        "gangbang",
+        "ahegao",
+        "futanari",
+        "sexo gratis",
+        "sexo grátis",
+        "sexo en vivo",
+        "sexo ao vivo",
+        "video de sexo",
+        "videos de sexo",
+        "vídeo de sexo",
+        "vídeos de sexo",
+        "chicas desnudas",
+        "mulheres peladas",
+        "sexe gratuit",
+        "sexe en direct",
+        "video de sexe",
+        "videos de sexe",
+        "vidéo de sexe",
+        "vidéos de sexe",
+        "filles nues",
+        "sexfilm",
+        "sexfilme",
+        "sexvideo",
+        "sexvideos",
+        "erotikfilme",
+        "nackte frauen",
+        "sesso gratis",
+        "video di sesso",
+        "ragazze nude",
+        "nagie kobiety",
+        "seks wideo",
+        "порно",
+        "порнуха",
+        "порнуху",
+        "порнохаб",
+        "хентай",
+        "секс видео",
+        "видео секса",
+        "голые девушки",
+        "سكس",
     ],
+    // cspell:enable
     "cc0-bypass-terms-v1": [
         "free web proxy",
         "unblock porn",
@@ -183,29 +344,14 @@ export function normalizeUrlPath(rawPath) {
     return collapsed.startsWith("/") ? collapsed : `/${collapsed}`;
 }
 export function normalizeSearchText(input) {
-    return input
-        .toLowerCase()
-        .replace(/[^a-z0-9]+/g, " ")
+    // One character at a time, as in Rust. A whole word can come out differently, such as one that ends with a sigma.
+    return Array.from(input, (ch) => (/[\p{Alphabetic}\p{N}]/u.test(ch) ? ch.toLowerCase() : " "))
+        .join("")
+        .replace(/ +/g, " ")
         .trim();
 }
 export function containsWholeTerm(normalizedQuery, normalizedTerm) {
-    if (!normalizedTerm || normalizedQuery.length < normalizedTerm.length) {
-        return false;
-    }
-    let searchFrom = 0;
-    while (true) {
-        const idx = normalizedQuery.indexOf(normalizedTerm, searchFrom);
-        if (idx === -1) {
-            return false;
-        }
-        const end = idx + normalizedTerm.length;
-        const leftOk = idx === 0 || normalizedQuery[idx - 1] === " ";
-        const rightOk = end === normalizedQuery.length || normalizedQuery[end] === " ";
-        if (leftOk && rightOk) {
-            return true;
-        }
-        searchFrom = idx + 1;
-    }
+    return normalizedTerm !== "" && ` ${normalizedQuery} `.includes(` ${normalizedTerm} `);
 }
 export function parseUrlComponents(rawUrl) {
     const trimmed = rawUrl.trim();
@@ -230,27 +376,54 @@ export function parseUrlComponents(rawUrl) {
         const colon = hostPort.indexOf(":");
         hostRaw = colon >= 0 ? hostPort.slice(0, colon) : hostPort;
     }
-    const queryParams = [];
-    if (rawQuery.length > 0) {
-        for (const pair of rawQuery.split("&")) {
-            if (!pair)
-                continue;
-            const eq = pair.indexOf("=");
-            const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
-            const rawVal = eq >= 0 ? pair.slice(eq + 1) : "";
-            const key = percentDecodeRepeated(rawKey, true).trim().toLowerCase();
-            const val = percentDecodeRepeated(rawVal, true);
-            if (key) {
-                queryParams.push([key, val]);
-            }
-        }
-    }
     return {
         host: normalizeDomain(hostRaw),
         normalizedPath: normalizeUrlPath(rawPath),
         rawQuery,
-        queryParams,
+        queryParams: parseQueryParams(rawQuery),
     };
+}
+function parseQueryParams(rawQuery) {
+    const queryParams = [];
+    for (const pair of rawQuery.split("&")) {
+        if (!pair)
+            continue;
+        const eq = pair.indexOf("=");
+        const rawKey = eq >= 0 ? pair.slice(0, eq) : pair;
+        const rawVal = eq >= 0 ? pair.slice(eq + 1) : "";
+        const key = percentDecodeRepeated(rawKey, true).trim().toLowerCase();
+        const val = percentDecodeRepeated(rawVal, true);
+        if (key) {
+            queryParams.push([key, val]);
+        }
+    }
+    return queryParams;
+}
+const isSearchParam = (name) => SEARCH_QUERY_PARAMS.includes(name) || SEARCH_NAME_PARTS.some((part) => name.includes(part));
+/** The searches in one path and its parameters, each with the name of where it was. */
+function searchesIn(normalizedPath, queryParams) {
+    const searches = queryParams.filter(([name]) => isSearchParam(name));
+    const segments = normalizedPath.split("/");
+    const at = segments.findIndex((segment) => SEARCH_PATH_SEGMENTS.includes(segment));
+    if (at >= 0) {
+        searches.push(["path", segments.slice(at + 1).join(" ")]);
+    }
+    return searches;
+}
+/** The searches in the part of the address after `#`, where some pages keep their own path and parameters. */
+function searchesInFragment(rawUrl) {
+    const hash = rawUrl.indexOf("#");
+    if (hash < 0)
+        return [];
+    // What follows `:~:` is text to highlight on the page, which nobody searched for.
+    const fragment = rawUrl.slice(hash + 1).split(":~:")[0] ?? "";
+    const mark = fragment.indexOf("?");
+    if (mark >= 0) {
+        return searchesIn(normalizeUrlPath(fragment.slice(0, mark)), parseQueryParams(fragment.slice(mark + 1)));
+    }
+    return fragment.includes("=")
+        ? searchesIn("/", parseQueryParams(fragment))
+        : searchesIn(normalizeUrlPath(fragment), []);
 }
 function domainMatchesPattern(host, rawPattern) {
     const pattern = normalizeDomain(rawPattern);
@@ -309,6 +482,31 @@ function findActiveGrant(policy, grants, host, clock) {
     }
     return null;
 }
+/** The blocked term in one of `texts`, which somebody searches for, and the list that has it. */
+export function findDeniedTerm(texts, policy) {
+    const lists = [];
+    for (const listName of policy.search_query_deny_lists ?? []) {
+        const key = listName.trim().toLowerCase();
+        if (Object.hasOwn(BUILTIN_KEYWORD_LISTS, key)) {
+            lists.push([key, BUILTIN_KEYWORD_LISTS[key] ?? []]);
+        }
+    }
+    lists.push(["custom", policy.custom_search_terms ?? []]);
+    for (const [index, text] of texts.entries()) {
+        const query = normalizeSearchText(text);
+        if (!query)
+            continue;
+        for (const [list, terms] of lists) {
+            for (const raw of terms) {
+                const term = normalizeSearchText(raw);
+                if (containsWholeTerm(query, term)) {
+                    return { list, term, index };
+                }
+            }
+        }
+    }
+    return null;
+}
 export function evaluateUrl(rawUrl, policy, grants = [], clock = { trustedNow: Math.floor(Date.now() / 1000), clockTampered: false }) {
     const parsed = parseUrlComponents(rawUrl);
     const activeGrantId = findActiveGrant(policy, grants, parsed.host, clock);
@@ -347,42 +545,16 @@ export function evaluateUrl(rawUrl, policy, grants = [], clock = { trustedNow: M
             };
         }
     }
-    const activeTerms = [];
-    for (const listName of policy.search_query_deny_lists ?? []) {
-        const key = listName.trim().toLowerCase();
-        const listTerms = BUILTIN_KEYWORD_LISTS[key];
-        if (listTerms) {
-            for (const term of listTerms) {
-                activeTerms.push([key, normalizeSearchText(term)]);
-            }
-        }
-    }
-    for (const custom of policy.custom_search_terms ?? []) {
-        const norm = normalizeSearchText(custom);
-        if (norm) {
-            activeTerms.push(["custom", norm]);
-        }
-    }
-    if (activeTerms.length > 0) {
-        for (const [paramKey, paramVal] of parsed.queryParams) {
-            if (!SEARCH_QUERY_PARAMS.includes(paramKey)) {
-                continue;
-            }
-            const normQuery = normalizeSearchText(paramVal);
-            if (!normQuery)
-                continue;
-            for (const [listName, term] of activeTerms) {
-                if (containsWholeTerm(normQuery, term)) {
-                    return {
-                        allowed: false,
-                        host: parsed.host,
-                        normalizedPath: parsed.normalizedPath,
-                        reason: "search_query_keyword_deny",
-                        detail: `${listName}:${paramKey}:${term}`,
-                    };
-                }
-            }
-        }
+    const searches = [...searchesIn(parsed.normalizedPath, parsed.queryParams), ...searchesInFragment(rawUrl)];
+    const denied = findDeniedTerm(searches.map(([, text]) => text), policy);
+    if (denied) {
+        return {
+            allowed: false,
+            host: parsed.host,
+            normalizedPath: parsed.normalizedPath,
+            reason: "search_query_keyword_deny",
+            detail: `${denied.list}:${searches[denied.index]?.[0]}:${denied.term}`,
+        };
     }
     return {
         allowed: true,

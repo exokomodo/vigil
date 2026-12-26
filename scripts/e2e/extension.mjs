@@ -126,6 +126,33 @@ const CHECKS = {
     await (await browser.open(`${search}kind+words`)).assertShown(`${search}kind+words`);
   },
 
+  async "a search that stays out of the address is judged before the website gets it"(browser) {
+    const page = "http://search.test/with-search-form";
+    const search = async (words, how) => {
+      const tab = await browser.open(page);
+      await tab.assertShown(page);
+      await tab.eval(`document.forms[0].elements.q.value = ${JSON.stringify(words)}`);
+      await tab.eval(`void ${how}`);
+      return tab;
+    };
+    const click = "document.forms[0].elements.go.click()";
+    await (await search("kind words", click)).assertShown("http://search.test/found");
+    assert.deepEqual(posted, ["q=kind+words&go=1"], "with the button that was clicked");
+    await (await search("forbidden words", click)).assertBlocked("search_query_keyword_deny");
+    assert.equal(posted.length, 1);
+
+    const enter = `document.forms[0].elements.q.dispatchEvent(
+      new KeyboardEvent("keydown", { key: "Enter", bubbles: true, composed: true }))`;
+    await (await search("forbidden words", enter)).assertBlocked("search_query_keyword_deny");
+  },
+
+  async "a search after the # of an address is judged"(browser) {
+    const tab = await browser.open("http://search.test/");
+    await tab.assertShown("http://search.test/");
+    await tab.eval("void (location.hash = 'q=forbidden+words')");
+    await tab.assertBlocked("search_query_keyword_deny");
+  },
+
   async "the block page shows where to get help, when the block is about something there is help for"(browser) {
     const shownPlaces = `[...document.querySelectorAll("#blocked-help a")]
       .filter((link) => link.checkVisibility()).map((link) => link.href).join(" ")`;
@@ -221,16 +248,26 @@ const CHECKS = {
   },
 };
 
-/** What each page embeds. Every other path is a page without a frame. */
-const FRAMES = new Map([
+/** What each page has besides. Every other path is a plain page. */
+const CONTENTS = new Map([
+  [
+    "/with-search-form",
+    '<form method="post" action="/found"><input name="q"><button name="go" value="1">Go</button></form>',
+  ],
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
   ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
-const server = createServer((request, response) => {
+/** What the search form sent. The browser posts requests of its own too. */
+const posted = [];
+
+const server = createServer(async (request, response) => {
+  // Firefox gives the whole address, because the server is its proxy.
+  const { pathname } = new URL(request.url, "http://page.test");
+  if (pathname === "/found") posted.push((await request.toArray()).join(""));
   response.setHeader("content-type", "text/html");
-  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${FRAMES.get(new URL(request.url, "http://page.test").pathname) ?? ""}`);
+  response.end(`<!doctype html><title>page</title><p id="page">page</p><img alt="">${CONTENTS.get(pathname) ?? ""}`);
 });
 await new Promise((resolve) => server.listen(0, "127.0.0.1", resolve));
 

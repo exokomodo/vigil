@@ -35,8 +35,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
   not root plays the person who tries to get around it.
 - `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
-  settings: page loads, addresses changed with `history.pushState`, embedded frames, search terms, exceptions from a
-  stand-in for the daemon, and the first page after the background script has stopped. It does not cover managed
+  settings: page loads, addresses changed with `history.pushState`, embedded frames, searches in
+  addresses and forms, exceptions from a stand-in for the daemon, and the first page after the background script has stopped. It does not cover managed
   settings that cannot be read, or the extension together with the real daemon.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
@@ -504,7 +504,15 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   tab or an embedded frame, until `background.ts` has allowed its address, and shows the block page in its place
   otherwise. Right after the browser starts, that can take a few seconds.
 - `policy.ts` reads the managed settings and refuses values of the wrong type.
-- `filter.ts` holds the rules: domains, URL paths and search terms.
+- `filter.ts` holds the rules: domains, URL paths and search terms. It looks for search terms in the address of every
+  site: in parameters with a usual name for a search, or a name that contains `search`, `query` or `keyword`, in the
+  path after a part such as `/search/`, and in the same places after a `#`.
+- `content.ts` also judges a search that a page does not put in its address. It reads a text field only if the page
+  describes it as one for searching, by its type, role, name, label or form. It never reads a password or payment
+  field. A form waits for the answer and is not sent without one. A page that searches with a script of its own does
+  not wait: the search is judged on Enter and when the user leaves the field, and the block page then replaces the
+  page. The words go to `background.ts` in the same browser and are not stored, logged or sent. The block page names
+  the blocked term, not the search.
 - `media-search.ts` holds the addresses of image and video search for Google, DuckDuckGo, Bing, Brave Search, Yahoo,
   Yandex, Startpage and Ecosia. `block_image_search` and `block_video_search` block them, each if the managed
   settings or the [signed policy](./protocol.md#image-and-video-search) turn it on. Both are off otherwise. With
@@ -555,6 +563,14 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
   address, and then only the pictures are hidden. Pictures that a style sheet draws, or that are in a shadow root or
   an embedded frame of another website, are not hidden. With only video search blocked, ordinary results still show
   videos.
+- A search is missed if the page does not describe its field as one for searching, if the field is in a shadow root
+  and the search starts with a button, or if the address uses a name that is not listed. Terms match whole words
+  between spaces, so languages written without spaces are hardly covered. The explicit list has English, Spanish,
+  Portuguese, French, German, Italian, Polish, Russian and Arabic terms, and few besides the English ones.
+- The search terms are tested with innocent searches about health, sex education, the law and getting help
+  (`crates/vigil-core/testdata/explicit_searches.json`). Nobody has measured how often they block something harmless
+  on real sites. "Porn addiction" and "safe sex videos" are known to be blocked.
+- It does not recognise image search on engines that it does not know, and does not report unknown search sites (#280).
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
 

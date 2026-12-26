@@ -38,7 +38,9 @@ browser_ext: &browser_ext
   - data/list-sources.toml
   - data/safesearch.toml
   - data/site-categories.toml
+  - crates/vigil-core/testdata/explicit_searches.json
   - crates/vigil-core/testdata/gambling_searches.json
+  - crates/vigil-core/testdata/search_addresses.json
   - crates/vigil-core/testdata/browser_grants_kat.json
 web:
   - *browser_ext

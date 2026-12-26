@@ -196,23 +196,5 @@
     "winlogon",
     "xhost",
     "xprop"
-  ],
-  "overrides": [
-    {
-      "filename": "**/browser-ext/src/filter.ts",
-      "words": [
-        "brazzers",
-        "chaturbate",
-        "livecams",
-        "onlyfans",
-        "pornhub",
-        "redtube",
-        "stripchat",
-        "xhamster",
-        "xnxx",
-        "xvideos",
-        "youporn"
-      ]
-    }
   ]
 }

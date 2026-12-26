@@ -21,7 +21,10 @@ const samplePolicy = {
 const readJson = (path) => JSON.parse(fs.readFileSync(new URL(path, import.meta.url), "utf8"));
 
 // crates/vigil-core/src/url_filter.rs reads the same cases.
-const gamblingSearches = readJson("../../crates/vigil-core/testdata/gambling_searches.json");
+const SEARCHES = ["explicit_searches", "gambling_searches"].map((name) =>
+  readJson(`../../crates/vigil-core/testdata/${name}.json`),
+);
+const addresses = readJson("../../crates/vigil-core/testdata/search_addresses.json");
 
 /** The lists in data/explicit-terms.toml, which holds one term per line. */
 function termsInDataFile() {
@@ -47,8 +50,7 @@ for (const [label, mod] of [
     assert.deepEqual(mod.BUILTIN_KEYWORD_LISTS, termsInDataFile());
   });
 
-  test(`[${label}] blocks looking for a bet and leaves sports and help open`, () => {
-    const { list, blocked, open } = gamblingSearches;
+  for (const { list, blocked, open } of SEARCHES) test(`[${label}] ${list} leaves health, sports and help open`, () => {
     const policy = { search_query_deny_lists: [list] };
     const clock = { trustedNow: 1_500, clockTampered: false };
     const allowed = (search) => {
@@ -59,6 +61,14 @@ for (const [label, mod] of [
     assert.ok(blocked.length > 0 && open.length > 0);
     assert.deepEqual(blocked.filter(allowed), []);
     assert.deepEqual(open.filter((search) => !allowed(search)), []);
+  });
+
+  test(`[${label}] finds searches in the address of any site`, () => {
+    const reason = (url) => mod.evaluateUrl(url, samplePolicy, [], { trustedNow: 1_500 }).reason;
+    const { blocked, open } = addresses;
+    assert.ok(blocked.length > 0 && open.length > 0);
+    assert.deepEqual(blocked.filter((url) => reason(url) !== "search_query_keyword_deny"), []);
+    assert.deepEqual(open.filter((url) => reason(url) !== "default_allow"), []);
   });
 
   test(`[${label}] blocks URL paths including percent-encoding and case variants`, () => {

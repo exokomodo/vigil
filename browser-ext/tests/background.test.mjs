@@ -61,7 +61,7 @@ async function startBackground({ unsupported = false, local = {} } = {}) {
       update: (tabId, { url }) => redirects.push({ tabId, url: new URL(url) }),
       sendMessage: (tabId, message, { frameId }) => frameMessages.push({ tabId, frameId, message }),
     },
-    webNavigation: { onBeforeNavigate: event(), onHistoryStateUpdated: event() },
+    webNavigation: { onBeforeNavigate: event(), onHistoryStateUpdated: event(), onReferenceFragmentUpdated: event() },
   };
   globalThis.chrome = chrome;
   starts += 1;
@@ -126,6 +126,17 @@ test("a page that changes its own address is checked", async () => {
 
   await browser.changeRoute("https://social.example.test/r/nsfw");
   assert.deepEqual(reasons(browser), ["url_path_deny"]);
+});
+
+test("a search after the # of an address is checked", async () => {
+  const browser = await startBackground();
+  await browser.answer({});
+  for (const words of ["lighthouse", "porn"]) {
+    const url = `https://find.example.test/#q=${words}`;
+    browser.chrome.webNavigation.onReferenceFragmentUpdated.fire({ tabId: 7, frameId: 0, url });
+    await settled();
+  }
+  assert.deepEqual(reasons(browser), ["search_query_keyword_deny"]);
 });
 
 test("an embedded frame is blocked on its own and leaves the tab alone", async () => {
@@ -275,6 +286,37 @@ test("a pause opens everything, also image search", async () => {
     blockedUrl: null,
     hidePictures: false,
   });
+});
+
+/** What becomes of a search in a page: the address of the block page, or null. */
+async function judgeSearch(browser, searches, url = "https://find.example.test/") {
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_search", searches }, { url });
+  return blockedUrl && new URL(blockedUrl).searchParams;
+}
+
+test("a search in a page is judged, and only the blocked term is named", async () => {
+  const browser = await startBackground();
+  await browser.answer({ custom_search_terms: ["forbidden words"] });
+  assert.equal(await judgeSearch(browser, ["lighthouse", "sex education"]), null);
+  assert.equal(await judgeSearch(browser, ["adult", "video"]), null, "two fields are not one phrase");
+  const blocked = await judgeSearch(browser, ["private lighthouse", "private Porn"]);
+  assert.equal(blocked.get("reason"), "search_query_keyword_deny");
+  assert.equal(blocked.get("host"), "find.example.test");
+  assert.equal(blocked.get("detail"), "cc0-explicit-terms-v1:form:porn");
+  assert.equal((await judgeSearch(browser, ["Forbidden words"])).get("detail"), "custom:form:forbidden words");
+  assert.ok(!JSON.stringify(browser.local).includes("private"));
+
+  const unreadable = await startBackground();
+  await unreadable.answer(undefined, "storage is corrupted");
+  assert.equal((await judgeSearch(unreadable, ["lighthouse"])).get("reason"), "policy_unreadable");
+});
+
+test("a search in a page is open on a site that the ally allows, and nowhere else", async () => {
+  const browser = await startBackground();
+  await browser.answer({ ...RULES, search_query_deny_lists: ["cc0-explicit-terms-v1"] });
+  await sendFromDaemon(browser, [signedGrant(SITE)]);
+  assert.equal(await judgeSearch(browser, ["porn"], DENIED), null);
+  assert.ok(await judgeSearch(browser, ["porn"]));
 });
 
 test("the daemon cannot allow anything by itself", async () => {
@@ -613,7 +655,45 @@ function startDocument({ isTop = false } = {}) {
     }
   }
   const frame = { style, attributes: [], sent: [], replacedBy: null, onMessage: event(), runtime: {} };
+  Object.assign(frame, {
+    read: [],
+    submitted: 0,
+    field: (attributes, value) => new Field(attributes, value),
+    form: (...fields) => new HTMLFormElement(fields),
+    /** Fires an event. A form that nobody holds back is submitted. */
+    fire(type, details) {
+      let held = false;
+      listeners[type]({
+        preventDefault: () => (held = true),
+        stopImmediatePropagation() {},
+        composedPath: () => [details.target],
+        ...details,
+      });
+      if (type === "submit" && !held) frame.submitted += 1;
+    },
+  });
+  class Field {
+    constructor(attributes, value) {
+      Object.assign(this, { attributes, type: attributes.type ?? "text" });
+      Object.defineProperty(this, "value", { get: () => (frame.read.push(attributes.name), value) });
+    }
+    getAttribute = (name) => this.attributes[name] ?? null;
+    closest = () => null;
+  }
+  class HTMLFormElement {
+    constructor(fields) {
+      this.fields = fields;
+    }
+    get elements() {
+      return this.fields;
+    }
+    requestSubmit(submitter) {
+      frame.fire("submit", { target: this, submitter });
+    }
+  }
+  const listeners = {};
   const window = {
+    addEventListener: (type, cb) => (listeners[type] = cb),
     stop() {},
     location: { replace: (url) => (frame.replacedBy = url) },
   };
@@ -626,6 +706,9 @@ function startDocument({ isTop = false } = {}) {
     window,
     document: { documentElement: new HTMLElement(), readyState: "loading", addEventListener() {} },
     HTMLElement,
+    HTMLFormElement,
+    HTMLInputElement: Field,
+    HTMLTextAreaElement: class {},
     chrome: { runtime: frame.runtime },
   });
   return frame;
@@ -658,6 +741,68 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   const unanswered = startDocument({ isTop });
   unanswered.sent[0].cb(undefined);
   assert.equal(unanswered.style.get("visibility"), "hidden");
+});
+
+test("a search form waits until its words are allowed", () => {
+  const page = startDocument();
+  const form = page.form(page.field({ name: "q" }, "kind words"), page.field({ name: "q2" }, "a note"));
+  const searches = () => page.sent.filter(({ message }) => message.type === "vigil:check_search");
+
+  page.fire("submit", { target: form });
+  page.fire("submit", { target: form });
+  assert.equal(page.submitted, 0);
+  assert.equal(searches().length, 1, "it is asked once");
+  assert.equal(searches()[0].message.searches.join("|"), "kind words");
+  searches()[0].cb({ blockedUrl: null });
+  assert.equal(page.submitted, 1);
+
+  page.fire("submit", { target: form });
+  searches()[1].cb(undefined);
+  assert.equal(page.submitted, 1, "no answer is not a yes");
+  page.fire("submit", { target: form });
+  searches()[2].cb({ blockedUrl: "blocked" });
+  assert.equal(page.submitted, 1);
+  assert.equal(page.replacedBy, "blocked");
+
+  page.fire("submit", { target: page.form(page.field({ name: "comment" }, "text"), page.field({ name: "q" }, " ")) });
+  assert.equal(page.submitted, 2, "a form without a search does not wait");
+  assert.equal(searches().length, 3);
+});
+
+test("a search without a form is judged on Enter and when the field is left", () => {
+  const page = startDocument();
+  const box = page.field({ type: "search" }, "words");
+  page.fire("keydown", { target: box, key: "a" });
+  assert.equal(page.sent.length, 1);
+  page.fire("keydown", { target: box, key: "Enter" });
+  page.fire("change", { target: box });
+  assert.equal(page.sent.length, 3);
+  page.sent[2].cb({ blockedUrl: "blocked" });
+  assert.equal(page.replacedBy, "blocked");
+});
+
+test("password, payment and other fields are never read", () => {
+  const page = startDocument();
+  const fields = [
+    { name: "q", type: "password" },
+    { name: "search_password" },
+    { name: "q", autocomplete: "current-password" },
+    { name: "q", autocomplete: "section-pay cc-number" },
+    { name: "query", placeholder: "Card number" },
+    { name: "search", id: "cvv" },
+    { name: "q", type: "hidden" },
+    { name: "q", type: "email" },
+    { name: "comment" },
+    { name: "research_notes" },
+  ].map((attributes) => page.field(attributes, "secret"));
+  for (const target of fields) {
+    page.fire("keydown", { target, key: "Enter" });
+    page.fire("change", { target });
+  }
+  page.fire("submit", { target: page.form(...fields) });
+  assert.equal(page.submitted, 1);
+  assert.deepEqual(page.read, []);
+  assert.equal(page.sent.length, 1);
 });
 
 test("active-tab time is kept per domain, and stops while idle or unfocused", async () => {
