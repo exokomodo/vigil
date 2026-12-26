@@ -111,6 +111,7 @@ export function summaryLines(rules, users, devices) {
             : `Turned off: ${rules.searchesOff.join(" and ")} search, in browsers that have Vigil's extension connected.`,
     ];
 }
+export const NOT_COMPARED = "Not compared, because this server does not know these settings";
 const EFFECTS = [
     ["loosens", "Loosens"],
     ["unclear", "Vigil cannot tell whether these loosen or tighten"],
@@ -119,17 +120,21 @@ const EFFECTS = [
 function deviceNames(ids, devices) {
     return ids.map((id) => devices.find((device) => device.id === id)?.name ?? id).join(", ");
 }
+/** A section for each kind of change that there is, what is loosened first. */
+export function effectSections(changes) {
+    return EFFECTS.map(([effect, heading]) => ({
+        heading,
+        lines: changes.filter((change) => change.effect === effect).map(({ text }) => text),
+    })).filter(({ lines }) => lines.length > 0);
+}
 /** What the new rules change: a heading and its sentences for each kind of change, what they loosen first. */
 export function changeSections(comparison, devices) {
     const { version, device_ids, not_in_use_device_ids: notInUse } = comparison;
     const onDevices = device_ids.length === 0 ? "" : ` on ${deviceNames(device_ids, devices)}`;
-    const sections = EFFECTS.map(([effect, heading]) => ({
-        heading,
-        lines: comparison.changes.filter((change) => change.effect === effect).map(({ text }) => text),
-    })).filter(({ lines }) => lines.length > 0);
+    const sections = effectSections(comparison.changes);
     if (comparison.not_compared.length > 0) {
         sections.unshift({
-            heading: "Not compared, because this server does not know these settings",
+            heading: NOT_COMPARED,
             lines: comparison.not_compared,
         });
     }

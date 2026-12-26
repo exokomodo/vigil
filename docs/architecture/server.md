@@ -159,6 +159,7 @@ All routes are registered in `build_router` in `api.rs`.
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
 | User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
+| What changed in the user's rules | `/api/v1/user/{user_id}/policy-changes` | User session. Not a device request, for the same reason as the gaps. See [What each version changed](#what-each-version-changed) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
 | Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
@@ -509,6 +510,24 @@ its moderator has not published. The answer has one comparison for each latest p
 because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
 policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
+
+#### What each version changed
+
+`GET /api/v1/user/{user_id}/policy-changes` shows a user what every published version of their policy loosened and
+tightened, with the comparison that `vigil-core` also makes before publishing. `src/policy_history.rs` has the rules:
+
+- **Each version is compared with the one that the same devices had from the same key** when it was published. A policy for
+  all devices also replaces one for a single device, so the devices can have different ones to compare with.
+- **What cannot be compared is reported as such**, and never as a version without changes: the first version of a key,
+  a policy that cannot be read or is too long, and a setting that this server does not know. Of such a setting the answer has
+  the name and not the value.
+- A version that a device does not use, because it had a higher one already, is `not_used`. Devices that pinned another key
+  are listed apart.
+- The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It has
+  10 versions, newest first. `?before=` lists older ones, so that later versions cannot hide an earlier change.
+- There are 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`. No moderator can use the route.
+
+The server makes the comparison and does not check the signatures again, so the page is only as honest as the server.
 
 #### Key check-up routes
 

@@ -99,6 +99,14 @@ const WORDINGS = {
             429: "Your request was not sent, because there were too many in the last hour. Try again later.",
         },
     },
+    load_rule_changes: {
+        failed: "What changed in your rules is unknown, because it could not be loaded.",
+        view: "user",
+    },
+    older_rule_changes: {
+        failed: "The older versions of your rules could not be loaded, so what they changed is unknown.",
+        view: "user",
+    },
     load_own_suggestions: {
         failed: "The state of your suggestions is unknown, because they could not be loaded.",
         view: "user",

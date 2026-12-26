@@ -80,7 +80,7 @@ async fn mod_compare_policy(
     refuse_unlisted_sites(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     check_policy_limits(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     check_version_step(&state, &new, &moderator.signing_key_id)?;
-    if new.apps.schedules.len() > MAX_CURFEWS || new.categories.deny.len() > MAX_CATEGORIES {
+    if is_too_long(&new) {
         return Err(too_long());
     }
 
@@ -149,10 +149,15 @@ fn baselines(
 }
 
 /// A policy and the settings in it that this server does not know.
-fn read(written: &Value) -> Result<(PolicyBundle, Vec<String>), serde_json::Error> {
+pub(crate) fn read(written: &Value) -> Result<(PolicyBundle, Vec<String>), serde_json::Error> {
     let policy = PolicyBundle::deserialize(written)?;
     let unknown = unknown_settings(written, &policy);
     Ok((policy, unknown))
+}
+
+/// Whether comparing `policy` could take too long.
+pub(crate) fn is_too_long(policy: &PolicyBundle) -> bool {
+    policy.apps.schedules.len() > MAX_CURFEWS || policy.categories.deny.len() > MAX_CATEGORIES
 }
 
 fn too_long() -> ApiError {
@@ -188,7 +193,7 @@ fn compare(
     let (old, old_unknown) = serde_json::from_str(&record.payload_jcs)
         .and_then(|written| read(&written))
         .map_err(|_| ApiError::Internal(format!("stored policy {} cannot be read", record.id)))?;
-    if old.apps.schedules.len() > MAX_CURFEWS || old.categories.deny.len() > MAX_CATEGORIES {
+    if is_too_long(&old) {
         return Err(too_long());
     }
     comparison.changes =

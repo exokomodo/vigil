@@ -238,6 +238,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
             get(web::block_suggestions_js),
         )
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
+        .route("/assets/rule-changes.js", get(web::rule_changes_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
         .route("/key-setup", get(web::key_setup))
@@ -399,6 +400,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(email_alerts::routes())
         .merge(category_lists::routes())
         .merge(crate::policy_compare::routes())
+        .merge(crate::policy_history::routes())
         .merge(held_passcodes::routes())
         .merge(key_checks::routes())
         .merge(release::routes())
@@ -2008,6 +2010,23 @@ pub(crate) fn authenticate_user_access(
         ));
     }
     Ok(actor)
+}
+
+/// Require a session of this user. A device's signature is not enough, because it would not cover a query, and some
+/// routes are for a person only.
+pub(crate) fn authenticate_this_user(
+    state: &AppState,
+    headers: &HeaderMap,
+    user_id: &str,
+) -> Result<(), ApiError> {
+    let (_, session_user_id) = authenticate_user(state, headers)?;
+    if session_user_id == user_id {
+        Ok(())
+    } else {
+        Err(ApiError::Forbidden(
+            "not authorized for this user".to_owned(),
+        ))
+    }
 }
 
 pub(crate) fn enforce_user_rate_limit(

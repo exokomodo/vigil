@@ -18,6 +18,7 @@ import { looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
+import { setupRuleChanges } from "./rule-changes.js";
 import {
   type BrowserCoverage,
   type CategoryCoverage,
@@ -365,6 +366,7 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
   void loadModeratorKeyHolders(byId<HTMLSelectElement>("mod-checkin-user").value);
 });
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
+const ruleChanges = setupRuleChanges({ request: userFetch, setStatus: setUserStatus });
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
 const askAccess = setupAskAccess({
@@ -1153,6 +1155,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   );
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
   askAccess.show(summary);
+  void ruleChanges.show(summary.user_id, label);
   void ownSuggestions.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
@@ -1199,6 +1202,7 @@ function renderUserUnavailable(): void {
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
   askAccess.showUnavailable();
+  ruleChanges.showUnavailable();
   ownSuggestions.showUnavailable();
   renderModeratorViews(undefined);
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);

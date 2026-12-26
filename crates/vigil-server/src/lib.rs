@@ -31,6 +31,7 @@ pub mod metrics;
 pub mod notify;
 pub mod pauses;
 mod policy_compare;
+mod policy_history;
 pub mod public_address;
 pub mod rate_limit;
 pub mod refusals;

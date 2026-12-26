@@ -1,0 +1,152 @@
+// Shows a user what each published version of their rules changed. The server compares the versions. What it could not
+// compare is shown as unknown, never as a version that changed nothing.
+import { button, textEl } from "./elements.js";
+import { reportFailure } from "./failure-messages.js";
+import { NOT_COMPARED, effectSections } from "./publish-rules.js";
+import { localTime } from "./readable.js";
+const UNKNOWN = {
+    no_earlier_policy: "There are no earlier rules from the same key to compare with, so what changed is unknown.",
+    unreadable: "The server could not read this version or the one before, so what changed is unknown.",
+    too_long: "This version or the one before is too long for the server to compare, so what changed is unknown.",
+};
+function names(ids, label) {
+    return ids.map(label).join(", ");
+}
+/** Says in a word or two what kinds of change a version has, with what was loosened first. */
+export function changeBadges(version) {
+    const has = (effect) => version.comparisons.some(({ changes }) => changes?.some((change) => change.effect === effect));
+    const isUnknown = version.comparisons.some(({ outcome, changes, not_compared }) => outcome !== "not_used" && (outcome !== "compared" || !changes || !not_compared || not_compared.length > 0));
+    const badges = [];
+    if (has("loosens"))
+        badges.push(["Loosened", "badge-warn"]);
+    if (isUnknown || has("unclear") || version.comparisons.length === 0) {
+        badges.push([badges.length > 0 || has("tightens") ? "Partly unknown" : "Unknown", "badge-info"]);
+    }
+    if (has("tightens"))
+        badges.push(["Tightened", "badge-ok"]);
+    if (badges.length > 0)
+        return badges;
+    const isUsed = version.comparisons.some(({ outcome }) => outcome === "compared");
+    return [[isUsed ? "No difference found" : "Not used", "badge-info"]];
+}
+/** What a version changed for some devices: a sentence, then what was loosened, what is unknown and what was tightened. */
+export function comparisonSections(comparison, label) {
+    const { device_ids, previous_version, outcome, changes, not_compared } = comparison;
+    const on = device_ids.length === 0 ? "" : `${names(device_ids, label)}: `;
+    const statement = (text) => [{ heading: `${on}${text}`, lines: [] }];
+    if (outcome === "not_used") {
+        return statement(`This version is not used, because version ${previous_version} was there already.`);
+    }
+    if (outcome !== "compared" || !changes || !not_compared) {
+        return statement(Object.hasOwn(UNKNOWN, outcome) ? UNKNOWN[outcome] : "What this version changed is unknown.");
+    }
+    const sections = effectSections(changes);
+    if (not_compared.length > 0) {
+        const isLoosened = changes.some(({ effect }) => effect === "loosens");
+        sections.splice(isLoosened ? 1 : 0, 0, { heading: NOT_COMPARED, lines: not_compared });
+    }
+    const compared = `Compared with version ${previous_version}, the one before.`;
+    return [
+        ...statement(sections.length > 0 ? compared : `${compared} The server found no difference in what is blocked, limited or reported.`),
+        ...sections,
+    ];
+}
+/** When a version applies, for which devices, and what else to know about it. */
+export function versionNotes(version, label) {
+    const { device_id, not_before, expires_at, other_key_device_ids: others } = version;
+    const notes = [
+        device_id === null ? "For all your devices." : `Only for ${label(device_id)}.`,
+        not_before === null || expires_at === null
+            ? "When it begins and ends is unknown."
+            : `It begins ${localTime(not_before)} and ends ${localTime(expires_at)}.`,
+    ];
+    if (others.length > 0) {
+        notes.push(`It does not reach these devices, which take rules from another ally: ${names(others, label)}.`);
+    }
+    return notes;
+}
+/** Which version it is, and when and by whom it was published. */
+export function versionTitle({ version, published_at, published_by }) {
+    const signer = published_by === null ? "with a key that this server does not know" : `by ${published_by}`;
+    return `Version ${version}, published ${localTime(published_at)}, signed ${signer}`;
+}
+function versionElement(version, label) {
+    const box = textEl("details", "", "details-box");
+    const summary = textEl("summary", `${versionTitle(version)} `);
+    for (const [text, tone] of changeBadges(version)) {
+        summary.append(textEl("span", text, `badge ${tone}`), " ");
+    }
+    box.append(summary, textEl("p", versionNotes(version, label).join(" "), "muted"));
+    for (const { heading, lines } of version.comparisons.flatMap((one) => comparisonSections(one, label))) {
+        if (lines.length === 0) {
+            box.append(textEl("p", heading));
+            continue;
+        }
+        const list = document.createElement("ul");
+        list.append(...lines.map((line) => textEl("li", line)));
+        box.append(textEl("h3", heading), list);
+    }
+    return box;
+}
+export function setupRuleChanges(page) {
+    const found = document.getElementById("user-rule-changes");
+    if (!found)
+        throw new Error("Missing required element #user-rule-changes");
+    const box = found;
+    let latestLoad = 0;
+    function say(text) {
+        box.replaceChildren(textEl("p", text, "muted"));
+    }
+    async function show(userId, label) {
+        const thisLoad = ++latestLoad;
+        const path = `/api/v1/user/${encodeURIComponent(userId)}/policy-changes`;
+        say("Loading what changed in your rules…");
+        let first;
+        try {
+            first = await page.request(path);
+        }
+        catch (err) {
+            if (thisLoad === latestLoad)
+                say(reportFailure("load_rule_changes", err));
+            return;
+        }
+        if (thisLoad !== latestLoad)
+            return;
+        if (first.versions.length === 0) {
+            say("No rules have been published for you yet.");
+            return;
+        }
+        box.replaceChildren();
+        const newest = append(first);
+        if (newest)
+            newest.open = true;
+        /** Adds a page and returns its first version. */
+        function append({ versions, older, next_before }) {
+            const added = versions.map((version) => versionElement(version, label));
+            box.append(...added);
+            if (next_before === null)
+                return added[0];
+            const more = button(`Show Older (${older})`, async () => {
+                try {
+                    const next = await page.request(`${path}?before=${next_before}`);
+                    if (thisLoad !== latestLoad)
+                        return;
+                    more.remove();
+                    append(next)?.querySelector("summary")?.focus();
+                }
+                catch (err) {
+                    if (thisLoad === latestLoad)
+                        page.setStatus(reportFailure("older_rule_changes", err), true);
+                }
+            });
+            more.setAttribute("aria-label", `Show older versions of your rules (${older})`);
+            box.append(more);
+            return added[0];
+        }
+    }
+    function showUnavailable() {
+        latestLoad++;
+        say("Not loaded, so what changed in your rules is unknown.");
+    }
+    return { show, showUnavailable };
+}

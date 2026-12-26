@@ -35,6 +35,17 @@ export interface Rules {
   searchesOff: string[];
 }
 
+export interface RuleChange {
+  effect: "loosens" | "unclear" | "tightens";
+  text: string;
+}
+
+/** A heading with sentences under it. Without any, the heading is a sentence itself. */
+export interface RuleSection {
+  heading: string;
+  lines: string[];
+}
+
 /** The new rules next to the latest ones for some devices. */
 export interface RulesComparison {
   device_ids: string[];
@@ -43,7 +54,7 @@ export interface RulesComparison {
   version: number | null;
   /** The devices keep the older rules, because the new ones have no higher version. */
   is_outdated: boolean;
-  changes: { effect: "loosens" | "unclear" | "tightens"; text: string }[];
+  changes: RuleChange[];
   /** Settings that the server does not know. */
   not_compared: string[];
 }
@@ -179,7 +190,9 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
   ];
 }
 
-const EFFECTS: [RulesComparison["changes"][number]["effect"], string][] = [
+export const NOT_COMPARED = "Not compared, because this server does not know these settings";
+
+const EFFECTS: [RuleChange["effect"], string][] = [
   ["loosens", "Loosens"],
   ["unclear", "Vigil cannot tell whether these loosen or tighten"],
   ["tightens", "Tightens"],
@@ -189,20 +202,25 @@ function deviceNames(ids: string[], devices: KnownDevice[]): string {
   return ids.map((id) => devices.find((device) => device.id === id)?.name ?? id).join(", ");
 }
 
+/** A section for each kind of change that there is, what is loosened first. */
+export function effectSections(changes: RuleChange[]): RuleSection[] {
+  return EFFECTS.map(([effect, heading]) => ({
+    heading,
+    lines: changes.filter((change) => change.effect === effect).map(({ text }) => text),
+  })).filter(({ lines }) => lines.length > 0);
+}
+
 /** What the new rules change: a heading and its sentences for each kind of change, what they loosen first. */
 export function changeSections(
   comparison: RulesComparison,
   devices: KnownDevice[]
-): { heading: string; lines: string[] }[] {
+): RuleSection[] {
   const { version, device_ids, not_in_use_device_ids: notInUse } = comparison;
   const onDevices = device_ids.length === 0 ? "" : ` on ${deviceNames(device_ids, devices)}`;
-  const sections = EFFECTS.map(([effect, heading]) => ({
-    heading,
-    lines: comparison.changes.filter((change) => change.effect === effect).map(({ text }) => text),
-  })).filter(({ lines }) => lines.length > 0);
+  const sections = effectSections(comparison.changes);
   if (comparison.not_compared.length > 0) {
     sections.unshift({
-      heading: "Not compared, because this server does not know these settings",
+      heading: NOT_COMPARED,
       lines: comparison.not_compared,
     });
   }
