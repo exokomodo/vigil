@@ -8,6 +8,7 @@ import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
 import { type BlockChoice, blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
 import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
+import { renameDevice, renameFormHtml, sharedNameHtml, withDistinctNames } from "./device-names.js";
 import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
@@ -428,6 +429,8 @@ async function loadDashboard(notice?: string): Promise<void> {
     const users = data.users ?? [];
     moderatorUsers = users;
     moderatorDevices = data.devices;
+    // Everywhere but in the table of devices, which shows the whole ID.
+    const distinct = withDistinctNames(data.devices);
     renderModeratorKpis(data);
     renderTriage(byId<HTMLDivElement>("triage-list"), data.triage, data.devices);
     populateModeratorUsers(users, data.digests ?? []);
@@ -440,21 +443,21 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.category_coverage ?? [],
       data.limit_enforcement ?? []
     );
-    renderRequests(data.pending_requests, data.devices, users, data.moderator_id);
+    renderRequests(data.pending_requests, distinct, users, data.moderator_id);
     byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
       data.running_approvals,
-      data.devices,
+      distinct,
       Date.now() / 1000
     );
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
-    publishRules.show(data.moderator_id, users, data.devices);
-    addDevice.show(data.moderator_id, users);
+    publishRules.show(data.moderator_id, users, distinct);
+    addDevice.show(data.moderator_id, users, data.devices);
     void alertChannels.show(data.moderator_id);
     void keyChecks.show();
     void suggestionAnswers.show(users);
-    void heldPasscodes.load(data.moderator_id, users, data.devices);
-    renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
+    void heldPasscodes.load(data.moderator_id, users, distinct);
+    renderGaps("mod", data.digests ?? [], distinct, userRoles(users));
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
   } catch (err) {
     moderatorUsers = [];
@@ -793,7 +796,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -803,6 +806,17 @@ function renderDevices(
       </tr>`
     )
     .join("");
+  tbody.querySelectorAll<HTMLFormElement>("form[data-rename-id]").forEach((form) => {
+    onSubmit(form, async () => {
+      const device = devices.find((d) => d.id === form.dataset.renameId);
+      const name = form.querySelector("input");
+      const button = form.querySelector("button");
+      if (!device || !name || !button) return;
+      button.disabled = true;
+      await renameDevice(device, name.value, answerConsole);
+      button.disabled = false;
+    });
+  });
   tbody.querySelectorAll<HTMLButtonElement>("button[data-close-setup-id]").forEach((btn) => {
     btn.addEventListener("click", async () => {
       const device = devices.find((d) => d.id === btn.dataset.closeSetupId);

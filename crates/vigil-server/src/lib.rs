@@ -17,6 +17,7 @@ pub mod cross_check;
 pub mod db;
 pub mod deadman;
 pub mod destination;
+pub mod device_names;
 pub mod dns_gateway;
 pub mod email_alerts;
 pub mod gaps;

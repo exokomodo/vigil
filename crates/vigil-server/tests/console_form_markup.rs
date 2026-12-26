@@ -41,6 +41,7 @@ fn every_input_says_what_it_holds() {
             ["alerts-code", "email_code", "text", "one-time-code"],
             ["key-check-signature", "key_signature", "text", "off"],
             ["person-name", "person_name", "text", "off"],
+            ["device-name", "device_name", "text", "off"],
             ["device-own-key", "public_key", "text", "off"],
             ["rules-file", "rules", "file", "off"],
             ["rules-list-file", "list", "file", "off"],

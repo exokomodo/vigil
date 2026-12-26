@@ -862,6 +862,19 @@ pub struct Database {
 pub struct WriteTransaction<'a>(Transaction<'a>);
 
 impl WriteTransaction<'_> {
+    /// Give a device another name. Returns whether it had a different one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn rename_device(&self, device_id: &str, name: &str) -> Result<bool, DbError> {
+        let renamed = self.0.execute(
+            "UPDATE devices SET name = ?2 WHERE id = ?1 AND name <> ?2",
+            params![device_id, name],
+        )?;
+        Ok(renamed == 1)
+    }
+
     /// Record a verified heartbeat and update the device's live state, unless its sequence number does
     /// not exceed the last accepted one or the device was released. Returns whether it was recorded.
     ///

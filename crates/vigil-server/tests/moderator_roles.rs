@@ -284,6 +284,7 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
             format!("{device}/grants"),
             signed_grant(key, "grt_issue", GrantScope::PauseFiltering),
         ),
+        post(format!("{device}/name"), json!({ "name": "Desk" })),
         post(
             format!("mod/devices/{NEVER_HEARD}/close-setup"),
             Value::Null,

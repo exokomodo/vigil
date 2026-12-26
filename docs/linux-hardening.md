@@ -111,6 +111,7 @@ sudo tee /etc/vigil/daemon.env > /dev/null <<'EOF'
 VIGIL_SERVER_URL=https://vigil.example.org
 VIGIL_MODERATOR_PK=<the Moderator's public key>
 VIGIL_RELEASE_HOLDERS=<public keys of the other key holders, separated by commas>
+VIGIL_DEVICE_NAME="<name of this computer, for example Sam's computer 1>"
 VIGIL_ENROLLMENT_TOKEN=<enrollment token from the console>
 EOF
 ```
@@ -118,6 +119,11 @@ EOF
 Two of the key holders together, the Moderator included, can release the device. Name at least two others, so that a
 lost key does not make the device impossible to release. Without any, it cannot be released until one is added. See
 [Who can release a device](./architecture/trust-and-keys.md#who-can-release-a-device).
+
+`VIGIL_DEVICE_NAME` is what the console calls this computer. Give each one its own name, in double quotes. The user and
+all their moderators see it. The daemon sends it once, when the computer joins, and never the hostname. Without the
+line, the computer is called `linux-workstation`. A moderator can change the name later in the console, with **Rename**
+under **Enrolled Devices**.
 
 The enrollment token is read from the environment once, on the first start, without appearing on the daemon's
 command line. The daemon then continues from `/var/lib/vigil`, so remove that line afterwards. If the setup does not

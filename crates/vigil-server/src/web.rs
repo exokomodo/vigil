@@ -15,6 +15,7 @@ const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const CLOSE_SETUP_JS: &str = include_str!("../../../web/dist/close-setup.js");
+const DEVICE_NAMES_JS: &str = include_str!("../../../web/dist/device-names.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const ADD_DEVICE_JS: &str = include_str!("../../../web/dist/add-device.js");
 const RELEASE_KEYS_JS: &str = include_str!("../../../web/dist/release-keys.js");
@@ -132,6 +133,11 @@ pub async fn answer_request_js() -> Response {
 /// Serve the module that closes the entry of a setup that never finished.
 pub async fn close_setup_js() -> Response {
     script(CLOSE_SETUP_JS)
+}
+
+/// Serve the module that names devices.
+pub async fn device_names_js() -> Response {
+    script(DEVICE_NAMES_JS)
 }
 
 /// Serve the module with which a user asks for access and sees their requests.
