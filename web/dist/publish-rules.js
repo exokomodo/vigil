@@ -152,7 +152,8 @@ export function changeSections(comparison, devices) {
 export async function compareRules(rules, page) {
     return page.request("/api/v1/mod/policies/compare", {
         method: "POST",
-        body: JSON.stringify({ payload_jcs: rules.envelope.payload_jcs }),
+        // The text is put in as it was signed, because parsing it here could round a large number.
+        body: `{"policy":${rules.envelope.payload_jcs}}`,
     });
 }
 /** Uploads the list first, so that no device is told to use a list that the server does not have. */

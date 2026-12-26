@@ -124,7 +124,7 @@ test("rules are compared without their signature", async () => {
   assert.deepEqual(await compareRules(rules(), { ...seen, request }), answer);
   const [[, path, { body }]] = seen.calls;
   assert.equal(path, "/api/v1/mod/policies/compare");
-  assert.deepEqual(Object.keys(JSON.parse(body)), ["payload_jcs"]);
+  assert.deepEqual(JSON.parse(body), { policy: JSON.parse(rules().envelope.payload_jcs) });
 });
 
 test("a file that is no signed policy is refused, and a key is named as one", () => {

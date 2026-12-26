@@ -274,7 +274,7 @@ field CheckInRecord.id: String
 field CheckInRecord.mood: String
 field CheckInRecord.note: String
 field CheckInRecord.user_id: String
-field ComparePolicyReq.payload_jcs: String
+field ComparePolicyReq.policy: Value
 field ComparePolicyResp.other_key_device_ids: Vec<String>
 field CompileListsSummary.categories: Vec<String>
 field CompileListsSummary.out: String

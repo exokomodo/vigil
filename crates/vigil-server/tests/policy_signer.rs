@@ -405,8 +405,7 @@ async fn enrollment_hands_out_only_a_policy_from_the_key_that_is_pinned() {
 impl Harness {
     async fn compare(&self, session: Option<&str>, policy: &PolicyBundle) -> (StatusCode, Value) {
         let url = format!("{}/api/v1/mod/policies/compare", self.base);
-        let payload = serde_json::to_string(policy).expect("json");
-        let mut request = self.http.post(url).json(&json!({ "payload_jcs": payload }));
+        let mut request = self.http.post(url).json(&json!({ "policy": policy }));
         if let Some(session) = session {
             request = request.bearer_auth(session);
         }

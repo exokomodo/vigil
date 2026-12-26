@@ -9,6 +9,7 @@ use axum::http::HeaderMap;
 use axum::routing::post;
 use axum::{Json, Router};
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use vigil_core::{
     PolicyBundle, PolicyChange, check_policy_limits, policy_changes, unknown_settings,
 };
@@ -30,8 +31,8 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 #[derive(Debug, Deserialize)]
 #[serde(deny_unknown_fields)]
 struct ComparePolicyReq {
-    /// The payload of the signed policy.
-    payload_jcs: String,
+    /// The signed policy without its signature.
+    policy: Value,
 }
 
 #[derive(Debug, Serialize)]
@@ -69,7 +70,7 @@ async fn mod_compare_policy(
     Json(body): Json<ComparePolicyReq>,
 ) -> Result<Json<ComparePolicyResp>, ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
-    let (new, unknown) = read(&body.payload_jcs)
+    let (new, unknown) = read(&body.policy)
         .map_err(|e| ApiError::BadRequest(format!("this is not a policy: {e}")))?;
     ensure_moderator_signing_role(&state, &moderator.id, &new.user_id)?;
     check_policy_limits(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
@@ -142,9 +143,9 @@ fn baselines(
 }
 
 /// A policy and the settings in it that this server does not know.
-fn read(payload: &str) -> Result<(PolicyBundle, Vec<String>), serde_json::Error> {
-    let policy = serde_json::from_str(payload)?;
-    let unknown = unknown_settings(&serde_json::from_str(payload)?, &policy);
+fn read(written: &Value) -> Result<(PolicyBundle, Vec<String>), serde_json::Error> {
+    let policy = PolicyBundle::deserialize(written)?;
+    let unknown = unknown_settings(written, &policy);
     Ok((policy, unknown))
 }
 
@@ -178,7 +179,8 @@ fn compare(
         return Ok(comparison);
     };
     // The error is left out, because it can quote the policy.
-    let (old, old_unknown) = read(&record.payload_jcs)
+    let (old, old_unknown) = serde_json::from_str(&record.payload_jcs)
+        .and_then(|written| read(&written))
         .map_err(|_| ApiError::Internal(format!("stored policy {} cannot be read", record.id)))?;
     if old.apps.schedules.len() > MAX_CURFEWS || old.categories.deny.len() > MAX_CATEGORIES {
         return Err(too_long());

@@ -642,7 +642,7 @@ fn remaining_calls() -> Vec<Call> {
         call(
             Method::POST,
             "mod/policies/compare",
-            json!({ "payload_jcs": "{}" }),
+            json!({ "policy": {} }),
         ),
         call(Method::POST, &passcode, Value::Null),
         call(Method::DELETE, &passcode, Value::Null),

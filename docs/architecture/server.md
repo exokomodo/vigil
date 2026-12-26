@@ -401,7 +401,7 @@ whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `ca
 SHA-256 digest.
 
 `POST /api/v1/mod/policies/compare` says what a new policy loosens and tightens, for a moderator who may publish it. It
-stores nothing. The body is `{"payload_jcs": "…"}`, without the signature, so that the server cannot use a policy that
+stores nothing. The body is `{"policy": {…}}`, without the signature, so that the server cannot use a policy that
 its moderator has not published. The answer has one comparison for each latest policy among the user's devices,
 because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
 did not report using that latest policy, those that keep it because the new version is not higher, and those that take
