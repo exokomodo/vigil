@@ -333,7 +333,7 @@ export function categoryCoverageHtml(coverage, activePolicyVersion, format = {},
     if (report.list === "not_named")
         return `<div>Denied categories: the policy denies none, ${when}</div>`;
     if (report.list === "unusable") {
-        return `<div>Denied categories: unknown, because the device cannot use the list that the policy names. Until it can, it blocks every site that no other rule allows, ${when}</div>`;
+        return `<div>Denied categories: unknown, because the device cannot use the list that the policy names. Until it can, it blocks every site that no other rule allows, except places to get help, ${when}</div>`;
     }
     return `<div>Denied categories: unknown, ${when}</div>`;
 }

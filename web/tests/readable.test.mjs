@@ -257,7 +257,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     assert.match(html(null), /unknown, because the report could not be read/);
     assert.match(html(report("in_use")), /all have sites in the list/);
     assert.match(html(report("in_use"), 3), /unknown for the policy in force.*version 2/);
-    assert.match(html(report("unusable")), /unknown.*blocks every site that no other rule allows/);
+    assert.match(html(report("unusable")), /unknown.*blocks every site that no other rule allows, except places to get help/);
     assert.match(html(report("not_named")), /denies none/);
     assert.match(html(report("a state of the future")), /Denied categories: unknown/);
 

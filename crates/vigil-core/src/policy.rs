@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::blocklist::{BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
+use crate::list_sources::is_help_site;
 use crate::usage::AppCategory;
 
 /// Verified OS enforcement tier reported by enrolled devices.
@@ -743,8 +744,9 @@ pub enum DecisionReason {
     },
     /// Blocked because clock tampering triggered fail-closed enforcement.
     ClockTamperFailClosed,
-    /// Blocked because the policy names a compiled blocklist and none was supplied, so the domain
-    /// could not be checked against the denied categories.
+    /// The policy names a compiled blocklist and none can be used, so the domain could not be checked
+    /// against the denied categories. It is blocked, or allowed if it is a place to get help. The reason
+    /// does not say which, because it is reported.
     BlocklistMissing,
     /// Allowed by default because no deny rule matched.
     DefaultAllow,
@@ -948,10 +950,28 @@ impl PolicyEvaluator {
     /// A policy that denies categories and sets `categories.list_bundle_sha256` relies on that list.
     /// Without it nobody can tell which domains the categories cover, so every domain that no other
     /// rule decides is denied with [`DecisionReason::BlocklistMissing`]. Grants, explicit `deny` and
-    /// explicit `allow` apply as usual.
+    /// explicit `allow` apply as usual. A place to get help ([`is_help_site`]) is allowed with the same
+    /// reason, so the missing list is reported all the same.
     #[must_use]
     pub fn evaluate_domain_requiring_blocklist(
         &self,
+        domain: &str,
+        domain_categories: &[&str],
+        blocklist: Option<&BlocklistRef<'_>>,
+        clock: ClockHealth,
+    ) -> Decision {
+        self.evaluate_alias_requiring_blocklist(domain, domain, domain_categories, blocklist, clock)
+    }
+
+    /// Evaluate `domain` like [`Self::evaluate_domain_requiring_blocklist`] when it is what the name
+    /// `asked` leads to, for example through a CNAME record.
+    ///
+    /// Many places to get help are an alias for a name of their hosting company. Without this they would
+    /// not resolve while the blocklist is missing.
+    #[must_use]
+    pub fn evaluate_alias_requiring_blocklist(
+        &self,
+        asked: &str,
         domain: &str,
         domain_categories: &[&str],
         blocklist: Option<&BlocklistRef<'_>>,
@@ -961,36 +981,56 @@ impl PolicyEvaluator {
             self.evaluate_domain_with_blocklist(domain, domain_categories, blocklist, clock);
         let list_is_missing =
             blocklist.is_none() && self.policy.categories.required_list().is_some();
-        if list_is_missing && decision == Decision::Allow(DecisionReason::DefaultAllow) {
-            return Decision::Deny(DecisionReason::BlocklistMissing);
+        if !list_is_missing || decision != Decision::Allow(DecisionReason::DefaultAllow) {
+            decision
+        } else if self.stays_open_without_blocklist(asked) {
+            Decision::Allow(DecisionReason::BlocklistMissing)
+        } else {
+            Decision::Deny(DecisionReason::BlocklistMissing)
         }
-        decision
+    }
+
+    /// Whether a client that cannot use the blocklist that the policy names still has to evaluate `asked`,
+    /// without that list, because it is a place to get help. For any other name a damaged list is an error.
+    #[must_use]
+    pub fn stays_open_without_blocklist(&self, asked: &str) -> bool {
+        self.policy.categories.required_list().is_some() && is_help_site(asked)
     }
 
     /// Parse an optional raw `lists.blk` byte slice, verify it against
-    /// `policy.categories.list_bundle_sha256` when configured, and evaluate `domain`.
+    /// `policy.categories.list_bundle_sha256` when configured, and evaluate `domain`, which is what the
+    /// name `asked` leads to, or that name itself.
     ///
     /// # Errors
     ///
-    /// Returns [`BlocklistError`] if `blocklist_bytes` fails magic, checksum, or policy digest validation.
+    /// Returns [`BlocklistError`] if `blocklist_bytes` fails magic, checksum, or policy digest validation,
+    /// unless `asked` [stays open without the list](Self::stays_open_without_blocklist).
     pub fn evaluate_domain_with_blocklist_bytes(
         &self,
+        asked: &str,
         domain: &str,
         domain_categories: &[&str],
         blocklist_bytes: Option<&[u8]>,
         clock: ClockHealth,
     ) -> Result<Decision, BlocklistError> {
-        let parsed = match blocklist_bytes {
-            Some(bytes) => {
-                let bl = BlocklistRef::parse(bytes)?;
-                if let Some(ref expected) = self.policy.categories.list_bundle_sha256 {
-                    bl.verify_expected_sha256(expected)?;
-                }
-                Some(bl)
+        let parse = |bytes| {
+            let bl = BlocklistRef::parse(bytes)?;
+            if let Some(ref expected) = self.policy.categories.list_bundle_sha256 {
+                bl.verify_expected_sha256(expected)?;
             }
-            None => None,
+            Ok(bl)
         };
-        Ok(self.evaluate_domain_with_blocklist(domain, domain_categories, parsed.as_ref(), clock))
+        match blocklist_bytes.map(parse).transpose() {
+            Ok(list) => Ok(self.evaluate_domain_with_blocklist(
+                domain,
+                domain_categories,
+                list.as_ref(),
+                clock,
+            )),
+            Err(_) if self.stays_open_without_blocklist(asked) => Ok(self
+                .evaluate_alias_requiring_blocklist(asked, domain, domain_categories, None, clock)),
+            Err(e) => Err(e),
+        }
     }
 
     /// Evaluate an application launch against active grants, `apps.deny`, curfew schedules and
@@ -1493,6 +1533,97 @@ mod tests {
         assert_eq!(
             evaluate(&sample_policy(), "undecided.test", None),
             Decision::Allow(DecisionReason::DefaultAllow)
+        );
+    }
+
+    #[test]
+    fn places_to_get_help_stay_open_without_the_blocklist_unless_denied_by_name() {
+        let clock = ClockHealth::Verified {
+            trusted_now: 1_797_533_500,
+        };
+        let open = Decision::Allow(DecisionReason::BlocklistMissing);
+        let blocked = Decision::Deny(DecisionReason::BlocklistMissing);
+        let mut policy = sample_policy();
+        policy.categories.list_bundle_sha256 = Some("0".repeat(64));
+        policy.domains.deny.push("aa.org".to_owned());
+        let evaluator = PolicyEvaluator::new(policy.clone());
+        for (domain, expected) in [
+            ("988lifeline.org", &open),
+            ("chat.988Lifeline.org.", &open),
+            ("not988lifeline.org", &blocked),
+            ("988lifeline.org.lookalike.test", &blocked),
+            ("dns.gamban.com", &blocked),
+            ("aa.org", &Decision::Deny(DecisionReason::ExplicitDeny)),
+        ] {
+            let missing = evaluator.evaluate_domain_requiring_blocklist(domain, &[], None, clock);
+            assert_eq!(missing, *expected, "{domain}");
+            let damaged = evaluator
+                .evaluate_domain_with_blocklist_bytes(domain, domain, &[], Some(b"x"), clock)
+                .ok();
+            assert_eq!(damaged, is_help_site(domain).then_some(missing), "{domain}");
+        }
+        // A category that the client already knows still counts.
+        assert!(
+            evaluator
+                .evaluate_domain_requiring_blocklist("nami.org", &["adult"], None, clock)
+                .is_denied()
+        );
+
+        // What a place to get help leads to is open for it, and for nothing else.
+        for (asked, target, expected) in [
+            ("nami.org", "edge.hosting.test", &open),
+            ("undecided.test", "edge.hosting.test", &blocked),
+            ("undecided.test", "nami.org", &blocked),
+            (
+                "nami.org",
+                "aa.org",
+                &Decision::Deny(DecisionReason::ExplicitDeny),
+            ),
+        ] {
+            let decision =
+                evaluator.evaluate_alias_requiring_blocklist(asked, target, &[], None, clock);
+            assert_eq!(decision, *expected, "{asked} to {target}");
+        }
+
+        // With its list, a policy decides as it says.
+        let mut builder = crate::blocklist::BlocklistBuilder::new();
+        builder.add_rule("nami.org", "adult").expect("rule");
+        let bytes = builder.build().expect("build");
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert!(
+            evaluator
+                .evaluate_domain_requiring_blocklist("nami.org", &[], Some(&list), clock)
+                .is_denied()
+        );
+
+        // Nothing is missing if the policy names no list.
+        policy.categories.list_bundle_sha256 = None;
+        assert_eq!(
+            PolicyEvaluator::new(policy).evaluate_domain_requiring_blocklist(
+                "nami.org",
+                &[],
+                None,
+                clock
+            ),
+            Decision::Allow(DecisionReason::DefaultAllow)
+        );
+    }
+
+    #[test]
+    fn denials_by_name_that_block_a_place_to_get_help_are_found() {
+        let mut policy = sample_policy();
+        policy.domains.deny = [
+            "*.AA.org",
+            "chat.988lifeline.org",
+            "*.org.uk",
+            "notaa.org",
+            "bets.test",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(
+            crate::denied_help_sites(&policy),
+            ["*.AA.org", "chat.988lifeline.org", "*.org.uk"]
         );
     }
 

@@ -164,6 +164,8 @@ sudo chattr +i /etc/resolv.conf
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk
    ```
 
+   It leaves out [places to get help](#recommended-lists) and names them in `help_sites_kept_open`. It refuses a rule such as `*.org` that would block one of them.
+
 2. **Put the digest in the policy**, raise `policy_version` and sign it. `fetch-lists` has done the first two in `policy-next.json`. If you published this policy before, also give it a new `policy_id`, because the server refuses one that it has seen. For a list of your own, use the `payload_sha256` that `compile-lists` printed. It is not the SHA-256 of the whole file, so `sha256sum` shows another value:
 
    ```toml
@@ -200,7 +202,7 @@ To change the list, do the same again. **A new policy waits until its list is on
 sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 ```
 
-**If the daemon has no older policy to go by, or the list of the one in force is gone**, it blocks every site that the policy does not allow by name, except the `vigil-server` host, and reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER` with the reason `blocklist_missing`. Time servers and software updates are blocked too. Once the right file is in place, the daemon picks it up within 15 seconds. Add the `vigil-server` host to `domains.allow`, so that an entry in the list cannot cut the daemon off from it. [platforms.md](./architecture/platforms.md#category-lists) has the exact rules.
+**If the daemon has no older policy to go by, or the list of the one in force is gone**, it blocks every site that the policy does not allow by name, except the `vigil-server` host and [places to get help](#recommended-lists), and reports `HIGH_TAMPER: FIREWALL_RULE_TAMPER` with the reason `blocklist_missing`. Time servers and software updates are blocked too. Once the right file is in place, the daemon picks it up within 15 seconds. Add the `vigil-server` host to `domains.allow`, so that an entry in the list cannot cut the daemon off from it. [platforms.md](./architecture/platforms.md#category-lists) has the exact rules.
 
 #### Recommended lists
 
@@ -216,7 +218,7 @@ sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 The maintainers of the first three change them every day. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
 
 - **A list that looks broken is refused** and the old files are left alone: one that is much too short, lacks well-known sites of its category, or blocks everyday sites such as a bank or a sports news page.
-- **Places to get help stay open**: crisis lines, recovery groups and sex education. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them.
+- **Places to get help stay open**: crisis lines, recovery groups, sex education, and help with mental health, eating disorders, drugs and debt. `help_sites_kept_open` names those that a list would have blocked. [`data/list-sources.toml`](../data/list-sources.toml) has all of them. A list made before a place was added can still block it, until you make the list again. An entry in `domains.deny` blocks such a place all the same, and `vigilctl sign-policy` warns about it.
 - **`proxy-bypass` blocks VPN services**, some of which people use for work. Allow such a site by name in `domains.allow`.
 - **The lists do not cover** apps, sites that nobody has added yet, or adult content and betting on sites that are mostly about something else. [What blocking gambling covers](./architecture/platforms.md#what-blocking-gambling-covers) has the details, and what to use beside Vigil.
 - **`search-engines` leaves Google and DuckDuckGo open**, because Vigil can force their SafeSearch. To keep another engine, name it in `domains.allow`, for example `www.bing.com`, for which `safesearch.bing` forces it too. Vigil cannot force SafeSearch for the others on the list, and `vigilctl sign-policy` warns when the policy opens one. To block one of the first two, name it in `domains.deny`. The `strict` starter profile denies this category.

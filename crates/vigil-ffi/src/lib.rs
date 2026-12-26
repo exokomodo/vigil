@@ -438,26 +438,37 @@ fn decode_optional_blocklist(
     Ok(Some(bytes))
 }
 
+/// The list of a request about `asked`. One that cannot be used is an error, unless `asked` stays open
+/// without it.
+fn list_for(
+    asked: &str,
+    lists_blk_b64: Option<&str>,
+    evaluator: &PolicyEvaluator,
+) -> Result<Option<Vec<u8>>, String> {
+    let categories = &evaluator.policy().categories;
+    match decode_optional_blocklist(lists_blk_b64, categories.list_bundle_sha256.as_deref()) {
+        Err(_) if evaluator.stays_open_without_blocklist(asked) => Ok(None),
+        list => list,
+    }
+}
+
 #[allow(clippy::too_many_lines)]
 fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, String> {
     let raw_packet = BASE64_STANDARD
         .decode(req.packet_b64.trim())
         .map_err(|e| format!("invalid base64 DNS packet: {e}"))?;
-    let blocklist_bytes = decode_optional_blocklist(
-        req.lists_blk_b64.as_deref(),
-        req.policy.categories.list_bundle_sha256.as_deref(),
-    )?;
+    let msg = DnsMessage::parse(&raw_packet).map_err(|e| format!("malformed DNS packet: {e}"))?;
+    let asked = msg.questions.first().map_or("", |q| q.name.as_str());
+    let clock = make_clock_health(req.trusted_now, req.clock_tampered);
+    let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
+    let evaluator = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants);
+    let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
+    let blocklist_bytes = list_for(asked, req.lists_blk_b64.as_deref(), &evaluator)?;
     let blocklist_ref = blocklist_bytes
         .as_deref()
         .map(BlocklistRef::parse)
         .transpose()
         .map_err(|e| format!("invalid lists.blk: {e}"))?;
-
-    let msg = DnsMessage::parse(&raw_packet).map_err(|e| format!("malformed DNS packet: {e}"))?;
-    let clock = make_clock_health(req.trusted_now, req.clock_tampered);
-    let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
-    let evaluator = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants);
-    let antibypass = AntiBypassDetector::new(req.policy.anti_bypass.clone());
 
     if msg.header.is_response() {
         let queried = msg.questions.first().map(|q| q.name.clone());
@@ -475,7 +486,8 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                     tamper_severity: Some(finding.severity),
                 });
             }
-            if let Decision::Deny(reason) = evaluator.evaluate_domain_requiring_blocklist(
+            if let Decision::Deny(reason) = evaluator.evaluate_alias_requiring_blocklist(
+                asked,
                 &target,
                 &cat_refs,
                 blocklist_ref.as_ref(),
@@ -570,6 +582,17 @@ fn handle_evaluate_dns(req: EvaluateDnsRequest) -> Result<EvaluateDnsResponse, S
                 ech_stripped: false,
                 tamper_kind: None,
                 tamper_severity: None,
+            });
+        }
+        Decision::Allow(reason) if reason.tamper_signal().is_some() => {
+            return Ok(EvaluateDnsResponse {
+                action: "allow".to_owned(),
+                queried_domain: Some(domain),
+                reason: decision_reason_label(&reason),
+                response_packet_b64: None,
+                ech_stripped: false,
+                tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
+                tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
             });
         }
         Decision::Allow(_) => {}
@@ -679,10 +702,8 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
 
     // Evaluate SNI hostname against Layer 2 domain policy + lists.blk + UnlockGrants.
     if let Some(ref sni) = extracted_sni {
-        let blocklist_bytes = decode_optional_blocklist(
-            req.lists_blk_b64.as_deref(),
-            req.policy.categories.list_bundle_sha256.as_deref(),
-        )?;
+        let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
+        let blocklist_bytes = list_for(sni, req.lists_blk_b64.as_deref(), &evaluator)?;
         let blocklist_ref = blocklist_bytes
             .as_deref()
             .map(BlocklistRef::parse)
@@ -691,7 +712,6 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
 
         let clock = make_clock_health(req.trusted_now, req.clock_tampered);
         let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
-        let evaluator = PolicyEvaluator::new(req.policy).with_grants(req.grants);
         match evaluator.evaluate_domain_requiring_blocklist(
             sni,
             &cat_refs,
@@ -714,8 +734,8 @@ fn handle_evaluate_sni(req: EvaluateSniRequest) -> Result<EvaluateSniResponse, S
                     sni: extracted_sni,
                     is_quic_initial,
                     reason: decision_reason_label(&reason),
-                    tamper_kind: None,
-                    tamper_severity: None,
+                    tamper_kind: reason.tamper_signal().map(|(kind, _)| kind),
+                    tamper_severity: reason.tamper_signal().map(|(_, severity)| severity),
                 });
             }
         }
@@ -750,10 +770,8 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
     let clock = make_clock_health(req.trusted_now, req.clock_tampered);
     let cat_refs: Vec<&str> = req.domain_categories.iter().map(String::as_str).collect();
 
-    let blocklist_bytes = decode_optional_blocklist(
-        req.lists_blk_b64.as_deref(),
-        req.policy.categories.list_bundle_sha256.as_deref(),
-    )?;
+    let domain_eval = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants.clone());
+    let blocklist_bytes = list_for(&parsed.host, req.lists_blk_b64.as_deref(), &domain_eval)?;
     let blocklist_ref = blocklist_bytes
         .as_deref()
         .map(BlocklistRef::parse)
@@ -761,14 +779,14 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
         .map_err(|e| format!("invalid lists.blk: {e}"))?;
 
     // 1. Check domain policy first (so blocked domains are also blocked at URL layer).
-    let domain_eval = PolicyEvaluator::new(req.policy.clone()).with_grants(req.grants.clone());
+    let domain_decision = domain_eval.evaluate_domain_requiring_blocklist(
+        &parsed.host,
+        &cat_refs,
+        blocklist_ref.as_ref(),
+        clock,
+    );
     if !parsed.host.is_empty()
-        && let Decision::Deny(reason) = domain_eval.evaluate_domain_requiring_blocklist(
-            &parsed.host,
-            &cat_refs,
-            blocklist_ref.as_ref(),
-            clock,
-        )
+        && let Decision::Deny(reason) = domain_decision
     {
         return Ok(EvaluateUrlResponse {
             allowed: false,
@@ -784,6 +802,19 @@ fn handle_evaluate_url(req: EvaluateUrlRequest) -> Result<EvaluateUrlResponse, S
     let url_eval = UrlFilterEvaluator::new(req.policy).with_grants(req.grants);
     let decision = url_eval.evaluate_url(&req.url, clock);
     let allowed = decision.is_allowed();
+    if allowed
+        && let Decision::Allow(reason) = domain_decision
+        && let Some((kind, severity)) = reason.tamper_signal()
+    {
+        return Ok(EvaluateUrlResponse {
+            allowed,
+            host: parsed.host,
+            normalized_path: parsed.normalized_path,
+            reason: decision_reason_label(&reason),
+            tamper_kind: Some(kind),
+            tamper_severity: Some(severity),
+        });
+    }
     let reason = serde_json::to_string(&decision).map_err(|e| e.to_string())?;
 
     Ok(EvaluateUrlResponse {
@@ -1781,6 +1812,35 @@ mod tests {
                 .expect("parse")
                 .payload_sha256_hex(),
         );
+
+        // Places to get help are open without the list, and with one that is damaged or has another
+        // digest. The flag is the same.
+        let mut other = BlocklistBuilder::new();
+        other.add_rule("other.test", "adult").expect("rule");
+        let other = BASE64_STANDARD.encode(other.build().expect("build lists.blk"));
+        for unusable in [
+            None,
+            Some(""),
+            Some("%"),
+            Some("AAAA"),
+            Some(other.as_str()),
+        ] {
+            for (allowed, data) in evaluate_everywhere(&policy, "www.988lifeline.org", unusable) {
+                assert!(allowed);
+                assert_eq!(data["reason"], "blocklist_missing");
+                assert_eq!(data["tamper_kind"], "FIREWALL_RULE_TAMPER");
+                assert_eq!(data["tamper_severity"], "HIGH_TAMPER");
+            }
+        }
+        for (allowed, _) in evaluate_everywhere(&policy, "not988lifeline.org", None) {
+            assert!(!allowed);
+        }
+        let mut denying = policy.clone();
+        denying.domains.deny.push("988lifeline.org".to_owned());
+        for (allowed, data) in evaluate_everywhere(&denying, "988lifeline.org", None) {
+            assert!(!allowed);
+            assert_eq!(data["reason"], "explicit_deny");
+        }
 
         // An empty string is no list either.
         for missing in [None, Some("")] {

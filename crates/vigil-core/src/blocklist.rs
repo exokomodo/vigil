@@ -185,6 +185,22 @@ impl BlocklistBuilder {
         Ok(added)
     }
 
+    /// Remove every rule whose name, without a leading `*.`, is `unwanted`, and return these names in order.
+    /// A category without any other rule goes too.
+    pub(crate) fn remove_names(&mut self, unwanted: impl Fn(&str) -> bool) -> Vec<String> {
+        let mut removed = BTreeSet::new();
+        self.rules.retain(|(reversed, _), _| {
+            let name = Vec::from_iter(reversed.rsplit('.')).join(".");
+            let keep = !unwanted(&name);
+            if !keep {
+                removed.insert(name);
+            }
+            keep
+        });
+        self.categories = self.rules.values().flatten().cloned().collect();
+        removed.into_iter().collect()
+    }
+
     /// Number of unique `(domain, kind)` entries currently queued.
     #[must_use]
     pub fn entry_count(&self) -> usize {

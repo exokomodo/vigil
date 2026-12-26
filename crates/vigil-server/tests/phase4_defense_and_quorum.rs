@@ -285,6 +285,32 @@ async fn the_gateway_checks_aliases_and_refuses_answers_it_cannot_read() {
 }
 
 #[tokio::test]
+async fn places_to_get_help_resolve_through_the_gateway_while_its_list_is_damaged() {
+    let (mut policy, mut lists_blk, _) = build_gateway_fixtures();
+    policy.domains.deny.push("aa.org".to_owned());
+    *lists_blk.last_mut().expect("a byte") ^= 1;
+    let gateway = DnsGateway::new(
+        GatewayProfile::new(policy).with_blocklist(lists_blk),
+        Arc::new(FixedUpstream(answer(
+            TYPE_CNAME,
+            b"\x04edge\x07hosting\x04test\x00".to_vec(),
+        ))),
+    );
+    let ask = async |name: &str| {
+        let query = build_query(1, name, TYPE_A).expect("query");
+        gateway.handle_query(None, &query, 2_000).await
+    };
+    assert!(!ask("www.988lifeline.org").await.expect("answer").blocked);
+    assert!(ask("aa.org").await.expect("answer").blocked);
+    for other in ["undecided.test", "not988lifeline.org", "dns.gamban.com"] {
+        assert!(
+            matches!(ask(other).await, Err(DnsGatewayError::Blocklist(_))),
+            "{other}"
+        );
+    }
+}
+
+#[tokio::test]
 #[allow(clippy::too_many_lines)]
 async fn live_doh_dot_wireguard_and_gateway_witness_end_to_end() {
     let (policy, lists_blk, upstream_responses) = build_gateway_fixtures();

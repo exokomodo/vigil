@@ -277,6 +277,7 @@ field CheckInRecord.user_id: String
 field ComparePolicyReq.policy: Value
 field ComparePolicyResp.other_key_device_ids: Vec<String>
 field CompileListsSummary.categories: Vec<String>
+field CompileListsSummary.help_sites_kept_open: Vec<String>
 field CompileListsSummary.out: String
 field CompileListsSummary.payload_sha256: String
 field ConfirmAddressReq.code: String

@@ -16,7 +16,7 @@ pub enum CategoryListState {
     /// The list that the policy names is in use.
     InUse,
     /// The policy names a list that the device cannot use. It then blocks every site that no other rule
-    /// decides, so whether the list has a category is unknown.
+    /// decides, except places to get help, so whether the list has a category is unknown.
     Unusable,
 }
 

@@ -1286,6 +1286,53 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
 }
 
 #[test]
+fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_help_denied_by_name() {
+    let dir = unique_temp_dir("help-sites");
+    let path = |name: &str| dir.join(name).display().to_string();
+    let run = |args: &[&str]| {
+        let command = Command::new(vigilctl_bin()).args(args).output();
+        let output = command.expect("run vigilctl");
+        assert!(output.status.success(), "{args:?}");
+        output
+    };
+    let json = |bytes: &[u8]| serde_json::from_slice::<Value>(bytes).expect("json");
+    let (input, list) = (path("drugs.txt"), path("lists.blk"));
+    let compile = ["compile-lists", "--input", &input, "--out", &list];
+    fs::write(
+        &input,
+        "drugs.test\nharmreduction.org\n*.talktofrank.com\nnottalktofrank.com\n",
+    )
+    .expect("write");
+    let summary = json(&run(&compile).stdout);
+    assert_eq!(
+        summary["help_sites_kept_open"],
+        serde_json::json!(["harmreduction.org", "talktofrank.com"])
+    );
+    assert_eq!(summary["entry_count"], 2);
+    let before = fs::read(&list).expect("list");
+    fs::write(&input, "*.org\n").expect("write");
+    assert_refused(&compile, "a place to get help. Nothing was written");
+    assert_eq!(fs::read(&list).expect("list"), before);
+
+    let (key, policy_path) = (path("key.json"), path("policy.json"));
+    run(&["keygen", "--out", &key]);
+    let mut policy = json(&run(&["init-policy", "--user-id", "usr_01", "--format", "json"]).stdout);
+    let mut warning = |deny: Value| {
+        policy["domains"]["deny"] = deny;
+        fs::write(&policy_path, policy.to_string()).expect("write");
+        let output = run(&["sign-policy", "--policy", &policy_path, "--key", &key]);
+        String::from_utf8(output.stderr).expect("utf8")
+    };
+    let named = warning(serde_json::json!(["bets.test", "www.aa.org", "*.nami.org"]));
+    assert!(
+        named.contains("blocks places to get help: www.aa.org, *.nami.org\n"),
+        "{named}"
+    );
+    assert!(!warning(serde_json::json!(["bets.test", "notaa.org"])).contains("get help:"));
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn signing_warns_about_an_allowed_search_engine_without_safesearch() {
     let dir = unique_temp_dir("search-engines");
     let path = |name: &str| dir.join(name).display().to_string();

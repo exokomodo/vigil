@@ -7,13 +7,16 @@
 schema_version = 1
 license = "CC0-1.0"
 
-# Places to get help. A list never blocks them or their `www.` name, whatever its maintainers put in it.
+# Places to get help. No list blocks them or a name below them, and they stay open while a device cannot use its
+# list. A name below them that looks like a DNS server is the exception. Open a site before you add it here: it has to
+# be that service, and not a search engine or a place where anybody can publish. Keep `browser-ext/src/usage.ts` equal.
 help_sites = [
     # Crisis and abuse
     "988lifeline.org",
     "childline.org.uk",
     "crisistextline.org",
     "findahelpline.com",
+    "giveusashout.org",
     "loveisrespect.org",
     "missingkids.org",
     "rainn.org",
@@ -21,6 +24,14 @@ help_sites = [
     "stopitnow.org",
     "thehotline.org",
     "thetrevorproject.org",
+    # Mental health and suicide
+    "afsp.org",
+    "nami.org",
+    # Eating disorders
+    "anad.org",
+    "beateatingdisorders.org.uk",
+    "butterfly.org.au",
+    "nationaleatingdisorders.org",
     # Compulsive sexual behaviour
     "covenanteyes.com",
     "fightthenewdrug.org",
@@ -43,13 +54,20 @@ help_sites = [
     "gamcare.org.uk",
     "gamstop.co.uk",
     "ncpgambling.org",
+    # Debt
+    "debtorsanonymous.org",
+    "stepchange.org",
     # Alcohol, drugs and recovery in general
     "aa.org",
     "al-anon.org",
     "celebraterecovery.com",
+    "harmreduction.org",
+    "marijuana-anonymous.org",
     "na.org",
+    "release.org.uk",
     "samhsa.gov",
     "smartrecovery.org",
+    "talktofrank.com",
     # Health and sex education
     "amaze.org",
     "bedsider.org",
