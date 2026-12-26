@@ -44,11 +44,18 @@ const linkHost = {
     saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
 };
 let link = null;
+/** Whether the user looks at this browser. */
+let front = false;
+function setFront(now) {
+    front = now;
+    link?.tellFront(front);
+}
 /** Keeps the connection that has the keys of `current`, and opens one if there is none. */
 function linkFor(current) {
     if (!link?.isFor(current)) {
         link?.close();
         link = DaemonLink.forPolicy(current, linkHost);
+        link?.tellFront(front);
     }
     link?.connect();
     return link;
@@ -209,12 +216,16 @@ function recordUsage() {
     usageUpdates = usageUpdates
         .then(async () => {
         const subject = await currentSubject();
+        setFront(subject !== null);
         const stored = await chrome.storage.local.get(USAGE_KEY);
         const next = switchTo(readUsageState(stored[USAGE_KEY]), subject, Date.now());
         await chrome.storage.local.set({ [USAGE_KEY]: next });
     })
         // Fail loud: the time is lost, and the console says so.
-        .catch((error) => console.error("vigil: usage not recorded", error));
+        .catch((error) => {
+        console.error("vigil: usage not recorded", error);
+        setFront(false);
+    });
 }
 chrome.idle.setDetectionInterval(IDLE_SECS);
 // The alarm wakes the worker for a checkpoint each minute. A longer gap was not watched and counts for

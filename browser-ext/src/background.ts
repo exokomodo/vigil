@@ -121,12 +121,20 @@ const linkHost: LinkHost = {
   saveUses: (uses) => chrome.storage.local.set({ [USES_KEY]: uses }),
 };
 let link: DaemonLink | null = null;
+/** Whether the user looks at this browser. */
+let front = false;
+
+function setFront(now: boolean): void {
+  front = now;
+  link?.tellFront(front);
+}
 
 /** Keeps the connection that has the keys of `current`, and opens one if there is none. */
 function linkFor(current: ExtensionPolicy | null): DaemonLink | null {
   if (!link?.isFor(current)) {
     link?.close();
     link = DaemonLink.forPolicy(current, linkHost);
+    link?.tellFront(front);
   }
   link?.connect();
   return link;
@@ -311,12 +319,16 @@ function recordUsage(): void {
   usageUpdates = usageUpdates
     .then(async () => {
       const subject = await currentSubject();
+      setFront(subject !== null);
       const stored = await chrome.storage.local.get(USAGE_KEY);
       const next = switchTo(readUsageState(stored[USAGE_KEY]), subject, Date.now());
       await chrome.storage.local.set({ [USAGE_KEY]: next });
     })
     // Fail loud: the time is lost, and the console says so.
-    .catch((error: unknown) => console.error("vigil: usage not recorded", error));
+    .catch((error: unknown) => {
+      console.error("vigil: usage not recorded", error);
+      setFront(false);
+    });
 }
 
 chrome.idle.setDetectionInterval(IDLE_SECS);

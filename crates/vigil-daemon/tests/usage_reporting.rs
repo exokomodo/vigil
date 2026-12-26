@@ -4,7 +4,7 @@
 mod common;
 
 use common::{T0, UPTIME, World};
-use vigil_core::AppId;
+use vigil_core::{AppCategory, AppId};
 use vigil_daemon::DaemonAgent;
 use vigil_daemon::usage::ForegroundSample;
 use vigil_server::db::{UsageQuery, UsageSummary};
@@ -105,6 +105,35 @@ async fn nothing_is_reported_when_the_foreground_could_not_be_read() {
         usage(&world, T0 + 50).devices[0].last_report_at,
         Some(T0 + 30)
     );
+}
+
+#[tokio::test]
+async fn what_a_browser_says_fills_in_the_day_of_the_user_and_nothing_else() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    beat(&world, &mut agent, 10).await;
+    agent.record_usage_beside(None, Some(0), UPTIME + 20, T0 + 20);
+    agent.record_usage_beside(None, None, UPTIME + 25, T0 + 25);
+    // Where the foreground can be read, that decides.
+    let editor = sample("editor");
+    beat(&world, &mut agent, 30).await;
+    assert_eq!(usage(&world, T0 + 30).devices[0].last_report_at, None);
+    agent.record_usage_beside(Some(&editor), Some(0), UPTIME + 32, T0 + 32);
+    beat(&world, &mut agent, 40).await;
+    let reported = apps(&usage(&world, T0 + 40));
+    let expected = ("editor".to_owned(), "uncategorized".to_owned(), 7);
+    assert_eq!(reported, [expected]);
+
+    let today = agent.usage_today(Some(0), UPTIME + 40, T0 + 40);
+    let today = today.expect("the day is known");
+    let times = today.categories.iter();
+    let times: Vec<_> = times.map(|time| (time.category, time.seconds)).collect();
+    assert_eq!(
+        times,
+        [(AppCategory::Browsers, 20), (AppCategory::Uncategorized, 7)]
+    );
+    assert_eq!(today.unknown_secs, 5);
 }
 
 #[tokio::test]

@@ -598,3 +598,57 @@ test("active-tab time is kept per domain, and stops while idle or unfocused", as
     Date.now = realNow;
   }
 });
+
+test("the daemon hears whether the user looks at the browser, and no website", async () => {
+  const browser = await startBackground();
+  const { chrome, browserState } = browser;
+  const wait = async () => {
+    await settled();
+    await settled();
+  };
+  const visit = async (url) => {
+    browserState.window.tabs = [{ active: true, url }];
+    chrome.tabs.onActivated.fire({ tabId: 1 });
+    await wait();
+  };
+  const front = (front) => ({ front });
+  const keys = { ally_public_key: "a", server_public_key: "s", device_id: "dev_test" };
+  await browser.answer(keys);
+  await visit("https://www.example.com/private/page?q=term");
+  const [port] = browser.ports;
+  port.onMessage.fire({ time: null, grants: [], uses: {} });
+  await wait();
+  assert.deepEqual(port.sent, [], "an older daemon does not know the message");
+
+  port.onMessage.fire({ time: null, grants: [], uses: {}, reads_front: true });
+  await wait();
+  assert.deepEqual(port.sent, [front(true)]);
+  await visit("https://www.chase.com/accounts");
+  await visit("https://samaritans.org/");
+  browserState.idle = "idle";
+  chrome.idle.onStateChanged.fire("idle");
+  await wait();
+  browserState.idle = "active";
+  browserState.window.focused = false;
+  chrome.windows.onFocusChanged.fire(-1);
+  await wait();
+  browserState.window.focused = true;
+  chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
+  await wait();
+  chrome.windows.getLastFocused = async () => {
+    throw new Error("no window");
+  };
+  chrome.tabs.onActivated.fire({ tabId: 1 });
+  await wait();
+  const expected = [true, true, true, false, false, true, false].map(front);
+  assert.deepEqual(port.sent, expected);
+
+  // Another connection may be to an older daemon.
+  port.onDisconnect.fire();
+  chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
+  await wait();
+  browser.ports[1].onMessage.fire({ time: null, grants: [], uses: {} });
+  await wait();
+  assert.deepEqual(port.sent, expected);
+  assert.deepEqual(browser.ports[1].sent, []);
+});

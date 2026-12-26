@@ -103,7 +103,10 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
 
     let (mut helper, mut messages) = start_helper(&socket);
     let first = next_message(&mut messages).await;
-    assert_eq!(first, json!({ "time": null, "grants": [], "uses": {} }));
+    assert_eq!(
+        first,
+        json!({ "time": null, "grants": [], "uses": {}, "reads_front": true })
+    );
 
     let store = |id: &str, scope: GrantScope, single_use: bool| {
         let grant = UnlockGrant {
@@ -195,8 +198,11 @@ async fn a_use_that_the_extension_begins_is_recorded_once_and_reaches_every_brow
     // The browser began it a while ago, and says so only now.
     let end = T0 + 10 + SINGLE_USE_SECS / 2;
     // Only the last one is a grant for a site that has begun.
-    for id in ["grt_unknown", "grt_app", "grt_later", "grt_once"] {
-        let request = json!({ "use": id, "until": end }).to_string();
+    let uses = ["grt_unknown", "grt_app", "grt_later", "grt_once"]
+        .map(|id| json!({ "use": id, "until": end }));
+    let fronts = [true, false].map(|front| json!({ "front": front }));
+    for request in fronts.iter().chain(&uses) {
+        let request = request.to_string();
         let length = u32::try_from(request.len()).expect("short");
         let message = [&length.to_ne_bytes()[..], request.as_bytes()].concat();
         to_daemon.write_all(&message).await.expect("write");

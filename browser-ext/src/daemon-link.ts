@@ -87,6 +87,10 @@ export class DaemonLink {
   #grants: readonly VerifiedGrant[] = [];
   /** Settles when the daemon has answered, or will not. */
   #answered: Promise<void> = Promise.resolve();
+  /** Whether the user looks at this browser. */
+  #front = false;
+  /** An older daemon ends the connection over a message that it does not know. */
+  #readsFront = false;
 
   /** `null` unless an administrator set the keys that grants are checked with. */
   static forPolicy(policy: ExtensionPolicy | null, host: LinkHost): DaemonLink | null {
@@ -145,6 +149,18 @@ export class DaemonLink {
   close(): void {
     this.#port?.disconnect();
     this.#forget();
+  }
+
+  /** Tells the daemon whether the user looks at this browser, for the screen time of today. It learns no website. */
+  tellFront(front: boolean): void {
+    this.#front = front;
+    if (!this.#readsFront) return;
+    try {
+      this.#port?.postMessage({ front });
+    } catch (error) {
+      // The daemon counts the time as unknown.
+      console.error("vigil: use of the browser not reported", error);
+    }
   }
 
   /** What an ally allows now, or `null` if nothing. With `wait`, it gives the daemon time to answer after a start. */
@@ -228,13 +244,15 @@ export class DaemonLink {
   #forget(): void {
     this.#port = null;
     this.#grants = [];
+    this.#readsFront = false;
   }
 
   async #take(port: NativePort, message: unknown): Promise<void> {
-    const { time, grants, uses } = (message ?? {}) as {
+    const { time, grants, uses, reads_front } = (message ?? {}) as {
       time?: { age_secs?: unknown } | null;
       grants?: unknown;
       uses?: unknown;
+      reads_front?: unknown;
     };
     const { ally, server, device } = this.#keys;
     const signedTime = await verifyServerTime(time, server, device);
@@ -248,6 +266,10 @@ export class DaemonLink {
     const usable = verified.filter((grant) => grant !== null && opensPages(grant)) as VerifiedGrant[];
     if (knownUses) this.#syncUses(knownUses, usable, uses);
     this.#grants = usable;
+    if (reads_front === true && !this.#readsFront) {
+      this.#readsFront = true;
+      this.tellFront(this.#front);
+    }
     if (signedTime !== null && clock.accept(signedTime, time?.age_secs)) {
       await this.saveTime();
     }

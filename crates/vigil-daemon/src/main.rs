@@ -712,13 +712,16 @@ async fn checkpoint(
     uptime: u64,
     links: Option<&BrowserLinks>,
 ) -> Option<i32> {
+    let front = links.is_some_and(|links| links.in_front(Instant::now()));
     let look = || {
         let sample = sample_foreground();
         let offset = sample.as_ref().map(|sample| sample.utc_offset_min);
-        (sample, offset.or_else(local_utc_offset))
+        let offset = offset.or_else(local_utc_offset);
+        (sample, offset)
     };
     let (sample, utc_offset_min) = tokio::task::spawn_blocking(look).await.unwrap_or_default();
-    agent.record_usage(sample.as_ref(), uptime, unix_now());
+    let front = utc_offset_min.filter(|_| front);
+    agent.record_usage_beside(sample.as_ref(), front, uptime, unix_now());
     if cfg!(target_os = "linux") {
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());

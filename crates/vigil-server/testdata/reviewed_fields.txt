@@ -252,7 +252,7 @@ field BrowserMessage.uses: BTreeMap<&'a str, u64>
 field BrowserReport.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
 field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
-field BrowserRequest.begun: String
+field BrowserRequest::Use.begun: String
 field BrowserTime.server_time_sig_ed25519: &'a str
 field BudgetToday.id: String
 field BypassFinding.reason: String
