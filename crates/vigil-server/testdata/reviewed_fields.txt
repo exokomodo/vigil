@@ -274,6 +274,8 @@ field CheckInRecord.id: String
 field CheckInRecord.mood: String
 field CheckInRecord.note: String
 field CheckInRecord.user_id: String
+field ComparePolicyReq.payload_jcs: String
+field ComparePolicyResp.other_key_device_ids: Vec<String>
 field CompileListsSummary.categories: Vec<String>
 field CompileListsSummary.out: String
 field CompileListsSummary.payload_sha256: String
@@ -557,6 +559,10 @@ field PartnerView.moderator_id: String
 field PolicyBundle.device_id: Option<String>
 field PolicyBundle.policy_id: String
 field PolicyBundle.user_id: String
+field PolicyChange.text: String
+field PolicyComparison.device_ids: Vec<String>
+field PolicyComparison.not_compared: Vec<String>
+field PolicyComparison.not_in_use_device_ids: Vec<String>
 field PolicyLayer.allow_domains: Vec<String>
 field PolicyLayer.allow_vpn_endpoints: Vec<String>
 field PolicyLayer.deny_apps: Vec<String>

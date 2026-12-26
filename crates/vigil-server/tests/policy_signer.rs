@@ -401,3 +401,144 @@ async fn enrollment_hands_out_only_a_policy_from_the_key_that_is_pinned() {
         assert_eq!(policy.policy_version, version);
     }
 }
+
+impl Harness {
+    async fn compare(&self, session: Option<&str>, policy: &PolicyBundle) -> (StatusCode, Value) {
+        let url = format!("{}/api/v1/mod/policies/compare", self.base);
+        let payload = serde_json::to_string(policy).expect("json");
+        let mut request = self.http.post(url).json(&json!({ "payload_jcs": payload }));
+        if let Some(session) = session {
+            request = request.bearer_auth(session);
+        }
+        let response = request.send().await.expect("compare");
+        let status = response.status();
+        (status, response.json().await.expect("json"))
+    }
+}
+
+#[tokio::test]
+async fn new_rules_are_compared_with_what_each_device_has() {
+    let h = harness().await;
+    let session = Some(h.pinned_session.as_str());
+    let first = policy(1, None);
+    let (status, body) = h.compare(session, &first).await;
+    assert_eq!(status, StatusCode::OK);
+    let nothing_before = json!([{
+        "device_ids": [h.device], "not_in_use_device_ids": [], "version": null, "is_outdated": false,
+        "changes": [], "not_compared": []
+    }]);
+    assert_eq!(body["comparisons"], nothing_before);
+    assert_eq!(h.latest_version().await, None, "nothing was published");
+
+    assert_eq!(h.publish(true, &first).await, StatusCode::CREATED);
+    h.add_device("dev_tablet", T0, 600);
+    let mut own = policy(2, Some("dev_tablet"));
+    own.domains.deny = vec!["a.example".to_owned()];
+    assert_eq!(h.publish(true, &own).await, StatusCode::CREATED);
+
+    // The tablet has rules of its own, which rules for everybody would replace.
+    let (_, body) = h.compare(session, &policy(3, None)).await;
+    let comparisons = body["comparisons"].as_array().expect("list");
+    assert_eq!(comparisons.len(), 2, "{body}");
+    let of = |device: &str| {
+        let found = comparisons
+            .iter()
+            .find(|c| c["device_ids"] == json!([device]));
+        found.expect("comparison")
+    };
+    assert_eq!(of(&h.device)["version"], 1);
+    assert_eq!(of(&h.device)["changes"], json!([]));
+    let tablet = of("dev_tablet");
+    assert_eq!(tablet["version"], 2);
+    let loosened = json!({
+        "effect": "loosens", "text": "No longer blocks the site \"a.example\""
+    });
+    let changes = tablet["changes"].as_array().expect("changes");
+    assert!(changes.contains(&loosened), "{tablet}");
+
+    assert_eq!(tablet["not_in_use_device_ids"], json!(["dev_tablet"]));
+    assert_eq!(tablet["is_outdated"], false);
+
+    let (_, body) = h.compare(session, &policy(3, Some(&h.device))).await;
+    assert_eq!(body["comparisons"].as_array().expect("list").len(), 1);
+    assert_eq!(body["comparisons"][0]["device_ids"], json!([h.device]));
+
+    // Version 2 for everybody reaches the laptop only, because the tablet has a version 2 already.
+    let (_, body) = h.compare(session, &policy(2, None)).await;
+    for comparison in body["comparisons"].as_array().expect("list") {
+        let is_tablet = comparison["device_ids"] == json!(["dev_tablet"]);
+        assert_eq!(comparison["is_outdated"], is_tablet, "{body}");
+    }
+}
+
+#[tokio::test]
+async fn devices_that_take_rules_from_another_ally_are_named() {
+    let h = harness().await;
+    assert_eq!(h.publish(true, &policy(1, None)).await, StatusCode::CREATED);
+    let session = Some(h.cosigner_session.as_str());
+    let (status, body) = h.compare(session, &policy(2, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body["comparisons"], json!([]));
+    assert_eq!(body["other_key_device_ids"], json!([h.device]));
+}
+
+#[tokio::test]
+async fn a_comparison_is_recorded_as_a_view_of_the_record() {
+    let h = harness().await;
+    let views = || {
+        let audit = h.state.db.list_audit_log(100).expect("audit");
+        audit
+            .into_iter()
+            .filter(|entry| entry.action == "RECORD_VIEWED" && entry.actor_id == PINNED)
+            .map(|entry| entry.details_json)
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(views().len(), 0);
+    let (status, _) = h.compare(Some(&h.pinned_session), &policy(1, None)).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(views().len(), 1);
+    assert!(views()[0].contains("policy"), "{:?}", views());
+}
+
+#[tokio::test]
+async fn only_an_ally_who_may_publish_rules_can_compare_them() {
+    let h = harness().await;
+    let session = Some(h.pinned_session.as_str());
+    let mut other = policy(1, None);
+    let status = async |session, policy: &PolicyBundle| h.compare(session, policy).await.0;
+    assert_eq!(status(None, &other).await, StatusCode::UNAUTHORIZED);
+    let stranger = random();
+    assert_eq!(
+        status(Some(&stranger), &other).await,
+        StatusCode::UNAUTHORIZED
+    );
+    let unknown_device = policy(1, Some("dev_other"));
+    assert_eq!(
+        status(session, &unknown_device).await,
+        StatusCode::FORBIDDEN
+    );
+    other.user_id = "usr_other".to_owned();
+    assert_eq!(status(session, &other).await, StatusCode::FORBIDDEN);
+    other.user_id = SAM.to_owned();
+    h.state
+        .db
+        .assign_moderator(COSIGNER, SAM, "viewer", T0)
+        .expect("assign");
+    let viewer = Some(h.cosigner_session.as_str());
+    assert_eq!(status(viewer, &other).await, StatusCode::FORBIDDEN);
+
+    assert_eq!(h.publish(true, &other).await, StatusCode::CREATED);
+    let curfew = json!({
+        "id": "c", "apps": ["org.game"], "days": ["mon"], "block_start_local": "20:00",
+        "block_end_local": "21:00", "timezone": "UTC"
+    });
+    let curfew = serde_json::from_value(curfew).expect("curfew");
+    other.apps.schedules = vec![curfew; 257];
+    assert_eq!(status(session, &other).await, StatusCode::BAD_REQUEST);
+    other = policy(1, None);
+    other.categories.deny = vec!["adult".to_owned(); 257];
+    assert_eq!(status(session, &other).await, StatusCode::BAD_REQUEST);
+    other = policy(1, None);
+    other.enforcement.heartbeat_grace_sec = u64::MAX;
+    assert_eq!(status(session, &other).await, StatusCode::BAD_REQUEST);
+}

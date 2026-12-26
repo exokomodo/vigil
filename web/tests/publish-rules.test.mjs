@@ -5,6 +5,8 @@ import { randomBytes } from "node:crypto";
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
 import {
   audienceProblem,
+  changeSections,
+  compareRules,
   listDigest,
   listProblem,
   publishRules,
@@ -82,6 +84,47 @@ test("the page says in words what is about to be published", () => {
   const searches = rules({ safesearch: { block_image_search: true, block_video_search: true } });
   assert.match(summaryLines(searches, USERS, DEVICES).join(), /Turned off: image and video search, in browsers/);
   assert.match(summaryLines(rules({ categories: {} }), USERS, DEVICES).join(), /No category of sites is blocked/);
+});
+
+test("what the rules loosen comes first, and an unknown is not called no change", () => {
+  const comparison = {
+    device_ids: ["dev_sam", "dev_new"],
+    not_in_use_device_ids: [],
+    version: 6,
+    is_outdated: false,
+    changes: [],
+    not_compared: [],
+  };
+  const sections = (changes) => changeSections({ ...comparison, ...changes }, DEVICES);
+  const changes = [
+    { effect: "tightens", text: "T" },
+    { effect: "loosens", text: "L" },
+    { effect: "unclear", text: "U" },
+  ];
+  const all = sections({ changes, not_compared: ["later"] });
+  assert.deepEqual(all.map(({ lines }) => lines), [[], ["later"], ["L"], ["U"], ["T"]]);
+  assert.equal(all[0].heading, "Compared with version 6, the latest rules on Sam's laptop, dev_new.");
+  assert.match(all[1].heading, /^Not compared/);
+  assert.match(sections()[0].heading, /Nothing changes that Vigil can compare/);
+  assert.doesNotMatch(sections({ not_compared: ["later"] })[0].heading, /Nothing changes/);
+  assert.match(sections({ is_outdated: true })[0].heading, /need a higher version/);
+  assert.match(sections({ not_in_use_device_ids: ["dev_sam"] })[0].heading, /latest rules: Sam's laptop\. More/);
+  const first = sections({ version: null, device_ids: [], not_compared: ["denny"] });
+  assert.match(first[0].heading, /^There are no earlier rules to compare with\.$/);
+  assert.deepEqual(first[1].lines, ["denny"]);
+});
+
+test("rules are compared without their signature", async () => {
+  const seen = page();
+  const answer = { comparisons: [], other_key_device_ids: [] };
+  const request = async (path, init) => {
+    await seen.request(path, init);
+    return answer;
+  };
+  assert.deepEqual(await compareRules(rules(), { ...seen, request }), answer);
+  const [[, path, { body }]] = seen.calls;
+  assert.equal(path, "/api/v1/mod/policies/compare");
+  assert.deepEqual(Object.keys(JSON.parse(body)), ["payload_jcs"]);
 });
 
 test("a file that is no signed policy is refused, and a key is named as one", () => {

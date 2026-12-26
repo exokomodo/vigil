@@ -27,6 +27,7 @@ pub mod mdm_signature;
 pub mod metrics;
 pub mod notify;
 pub mod pauses;
+mod policy_compare;
 pub mod rate_limit;
 pub mod refusals;
 pub mod release;

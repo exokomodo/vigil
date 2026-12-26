@@ -375,6 +375,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(access_requests::routes())
         .merge(email_alerts::routes())
         .merge(category_lists::routes())
+        .merge(crate::policy_compare::routes())
         .merge(held_passcodes::routes())
         .merge(release::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))

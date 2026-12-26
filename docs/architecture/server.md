@@ -400,6 +400,13 @@ and no route can assign a moderator to a user who has none with an acting role.
 whose [app limits](./protocol.md#app-limits) are outside the bounds or whose `categories.list_bundle_sha256` is not a
 SHA-256 digest.
 
+`POST /api/v1/mod/policies/compare` says what a new policy loosens and tightens, for a moderator who may publish it. It
+stores nothing. The body is `{"payload_jcs": "…"}`, without the signature, so that the server cannot use a policy that
+its moderator has not published. The answer has one comparison for each latest policy among the user's devices,
+because a policy for all devices with a higher version also replaces the ones for a single device. It names the devices that
+did not report using that latest policy, those that keep it because the new version is not higher, and those that take
+policies from another moderator's key. It shows what a stored policy says, so it counts as a view of the record. The console names the server as the source; `vigilctl compare-policies` does the same without it.
+
 #### Category lists
 
 `POST /api/v1/mod/users/{user_id}/category-lists` stores a compiled list for the devices of one user. The body is the file
@@ -418,11 +425,11 @@ that `vigilctl` wrote, up to 64 MiB.
 
 Each route that shows a moderator a user's record calls `record_view` in `api.rs` after reading the data. It adds a
 row to `record_views` for the moderator, the user, the UTC day and the kind: `overview` (the dashboard), `digest`,
-`usage`, `time_use`, `gaps`, `events`, `devices`, `requests`, `check_ins`, `held_passcodes` or `audit`. A route that
+`usage`, `time_use`, `gaps`, `events`, `devices`, `requests`, `check_ins`, `held_passcodes`, `audit` or `policy`. A route that
 lists several users records a view of every assigned one, because it shows all of them.
 
 - **The first view of a kind on a day also writes `RECORD_VIEWED`** to the audit log, in the same transaction, so there
-  are at most 11 entries a day for each moderator and user.
+  are at most 12 entries a day for each moderator and user.
 - **If the view cannot be recorded, the server returns an error and not the data.**
 - **The user's summary has `moderator_views`:** for each assigned moderator the name, the start of the latest day with a
   view, and on how many of the last seven days there was one. It has no times and no kinds, because a time would show the

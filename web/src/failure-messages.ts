@@ -145,6 +145,7 @@ const WORDINGS = {
       413: "The list of sites is larger than this server takes, and the rules were not published. Tell the person who runs the server. The self-hosting guide says which nginx setting to raise.",
     },
   },
+  compare_rules: { failed: "It is not known what these rules change.", view: "mod" },
   publish_rules: {
     failed: "The rules were not published.",
     view: "mod",
