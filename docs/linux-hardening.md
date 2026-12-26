@@ -149,13 +149,13 @@ sudo chattr +i /etc/resolv.conf
 
 `categories.deny` in a policy has an effect only with a compiled list that says which domains each category covers. Vigil ships no list. Without a digest in the policy, the denied categories block nothing, and the console names them as "not blocked" to the Moderator and the user.
 
-1. **Get the list** on the Moderator's machine. This downloads a recommended list for each category that the policy denies, checks them, and compiles them into one. It also writes the next version of the policy with the digest of the list, so step 3 is only reading and signing:
+1. **Get the list** on the Moderator's machine. This downloads a recommended list for each category that the policy denies, checks them, and compiles them into one. It also writes the next version of the policy with the digest of the list, so step 2 is only reading and signing:
 
    ```sh
    vigilctl fetch-lists --policy policy.toml --policy-out policy-next.json --out lists.blk
    ```
 
-   To block gambling and sports betting, add `gambling` to `categories.deny` first. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
+   `vigilctl block-choices` says in plain words what a policy can block. `vigilctl init-policy --block gambling` writes a starter policy that also blocks gambling and sports betting. In a policy that you have already, add `gambling` to `categories.deny`. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
 
    ```sh
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk

@@ -1219,3 +1219,56 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
     );
     let _ = fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
+    let vigilctl = |args: &[&str]| {
+        let command = Command::new(vigilctl_bin()).args(args).output();
+        command.expect("run vigilctl")
+    };
+    let policy = |blocks: &[&str]| {
+        let mut args = vec!["init-policy", "--user-id", "usr_01", "--format", "json"];
+        args.extend(blocks.iter().flat_map(|block| ["--block", *block]));
+        let output = vigilctl(&args);
+        assert!(output.status.success());
+        let policy: Value = serde_json::from_slice(&output.stdout).expect("policy");
+        let warnings = String::from_utf8(output.stderr).expect("utf8");
+        (policy["categories"]["deny"].clone(), warnings)
+    };
+    let (plain, _) = policy(&[]);
+    assert_eq!(
+        plain,
+        serde_json::json!(["adult", "explicit-video", "proxy-bypass"])
+    );
+
+    let (deny, warnings) = policy(&["Gambling", "filter-bypass"]);
+    let expected = [
+        "adult",
+        "explicit-video",
+        "proxy-bypass",
+        "gambling",
+        "anonymizer",
+    ];
+    assert_eq!(deny, serde_json::json!(expected));
+    assert_eq!(warnings, "");
+
+    let (deny, warnings) = policy(&["gamblng"]);
+    assert_eq!(deny[3], "gamblng");
+    assert!(warnings.contains("has no 'gamblng'"), "{warnings}");
+    assert!(warnings.contains("nothing blocks it"), "{warnings}");
+    let (_, warnings) = policy(&["explicit-forums"]);
+    assert!(!warnings.contains("has no"), "{warnings}");
+    assert!(warnings.contains("nothing blocks it"), "{warnings}");
+    assert!(
+        !vigilctl(&["init-policy", "--user-id", "usr_01", "--block", " "])
+            .status
+            .success()
+    );
+
+    let output = vigilctl(&["block-choices"]);
+    let text = String::from_utf8(output.stdout).expect("utf8");
+    assert!(
+        text.contains("gambling: Gambling and sports betting"),
+        "{text}"
+    );
+}

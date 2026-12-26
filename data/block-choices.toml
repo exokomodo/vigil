@@ -1,0 +1,44 @@
+# What an ally can choose to block, in plain words.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# A choice stands for one or more category names of a policy's `categories.deny`. A policy may also deny a
+# category that is not here. Whether something really blocks a choice depends on the compiled list of sites, and
+# list-sources.toml says for which ones there is a recommended list.
+
+schema_version = 1
+license = "CC0-1.0"
+
+[[choices]]
+id = "adult"
+name = "Adult content"
+categories = ["adult", "explicit-video"]
+covers = "Websites for pornography and explicit video."
+leaves_open = "Explicit posts and pictures on sites that are mostly about something else, such as social networks, and what apps show."
+
+[[choices]]
+id = "explicit-forums"
+name = "Explicit forums"
+categories = ["explicit-forums"]
+covers = "Forums and communities that are mostly for explicit content."
+leaves_open = "Explicit groups inside ordinary forums and social networks."
+
+[[choices]]
+id = "gambling"
+name = "Gambling and sports betting"
+categories = ["gambling"]
+covers = "Websites for sports betting, casinos, poker, lotteries, bingo and paid fantasy sports."
+leaves_open = "Betting apps, games with paid chances, trading apps, and bets made in a chat or in person."
+
+[[choices]]
+id = "filter-bypass"
+name = "Ways around the filter"
+categories = ["proxy-bypass", "anonymizer"]
+covers = "Websites of proxies, VPN services, Tor and other DNS servers. That includes VPN services that some people need for work, which have to be allowed by name."
+leaves_open = "A service that is on no list yet."
+
+[[choices]]
+id = "late-night-streaming"
+name = "Late-night streaming"
+categories = ["late-night-streaming"]
+covers = "Websites for watching films, series and live streams. They are blocked at every hour and not only at night."
+leaves_open = "Apps, for which a policy can set a curfew and time limits."

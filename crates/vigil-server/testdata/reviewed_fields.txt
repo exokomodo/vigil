@@ -236,6 +236,12 @@ field AuditLogRecord.actor_type: String
 field AuditLogRecord.details_json: String
 field AuditLogRecord.target_id: Option<String>
 field BackfillResp.intact_gap_ids: Vec<u64>
+field BlockChoice.categories: Vec<String>
+field BlockChoice.covers: String
+field BlockChoice.id: String
+field BlockChoice.leaves_open: String
+field BlockChoice.name: String
+field BlockChoices.license: String
 field BrowserCoverage.device_id: String
 field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
 field BrowserCoverage.resolved: BTreeMap<String, BrowserResolution>

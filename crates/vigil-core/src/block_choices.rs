@@ -1,0 +1,136 @@
+//! What an ally can choose to block, in plain words. Each choice stands for categories of a policy.
+
+use std::collections::BTreeSet;
+
+use serde::Deserialize;
+
+use crate::list_sources::ListSources;
+
+const BUNDLED_BLOCK_CHOICES_TOML: &str = include_str!("../../../data/block-choices.toml");
+
+/// Something to block, and the categories that stand for it in a policy.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockChoice {
+    /// Short name to type.
+    pub id: String,
+    /// Name to show.
+    pub name: String,
+    /// The names in `categories.deny` that this choice stands for.
+    pub categories: Vec<String>,
+    /// What it blocks, if a list has sites for it.
+    pub covers: String,
+    /// What it does not block.
+    pub leaves_open: String,
+}
+
+/// The file with the choices.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct BlockChoices {
+    /// Version of this file's layout.
+    pub schema_version: u32,
+    /// Licence of this file.
+    pub license: String,
+    /// The choices, in the order to show them.
+    pub choices: Vec<BlockChoice>,
+}
+
+impl BlockChoices {
+    /// The choices that Vigil describes.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`toml::de::Error`] if the bundled file is invalid, which a test rules out.
+    pub fn bundled() -> Result<Self, toml::de::Error> {
+        toml::from_str(BUNDLED_BLOCK_CHOICES_TOML)
+    }
+
+    /// The categories that `name` stands for: those of the choice with this ID, or the category of this
+    /// name. `None` if the file has neither.
+    #[must_use]
+    pub fn categories_for(&self, name: &str) -> Option<Vec<String>> {
+        let choice = self.choices.iter().find(|choice| choice.id == name);
+        choice.map(|choice| choice.categories.clone()).or_else(|| {
+            let mut categories = self.choices.iter().flat_map(|choice| &choice.categories);
+            categories
+                .find(|category| *category == name)
+                .map(|category| vec![category.clone()])
+        })
+    }
+}
+
+impl BlockChoice {
+    /// Whether one of `sources` has sites for every category of this choice.
+    #[must_use]
+    pub fn has_list(&self, sources: &ListSources) -> bool {
+        self.categories.iter().all(|category| {
+            let category = BTreeSet::from([category.clone()]);
+            !sources.for_categories(&category).is_empty()
+        })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::profiles::{StarterProfileKind, build_starter_policy, starter_profile_catalog};
+
+    fn choices() -> BlockChoices {
+        BlockChoices::bundled().expect("bundled choices")
+    }
+
+    #[test]
+    fn every_choice_has_its_own_name_and_categories() {
+        let choices = choices().choices;
+        let ids: BTreeSet<&str> = choices.iter().map(|choice| choice.id.as_str()).collect();
+        assert_eq!(ids.len(), choices.len());
+        let all: Vec<&String> = choices.iter().flat_map(|c| &c.categories).collect();
+        let distinct: BTreeSet<&String> = all.iter().copied().collect();
+        assert_eq!(distinct.len(), all.len());
+        for choice in &choices {
+            assert!(!choice.categories.is_empty(), "{}", choice.id);
+            for text in [&choice.name, &choice.covers, &choice.leaves_open] {
+                assert!(!text.trim().is_empty(), "{}", choice.id);
+            }
+        }
+    }
+
+    #[test]
+    fn a_name_is_a_choice_or_one_of_its_categories() {
+        let find = |name| choices().categories_for(name);
+        let both = vec!["proxy-bypass".to_owned(), "anonymizer".to_owned()];
+        assert_eq!(find("filter-bypass"), Some(both));
+        assert_eq!(find("anonymizer"), Some(vec!["anonymizer".to_owned()]));
+        assert_eq!(find("gamblng"), None);
+    }
+
+    #[test]
+    fn starter_profiles_deny_and_describe_only_categories_with_a_choice() {
+        for (kind, profile) in StarterProfileKind::all()
+            .into_iter()
+            .zip(starter_profile_catalog())
+        {
+            let policy = build_starter_policy(kind, "pol", "usr", None, 0, 1);
+            assert_eq!(profile.denied_categories, policy.categories.deny, "{kind}");
+            for category in policy.categories.deny {
+                assert!(choices().categories_for(&category).is_some(), "{category}");
+            }
+        }
+    }
+
+    #[test]
+    fn every_recommended_list_belongs_to_a_choice() {
+        let sources = ListSources::bundled().expect("sources");
+        for category in sources.sources.iter().flat_map(|s| &s.categories) {
+            assert!(choices().categories_for(category).is_some(), "{category}");
+        }
+        let with_list: Vec<String> = choices()
+            .choices
+            .into_iter()
+            .filter(|choice| choice.has_list(&sources))
+            .map(|choice| choice.id)
+            .collect();
+        assert_eq!(with_list, ["adult", "gambling", "filter-bypass"]);
+    }
+}
