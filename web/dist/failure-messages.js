@@ -99,6 +99,34 @@ const WORDINGS = {
             429: "Your request was not sent, because there were too many in the last hour. Try again later.",
         },
     },
+    load_own_suggestions: {
+        failed: "The state of your suggestions is unknown, because they could not be loaded.",
+        view: "user",
+    },
+    suggest_block: {
+        failed: "Your suggestion was not sent.",
+        view: "user",
+        unsure: "your suggestion was sent",
+        byStatus: {
+            400: "Your suggestion was not sent. Choose something from the list, and keep the note to a few sentences without a picture or a file.",
+            409: "Your suggestion was not sent. You already suggested this and it waits for an answer, or five others do. Your ally has to answer first.",
+            429: "Your suggestion was not sent, because there were too many in the last hour. Try again later.",
+        },
+    },
+    load_suggestions: {
+        failed: "It is unknown whether this person suggested something, because it could not be loaded.",
+        view: "mod",
+    },
+    answer_suggestion: {
+        failed: "Your answer was not saved.",
+        view: "mod",
+        unsure: "your answer was saved",
+        byStatus: {
+            400: "Your answer was not saved. Keep the reason to a few sentences, and do not paste a picture or a file.",
+            404: "This suggestion no longer exists. Press Refresh Dashboard to see the current list.",
+            409: "This suggestion was already answered. Press Refresh Dashboard to see the current list.",
+        },
+    },
     deny_request: {
         failed: "The request was not denied.",
         view: "mod",

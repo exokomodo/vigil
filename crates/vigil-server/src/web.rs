@@ -18,6 +18,7 @@ const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.j
 const ADD_DEVICE_JS: &str = include_str!("../../../web/dist/add-device.js");
 const ALERT_CHANNELS_JS: &str = include_str!("../../../web/dist/alert-channels.js");
 const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js");
+const BLOCK_SUGGESTIONS_JS: &str = include_str!("../../../web/dist/block-suggestions.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
@@ -142,6 +143,11 @@ pub async fn alert_channels_js() -> Response {
 /// Serve the module with the plain words for what can be blocked.
 pub async fn block_choices_js() -> Response {
     script(BLOCK_CHOICES_JS)
+}
+
+/// Serve the module with which a user suggests what to block, and a moderator answers.
+pub async fn block_suggestions_js() -> Response {
+    script(BLOCK_SUGGESTIONS_JS)
 }
 
 /// Serve the module that publishes signed rules and the list of sites that they name.

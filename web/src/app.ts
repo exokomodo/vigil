@@ -7,6 +7,7 @@ import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
 import { type BlockChoice, blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
+import { setupOwnSuggestions, setupSuggestionAnswers } from "./block-suggestions.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
@@ -376,6 +377,8 @@ const keyChecks = setupKeyChecks({ request: apiFetch, setStatus }, () => {
   void loadModeratorKeyHolders(byId<HTMLSelectElement>("mod-checkin-user").value);
 });
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
+const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
+const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
 const askAccess = setupAskAccess({
   request: userFetch,
   setStatus: setUserStatus,
@@ -452,6 +455,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     addDevice.show(data.moderator_id, users);
     void alertChannels.show(data.moderator_id);
     void keyChecks.show();
+    void suggestionAnswers.show(users);
     void heldPasscodes.load(data.moderator_id, users, data.devices);
     renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
@@ -466,6 +470,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     alertChannels.showUnavailable();
     keyChecks.showUnavailable();
     heldPasscodes.showUnavailable();
+    suggestionAnswers.showUnavailable();
     if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
       sessionToken = null;
       publishRules.clear();
@@ -1141,6 +1146,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
   );
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), summary.recent_check_ins);
   askAccess.show(summary);
+  void ownSuggestions.show(summary.user_id);
   renderModeratorViews(summary.moderator_views);
   renderKeyHolders("user", summary.key_checks, KEY_HOLDERS_UNKNOWN, summary.devices);
   renderLogCheckpoint("user-log-checkpoint", summary.log_checkpoint);
@@ -1186,6 +1192,7 @@ function renderUserUnavailable(): void {
   renderTriage(byId<HTMLDivElement>("user-triage-list"), undefined, []);
   renderCheckIns(byId<HTMLDivElement>("user-checkins-list"), undefined);
   askAccess.showUnavailable();
+  ownSuggestions.showUnavailable();
   renderModeratorViews(undefined);
   renderKeyHolders("user", undefined, KEY_HOLDERS_UNKNOWN);
   renderGapsUnknown("user");
@@ -1365,6 +1372,7 @@ async function handleUserLogin(): Promise<void> {
       byId<HTMLTextAreaElement>("user-checkin-note").value = "";
       byId<HTMLParagraphElement>("user-checkin-saved").hidden = true;
       askAccess.clear();
+      ownSuggestions.clear();
     }
     signedInUserId = res.user_id;
     codeEl.value = "";
@@ -1514,6 +1522,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(byId<HTMLFormElement>("offline-form"), handleOfflineCalc);
   onSubmit(byId<HTMLFormElement>("user-login-form"), handleUserLogin);
   onSubmit(askAccess.form, askAccess.submit);
+  onSubmit(ownSuggestions.form, ownSuggestions.submit);
   onSubmit(publishRules.form, publishRules.submit);
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);

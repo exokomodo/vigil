@@ -201,6 +201,24 @@ impl Api {
         .await
         .map(drop)
     }
+
+    /// Suggest something to block, and return the ID of the suggestion.
+    pub async fn suggest_block(
+        &self,
+        session: &str,
+        user_id: &str,
+        choice_id: &str,
+        note: &str,
+    ) -> Result<String> {
+        let path = format!("/api/v1/user/{user_id}/block-suggestions");
+        let created: Value = send(
+            self.request(Method::POST, &path)
+                .bearer_auth(session)
+                .json(&json!({ "choice_id": choice_id, "note": note })),
+        )
+        .await?;
+        text(&created, "id")
+    }
 }
 
 async fn send<T: DeserializeOwned>(request: RequestBuilder) -> Result<T> {
@@ -270,6 +288,12 @@ impl Moderator {
     pub async fn check_in(&self, user_id: &str, mood: &str, note: &str) -> Result<()> {
         let path = format!("/api/v1/mod/users/{user_id}/check-ins");
         let body = json!({ "mood": mood, "note": note });
+        self.post::<Value>(&path, &body).await.map(drop)
+    }
+
+    pub async fn decline_suggestion(&self, user_id: &str, id: &str, reason: &str) -> Result<()> {
+        let path = format!("/api/v1/mod/users/{user_id}/block-suggestions/{id}/answer");
+        let body = json!({ "status": "declined", "reason": reason });
         self.post::<Value>(&path, &body).await.map(drop)
     }
 

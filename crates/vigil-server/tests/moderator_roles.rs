@@ -37,6 +37,7 @@ const UDID: &str = "UDID-SAM";
 const REQUEST: &str = "req_sam";
 /// The pending request for [`RELEASE`].
 const QUORUM: &str = "qrm_rel_sam";
+const SUGGESTION: &str = "bsg_sam";
 const RELEASE: &str = "rel_sam";
 
 /// Moderators assigned to Sam with a role that may act.
@@ -148,6 +149,8 @@ fn seed_device(db: &Database, moderators: &HashMap<&'static str, Credentials>) {
         resolved_at: None,
     })
     .expect("access request");
+    db.in_transaction(|tx| tx.insert_block_suggestion(SUGGESTION, SAM, "gambling", None, T0))
+        .expect("suggestion");
     let keys: Vec<_> = moderators.values().map(|m| &m.keypair).collect();
     cosigned::report_holders(db, DEVICE, &cosigned::holders(&keys, 2), T0);
     let mut release = cosigned::release(DEVICE, (T0, T0 + 600));
@@ -287,6 +290,10 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
             }),
         ),
         post(
+            format!("mod/users/{SAM}/block-suggestions/{SUGGESTION}/answer"),
+            json!({ "status": "done" }),
+        ),
+        post(
             format!("mod/mdm/devices/{UDID}/commands"),
             json!({ "request_type": "Restrictions" }),
         ),
@@ -360,6 +367,8 @@ fn assert_nothing_changed(h: &Harness) {
     assert_eq!(db.list_check_ins_for_user(SAM, 10).expect("notes").len(), 0);
     let request = db.get_access_request(REQUEST).expect("request");
     assert_eq!(request.expect("request").status, "pending");
+    let suggestions = db.list_block_suggestions(SAM, 10).expect("suggestions");
+    assert_eq!(suggestions[0].status, "open");
     let quorums = db
         .list_quorum_requests_for_moderator(OPENER)
         .expect("quorums");
@@ -584,6 +593,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/check-ins"),
         format!("mod/users/{SAM}/held-passcodes"),
         format!("mod/users/{SAM}/key-checks"),
+        format!("mod/users/{SAM}/block-suggestions"),
         format!("mod/devices/{DEVICE}"),
         format!("mod/devices/{DEVICE}/key-holders"),
         format!("mod/mdm/devices/{UDID}"),

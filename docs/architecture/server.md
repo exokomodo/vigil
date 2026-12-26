@@ -38,6 +38,7 @@ single-tenant (#46). Ctrl-C, or `SIGTERM` on Unix, stops it after
 | `access_requests.rs` | [Requests for an exception](#asking-for-access), from a device or its user |
 | `request_page.rs`, `db/assigned_request.rs` | One request, for [the page that an alert links to](#the-page-for-one-request) |
 | `public_address.rs` | The address that links in alerts start with |
+| `block_suggestions.rs`, `db/block_suggestions.rs` | [What a user asks to have blocked](#suggesting-what-to-block), and the answer |
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
@@ -114,6 +115,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `quorum_approvals` | The signatures for those requests |
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `check_ins` | Notes and moods posted by the user or a moderator |
+| `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
 | `held_passcodes` | That a moderator holds a passcode for a device, of which kind, since when, and who takes over. Ended records stay. Never the passcode |
@@ -151,6 +153,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Whose session it is | `/api/v1/user/session` | User session. Returns only the ID that sign-in returned |
 | User | `/api/v1/user/{user_id}/summary`, `/api/v1/user/{user_id}/usage`, `/api/v1/user/{user_id}/time-use`, `/api/v1/user/{user_id}/check-ins` | User session or signed device request |
 | User's access requests | `POST /api/v1/user/{user_id}/access-requests` | User session. Not a device request, because a device has `/access-requests`. See [Asking for access](#asking-for-access) |
+| User's suggestions | `GET` and `POST /api/v1/user/{user_id}/block-suggestions` | User session. Not a device request, because a person suggests. See [Suggesting what to block](#suggesting-what-to-block) |
 | User's gaps | `/api/v1/user/{user_id}/gaps` | User session. Not a device request, because its signature would not cover the page asked for |
 | Enrollment | `/api/v1/enroll`, `/api/v1/enroll/complete` | Single-use enrollment token, in the body. [Limited per source address](#device-and-enrollment-limits) |
 | Device | `/api/v1/heartbeat`, `/events`, `/journal`, `/policy/latest`, `/grants/active`, `/release/sync`, `/access-requests`, `/category-lists/{sha256}` | Signed device request. [Limited per device](#device-and-enrollment-limits) |
@@ -304,6 +307,27 @@ the reason.
 
 The user reads the state of their latest 25 requests in the summary. There is no other route for it.
 
+#### Suggesting what to block
+
+A user can ask for more blocking in the console: one of the choices in `data/block-choices.toml`, with a note if they want.
+`block_suggestions.rs` keeps this apart from access requests, with its own table, IDs and routes, so that no route or
+client that resolves access requests can take a suggestion for one. **A suggestion can only ask for more, and neither it
+nor its answer changes a policy.** The moderator adds the choice with `vigilctl` and signs the policy.
+
+- `POST /api/v1/user/{user_id}/block-suggestions` takes `choice_id` and an optional `note`. Any other field is a 400, and
+  so is a name that is not the ID of a choice, a note of more than 500 characters, or
+  [binary data](../no-image-data.md) in it. A choice that waits for an answer already is a 409, and so is a sixth
+  open suggestion. One user may send 10 an hour.
+- `GET` on the same path returns the latest 25, open ones first. `GET /api/v1/mod/users/{user_id}/block-suggestions`
+  gives every assigned moderator the same list.
+- `POST /api/v1/mod/users/{user_id}/block-suggestions/{id}/answer` takes `{"status": "done"}`, or
+  `{"status": "declined", "reason": "…"}`. A reason is required and has the limits of the note. A second answer is a 409.
+  The server does not check that a policy blocks the choice: "done" is what the moderator says.
+- The audit log has `BLOCK_SUGGESTED`, `BLOCK_SUGGESTION_ANSWERED` and `USER_BLOCK_SUGGESTIONS_VIEWED`, with the ID and
+  the status, and never the choice, the note or the reason.
+- **No alert is sent.** A moderator sees a suggestion when they open the console.
+- The rows are not encrypted, like check-ins (#38).
+
 #### Answering an access request
 
 `/api/v1/mod/requests/{id}/resolve` denies a request, or approves it together with a grant that the moderator signed.
@@ -412,8 +436,8 @@ do is decided in one place, `ensure_moderator_signing_role` in `api.rs`:
 
 | Assignment | Routes |
 | --- | --- |
-| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, who holds passcodes, when each key was last proven, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
-| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
+| Any role, including `viewer` | Read [one access request](#the-page-for-one-request), the digest, usage, the week of time use, gaps, check-ins, suggestions of what to block, who holds passcodes, when each key was last proven, a device and its release key holders, and an MDM device with its command queue. The dashboard, device, request, event and quorum lists include that user. A `viewer` gets [fewer fields](#fields-withheld-from-a-viewer) |
+| `primary`, `backup` or `quorum_cosigner` | Everything above, and: change assignments, create enrollment tokens and login codes, publish policies, upload [category lists](#category-lists), issue grants, open and sign [releases and changes of the key holders](./trust-and-keys.md#release), resolve access requests, generate offline codes, post check-ins, answer suggestions of what to block, generate Apple profiles, queue MDM commands, [record a held passcode](#held-passcodes) |
 | None | None of the above. A route for one user or device returns 403, the one for a single access request 404, and the lists leave that user out |
 
 The moderator who creates a user always becomes its `primary`, in the same transaction. A request that
@@ -469,11 +493,11 @@ that `vigilctl` wrote, up to 64 MiB.
 
 Each route that shows a moderator a user's record calls `record_view` in `api.rs` after reading the data. It adds a
 row to `record_views` for the moderator, the user, the UTC day and the kind: `overview` (the dashboard), `digest`,
-`usage`, `time_use`, `gaps`, `events`, `devices`, `requests`, `check_ins`, `held_passcodes`, `audit` or `policy`. A route that
+`usage`, `time_use`, `gaps`, `events`, `devices`, `requests`, `check_ins`, `held_passcodes`, `audit`, `policy` or `block_suggestions`. A route that
 lists several users records a view of every assigned one, because it shows all of them.
 
 - **The first view of a kind on a day also writes `RECORD_VIEWED`** to the audit log, in the same transaction, so there
-  are at most 12 entries a day for each moderator and user.
+  are at most 13 entries a day for each moderator and user.
 - **If the view cannot be recorded, the server returns an error and not the data.**
 - **The user's summary has `moderator_views`:** for each assigned moderator the name, the start of the latest day with a
   view, and on how many of the last seven days there was one. It has no times and no kinds, because a time would show the
@@ -540,7 +564,7 @@ The summary and check-in routes accept either that session or a signed request f
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
 limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
 log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
-too. The [access request](#asking-for-access) route accepts only the session as well.
+too. The [access request](#asking-for-access) and [suggestion](#suggesting-what-to-block) routes accept only the session as well.
 
 A separate operator role is planned in #39.
 

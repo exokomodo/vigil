@@ -4,6 +4,13 @@ let known = [];
 export function rememberChoices(choices) {
     known = choices;
 }
+/** The choices that were loaded. Empty if they could not be. */
+export function knownChoices() {
+    return known;
+}
+export function choiceWithId(id) {
+    return known.find((choice) => choice.id === id);
+}
 /** The names of the choices that `categories` belong to. A category without a choice stays as written. */
 export function categoryNames(categories) {
     const names = categories.map((category) => {

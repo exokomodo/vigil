@@ -495,15 +495,20 @@ async fn text_that_a_person_writes_is_refused_when_it_holds_an_image() {
         "device_id": LAPTOP,
         "domain": "a.example",
         "requested_ttl_s": 60,
-        "user_reason": base64,
+        "user_reason": base64.clone(),
     });
-    let request = Request::post(format!("/api/v1/user/{SAM}/access-requests"))
-        .header(header::AUTHORIZATION, format!("Bearer {user_session}"))
-        .body(Body::from(asked.to_string()))
-        .expect("request");
-    let (status, answer) = h.send(request).await;
-    assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(!holds_piece_of(&answer, &picture));
+    let suggested = json!({ "choice_id": "gambling", "note": base64 });
+    for (route, body) in [("access-requests", asked), ("block-suggestions", suggested)] {
+        let request = Request::post(format!("/api/v1/user/{SAM}/{route}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {user_session}"))
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        let (status, answer) = h.send(request).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{route}");
+        assert!(answer.contains("image"), "{route}: {answer}");
+        assert!(!holds_piece_of(&answer, &picture));
+    }
 
     let request = Request::post(format!("/api/v1/mod/users/{SAM}/check-ins"))
         .header(header::AUTHORIZATION, format!("Bearer {}", h.session))
