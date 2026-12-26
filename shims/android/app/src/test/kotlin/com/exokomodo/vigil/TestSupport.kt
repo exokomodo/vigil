@@ -155,6 +155,35 @@ internal class TestFacts : VigilDeviceFacts {
     override fun health() = measured
 }
 
+/** What Android keeps about the use of apps. A test adds events as they would happen now. */
+internal class TestUsageSource(private val facts: TestFacts) : VigilUsageSource {
+    var access: Boolean? = true
+    var boots = 1
+    private val events = mutableListOf<JSONObject>()
+
+    override fun wallMs() = facts.wall * 1_000
+    override fun monotonicMs() = facts.monotonic * 1_000
+    override fun bootCount() = boots
+    override fun utcOffsetMin() = 0
+    override fun hasAccess() = access
+
+    /** As Android does, an empty list without access. */
+    override fun events(fromMs: Long, untilMs: Long, types: Set<Int>): JSONArray? =
+        JSONArray(
+            events.filter {
+                access == true && it.getInt("type") in types && it.getLong("time_ms") in fromMs until untilMs
+            },
+        )
+
+    fun open(name: String) = add(1, name)
+
+    fun close(name: String) = add(2, name)
+
+    private fun add(type: Int, name: String) {
+        events += JSONObject().put("type", type).put("time_ms", wallMs()).put("package", name).put("class", "Main")
+    }
+}
+
 /** A request as the server got it. */
 internal class Received(val path: String, val headers: Map<String, String>, val body: JSONObject) {
     val seq: Long get() = body.getLong("seq")
@@ -177,6 +206,9 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
 
     /** What it hands out in place of the policy that it talks about. */
     var handedOut: JSONObject? = null
+
+    /** The usage reports that it reads. An older one says nothing about them. */
+    var usageVersion: Int? = null
 
     /** The grants that run, as it hands them out. */
     var grants: List<Any> = emptyList()
@@ -230,6 +262,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             .put("latest_policy_version", versionOf(policy))
             .put("pending_grant_ids", JSONArray(grants.indices.map { "grt_$it" }))
             .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
+            .putOpt("usage_schema_version", usageVersion)
             .apply(change)
             .toString(),
     )

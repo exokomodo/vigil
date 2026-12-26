@@ -11,6 +11,14 @@
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" />
     <uses-permission android:name="android.permission.PACKAGE_USAGE_STATS" />
 
+    <!-- Apps with an icon, so that Android tells what kind of app each one is -->
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
     <application
         android:allowBackup="false"
         android:label="Vigil"
@@ -44,6 +52,25 @@
             <intent-filter>
                 <action android:name="android.app.action.GET_PROVISIONING_MODE" />
                 <action android:name="android.app.action.ADMIN_POLICY_COMPLIANCE" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+        </activity>
+
+        <!-- What Vigil counts about time in apps, and the way to the setting. Android's page for it links here -->
+        <activity
+            android:name=".VigilUsageAccessActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.DeviceDefault.DayNight">
+            <meta-data
+                android:name="android.settings.metadata.USAGE_ACCESS_REASON"
+                android:resource="@string/usage_reason" />
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.USAGE_ACCESS_CONFIG" />
                 <category android:name="android.intent.category.DEFAULT" />
             </intent-filter>
         </activity>

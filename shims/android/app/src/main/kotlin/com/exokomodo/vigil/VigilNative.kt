@@ -40,6 +40,9 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_settle_failed_heartbeat(requestJson: String): Pointer?
     fun vigil_ffi_verify_heartbeat_answer(requestJson: String): Pointer?
     fun vigil_ffi_choose_reports(requestJson: String): Pointer?
+    fun vigil_ffi_plan_android_usage(requestJson: String): Pointer?
+    fun vigil_ffi_collect_android_usage(requestJson: String): Pointer?
+    fun vigil_ffi_settle_android_usage(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
     fun vigil_ffi_string_free(ptr: Pointer?)
@@ -261,6 +264,18 @@ object VigilNative {
     /** Get which of the events that wait go into the next heartbeat. */
     fun chooseReports(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_choose_reports(it) }
+
+    /** Get which events to ask Android for. */
+    fun planUsage(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_plan_android_usage(it) }
+
+    /** Count the time in apps since the last call, and get the usage for the next heartbeat. */
+    fun collectUsage(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_collect_android_usage(it) }
+
+    /** Take over what the answer to a heartbeat says about its usage, or that there was none. */
+    fun settleUsage(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_settle_android_usage(it) }
 
     /** Check that the pinned moderator signed a grant for this device, and that it is not over or used up. */
     fun verifyGrant(requestJson: String): JSONObject =

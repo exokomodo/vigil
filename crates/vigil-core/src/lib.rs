@@ -2,6 +2,7 @@
 //! anti-bypass, offline challenge-response, wire-protocol, and clock-tamper
 //! verification primitives for Vigil.
 
+pub mod android_usage;
 pub mod antibypass;
 pub mod app_limits;
 pub mod app_time;
@@ -50,6 +51,10 @@ pub mod url_filter;
 pub mod usage;
 pub mod usage_collect;
 
+pub use android_usage::{
+    ANDROID_EVENT_TYPES, AndroidEvent, AndroidReading, AndroidUsage, UsageProblemReason,
+    UsageProblemReport,
+};
 pub use antibypass::{
     AntiBypassDetector, BROWSER_VPN_DOMAINS, BypassFinding, DIRECT_DNS_PORTS, DOH_PORTS,
     DOH_PROVIDERS, DohProvider, EventReportRule, FIREFOX_DOH_CANARY_DOMAIN,

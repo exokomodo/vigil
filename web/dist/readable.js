@@ -111,6 +111,7 @@ const EVENT_KIND_LABELS = {
     CATEGORIES_CHECKED: "Denied categories checked",
     APP_LIMIT_NOT_ENFORCED: "Strict app limit not enforced",
     APP_LIMITS_ENFORCED: "Strict app limits can be enforced",
+    USAGE_NOT_MEASURED: "Time in apps not measured",
     BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
     BYPASS_VPN_ATTEMPT: "Unapproved VPN or Tor blocked",
     BYPASS_QUIC_ATTEMPT: "QUIC bypass blocked",

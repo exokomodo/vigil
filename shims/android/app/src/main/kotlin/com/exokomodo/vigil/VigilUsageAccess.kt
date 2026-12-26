@@ -1,0 +1,118 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// Android's side of time in apps: the events, the access to them, and the page that asks the user for it.
+
+package com.exokomodo.vigil
+
+import android.app.Activity
+import android.app.AppOpsManager
+import android.app.usage.UsageEvents
+import android.app.usage.UsageStatsManager
+import android.content.ActivityNotFoundException
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Bundle
+import android.os.Process
+import android.os.SystemClock
+import android.provider.Settings
+import android.util.Log
+import android.view.View
+import android.widget.Button
+import android.widget.TextView
+import java.util.TimeZone
+import org.json.JSONArray
+import org.json.JSONObject
+
+internal class VigilAndroidUsageSource(private val context: Context) : VigilUsageSource {
+    override fun wallMs(): Long = System.currentTimeMillis()
+
+    override fun monotonicMs(): Long = SystemClock.elapsedRealtime()
+
+    override fun bootCount(): Int = Settings.Global.getInt(context.contentResolver, Settings.Global.BOOT_COUNT)
+
+    override fun utcOffsetMin(): Int = TimeZone.getDefault().getOffset(wallMs()) / 60_000
+
+    override fun hasAccess(): Boolean? =
+        try {
+            hasUsageAccess(context)
+        } catch (failure: RuntimeException) {
+            Log.w("VigilClient", "usage access not known: ${failure.javaClass.simpleName}")
+            null
+        }
+
+    override fun events(fromMs: Long, untilMs: Long, types: Set<Int>): JSONArray? {
+        val events = try {
+            context.getSystemService(UsageStatsManager::class.java).queryEvents(fromMs, untilMs)
+        } catch (failure: RuntimeException) {
+            Log.w("VigilClient", "no usage events: ${failure.javaClass.simpleName}")
+            null
+        } ?: return null
+        val found = JSONArray()
+        val categories = HashMap<String, Int?>()
+        val event = UsageEvents.Event()
+        while (events.getNextEvent(event)) {
+            if (event.eventType !in types) continue
+            val name = event.packageName.orEmpty()
+            found.put(
+                JSONObject()
+                    .put("type", event.eventType)
+                    .put("time_ms", event.timeStamp)
+                    .put("package", name)
+                    .put("class", event.className.orEmpty())
+                    .putOpt("category", categories.getOrPut(name) { categoryOf(name) }),
+            )
+        }
+        return found
+    }
+
+    /** What the app or its store says that it is. `null` for one that was removed or that Android does not show us. */
+    private fun categoryOf(name: String): Int? =
+        try {
+            context.packageManager.getApplicationInfo(name, 0).category
+        } catch (_: PackageManager.NameNotFoundException) {
+            null
+        }
+}
+
+private fun hasUsageAccess(context: Context): Boolean {
+    val mode = context.getSystemService(AppOpsManager::class.java)
+        .unsafeCheckOpNoThrow(AppOpsManager.OPSTR_GET_USAGE_STATS, Process.myUid(), context.packageName)
+    if (mode != AppOpsManager.MODE_DEFAULT) return mode == AppOpsManager.MODE_ALLOWED
+    return context.checkSelfPermission(android.Manifest.permission.PACKAGE_USAGE_STATS) ==
+        PackageManager.PERMISSION_GRANTED
+}
+
+/**
+ * Says what Vigil counts and who sees it, and leads to the setting. Only the user can turn that on: Android has no way
+ * for a Device Owner to do it.
+ */
+class VigilUsageAccessActivity : Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        setContentView(R.layout.usage_access)
+        findViewById<Button>(R.id.open_settings).setOnClickListener { openSettings() }
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val allowed = hasUsageAccess(this)
+        findViewById<TextView>(R.id.state).setText(if (allowed) R.string.usage_on else R.string.usage_off)
+        findViewById<View>(R.id.open_settings).visibility = if (allowed) View.GONE else View.VISIBLE
+    }
+
+    private fun openSettings() {
+        val list = Settings.ACTION_USAGE_ACCESS_SETTINGS
+        val ours = Intent(list).setData(Uri.fromParts("package", packageName, null))
+        // Not every phone has the page for one app, and Android does not promise the list of all either.
+        for (page in listOf(ours, Intent(list), Intent(Settings.ACTION_SETTINGS))) {
+            try {
+                return startActivity(page)
+            } catch (_: ActivityNotFoundException) {
+                continue
+            }
+        }
+        findViewById<TextView>(R.id.state).setText(R.string.usage_no_setting)
+    }
+}

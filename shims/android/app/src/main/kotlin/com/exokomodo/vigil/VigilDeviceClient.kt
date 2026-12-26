@@ -101,6 +101,7 @@ internal class VigilDeviceClient(
     private val facts: VigilDeviceFacts,
     private val events: VigilEventQueue,
     private val lists: VigilLists,
+    private val usage: VigilUsage,
     private val log: (String) -> Unit,
 ) {
     /**
@@ -360,6 +361,8 @@ internal class VigilDeviceClient(
         enforceStoredPolicy()
 
         val policy = VigilRuntimeState.policy()
+        // First, because it can have something to report.
+        val timeInApps = usage.collect(reading.getLong("trusted_now"))
         val batch = events.nextBatch()
         val gone = countersGone ?: VigilCounts()
         // On disk before the heartbeat goes out, so that a failure loses nothing that was counted.
@@ -371,7 +374,7 @@ internal class VigilDeviceClient(
                 JSONObject()
                     .put("last_seq", state().getLong("last_seq"))
                     .put("clock", reading.getJSONObject("clock"))
-                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, counters() - gone, batch))
+                    .put("heartbeat", heartbeat(askedAt, wallUnixSecs, policy, counters() - gone, batch).putOpt("usage", timeInApps))
                     .toString(),
             ),
         )
@@ -398,6 +401,7 @@ internal class VigilDeviceClient(
                 verifyAnswer(reply, askedAt, policy)
             } catch (failure: Exception) {
                 settle(seq, reply)
+                usage.settle(null)
                 throw failure
             }
             change {
@@ -408,6 +412,7 @@ internal class VigilDeviceClient(
             }
             answered
         }
+        usage.settle(answered)
         val acknowledged = answered.getBoolean("acknowledged")
         countersGone = if (acknowledged) null else counters()
         if (!acknowledged) {

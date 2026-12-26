@@ -1,0 +1,977 @@
+//! How an Android phone measures time in apps: from the events that Android keeps about activities and the screen.
+//!
+//! Android gives these only to an app with usage access, which the user grants in the settings and can take away. The
+//! phone reads them before each heartbeat and hands them to [`AndroidUsage`], which it stores in between.
+//!
+//! Android stamps its events with the wall clock, and moves all of them along when that is changed. So the place up to
+//! which events were counted is kept by the wall clock too, and moved with them. The time is reported by trusted
+//! time, so that a changed clock does not move it to another day.
+
+use serde::{Deserialize, Serialize};
+
+use crate::antibypass::{TamperEventKind, TelemetrySeverity};
+use crate::usage::{AppCategory, AppId, UsageReport};
+use crate::usage_collect::UsageAggregator;
+
+/// The constants of `UsageEvents.Event` that count here.
+const ACTIVITY_RESUMED: i32 = 1;
+const ACTIVITY_PAUSED: i32 = 2;
+const SCREEN_INTERACTIVE: i32 = 15;
+const SCREEN_NON_INTERACTIVE: i32 = 16;
+const ACTIVITY_STOPPED: i32 = 23;
+const DEVICE_SHUTDOWN: i32 = 26;
+const DEVICE_STARTUP: i32 = 27;
+
+/// The types of events to hand to [`AndroidUsage::collect`].
+pub const ANDROID_EVENT_TYPES: [i32; 7] = [
+    ACTIVITY_RESUMED,
+    ACTIVITY_PAUSED,
+    SCREEN_INTERACTIVE,
+    SCREEN_NON_INTERACTIVE,
+    ACTIVITY_STOPPED,
+    DEVICE_SHUTDOWN,
+    DEVICE_STARTUP,
+];
+
+/// Android moves its events along when the wall clock jumps by more than this.
+const CLOCK_JUMP_MS: u64 = 2_000;
+
+/// Events from this long before the last reading are read again. They are not counted again, but say what was open.
+/// One can be missed otherwise, because Android stores it late or because the clock was adjusted a little.
+const OVERLAP_MS: u64 = 60_000;
+
+/// Android keeps events "for a few days". Older time counts as unread.
+const KEPT_MS: u64 = 3 * 86_400_000;
+
+/// An event as Android gives it.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
+pub struct AndroidEvent {
+    /// `getEventType`.
+    #[serde(rename = "type")]
+    pub event_type: i32,
+    /// `getTimeStamp`, in milliseconds by the wall clock.
+    pub time_ms: u64,
+    /// `getPackageName`.
+    #[serde(default)]
+    pub package: String,
+    /// `getClassName`.
+    #[serde(default)]
+    pub class: String,
+    /// `ApplicationInfo.category` of the package, if Android tells.
+    #[serde(default)]
+    pub category: Option<i32>,
+}
+
+/// Both clocks and the time zone at the moment that events are read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AndroidReading {
+    /// `System.currentTimeMillis`.
+    pub wall_ms: u64,
+    /// `SystemClock.elapsedRealtime`.
+    pub monotonic_ms: u64,
+    /// `Settings.Global.BOOT_COUNT`.
+    pub boot_count: u32,
+    /// Minutes that local time is ahead of UTC.
+    pub utc_offset_min: i32,
+    /// Trusted time in Unix seconds.
+    pub trusted_now: u64,
+}
+
+/// Why a device cannot measure time in apps.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum UsageProblemReason {
+    /// The user has not given usage access yet.
+    AccessMissing,
+    /// There was access, and it was taken away.
+    AccessRemoved,
+    /// There is access as far as the device can tell, and the system gave nothing.
+    NotReadable,
+    /// What was measured and not yet sent cannot be read any more.
+    RecordLost,
+}
+
+/// The metadata of `USAGE_NOT_MEASURED`. It has no field for an app.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UsageProblemReport {
+    /// Why time in apps is not measured.
+    pub problem: UsageProblemReason,
+}
+
+impl UsageProblemReport {
+    /// The kind of event that carries this report.
+    #[must_use]
+    pub const fn kind(self) -> TamperEventKind {
+        TamperEventKind::UsageNotMeasured
+    }
+
+    /// How severe it is. Something that worked and stopped is worse than something that was never set up.
+    #[must_use]
+    pub const fn severity(self) -> TelemetrySeverity {
+        match self.problem {
+            UsageProblemReason::AccessMissing | UsageProblemReason::NotReadable => {
+                TelemetrySeverity::Warn
+            }
+            UsageProblemReason::AccessRemoved | UsageProblemReason::RecordLost => {
+                TelemetrySeverity::HighTamper
+            }
+        }
+    }
+}
+
+/// An activity that is on the screen.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Activity {
+    package: String,
+    class: String,
+    #[serde(default)]
+    category: Option<i32>,
+}
+
+impl Activity {
+    fn is_of(&self, event: &AndroidEvent) -> bool {
+        self.package == event.package && self.class == event.class
+    }
+}
+
+impl From<&AndroidEvent> for Activity {
+    fn from(event: &AndroidEvent) -> Self {
+        Self {
+            package: event.package.clone(),
+            class: event.class.clone(),
+            category: event.category,
+        }
+    }
+}
+
+/// Whether somebody can see an app.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Power {
+    #[default]
+    On,
+    ScreenOff,
+    /// The phone was shut down.
+    Off,
+}
+
+/// What an Android phone measured and the server has not confirmed, and what is needed to go on from there.
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AndroidUsage {
+    usage: UsageAggregator,
+    /// When events were last read. Everything before is counted.
+    last: Option<AndroidReading>,
+    /// The activities that are resumed, the one opened last at the end. `None` if that is not known.
+    resumed: Option<Vec<Activity>>,
+    /// Those that were paused and not yet stopped.
+    paused: Vec<Activity>,
+    power: Power,
+    problem: Option<UsageProblemReason>,
+    had_access: bool,
+    /// Whether there is time since the last confirmed report for which the app was known.
+    measured: bool,
+    /// Whether there is some for which it was not.
+    unread: bool,
+    /// The version of usage reports that the server reads. 0 until it said so, because an older one refuses the whole
+    /// heartbeat.
+    server_version: u32,
+}
+
+impl AndroidUsage {
+    /// Nothing measured, and time counts from `reading` on.
+    #[must_use]
+    pub fn starting_at(reading: AndroidReading) -> Self {
+        Self {
+            last: Some(reading),
+            ..Self::default()
+        }
+    }
+
+    /// The first moment to ask Android for events from, by its wall clock now and in milliseconds.
+    #[must_use]
+    pub fn events_from_ms(&self, reading: &AndroidReading) -> u64 {
+        self.counted_until(reading)
+            .unwrap_or(reading.wall_ms)
+            .max(reading.wall_ms.saturating_sub(KEPT_MS))
+            .min(reading.wall_ms)
+            .saturating_sub(OVERLAP_MS)
+    }
+
+    /// Up to where events are counted, by the wall clock as it is now.
+    fn counted_until(&self, now: &AndroidReading) -> Option<u64> {
+        let last = self.last?;
+        let passed = now.monotonic_ms.checked_sub(last.monotonic_ms);
+        let Some(passed) = passed.filter(|_| now.boot_count == last.boot_count) else {
+            // Nobody can tell how long the phone was off. Android does not move events along either.
+            return Some(last.wall_ms);
+        };
+        let by_monotonic = now.wall_ms.saturating_sub(passed);
+        let jumped = by_monotonic.abs_diff(last.wall_ms) > CLOCK_JUMP_MS;
+        Some(if jumped { by_monotonic } else { last.wall_ms })
+    }
+
+    /// Count the time since the last reading.
+    ///
+    /// `access` is whether the user lets the app read events, or `None` if that cannot be found out. `events` are those from
+    /// [`Self::events_from_ms`] to the reading, or `None` if Android gave none. Returns what to report, once for each
+    /// problem.
+    ///
+    /// Time without access is never made up for later, although Android keeps its events: the user had said no.
+    pub fn collect(
+        &mut self,
+        reading: AndroidReading,
+        access: Option<bool>,
+        events: Option<&[AndroidEvent]>,
+    ) -> Option<UsageProblemReport> {
+        let had_no_access = self.lacks_access();
+        let problem = match (access, events) {
+            (Some(true), Some(_)) => None,
+            (Some(false), _) if self.had_access => Some(UsageProblemReason::AccessRemoved),
+            (Some(false), _) => Some(UsageProblemReason::AccessMissing),
+            _ if had_no_access => self.problem,
+            _ => Some(UsageProblemReason::NotReadable),
+        };
+        let is_new = problem != self.problem;
+        self.problem = problem;
+        self.had_access |= access == Some(true);
+
+        match (self.counted_until(&reading), events) {
+            (None, _) => self.lose_track(),
+            (Some(from), Some(events)) if problem.is_none() && !had_no_access => {
+                self.replay(from, events, &reading);
+            }
+            (Some(from), _) => {
+                self.lose_track();
+                self.count(from, reading.wall_ms, &reading);
+            }
+        }
+        self.last = Some(reading);
+        problem
+            .filter(|_| is_new)
+            .map(|problem| UsageProblemReport { problem })
+    }
+
+    fn lacks_access(&self) -> bool {
+        matches!(
+            self.problem,
+            Some(UsageProblemReason::AccessMissing | UsageProblemReason::AccessRemoved)
+        )
+    }
+
+    fn replay(&mut self, from: u64, events: &[AndroidEvent], reading: &AndroidReading) {
+        let now = reading.wall_ms;
+        if from > now {
+            // The clock was set back while the phone was off. The events do not say what happened when.
+            self.lose_track();
+            self.count(from, now, reading);
+            return;
+        }
+        let mut at = from.max(now.saturating_sub(KEPT_MS));
+        if at > from {
+            self.lose_track();
+            self.count(from, at, reading);
+        }
+        let mut events: Vec<&AndroidEvent> = events.iter().filter(|e| e.time_ms <= now).collect();
+        events.sort_by_key(|event| event.time_ms);
+        // Android dates the first events after a start before its own event about the start. The clocks say better when
+        // the phone came on.
+        let booted = now.saturating_sub(reading.monotonic_ms);
+        let mut boot = self
+            .last
+            .filter(|last| last.boot_count != reading.boot_count)
+            .map(|_| booted);
+        for event in events {
+            if let Some(boot) = boot.take_if(|boot| *boot <= event.time_ms) {
+                self.start_up(&mut at, boot, reading);
+            }
+            if event.event_type == DEVICE_STARTUP {
+                if event.time_ms < booted {
+                    self.start_up(&mut at, event.time_ms, reading);
+                }
+                continue;
+            }
+            if event.time_ms > at {
+                self.count(at, event.time_ms, reading);
+                at = event.time_ms;
+            }
+            self.apply(event);
+            if event.event_type == DEVICE_SHUTDOWN && event.time_ms <= from {
+                // Android dates a shutdown to when it last stored events. The phone ran after that, because it was
+                // read, and nobody knows for how long.
+                self.lose_track();
+            }
+        }
+        if let Some(boot) = boot {
+            self.start_up(&mut at, boot, reading);
+        }
+        if self.power == Power::Off {
+            // It runs, or nobody would ask.
+            self.lose_track();
+        }
+        self.count(at, now, reading);
+    }
+
+    /// The phone came on at `boot`, and nothing was open.
+    fn start_up(&mut self, at: &mut u64, boot: u64, reading: &AndroidReading) {
+        if self.power != Power::Off {
+            // It went off without storing its last events.
+            self.lose_track();
+        }
+        if boot > *at {
+            self.count(*at, boot, reading);
+            *at = boot;
+        }
+        self.lose_track();
+        self.resumed = Some(Vec::new());
+    }
+
+    fn lose_track(&mut self) {
+        self.resumed = None;
+        self.paused.clear();
+        self.power = Power::On;
+    }
+
+    fn apply(&mut self, event: &AndroidEvent) {
+        match event.event_type {
+            ACTIVITY_RESUMED => {
+                if self.power == Power::Off {
+                    self.power = Power::On;
+                }
+                let resumed = self.resumed.get_or_insert_default();
+                resumed.retain(|activity| !activity.is_of(event));
+                resumed.push(event.into());
+            }
+            ACTIVITY_PAUSED => {
+                self.close(event);
+                self.paused.retain(|activity| !activity.is_of(event));
+                self.paused.push(event.into());
+            }
+            ACTIVITY_STOPPED => {
+                // It follows a pause, and by then another activity of the same class can be open. Without a pause, the
+                // app crashed.
+                match self.paused.iter().position(|a| a.is_of(event)) {
+                    Some(place) => drop(self.paused.remove(place)),
+                    None => self.close(event),
+                }
+            }
+            SCREEN_INTERACTIVE => self.power = Power::On,
+            SCREEN_NON_INTERACTIVE => self.power = Power::ScreenOff,
+            DEVICE_SHUTDOWN => {
+                self.lose_track();
+                self.power = Power::Off;
+            }
+            _ => {}
+        }
+    }
+
+    fn close(&mut self, event: &AndroidEvent) {
+        if let Some(resumed) = &mut self.resumed {
+            resumed.retain(|activity| !activity.is_of(event));
+        }
+    }
+
+    /// Count the time between two moments of Android's wall clock, for what is open now.
+    fn count(&mut self, from_ms: u64, until_ms: u64, reading: &AndroidReading) {
+        if self.power == Power::Off {
+            return;
+        }
+        // Rounding both ends, and not the length, keeps the sum right however often the app changes.
+        let trusted = |ms: u64| {
+            (reading.trusted_now * 1_000).saturating_sub(reading.wall_ms.saturating_sub(ms)) / 1_000
+        };
+        let until = trusted(until_ms);
+        let from = if from_ms > until_ms {
+            self.last.map_or(until, |last| last.trusted_now)
+        } else {
+            trusted(from_ms)
+        };
+        let secs = u32::try_from(until.saturating_sub(from)).unwrap_or(u32::MAX);
+        if secs == 0 {
+            return;
+        }
+        let offset = reading.utc_offset_min;
+        let open = self.resumed.as_ref().map(|resumed| resumed.last());
+        let app = open.flatten().map(|activity| {
+            let app = AppId::try_from(activity.package.clone());
+            app.map(|app| (app, category_of(activity)))
+        });
+        match (self.power == Power::ScreenOff, open.is_some(), app) {
+            (true, ..) | (false, true, None) => {
+                self.usage.record(until, offset, secs, None, true);
+                self.measured = true;
+            }
+            (false, true, Some(Ok((app, category)))) => {
+                self.usage.record_app(until, offset, secs, &app, category);
+                self.measured = true;
+            }
+            (false, false, _) | (false, true, Some(Err(_))) => {
+                self.usage.record_unread(until, Some(offset), secs);
+                self.unread = true;
+            }
+        }
+    }
+
+    /// The usage for the next heartbeat, if the server reads it. `None` when nothing was measured since the last report,
+    /// because an empty one would say that no app was used.
+    #[must_use]
+    pub fn report(&self, trusted_now: u64) -> Option<UsageReport> {
+        let has_news = self.measured || (self.unread && self.server_version >= 2);
+        (self.server_version > 0 && has_news).then(|| {
+            self.usage
+                .report(trusted_now)
+                .readable_by(self.server_version)
+        })
+    }
+
+    /// Take over the answer to a heartbeat. `sent` is what [`Self::report`] returned for it at `trusted_now`.
+    ///
+    /// `server_version` is the `usage_schema_version` of a verified answer. `None` stands for an answer without it and for
+    /// no answer. The server may have been replaced by one that refuses usage, so the next heartbeat has none.
+    pub fn settle(
+        &mut self,
+        sent: Option<&UsageReport>,
+        trusted_now: u64,
+        acknowledged: bool,
+        server_version: Option<u32>,
+    ) {
+        self.server_version = server_version.unwrap_or(0);
+        if let (Some(sent), true) = (sent, acknowledged && self.server_version > 0) {
+            let read = sent.clone().readable_by(self.server_version);
+            self.usage.acknowledge(&read, trusted_now);
+            self.measured = false;
+            self.unread &= self.server_version < 2;
+        }
+    }
+}
+
+/// What is not an app that somebody uses: home screens, settings and the dialogs of the system.
+const SYSTEM_PACKAGES: &[&str] = &[
+    "launcher",
+    "com.android.settings",
+    "com.android.systemui",
+    "packageinstaller",
+    "permissioncontroller",
+    "com.exokomodo.vigil",
+];
+
+/// The category for an app that Vigil's own lists do not know.
+fn category_of(activity: &Activity) -> AppCategory {
+    let package = activity.package.to_ascii_lowercase();
+    if crate::sensitive_apps::matches_any_pattern(&package, SYSTEM_PACKAGES) {
+        return AppCategory::System;
+    }
+    // The constants of `ApplicationInfo`. The app itself or the store sets them.
+    match activity.category {
+        Some(0) => AppCategory::Games,
+        Some(1) => AppCategory::Audio,
+        Some(2) => AppCategory::Video,
+        Some(3) => AppCategory::Creativity,
+        // Android puts chat and email here too.
+        Some(4) => AppCategory::Social,
+        Some(5) => AppCategory::News,
+        Some(6) => AppCategory::Travel,
+        Some(7) => AppCategory::Productivity,
+        _ => AppCategory::Uncategorized,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A full hour in UTC.
+    const T0: u64 = 1_790_000_000 / 3_600 * 3_600;
+    const MIN: u64 = 60;
+
+    /// A phone, whose clocks a test moves.
+    struct Phone {
+        usage: AndroidUsage,
+        now: AndroidReading,
+        /// All events, by the wall clock as it is now.
+        events: Vec<AndroidEvent>,
+        access: Option<bool>,
+    }
+
+    impl Phone {
+        /// It was read once, and a server that reads version 2 has answered.
+        fn new() -> Self {
+            let mut phone = Self::unread();
+            assert_eq!(phone.read(), None);
+            phone.usage.settle(None, T0, true, Some(2));
+            phone
+        }
+
+        fn unread() -> Self {
+            Self {
+                usage: AndroidUsage::default(),
+                now: AndroidReading {
+                    wall_ms: T0 * 1_000,
+                    monotonic_ms: 5_000_000,
+                    boot_count: 1,
+                    utc_offset_min: 0,
+                    trusted_now: T0,
+                },
+                events: Vec::new(),
+                access: Some(true),
+            }
+        }
+
+        fn pass(&mut self, secs: u64) {
+            self.now.wall_ms += secs * 1_000;
+            self.now.monotonic_ms += secs * 1_000;
+            self.now.trusted_now += secs;
+        }
+
+        fn event(&mut self, event_type: i32, package: &str, class: &str) {
+            self.events.push(AndroidEvent {
+                event_type,
+                time_ms: self.now.wall_ms,
+                package: package.to_owned(),
+                class: class.to_owned(),
+                category: (package == "org.game").then_some(0),
+            });
+        }
+
+        /// It comes on now, and its first events are `boot_secs` later, in the order that Android gives them.
+        fn restart(&mut self, boot_secs: u64) {
+            self.now.boot_count += 1;
+            self.now.monotonic_ms = 0;
+            self.pass(boot_secs);
+            self.open("org.home");
+            self.event(DEVICE_STARTUP, "android", "");
+            self.events.last_mut().expect("an event").time_ms += 5;
+        }
+
+        fn open(&mut self, package: &str) {
+            self.event(ACTIVITY_RESUMED, package, "Main");
+        }
+
+        fn close(&mut self, package: &str) {
+            self.event(ACTIVITY_PAUSED, package, "Main");
+            self.event(ACTIVITY_STOPPED, package, "Main");
+        }
+
+        /// Read as the app does, with the state saved and loaded in between.
+        fn read(&mut self) -> Option<UsageProblemReason> {
+            let from = self.usage.events_from_ms(&self.now);
+            let events: Vec<_> = self
+                .events
+                .iter()
+                .filter(|e| (from..self.now.wall_ms).contains(&e.time_ms))
+                .cloned()
+                .collect();
+            // Android gives an empty list to an app without access.
+            let events = if self.access == Some(true) {
+                events
+            } else {
+                Vec::new()
+            };
+            let found = self.usage.collect(self.now, self.access, Some(&events));
+            let saved = serde_json::to_string(&self.usage).expect("state");
+            self.usage = serde_json::from_str(&saved).expect("state");
+            found.map(|report| report.problem)
+        }
+
+        /// Set the wall clock, as Android does it: its events move along.
+        fn set_clock(&mut self, by_secs: i64) {
+            let by = by_secs * 1_000;
+            self.now.wall_ms = self.now.wall_ms.checked_add_signed(by).expect("time");
+            for event in &mut self.events {
+                event.time_ms = event.time_ms.checked_add_signed(by).expect("time");
+            }
+        }
+
+        fn report(&self) -> UsageReport {
+            self.usage.report(self.now.trusted_now).expect("a report")
+        }
+
+        fn unread_secs(&self) -> u32 {
+            self.report().hours.iter().map(|h| h.unread_seconds).sum()
+        }
+
+        /// Seconds of each app in all hours, by name.
+        fn apps(&self) -> Vec<(String, u32)> {
+            let mut apps = std::collections::BTreeMap::new();
+            for record in self.report().records {
+                let app = record.attributes.app_id.expect("an app");
+                *apps.entry(app.as_str().to_owned()).or_default() += record.foreground_seconds;
+            }
+            apps.into_iter().collect()
+        }
+    }
+
+    fn app(name: &str, secs: u64) -> (String, u32) {
+        (name.to_owned(), u32::try_from(secs).expect("seconds"))
+    }
+
+    #[test]
+    fn time_goes_to_the_app_in_front_and_to_none_while_the_screen_is_off() {
+        let mut phone = Phone::new();
+        phone.open("org.game");
+        phone.pass(10 * MIN);
+        phone.close("org.game");
+        phone.open("org.reader");
+        phone.pass(5 * MIN);
+        phone.event(SCREEN_NON_INTERACTIVE, "android", "");
+        phone.pass(20 * MIN);
+        phone.read();
+        phone.event(SCREEN_INTERACTIVE, "android", "");
+        phone.pass(2 * MIN);
+        phone.read();
+        assert_eq!(
+            phone.apps(),
+            [app("org.game", 10 * MIN), app("org.reader", 7 * MIN)]
+        );
+        assert_eq!(phone.unread_secs(), 0);
+        let records = phone.report().records;
+        let category = |name: &str| {
+            let is_it = |id: &AppId| id.as_str() == name;
+            let record = records
+                .iter()
+                .find(|r| r.attributes.app_id.as_ref().is_some_and(is_it));
+            record.and_then(|r| r.attributes.app_category)
+        };
+        assert_eq!(category("org.game"), Some(AppCategory::Games));
+        assert_eq!(category("org.reader"), Some(AppCategory::Uncategorized));
+    }
+
+    #[test]
+    fn a_sensitive_app_is_reported_by_category_only_whatever_android_says() {
+        let mut phone = Phone::new();
+        phone.open("com.chase.sig.android");
+        phone.events[0].category = Some(7);
+        phone.pass(MIN);
+        phone.read();
+        let report = phone.report();
+        assert_eq!(phone.apps(), [app("vigil.sensitive", MIN)]);
+        assert_eq!(
+            report.records[0].attributes.app_category,
+            Some(AppCategory::Finance)
+        );
+        assert!(!serde_json::to_string(&report).unwrap().contains("chase"));
+    }
+
+    #[test]
+    fn a_home_screen_is_part_of_the_system() {
+        let activity = |package: &str| Activity {
+            package: package.to_owned(),
+            class: String::new(),
+            category: Some(4),
+        };
+        let home = activity("com.google.android.apps.nexuslauncher");
+        assert_eq!(category_of(&home), AppCategory::System);
+        assert_eq!(category_of(&activity("org.chat")), AppCategory::Social);
+    }
+
+    #[test]
+    fn short_visits_add_up_without_rounding() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        for _ in 0..100 {
+            for (from, to) in [("org.a", "org.b"), ("org.b", "org.a")] {
+                phone.now.wall_ms += 1_500;
+                phone.now.monotonic_ms += 1_500;
+                phone.close(from);
+                phone.open(to);
+            }
+        }
+        phone.now.trusted_now += 300;
+        phone.read();
+        let total: u32 = phone.apps().iter().map(|(_, secs)| secs).sum();
+        assert_eq!(total, 300);
+    }
+
+    #[test]
+    fn the_stop_of_an_earlier_activity_does_not_close_one_of_the_same_class() {
+        let mut phone = Phone::new();
+        phone.open("org.chat");
+        phone.pass(MIN);
+        phone.event(ACTIVITY_PAUSED, "org.chat", "Main");
+        phone.open("org.chat");
+        phone.event(ACTIVITY_STOPPED, "org.chat", "Main");
+        phone.pass(MIN);
+        // A crash is a stop without a pause.
+        phone.event(ACTIVITY_STOPPED, "org.chat", "Main");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.chat", 2 * MIN)]);
+        assert_eq!(phone.unread_secs(), 0);
+    }
+
+    #[test]
+    fn of_two_apps_side_by_side_the_other_one_goes_on_when_one_closes() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.open("org.b");
+        phone.pass(MIN);
+        phone.close("org.b");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.a", MIN), app("org.b", MIN)]);
+    }
+
+    #[test]
+    fn what_was_open_before_the_first_event_is_unknown() {
+        let mut phone = Phone::new();
+        phone.pass(3 * MIN);
+        phone.open("org.a");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.unread_secs(), 180);
+        assert_eq!(phone.apps(), [app("org.a", MIN)]);
+    }
+
+    #[test]
+    fn without_access_the_time_is_unread_and_that_is_reported_once() {
+        let mut phone = Phone::unread();
+        phone.access = Some(false);
+        assert_eq!(phone.read(), Some(UsageProblemReason::AccessMissing));
+        phone.usage.settle(None, T0, true, Some(2));
+        phone.open("org.secret");
+        phone.pass(10 * MIN);
+        assert_eq!(phone.read(), None);
+        assert_eq!(phone.unread_secs(), 600);
+        assert_eq!(phone.report().records.len(), 0);
+
+        // The time before stays unread, also what is within the overlap.
+        phone.access = Some(true);
+        phone.pass(30);
+        assert_eq!(phone.read(), None);
+        assert_eq!(phone.unread_secs(), 630);
+        phone.pass(30);
+        phone.open("org.a");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.apps().last(), Some(&app("org.a", MIN)));
+
+        phone.access = Some(false);
+        phone.pass(MIN);
+        assert_eq!(phone.read(), Some(UsageProblemReason::AccessRemoved));
+        phone.pass(MIN);
+        assert_eq!(phone.read(), None);
+        phone.access = None;
+        phone.pass(MIN);
+        assert_eq!(phone.read(), None, "still the same as far as anyone knows");
+    }
+
+    #[test]
+    fn an_answer_that_android_does_not_give_is_not_an_empty_one() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(MIN);
+        phone.read();
+        phone.pass(MIN);
+        let found = phone.usage.collect(phone.now, Some(true), None);
+        assert_eq!(
+            found.map(|report| report.problem),
+            Some(UsageProblemReason::NotReadable)
+        );
+        assert_eq!(phone.unread_secs(), 60);
+        assert_eq!(phone.apps(), [app("org.a", MIN)]);
+    }
+
+    #[test]
+    fn a_changed_clock_neither_repeats_nor_moves_time() {
+        for by_secs in [-86_400, -3_600, -30, 30, 7_200, 86_400] {
+            let mut phone = Phone::new();
+            phone.open("org.a");
+            phone.pass(10 * MIN);
+            phone.read();
+            phone.pass(MIN);
+            phone.close("org.a");
+            phone.open("org.b");
+            phone.pass(MIN);
+            phone.set_clock(by_secs);
+            phone.pass(MIN);
+            phone.read();
+            phone.pass(MIN);
+            phone.read();
+            assert_eq!(
+                phone.apps(),
+                [app("org.a", 11 * MIN), app("org.b", 3 * MIN)],
+                "{by_secs}"
+            );
+            assert_eq!(phone.unread_secs(), 0, "{by_secs}");
+            let starts = phone.report().records;
+            assert!(
+                starts.iter().all(|r| r.start_unix_ts == T0),
+                "the hour by trusted time"
+            );
+        }
+    }
+
+    #[test]
+    fn small_adjustments_of_the_clock_lose_no_event() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(10 * MIN);
+        phone.read();
+        // Android moves its events only once the sum is more than two seconds.
+        phone.set_clock(-2);
+        phone.close("org.a");
+        phone.events.iter_mut().for_each(|e| e.time_ms -= 1);
+        phone.pass(10 * MIN);
+        phone.read();
+        let secs = phone.apps()[0].1;
+        assert!((600..=602).contains(&secs), "{secs}");
+    }
+
+    #[test]
+    fn the_phone_being_off_is_neither_use_nor_unread() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(5 * MIN);
+        phone.event(DEVICE_SHUTDOWN, "android", "");
+        phone.pass(20 * MIN);
+        phone.restart(20);
+        phone.pass(MIN);
+        phone.close("org.home");
+        phone.open("org.a");
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.a", 6 * MIN), app("org.home", MIN)]);
+        assert_eq!(phone.unread_secs(), 0);
+    }
+
+    #[test]
+    fn a_phone_that_went_off_without_a_shutdown_does_not_go_on_counting() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(5 * MIN);
+        phone.read();
+        phone.pass(20 * MIN);
+        phone.restart(20);
+        phone.pass(30);
+        phone.read();
+        // The start is read a second time here, within the overlap.
+        phone.pass(20);
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.a", 5 * MIN), app("org.home", 50)]);
+        assert_eq!(phone.unread_secs(), 1_200);
+    }
+
+    #[test]
+    fn a_shutdown_dated_before_the_last_reading_does_not_hide_the_time_after_it() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(5 * MIN);
+        phone.event(DEVICE_SHUTDOWN, "android", "");
+        let shutdown = phone.events.pop().expect("an event");
+        phone.pass(10);
+        phone.read();
+        phone.events.push(shutdown);
+        phone.pass(5 * MIN);
+        phone.restart(20);
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(
+            phone.apps(),
+            [app("org.a", 5 * MIN + 10), app("org.home", MIN)]
+        );
+        assert_eq!(phone.unread_secs(), 300);
+    }
+
+    #[test]
+    fn a_clock_set_back_while_the_phone_was_off_leaves_unread_time() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(5 * MIN);
+        phone.read();
+        phone.now.boot_count = 2;
+        phone.now.monotonic_ms = 30_000;
+        phone.now.wall_ms -= 86_400_000;
+        phone.now.trusted_now += 120;
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.a", 5 * MIN)]);
+        assert_eq!(phone.unread_secs(), 120);
+    }
+
+    #[test]
+    fn time_that_android_no_longer_keeps_is_unread() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(5 * MIN);
+        phone.read();
+        phone.pass(5 * 86_400);
+        phone.event(ACTIVITY_PAUSED, "org.a", "Main");
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.a", 5 * MIN)]);
+        // The app was open when the last event was read, and nobody knows for how long.
+        assert_eq!(phone.unread_secs(), 5 * 86_400);
+    }
+
+    #[test]
+    fn a_report_is_sent_again_until_the_server_has_confirmed_it() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(50 * MIN);
+        phone.read();
+        let sent = phone.report();
+        phone
+            .usage
+            .settle(Some(&sent), phone.now.trusted_now, false, Some(2));
+        assert_eq!(phone.report(), sent);
+        // No answer: nothing goes out until the server says again that it reads usage.
+        phone
+            .usage
+            .settle(Some(&sent), phone.now.trusted_now, false, None);
+        assert_eq!(phone.usage.report(phone.now.trusted_now), None);
+        phone
+            .usage
+            .settle(None, phone.now.trusted_now, true, Some(2));
+        assert_eq!(phone.report(), sent);
+
+        // The hour goes on, and its total grows.
+        phone
+            .usage
+            .settle(Some(&sent), phone.now.trusted_now, true, Some(2));
+        assert_eq!(phone.usage.report(phone.now.trusted_now), None);
+        phone.pass(20 * MIN);
+        phone.read();
+        let records = phone.report().records;
+        let secs: Vec<_> = records.iter().map(|r| r.foreground_seconds).collect();
+        assert_eq!(secs, [3_600, 600]);
+        let sent = phone.report();
+        phone
+            .usage
+            .settle(Some(&sent), phone.now.trusted_now, true, Some(2));
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.apps(), [app("org.a", 11 * MIN)]);
+    }
+
+    #[test]
+    fn an_older_server_is_not_told_that_nothing_was_used() {
+        let mut phone = Phone::unread();
+        phone.access = Some(false);
+        phone.read();
+        phone.pass(MIN);
+        phone.read();
+        assert_eq!(phone.usage.report(phone.now.trusted_now), None);
+        phone
+            .usage
+            .settle(None, phone.now.trusted_now, true, Some(1));
+        assert_eq!(phone.usage.report(phone.now.trusted_now), None);
+    }
+
+    #[test]
+    fn an_hour_keeps_its_time_zone_and_the_next_one_gets_the_new() {
+        let mut phone = Phone::new();
+        phone.open("org.a");
+        phone.pass(10 * MIN);
+        phone.read();
+        phone.now.utc_offset_min = 330;
+        phone.pass(80 * MIN);
+        phone.read();
+        let zones: Vec<_> = phone
+            .report()
+            .records
+            .iter()
+            .map(|r| (r.start_unix_ts - T0, r.utc_offset_min, r.foreground_seconds))
+            .collect();
+        assert_eq!(zones.iter().map(|z| z.2).sum::<u32>(), 90 * 60);
+        assert_eq!(zones[0].1, 0);
+        assert_eq!(zones.last().expect("a record").1, 330);
+    }
+}

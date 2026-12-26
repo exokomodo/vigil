@@ -206,6 +206,8 @@ field AccessRequestRecord.user_reason: String
 field AccountabilityDigest.display_name: String
 field AccountabilityDigest.user_id: String
 field ActiveGrantsApiResponse.grants: Vec<serde_json::Value>
+field Activity.class: String
+field Activity.package: String
 field AlertChannelEntry.destination: Option<String>
 field AlertChannelEntry.id: String
 field AlertChannelEntry.kind: String
@@ -225,6 +227,8 @@ field AlertMessage.title: String
 field AlertMessage.user_id: String
 field AnalysisGap.device_id: String
 field AnalysisGap.state: String
+field AndroidEvent.class: String
+field AndroidEvent.package: String
 field AnswerKeyCheckReq.signature: String
 field AnswerSuggestionReq::Declined.reason: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
@@ -634,6 +638,7 @@ field ParsedUrl.raw_query: String
 field ParsedUrl.scheme: Option<String>
 field PartnerView.display_name: String
 field PartnerView.moderator_id: String
+field PlanAndroidUsageResponse.event_types: [i32; 7]
 field PolicyBundle.device_id: Option<String>
 field PolicyBundle.policy_id: String
 field PolicyBundle.user_id: String

@@ -334,6 +334,21 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_choose_reports)
     }
 
+    /// Get which events of Android to read. Only the Android app has a use for this and the next two.
+    public func planAndroidUsage(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_plan_android_usage)
+    }
+
+    /// Count the time in apps since the last call.
+    public func collectAndroidUsage(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_collect_android_usage)
+    }
+
+    /// Take over what the answer to a heartbeat says about its usage.
+    public func settleAndroidUsage(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_settle_android_usage)
+    }
+
     /// Check that the pinned server signed the answer for this device, and take over its time.
     public func verifyHeartbeatAnswer(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_heartbeat_answer)

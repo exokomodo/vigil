@@ -767,3 +767,24 @@ async fn a_report_about_limits_alerts_only_about_a_problem_and_the_latest_one_co
     h.heartbeat(4, &[report]).await;
     assert_eq!(limits()[0]["report"], json!(null), "unknown, not enforced");
 }
+
+#[tokio::test]
+async fn time_in_apps_that_is_not_measured_alerts_and_is_worse_when_it_was_turned_off() {
+    let h = harness();
+    let kind = TamperEventKind::UsageNotMeasured;
+    let missing = json!({ "problem": "access_missing" });
+    let report = event("evt_1", kind, TelemetrySeverity::Info, missing);
+    h.heartbeat(1, &[report]).await;
+    let removed = json!({ "problem": "access_removed" });
+    let report = event("evt_2", kind, TelemetrySeverity::HighTamper, removed);
+    h.heartbeat(2, &[report]).await;
+    let mut stored = h.stored_kinds();
+    stored.sort();
+    let name = "USAGE_NOT_MEASURED";
+    assert_eq!(stored, [pair(name, "HIGH_TAMPER"), pair(name, "WARN")]);
+    let alerts = [
+        (name, TelemetrySeverity::Warn),
+        (name, TelemetrySeverity::HighTamper),
+    ];
+    assert_eq!(h.alerted(), alerts);
+}

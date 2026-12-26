@@ -73,6 +73,11 @@ phone.
 4. Factory-reset the Android phone. On the **"Hi there" Welcome screen**, tap **6 times** anywhere on the screen to launch Android's built-in QR Device Owner scanner, then scan the QR code.
 5. Android downloads and verifies the APK signature, grants **Device Owner** to `com.exokomodo.vigil/.VigilDeviceAdminReceiver`, delivers `EXTRA_PROVISIONING_ADMIN_EXTRAS_BUNDLE` to `VigilProvisioning.complete`, and immediately activates `VigilDeviceAdminReceiver.applyTier2HardeningLocks`.
 6. The app enrolls with the token and sends its first heartbeat. The token lasts 30 minutes by default, so scan the code soon after you made it. Nobody has gone through these steps on a phone yet.
+7. If you both want time in apps to be measured, open **Vigil** in the app list and allow **usage access** in the setting that it
+   leads to. Android lets only the user do this, and the user can take it back at any time. The page says what is counted: how long
+   each app is in front, for each hour, with its name and kind. Banking apps, health apps and password managers that Vigil knows go
+   without their name. Without this access the console shows the time as unknown, and the moderator gets an alert, a more severe
+   one if the access was there and was taken away.
 
 > **Do not set up a phone that you need.** The app finds the addresses of sites but does not forward other traffic yet, so the phone has no internet afterwards, and only a factory reset removes the locks.
 

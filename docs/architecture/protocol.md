@@ -355,7 +355,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `health_flags` | DNS proxy, network filter, owner/MDM, clock, and local AI state |
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
-| `usage` | Optional: [time spent in apps](#usage), and limit events. Only the Linux daemon sends it |
+| `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
 
 ### Events
 
@@ -366,7 +366,7 @@ applies `TamperEventKind::report_rule` to what it receives:
 | Lowest severity | Kinds |
 | --- | --- |
 | `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `CLEAN_UNENROLL` |
-| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
+| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED` |
 
@@ -431,6 +431,21 @@ none closes apps (#262). The metadata of both is an `AppLimitReport` (`crates/vi
 A report that does not fit its kind counts as unreadable. The server says that it reads these reports with
 `reads_limit_reports` in every heartbeat response. A client must send none before that, for the reason given under
 [Browsers](#browsers).
+
+### Usage that is not measured
+
+The Android app reports `USAGE_NOT_MEASURED` when it cannot measure [time in apps](./platforms.md#android), once for each
+reason. The metadata has the reason as `problem` (`UsageProblemReport` in `crates/vigil-core/src/android_usage.rs`) and names no app:
+
+| `problem` | Meaning | Severity |
+| --- | --- | --- |
+| `access_missing` | The user has not given usage access | `WARN` |
+| `access_removed` | There was access, and it was taken away | `HIGH_TAMPER` |
+| `not_readable` | Android gave no answer, or the app failed | `WARN` |
+| `record_lost` | What was measured and not sent yet cannot be read any more | `HIGH_TAMPER` |
+
+No event says that it works again. The hours in [`usage`](#usage) do. The app does not ask whether the server knows this kind. An
+older one stores it as an [unknown kind](#events) and alerts.
 
 ### Content findings
 
@@ -554,10 +569,11 @@ This has effects that are not faults:
 ### Usage
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
-`crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
+`crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it. The
 Linux daemon sends it, with time in apps only from X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions ([platforms](./platforms.md#linux)). In other
-sessions it sends the time that a connected browser extension knows of, by category, with the app ID `web-browser`. Android, iOS, macOS
-and Windows do not send any (#31, #32, #33), no client sends a website (#38), and nothing enforces a limit yet. The Linux daemon also sends
+sessions it sends the time that a connected browser extension knows of, by category, with the app ID `web-browser`. The
+[Android app](./platforms.md#android) sends time in apps too. iOS, macOS
+and Windows do not send any (#32, #33), no client sends a website (#38), and nothing enforces a limit yet. The Linux daemon also sends
 two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit. For use of websites they name the category only:
 
 - `vigil.limit.reached`: a rule of a limit was reached, or the app was in use during blocked hours or a curfew. Sent

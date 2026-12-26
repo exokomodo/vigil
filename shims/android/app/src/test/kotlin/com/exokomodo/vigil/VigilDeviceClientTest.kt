@@ -23,6 +23,7 @@ class VigilDeviceClientTest {
 
     private val facts = TestFacts()
     private val server = TestServer(facts)
+    private val phone = TestUsageSource(facts)
     private val key = TestKey()
     private val events = VigilEventQueue(TestPreferences()) { facts.wall }
     private var settings: VigilProvisioningExtras? = VigilProvisioningExtras(
@@ -49,7 +50,8 @@ class VigilDeviceClientTest {
         VigilRuntimeState.clear()
         // Downloads run at once here, and in the app on a thread of their own.
         val lists = VigilLists(folder.root, server, { it() }) { arrivals += 1 }
-        client = VigilDeviceClient({ settings }, VigilStateStore(file), key, server, facts, events, lists) { }
+        val usage = VigilUsage(VigilStateStore(File(folder.root, "usage.json")), phone, events) { }
+        client = VigilDeviceClient({ settings }, VigilStateStore(file), key, server, facts, events, lists, usage) { }
     }
 
     private fun state() = JSONObject(file.readText())
