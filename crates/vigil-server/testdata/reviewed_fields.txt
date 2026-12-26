@@ -227,9 +227,6 @@ field AppId.0: String
 field AppLimit.apps: Vec<String>
 field AppLimit.id: String
 field AppLimitReport.limit_id: Option<String>
-field AppLimitTracker.apps: BTreeMap<String, AppDay>
-field AppLimitTracker.reported: BTreeSet<String>
-field AppLimitTracker.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
@@ -339,6 +336,10 @@ field DaemonState.server_pk_b64: String
 field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
+field DayCounters.apps: BTreeMap<String, AppDay>
+field DayCounters.order: SendOrder
+field DayCounters.reported: BTreeSet<String>
+field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
 field DeviceHeaders.device_id: String
 field DeviceHeaders.signature: String
 field DeviceHeaders.timestamp: String
@@ -610,6 +611,7 @@ field OfflineCodeResp.response_code: String
 field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
+field Outbox.order: SendOrder
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
 field ParsedUrl.query_params: Vec<(String, String)>
@@ -714,6 +716,7 @@ field SignedHeartbeat.signature_ed25519: String
 field SignedLogCheckpoint.payload_jcs: String
 field SignedLogCheckpoint.server_pk_b64: String
 field SignedLogCheckpoint.signature_ed25519: String
+field Since.denied: Option<Decision>
 field SmtpConfig.from: String
 field SmtpConfig.host: String
 field SmtpConfig.password: Option<String>

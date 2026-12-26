@@ -160,6 +160,7 @@ mod tests {
             let at = Moment {
                 clock,
                 utc_offset_min: sample.map(|s| s.utc_offset_min),
+                confirmed: true,
             };
             let grant = self.grant.clone();
             follow(

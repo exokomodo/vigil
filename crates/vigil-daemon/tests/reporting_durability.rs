@@ -10,10 +10,12 @@ use common::{ALLY, Link, T0, UPTIME, World};
 use sha2::{Digest as _, Sha256};
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, GRANT_DOMAIN_PREFIX, GrantScope, ModeratorKeypair, OfflineAction, OfflineError,
-    OfflineSecret, SignedEnvelope, TYPE_A, TamperEventKind, UnlockGrant, build_query,
+    AppId, DeviceKeypair, GRANT_DOMAIN_PREFIX, GrantScope, ModeratorKeypair, OfflineAction,
+    OfflineError, OfflineSecret, SignedEnvelope, TYPE_A, TamperEventKind, UnlockGrant, build_query,
     canonicalize_json_str, compute_response_code, sign_grant,
 };
+use vigil_daemon::journal::JOURNAL_FILE;
+use vigil_daemon::usage::ForegroundSample;
 use vigil_daemon::{DaemonAgent, DaemonError, StateError, StateStore};
 
 const FIREWALL: &str = "FIREWALL_RULE_TAMPER";
@@ -81,6 +83,161 @@ async fn a_lost_answer_is_not_a_replay_and_stores_each_event_once() {
     let report = agent.send_heartbeat(UPTIME + 120, now).await;
     assert_eq!(report.expect("heartbeat").seq, 2);
     assert_eq!(world.event_kinds(), [DOH]);
+}
+
+#[tokio::test]
+async fn an_answer_with_a_time_from_before_the_heartbeat_acknowledges_nothing() {
+    let world = World::new().await;
+    world.publish_policy(1);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let game = ForegroundSample {
+        app: Some(AppId::try_from("steam".to_owned()).expect("app id")),
+        window_class: None,
+        idle: false,
+        utc_offset_min: 0,
+    };
+    let acked = world.clock.advance(60);
+    let sent = agent.send_heartbeat(UPTIME + 60, acked).await;
+    sent.expect("heartbeat");
+    let saved = || {
+        let state = StateStore::open(tmp.path()).expect("open").load();
+        state.expect("load").expect("state")
+    };
+    let journal = || {
+        let text = std::fs::read_to_string(tmp.path().join(JOURNAL_FILE)).expect("journal");
+        text.lines().count()
+    };
+    let empty_journal = journal();
+
+    let browsers = agent.browser_state();
+    look_up_a_resolver(&agent).await;
+    agent.record_usage(Some(&game), UPTIME + 75, T0 + 75);
+    world.clock.set(T0 + 30);
+    let report = agent.send_heartbeat(UPTIME + 120, T0 + 120).await;
+    let report = report.expect("the server took it");
+    assert!(!report.more_to_report, "the next one goes out as usual");
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(acked));
+    assert!(agent.has_unsent_events());
+    assert!(journal() > empty_journal);
+    assert!(!browsers.has_changed().expect("the agent runs"));
+    drop(agent);
+    let kept = saved();
+    assert_eq!(kept.last_heartbeat_ack_at, Some(acked));
+    assert_eq!(kept.outbox.counters().dns_queries_total, 1);
+    assert_eq!(kept.usage.report(T0 + 120).records.len(), 1);
+
+    let mut agent = world.restart(tmp.path(), T0 + 180).await.expect("restart");
+    for passed in [180, 185] {
+        world.clock.set(T0 + passed);
+        let report = agent.send_heartbeat(passed - 180, T0 + passed).await;
+        assert!(!report.expect("heartbeat").more_to_report || passed == 180);
+    }
+    assert_eq!(agent.last_heartbeat_ack_at(), Some(T0 + 185));
+    assert!(!agent.has_unsent_events());
+    assert_eq!(journal(), empty_journal);
+    let kinds = world.event_kinds();
+    assert_eq!(kinds.iter().filter(|kind| *kind == DOH).count(), 1);
+}
+
+/// How many events of `kind` the server has.
+fn count(world: &World, kind: &str) -> usize {
+    let kinds = world.event_kinds();
+    kinds.iter().filter(|stored| *stored == kind).count()
+}
+
+/// The DNS lookups that each heartbeat of the device reported, by the time the server received it.
+fn lookups(world: &World, device_id: &str) -> Vec<u64> {
+    let timeline = world.state.db.cross_check_timeline(device_id, T0, false);
+    let mut heartbeats = timeline.expect("timeline").heartbeats;
+    heartbeats.sort_by_key(|heartbeat| heartbeat.received_at);
+    heartbeats
+        .iter()
+        .map(|heartbeat| heartbeat.dns_queries)
+        .collect()
+}
+
+#[tokio::test]
+async fn more_events_than_one_heartbeat_carries_follow_at_once() {
+    let world = World::new().await;
+    world.publish_policy(1);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let device_id = agent.device_id().to_owned();
+    for _ in 0..300 {
+        look_up_a_resolver(&agent).await;
+    }
+    for (passed, arrived) in [(60, 250), (61, 300)] {
+        world.clock.set(T0 + passed);
+        let report = agent.send_heartbeat(UPTIME + passed, T0 + passed).await;
+        let report = report.expect("heartbeat");
+        assert!(report.acknowledged);
+        // The first answer also confirms the policy, whose own reports follow.
+        assert_eq!(report.more_to_report, passed == 60);
+        assert_eq!(count(&world, DOH), arrived);
+    }
+    assert!(!agent.has_unsent_events());
+    assert_eq!(lookups(&world, &device_id), [300, 0]);
+}
+
+#[tokio::test]
+async fn while_the_clock_of_the_server_is_behind_every_event_arrives_and_a_restart_ends_it() {
+    let world = World::new().await;
+    world.publish_policy(1);
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+    let device_id = agent.device_id().to_owned();
+    let now = world.clock.advance(60);
+    let report = agent.send_heartbeat(UPTIME + 60, now).await;
+    report.expect("heartbeat");
+    let before = lookups(&world, &device_id).len();
+    let any_port = "127.0.0.1:0".parse().expect("address");
+    let serving = agent.dns_proxy().bind_and_serve(any_port).await;
+    let _serving = serving.expect("bind");
+
+    for _ in 0..300 {
+        look_up_a_resolver(&agent).await;
+    }
+    let mut clock_reports = 0;
+    let mut health = Vec::new();
+    for (passed, more, arrived) in [(120, true, 250), (121, false, 300), (180, false, 300)] {
+        if passed == 180 {
+            // What happens now does not wait behind the events that went out before.
+            world.firewall.simulate_tamper_flush();
+            look_up_a_resolver(&agent).await;
+        }
+        world.clock.set(T0 + passed - 10);
+        let report = agent.send_heartbeat(UPTIME + passed, T0 + passed).await;
+        let report = report.expect("the server took it");
+        assert!(!report.acknowledged);
+        assert_eq!(report.more_to_report, more);
+        assert_eq!(count(&world, DOH), arrived + usize::from(passed == 180));
+        assert!(count(&world, CLOCK) >= clock_reports);
+        clock_reports = count(&world, CLOCK);
+        health.push(world.device(&device_id).deadman_state);
+    }
+    assert_eq!(count(&world, FIREWALL), 1);
+    // The first heartbeat went out before anything was wrong. From then on, each one says so.
+    assert_eq!(health, ["healthy", "degraded", "degraded"]);
+    assert_eq!(clock_reports, 2);
+    assert_eq!(lookups(&world, &device_id)[before..], [300, 0, 1]);
+    assert!(agent.has_unsent_events());
+    drop(agent);
+
+    let mut agent = world.restart(tmp.path(), T0 + 240).await.expect("restart");
+    for passed in 240..245 {
+        world.clock.set(T0 + passed - 10);
+        let report = agent.send_heartbeat(passed - 240, T0 + passed).await;
+        let report = report.expect("heartbeat");
+        assert!(report.acknowledged);
+        if !report.more_to_report {
+            break;
+        }
+    }
+    assert!(!agent.has_unsent_events());
+    assert_eq!(count(&world, DOH), 301, "each is stored once");
+    let twice_at_most: u64 = lookups(&world, &device_id)[before..].iter().sum();
+    assert_eq!(twice_at_most, 2 * 301);
 }
 
 #[tokio::test]
