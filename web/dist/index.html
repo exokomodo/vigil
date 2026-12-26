@@ -125,6 +125,27 @@
       </div>
 
       <div class="card">
+        <h2>How Alerts Reach You</h2>
+        <p class="muted">Vigil can tell you when a device goes silent or protection stops, without this page being open. These settings are yours alone. Another moderator has their own.</p>
+        <div id="alerts-list"><p class="muted">Sign in to see where your alerts go.</p></div>
+        <h3>Get Alerts on Your Phone</h3>
+        <p class="muted">This uses ntfy, a free app for notifications. The people who run the ntfy server can see what kind of alert was sent, when, and the IDs of the device and the person, but no names, sites or notes. If you choose everything, they can also read the weekly summary: hours by category, unusual days, limits reached, silent periods, pauses and findings. Email, Matrix, Signal and webhooks are set up on the command line.</p>
+        <form id="alerts-form" method="post" class="form-stack">
+          <label>What to be told about
+            <select id="alerts-level">
+              <option value="WARN">Problems only, without check-ins, access requests or the weekly summary</option>
+              <option value="INFO">Everything, with difficult check-ins, access requests and the weekly summary</option>
+            </select>
+          </label>
+          <label>ntfy server
+            <input id="alerts-server" name="ntfy_server" type="url" autocomplete="off" required value="https://ntfy.sh">
+          </label>
+          <button id="alerts-submit-btn" type="submit" class="btn btn-primary" disabled>Set Up Phone Alerts</button>
+        </form>
+        <div id="alerts-subscription" class="held-flow" hidden></div>
+      </div>
+
+      <div class="card">
         <h2>Signing Key</h2>
         <p class="muted">Each moderator needs a signing key of their own, created on their own device. The server never receives the private half.</p>
         <p><a href="/key-setup">Create a signing key</a></p>

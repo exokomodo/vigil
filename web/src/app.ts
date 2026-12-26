@@ -1,6 +1,7 @@
 // Vigil Moderator Console & Transparent User View (MIT-0)
 // Source TypeScript; precompiled to web/dist/app.js for zero-Node embedding in vigil-server.
 
+import { setupAlertChannels } from "./alert-channels.js";
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
@@ -374,6 +375,7 @@ const answerConsole = {
   setStatus,
   reload: loadDashboard,
 };
+const alertChannels = setupAlertChannels({ request: apiFetch, setStatus });
 const heldPasscodes = setupHeldPasscodes({ request: apiFetch, setStatus });
 const publishRules = setupPublishRules({ request: apiFetch, setStatus, reload: loadDashboard });
 const askAccess = setupAskAccess({
@@ -442,6 +444,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     renderEvents(data);
     renderLogCheckpoint("mod-log-checkpoint", data.digests?.[0]?.log_checkpoint);
     publishRules.show(data.moderator_id, users, data.devices);
+    void alertChannels.show(data.moderator_id);
     void heldPasscodes.load(data.moderator_id, users, data.devices);
     renderGaps("mod", data.digests ?? [], data.devices, userRoles(users));
     setStatus(notice ?? `Connected as moderator ${data.moderator_id}`);
@@ -451,10 +454,12 @@ async function loadDashboard(notice?: string): Promise<void> {
     syncOfflineRoleControls([]);
     syncSelectedUserRole(undefined);
     publishRules.showUnavailable();
+    alertChannels.showUnavailable();
     heldPasscodes.showUnavailable();
     if (err instanceof HttpError && err.status === 401 && sessionToken === token) {
       sessionToken = null;
       publishRules.clear();
+      alertChannels.clear();
       showSessionControls();
     }
     const failure = reportFailure("load_dashboard", err);
@@ -1456,6 +1461,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(byId<HTMLFormElement>("user-login-form"), handleUserLogin);
   onSubmit(askAccess.form, askAccess.submit);
   onSubmit(publishRules.form, publishRules.submit);
+  onSubmit(alertChannels.form, alertChannels.submit);
   byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
     "click",
     () => void handleCreateLoginCode()

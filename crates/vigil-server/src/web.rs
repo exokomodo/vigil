@@ -14,6 +14,7 @@ const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
+const ALERT_CHANNELS_JS: &str = include_str!("../../../web/dist/alert-channels.js");
 const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
@@ -104,6 +105,11 @@ pub async fn answer_request_js() -> Response {
 /// Serve the module with which a user asks for access and sees their requests.
 pub async fn ask_access_js() -> Response {
     script(ASK_ACCESS_JS)
+}
+
+/// Serve the module that shows, tests and sets up where a moderator's alerts go.
+pub async fn alert_channels_js() -> Response {
+    script(ALERT_CHANNELS_JS)
 }
 
 /// Serve the module with the plain words for what can be blocked.
