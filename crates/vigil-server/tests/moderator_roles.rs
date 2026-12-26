@@ -623,6 +623,17 @@ fn remaining_calls() -> Vec<Call> {
             json!({ "kind": "ntfy", "config": {} }),
         ),
         call(Method::POST, "mod/alerts/channels/chn_1/test", Value::Null),
+        call(Method::GET, "mod/alerts/email", Value::Null),
+        call(
+            Method::POST,
+            "mod/alerts/email",
+            json!({ "address": "ally@example.test", "min_severity": "WARN" }),
+        ),
+        call(
+            Method::POST,
+            "mod/alerts/email/confirm",
+            json!({ "code": "12345678" }),
+        ),
         call(
             Method::PATCH,
             "mod/alerts/channels/chn_1",
@@ -750,7 +761,11 @@ fn recorded_views(h: &Harness) -> Vec<(String, String, String)> {
 
 #[tokio::test]
 async fn every_route_that_shows_a_record_records_the_view() {
-    let not_a_record = ["/api/v1/mod/users", "/api/v1/mod/alerts/channels"];
+    let not_a_record = [
+        "/api/v1/mod/users",
+        "/api/v1/mod/alerts/channels",
+        "/api/v1/mod/alerts/email",
+    ];
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {
         let h = harness().await;

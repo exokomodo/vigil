@@ -1469,6 +1469,8 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(addDevice.personForm, addDevice.submitPerson);
   onSubmit(addDevice.deviceForm, addDevice.submitDevice);
   onSubmit(alertChannels.form, alertChannels.submit);
+  onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
+  onSubmit(alertChannels.codeForm, alertChannels.submitCode);
   byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
     "click",
     () => void handleCreateLoginCode()

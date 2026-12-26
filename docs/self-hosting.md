@@ -420,6 +420,31 @@ api "/api/v1/mod/alerts/channels/$CHANNEL_ID/test" -X POST | jq
 The phone should show a test alert within seconds. `delivered` says that the ntfy server took it, not that your phone
 got it, so look. If nothing comes, see [Alerts do not arrive](#alerts-do-not-arrive).
 
+**Alerts by email** need a mail account that the server can send from, for example one that you create at your mail
+provider for this. Many providers want an *app password* here instead of the usual one. With it, moderators only type
+their address under **How Alerts Reach You**, and enter a code that the server sends there. This asks for the account,
+and keeps the password out of the history of your terminal:
+
+```bash
+read -r -p 'Mail server, such as smtp.example.org: ' MAIL_HOST
+read -r -p 'Address to send from: ' MAIL_FROM
+read -r -p 'User name, often the same address: ' MAIL_USER
+read -r -s -p 'Password: ' MAIL_PASSWORD && echo
+export MAIL_HOST MAIL_FROM MAIL_USER MAIL_PASSWORD
+jq -n '{host: env.MAIL_HOST, port: 587, from: env.MAIL_FROM, username: env.MAIL_USER, password: env.MAIL_PASSWORD}' |
+  sudo install -m 0640 -o root -g vigil-server /dev/stdin /etc/vigil-server/mail-account
+unset MAIL_PASSWORD
+grep -q -- --mail-account-file /etc/systemd/system/vigil-server.service ||
+  sudo sed -i 's|^  --listen .*|&\n  --mail-account-file /etc/vigil-server/mail-account \\|' /etc/systemd/system/vigil-server.service
+sudo systemctl daemon-reload
+sudo systemctl restart vigil-server
+```
+
+To change the account later, do the same again. If the server does not start,
+`sudo journalctl -u vigil-server -n 5` says what is wrong with the account. Use port 465 if your provider says so. The
+companies that carry an email can read it, and an alert
+[says only that something happened](./architecture/server.md#what-an-alert-says).
+
 The user view needs a sign-in code. This prints one, which works once and for 15 minutes:
 
 ```bash
@@ -641,7 +666,9 @@ Afterwards:
 - **Tell the moderators which day you went back to.** They have to repeat what they did since: published rules,
   grants, new accounts, alert channels and new devices. A device released since then is expected again, and will be
   reported as missing.
-- **Set up the [daily backup](#4-back-up) again** if this is a new computer.
+- **Set up the [daily backup](#4-back-up) again** if this is a new computer, and the
+  [mail account](#add-the-protected-person-and-an-alert-channel) if the server had one. It is in no backup, and without it
+  nobody gets alerts by email.
 - **Clean up.** Delete `vigil-restored.db`, and once you are sure, `/var/lib/vigil-server.before-restore`.
 
 ## Accounts and keys
@@ -695,7 +722,8 @@ again and every device set up again. Read [Lost keys](./architecture/trust-and-k
    api /api/v1/mod/alerts/channels | jq
    ```
 
-   Save each one whose `status` is `unusable` with its `id` and all of its settings. For ntfy, with your own topic:
+   For one of the kind `server_email`, ask for a new code in the console under **How Alerts Reach You**, then turn the old
+   one off. Save every other one whose `status` is `unusable` with its `id` and all of its settings. For ntfy, with your own topic:
 
    ```bash
    jq -n --arg id "chn_..." --arg topic "vigil-..." \
@@ -872,7 +900,9 @@ sudo timedatectl set-ntp true
 The moderator [signs in on the command line](#sign-in-on-the-command-line) and lists their channels with
 `api /api/v1/mod/alerts/channels | jq`:
 
-- **`status` is `unusable`:** save the channel again, as after [lost keys](#the-servers-key-file-is-lost).
+- **`status` is `unusable`:** save the channel again, as after [lost keys](#the-servers-key-file-is-lost). If its `kind`
+  is `server_email`, check that the server has its [mail account](#add-the-protected-person-and-an-alert-channel). If it
+  has, ask for a new code in the console instead.
 - **`enabled` is `false`, or `min_severity` is too high:** save it again with other settings.
 - **All looks right:** [send a test](#add-the-protected-person-and-an-alert-channel). `sudo journalctl -u vigil-server | grep 'delivery failed'` shows failed deliveries. They are
   [not sent again](./architecture/server.md#delivery-and-failures), but the events are in the console.

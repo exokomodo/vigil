@@ -13,6 +13,7 @@ use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::deadman::spawn_deadman_scheduler;
 use vigil_server::destination::{Destination, DestinationPolicy};
 use vigil_server::dns_gateway::DEFAULT_QUERIES_PER_MINUTE;
+use vigil_server::email_alerts::{MAIL_ACCOUNT_ENV, MailAccount};
 use vigil_server::keys::{
     KeyError, KeySource, SERVER_KEYS_ENV, open_database, open_used_database, replace_lost_keys,
 };
@@ -64,6 +65,12 @@ struct Args {
     /// host and port.
     #[arg(long, value_name = "ORIGIN")]
     allow_alert_destination: Vec<Destination>,
+
+    /// JSON file with the mail account that alerts by email are sent from: `host`, `port`, `from`, and if needed
+    /// `username`, `password` and `starttls`. The `VIGIL_MAIL_ACCOUNT` environment variable can hold it
+    /// instead. With neither, moderators can only use mail accounts of their own.
+    #[arg(long, value_name = "PATH")]
+    mail_account_file: Option<PathBuf>,
 
     /// DNS queries that `/dns-query` answers per minute for one source address. Behind a reverse proxy
     /// that is the address of the proxy, so all clients share this number. 0 answers none.
@@ -189,8 +196,14 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     {
         state = state.with_metrics_token(token);
     }
+    let mail_account = MailAccount::from_operator(
+        std::env::var_os(MAIL_ACCOUNT_ENV),
+        args.mail_account_file.as_deref(),
+    )
+    .map_err(|err| err.to_string())?;
     state.dispatcher = AlertDispatcher::new()
-        .with_destinations(DestinationPolicy::new(args.allow_alert_destination));
+        .with_destinations(DestinationPolicy::new(args.allow_alert_destination))
+        .with_mail_account(mail_account);
     let mut generated_token = None;
     if state.db.count_moderators()? == 0 {
         let supplied = BootstrapToken::from_operator(

@@ -4,8 +4,11 @@ import assert from "node:assert/strict";
 import {
   addPhoneAlerts,
   channelsHtml,
+  confirmEmail,
   createTopic,
+  emailNote,
   readServer,
+  sendEmailCode,
   subscriptionHtml,
   switchChannel,
   testChannel,
@@ -136,4 +139,37 @@ test("a channel is switched without its settings", async () => {
   await switchChannel(PHONE, seen);
   assert.deepEqual(seen.calls, [["PATCH", "/api/v1/mod/alerts/channels/chn_1", { enabled: false }]]);
   assert.match(seen.said[0][0], /^Turned off/);
+});
+
+test("an address gets a code, and only the right code starts the alerts", async () => {
+  const sending = page({ sent: true });
+  assert.equal(await sendEmailCode(" ally@example.test ", "INFO", sending), true);
+  assert.deepEqual(sending.calls, [
+    ["POST", "/api/v1/mod/alerts/email", { address: "ally@example.test", min_severity: "INFO" }],
+  ]);
+  const refused = page({ sent: false });
+  assert.equal(await sendEmailCode("ally@example.test", "WARN", refused), false);
+  assert.match(refused.said.at(-1)[0], /could not be sent/);
+  assert.equal(await sendEmailCode("ally@example.test", "WARN", page(new HttpError(429, "x"))), false);
+  assert.equal(await sendEmailCode("ally@example.test", "WARN", page(new NoAnswerError())), true);
+
+  const confirming = page({});
+  assert.equal(await confirmEmail("1234 5678", confirming), true);
+  assert.deepEqual(confirming.calls, [["POST", "/api/v1/mod/alerts/email/confirm", { code: "1234 5678" }]]);
+  const wrong = page(new HttpError(400, "x"));
+  assert.equal(await confirmEmail("1", wrong), false);
+  assert.match(wrong.said[0][0], /code is not right/);
+});
+
+test("the page says whether the server can send email, and never guesses", async () => {
+  assert.equal(await emailNote(page({ available: true })), null);
+  assert.match(await emailNote(page({ available: false })), /not set up to send email/);
+  assert.match(await emailNote(page({})), /not set up to send email/);
+  assert.match(await emailNote(page(new HttpError(500, "x"))), /not known/);
+});
+
+test("a channel of the server's mail account does not name the mail server", () => {
+  const email = { ...PHONE, kind: "server_email", destination: "smtps://mail.example.test" };
+  assert.ok(!list([email]).includes("mail.example.test"));
+  assert.match(list([{ ...email, status: "unusable" }]), /cannot send this email now/);
 });
