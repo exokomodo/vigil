@@ -73,6 +73,8 @@ pub enum NoticeKind {
     ReleaseKeysChanged,
     /// The weekly summary of a user's time use, gaps and pauses.
     WeeklyTimeUseDigest,
+    /// A moderator tests one of their own channels.
+    ChannelTest,
 }
 
 impl AlertKind {
@@ -87,6 +89,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
+            Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
         }
     }
 
@@ -114,6 +117,7 @@ impl AlertKind {
                 "The keys that can release a device changed"
             }
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
+            Self::Notice(NoticeKind::ChannelTest) => "Test: Vigil alerts reach you here",
         }
     }
 }
@@ -190,6 +194,8 @@ pub enum AlertDetails {
         /// When they last confirmed it.
         confirmed_at: u64,
     },
+    /// A test of a channel. There is nothing to read in the console.
+    Test,
     /// The weekly time-use digest. It is the one alert with more text than the sign-in line.
     WeeklyTimeUse {
         /// First day of the week, `YYYY-MM-DD`.
@@ -205,7 +211,7 @@ pub enum AlertDetails {
 impl AlertDetails {
     fn metadata(&self) -> serde_json::Value {
         match self {
-            Self::None => serde_json::json!({}),
+            Self::None | Self::Test => serde_json::json!({}),
             Self::MissedHeartbeat {
                 elapsed_sec,
                 heartbeat_grace_sec,
@@ -249,6 +255,9 @@ impl AlertDetails {
         const SIGN_IN: &str = "Sign in to the Vigil console to read the details.";
         match self {
             Self::WeeklyTimeUse { summary, .. } => format!("{summary}\n\n{SIGN_IN}"),
+            Self::Test => {
+                "Someone pressed the test button. Nothing happened on a device.".to_owned()
+            }
             _ => SIGN_IN.to_owned(),
         }
     }
@@ -1388,6 +1397,24 @@ impl AlertDispatcher {
         (found, errors)
     }
 
+    /// Send a test to `channel`, whatever its severity setting is, and wait until it arrived or failed.
+    /// A failure is recorded as it is for other alerts.
+    pub async fn test_channel(&self, db: &Database, channel: AlertChannelRecord, now: u64) -> bool {
+        // Phones show an alert at `INFO` without a sound, which would look like a failed test.
+        let alert = AlertMessage::new(
+            TelemetrySeverity::Warn,
+            NoticeKind::ChannelTest,
+            "none",
+            "none",
+            now,
+            &AlertDetails::Test,
+        );
+        match self.start_channel_delivery(db, channel, &alert) {
+            Ok(delivery) => matches!(delivery.await, Ok(Ok(()))),
+            Err(_) => false,
+        }
+    }
+
     fn start_channel_deliveries(
         &self,
         db: &Database,
@@ -1509,7 +1536,13 @@ fn record_failed_delivery(
         error = %err,
         "per-moderator alert delivery failed"
     );
-    if let NotifyError::Destination(
+    if let (NotifyError::Destination(_), AlertKind::Notice(NoticeKind::ChannelTest)) =
+        (err, alert.kind)
+    {
+        // One answer for every reason, as when a channel is saved.
+        let details = undelivered_details(channel, alert, "the destination cannot be used");
+        record_undelivered(db, channel, "ALERT_DELIVERY_FAILED", &details, alert);
+    } else if let NotifyError::Destination(
         refusal @ (DestinationError::NotPublic | DestinationError::Unencrypted),
     ) = err
     {
@@ -1680,6 +1713,7 @@ mod tests {
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
+            AlertKind::Notice(NoticeKind::ChannelTest),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");
             assert_eq!(json, kind.as_str());

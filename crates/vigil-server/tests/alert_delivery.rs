@@ -203,9 +203,23 @@ impl Harness {
     }
 
     async fn channels(&self, method: &str, body: &Value) -> (StatusCode, Value) {
+        self.call(method, "/api/v1/mod/alerts/channels", body).await
+    }
+
+    async fn change(&self, id: &str, body: &Value) -> (StatusCode, Value) {
+        let path = format!("/api/v1/mod/alerts/channels/{id}");
+        self.call("PATCH", &path, body).await
+    }
+
+    async fn test(&self, id: &str) -> (StatusCode, Value) {
+        let path = format!("/api/v1/mod/alerts/channels/{id}/test");
+        self.call("POST", &path, &Value::Null).await
+    }
+
+    async fn call(&self, method: &str, path: &str, body: &Value) -> (StatusCode, Value) {
         let request = Request::builder()
             .method(method)
-            .uri("/api/v1/mod/alerts/channels")
+            .uri(path)
             .header(header::AUTHORIZATION, format!("Bearer {}", self.session))
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()))
@@ -463,4 +477,118 @@ async fn a_channel_that_an_earlier_version_set_to_weekly_works_and_can_be_change
     let (status, created) = h.channels("PUT", &change).await;
     assert_eq!(status, StatusCode::OK);
     assert!(created.get("digest_mode").is_none());
+}
+
+#[tokio::test(start_paused = true)]
+async fn a_test_says_whether_the_channel_took_it() {
+    let (url, mut received) = sink().await;
+    let h = harness(&[&url]);
+    // Only severe alerts go to this channel, and a test goes there all the same.
+    let mut working = channel("chn_works", ALLY, &ntfy(&url));
+    working.min_severity = "CRITICAL_DEADMAN".to_owned();
+    h.state.db.create_alert_channel(&working).expect("save");
+    h.add_channel("chn_silent", ALLY, &ntfy(UNRESPONSIVE));
+    h.add_channel("chn_broken", ALLY, "{}");
+
+    let (status, answer) = h.test("chn_works").await;
+    assert_eq!(
+        (status, answer),
+        (StatusCode::OK, json!({ "delivered": true }))
+    );
+    received.try_recv().expect("the test alert");
+    assert!(received.try_recv().is_err(), "one alert, to one channel");
+    for id in ["chn_silent", "chn_broken"] {
+        let (status, answer) = h.test(id).await;
+        assert_eq!(
+            (status, answer),
+            (StatusCode::OK, json!({ "delivered": false }))
+        );
+    }
+
+    let failed = h.audited("ALERT_DELIVERY_FAILED");
+    assert_eq!(failed.len(), 1);
+    assert_eq!(failed[0].0, "chn_silent");
+    assert_eq!(failed[0].1["alert"], "CHANNEL_TEST");
+    let tested = h.audited("ALERT_CHANNEL_TESTED");
+    let ids: Vec<&str> = tested.iter().map(|(id, _)| id.as_str()).collect();
+    assert_eq!(ids, ["chn_works", "chn_silent", "chn_broken"]);
+}
+
+#[tokio::test]
+async fn a_failed_test_gives_one_reason_for_every_destination_that_cannot_be_used() {
+    let h = harness(&[]);
+    for (id, url) in [
+        ("chn_private", "https://10.0.0.1"),
+        ("chn_plain", "http://203.0.114.10"),
+    ] {
+        h.add_channel(id, ALLY, &ntfy(url));
+        assert_eq!(h.test(id).await.1["delivered"], false, "{id}");
+    }
+    let failed = h.audited("ALERT_DELIVERY_FAILED");
+    assert_eq!(failed.len(), 2);
+    assert_eq!(failed[0].1, failed[1].1);
+    assert_eq!(h.audited("ALERT_DESTINATION_REFUSED").len(), 0);
+}
+
+#[tokio::test]
+async fn a_test_is_refused_for_a_channel_that_is_off_or_someone_elses_and_after_too_many() {
+    let (url, mut received) = sink().await;
+    let h = harness(&[&url]);
+    h.add_channel("chn_theirs", COLLEAGUE, &ntfy(&url));
+    let mut off = channel("chn_off", ALLY, &ntfy(&url));
+    off.enabled = false;
+    h.state.db.create_alert_channel(&off).expect("save");
+    h.add_channel("chn_mine", ALLY, &ntfy(&url));
+
+    for id in ["chn_theirs", "chn_unknown"] {
+        assert_eq!(h.test(id).await.0, StatusCode::NOT_FOUND, "{id}");
+    }
+    assert_eq!(h.test("chn_off").await.0, StatusCode::CONFLICT);
+    assert!(received.try_recv().is_err(), "nothing was sent");
+
+    for _ in 0..10 {
+        assert_eq!(h.test("chn_mine").await.0, StatusCode::OK);
+    }
+    assert_eq!(h.test("chn_mine").await.0, StatusCode::TOO_MANY_REQUESTS);
+}
+
+#[tokio::test]
+async fn a_change_keeps_the_settings_and_whatever_it_does_not_name() {
+    let (url, mut received) = sink().await;
+    let h = harness(&[&url]);
+    h.add_channel("chn_mine", ALLY, &ntfy(&url));
+    h.add_channel("chn_theirs", COLLEAGUE, &ntfy(&url));
+    h.add_channel("chn_broken", ALLY, "{}");
+
+    let (status, saved) = h
+        .change("chn_mine", &json!({ "min_severity": "INFO" }))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(
+        (&saved["min_severity"], &saved["enabled"]),
+        (&json!("INFO"), &json!(true))
+    );
+    for enabled in [false, true] {
+        let (status, saved) = h.change("chn_mine", &json!({ "enabled": enabled })).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(
+            (&saved["min_severity"], &saved["enabled"]),
+            (&json!("INFO"), &json!(enabled))
+        );
+    }
+    assert_eq!(h.audited("ALERT_CHANNEL_DISABLED").len(), 1);
+    assert_eq!(h.audited("ALERT_CHANNEL_UPDATED").len(), 2);
+    assert_eq!(h.test("chn_mine").await.1["delivered"], true);
+    received.try_recv().expect("sent with the stored settings");
+
+    // One that cannot be used can still be turned off.
+    let (status, saved) = h.change("chn_broken", &json!({ "enabled": false })).await;
+    assert_eq!((status, &saved["enabled"]), (StatusCode::OK, &json!(false)));
+
+    for id in ["chn_theirs", "chn_unknown"] {
+        let (status, _) = h.change(id, &json!({ "enabled": false })).await;
+        assert_eq!(status, StatusCode::NOT_FOUND, "{id}");
+    }
+    let theirs = h.state.db.list_alert_channels(COLLEAGUE).expect("list");
+    assert!(theirs[0].enabled);
 }

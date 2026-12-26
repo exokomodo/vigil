@@ -404,15 +404,21 @@ Subscribe to that topic in the app. An alert
 requests and difficult check-ins. Use `WARN` for problems only. [Alerts](./architecture/server.md#alerts) lists the
 other kinds of channel, and which addresses are refused.
 
-**Test the channel**, because the server has no test button. Print a sign-in code for the user view:
+**Test the channel** with the `id` in the answer above:
+
+```bash
+read -r -p 'ID of the channel: ' CHANNEL_ID
+api "/api/v1/mod/alerts/channels/$CHANNEL_ID/test" -X POST | jq
+```
+
+The phone should show a test alert within seconds. `delivered` says that the ntfy server took it, not that your phone
+got it, so look. If nothing comes, see [Alerts do not arrive](#alerts-do-not-arrive).
+
+The user view needs a sign-in code. This prints one, which works once and for 15 minutes:
 
 ```bash
 api "/api/v1/mod/users/$USER_ID/login-code" -X POST | jq -r .login_code
 ```
-
-In the console, open **Transparent User View**, sign in with the code, and save a check-in with the mood
-"Struggled". The phone should show an alert within seconds. If nothing comes, see
-[Alerts do not arrive](#alerts-do-not-arrive).
 
 ### Add a second moderator
 
@@ -862,7 +868,7 @@ The moderator [signs in on the command line](#sign-in-on-the-command-line) and l
 
 - **`status` is `unusable`:** save the channel again, as after [lost keys](#the-servers-key-file-is-lost).
 - **`enabled` is `false`, or `min_severity` is too high:** save it again with other settings.
-- **All looks right:** `sudo journalctl -u vigil-server | grep 'delivery failed'` shows failed deliveries. They are
+- **All looks right:** [send a test](#add-the-protected-person-and-an-alert-channel). `sudo journalctl -u vigil-server | grep 'delivery failed'` shows failed deliveries. They are
   [not sent again](./architecture/server.md#delivery-and-failures), but the events are in the console.
 - **Saving is refused:** a service on your own network has to be
   [allowed by the operator](./architecture/server.md#where-alerts-may-go) with `--allow-alert-destination`.

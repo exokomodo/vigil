@@ -3020,6 +3020,33 @@ impl Database {
         Ok(())
     }
 
+    /// Change when the alert channel `id` of `moderator_id` gets alerts, and leave its settings alone.
+    /// `None` keeps a value.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::NotFound`] if this moderator has no such channel, or [`DbError`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn change_alert_channel(
+        &self,
+        moderator_id: &str,
+        id: &str,
+        min_severity: Option<&str>,
+        enabled: Option<bool>,
+    ) -> Result<(), DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let changed = conn.execute(
+            "UPDATE alert_channels
+             SET min_severity = COALESCE(?3, min_severity), enabled = COALESCE(?4, enabled)
+             WHERE id = ?1 AND moderator_id = ?2",
+            params![id, moderator_id, min_severity, enabled],
+        )?;
+        if changed == 0 {
+            return Err(DbError::NotFound(format!("alert channel {id} not found")));
+        }
+        Ok(())
+    }
+
     /// Encrypt the settings of `channel`. A record read without its settings cannot be written back.
     fn encrypt_channel_config(&self, channel: &AlertChannelRecord) -> Result<Vec<u8>, DbError> {
         let config = channel.config_json.as_ref().ok_or_else(|| {

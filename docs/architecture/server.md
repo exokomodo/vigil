@@ -448,10 +448,18 @@ server chooses its ID. `PUT` with an `id` updates one of the caller's own channe
 whether it is unknown or belongs to another moderator. There is no route that deletes a channel. Set
 `enabled` to false instead.
 
-Neither route returns the settings, because they hold the destination and its credentials. Each entry has
+No route returns the settings, because they hold the destination and its credentials. Each entry has
 `id`, `moderator_id`, `kind`, `min_severity`, `enabled`, `destination` and `status`. `destination` is the scheme
 and host that alerts go to, such as `https://ntfy.example.org` or `smtps://mail.example.org`, without the port,
 path, query or user name. To change any setting, save the channel again with its `id` and the whole new `config`.
+
+`PATCH /api/v1/mod/alerts/channels/{id}` changes `min_severity`, `enabled` or both of one of the caller's own channels,
+and leaves everything else as it is. It needs no `config`, so it works without the credentials, and an `unusable`
+channel can be turned off with it.
+
+`POST /api/v1/mod/alerts/channels/{id}/test` sends a `CHANNEL_TEST` alert to one of the caller's own channels, whatever
+its severity setting is, and answers `{"delivered": true}` or `false`. `true` means that the service behind the channel
+accepted the alert, not that somebody saw it. A channel that is off answers 409. A moderator can send 10 tests an hour.
 
 Each channel has a `status`. `unusable` means that its stored settings cannot be decrypted or read, so it gets
 no alerts, and its `destination` is null. After [lost keys were replaced](./trust-and-keys.md#lost-keys) that is
@@ -923,9 +931,10 @@ the reason and scope of an access request and the note and mood of a check-in. T
 one exception: its body holds the week's totals by category, which a moderator asked for by setting a channel to `INFO`.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
-`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE` and
-`WEEKLY_TIME_USE_DIGEST`. The last one stands for a reported
-event of a kind this server does not know, and does not repeat the name that the device sent.
+`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
+`RELEASE_KEYS_CHANGED`, `WEEKLY_TIME_USE_DIGEST` and `CHANNEL_TEST`. `UNKNOWN_EVENT_KIND` stands for a reported
+event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
+no device or user, so both are `none`, and it has no line about the console.
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
 alert can have. They go in `metadata`, which the webhook and email channels send:
@@ -938,7 +947,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
 | Weekly time-use digest | `from`, `to`. Its body also holds [the summary](#weekly-time-use-digest), and its device is `all-devices` |
-| Reported events, releases, changed release key holders and MDM removal | None |
+| Reported events, releases, changed release key holders, MDM removal and channel tests | None |
 
 Every alert is sent immediately. Earlier versions stored a `digest_mode` for each channel and never used it. The
 setting is gone: a request that still has it is accepted and the field is ignored, and an older database keeps the
@@ -1177,8 +1186,10 @@ counted and those whose role had lapsed. Changes of the key holders have the sam
 for a device whose pinned moderator key the server does not know is logged as `GRANT_PINNED_KEY_UNKNOWN`.
 
 Alert channel changes are logged as `ALERT_CHANNEL_CREATED`, `ALERT_CHANNEL_UPDATED`, or
-`ALERT_CHANNEL_DISABLED` when a channel is saved with `enabled` set to false. The entry holds the channel's
-ID, kind, minimum severity and whether it is enabled, and never its destination or credentials.
+`ALERT_CHANNEL_DISABLED` when a channel is saved or changed and is then off. The entry holds the channel's
+ID, kind, minimum severity and whether it is enabled, and never its destination or credentials. A test is logged as
+`ALERT_CHANNEL_TESTED` before it is sent. One that fails is logged [like any other alert](#delivery-and-failures), but with
+the same reason for every destination that cannot be used.
 
 Moderators' sign-ins, sign-outs and check-ins are logged as `MODERATOR_LOGIN`, `MODERATOR_LOGOUT` and
 `MODERATOR_CHECK_IN_CREATED`. The entry for a check-in has its ID, and neither the mood nor the note. A
