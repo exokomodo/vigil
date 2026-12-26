@@ -1,0 +1,107 @@
+# Dating and hook-up sites that the other list for the category `dating` lacks.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# The other list is ShadowWhisperer's, in list-sources.toml. `vigilctl fetch-lists` puts both together. This file has
+# well-known names only. No list says which sites are for hook-ups and which for ordinary dating, so neither does this
+# one. An ally who wants to keep one open names it in `domains.allow`.
+#
+# A site for meeting people in general, such as meetup.com, does not belong here, and neither does one for weddings,
+# such as theknot.com.
+#
+# The names were chosen by hand and looked up on 2026-12-26. Do not copy names from a list with another licence.
+#
+# One name per line. `*.example.com` stands for example.com and everything below it. `vigilctl fetch-lists` downloads
+# this file from the main branch, so a change reaches people who fetch their lists again.
+
+# Other names of sites that the first list has. Apps use some of them.
+*.badoo.app
+*.gotinder.com
+*.happn.app
+*.match.co.uk
+*.meetic.com
+*.ourtime.co.uk
+*.parship.de
+*.plentyoffish.com
+# Dating
+*.adopte.app
+*.adopteunmec.com
+*.aisle.co
+*.bharatmatrimony.com
+*.blk-app.com
+*.chispa-app.com
+*.dilmil.co
+*.disonsdemain.fr
+*.elitepartner.de
+*.elitesingles.com
+*.feeld.co
+*.feeld.com
+*.flirt.com
+*.getonce.com
+*.jswipe.com
+*.jswipeapp.com
+*.lablue.de
+*.lovescout24.de
+*.mutual.app
+*.muslima.com
+*.muzz.com
+*.neu.de
+*.pinalove.com
+*.quackquack.in
+*.rayatheapp.com
+*.salams.app
+*.silversingles.com
+*.singlesaroundme.com
+*.stir.com
+*.taimi.com
+*.tapple.me
+*.tawkify.com
+*.thaifriendly.com
+*.theinnercircle.co
+*.theleague.com
+*.trulymadly.com
+*.ukrainedate.com
+*.with.is
+*.wooplus.com
+# Dating and hook-ups between men
+*.adam4adam.com
+*.barebackrt.com
+*.bearwww.com
+*.daddyhunt.com
+*.grindr.com
+*.grindr.mobi
+*.growlr.com
+*.growlrapp.com
+*.hornet.com
+*.hornetapp.com
+*.jackd.com
+*.manhunt.net
+*.planetromeo.com
+*.recon.com
+*.romeo.com
+*.scruff.com
+*.squirt.org
+# Hook-ups, affairs and paid dates
+*.3somerapp.com
+*.adultfriendfinder.com
+*.ashleymadison.com
+*.cougarlife.com
+*.doublelist.com
+*.downapp.com
+*.friendfinder-x.com
+*.illicitencounters.com
+*.instabang.com
+*.joyclub.com
+*.joyclub.de
+*.kasidie.com
+*.pure.app
+*.sdc.com
+*.secretbenefits.com
+*.seeking.com
+*.seekingarrangement.com
+*.sls.com
+*.sugardaddymeet.com
+*.swinglifestyle.com
+*.victoriamilan.com
+*.whatsyourprice.com
+*.wyylde.com
+*.xmatch.com

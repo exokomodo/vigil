@@ -61,3 +61,10 @@ test("a choice that is a switch needs no list and names its setting", () => {
   assert.match(html, /safesearch\.block_image_search/);
   assert.ok(!html.includes("No list yet"));
 });
+
+test("a question to settle first is shown and escaped, and only where there is one", () => {
+  const asking = { ...CHOICES[0], ask_first: "Is <b>one</b> needed?" };
+  const [first, second] = blockChoicesHtml([asking, CHOICES[1]]).split("</article>");
+  assert.match(first, /Ask first:.*Is &lt;b&gt;one&lt;\/b&gt; needed\?/);
+  assert.ok(!second.includes("Ask first"));
+});

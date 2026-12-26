@@ -47,6 +47,9 @@ pub struct BlockChoice {
     pub covers: String,
     /// What it does not block.
     pub leaves_open: String,
+    /// What the ally and the user should settle before the rules are signed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ask_first: Option<String>,
 }
 
 /// The file with the choices.
@@ -75,6 +78,25 @@ impl BlockChoices {
     #[must_use]
     pub fn choice(&self, id: &str) -> Option<&BlockChoice> {
         self.choices.iter().find(|choice| choice.id == id)
+    }
+
+    /// The choices with a question to settle before a policy that denies `categories` is signed.
+    pub fn to_ask_about<'a>(
+        &'a self,
+        categories: &'a [String],
+    ) -> impl Iterator<Item = (&'a BlockChoice, &'a str)> {
+        let is_denied = |category: &String| {
+            let mut denied = categories.iter();
+            denied.any(|denied| denied.trim().eq_ignore_ascii_case(category))
+        };
+        self.choices.iter().filter_map(move |choice| {
+            let question = choice.ask_first.as_deref()?;
+            choice
+                .categories
+                .iter()
+                .any(is_denied)
+                .then_some((choice, question))
+        })
     }
 
     /// The categories that `name` stands for: those of the choice with this ID, or the category of this
@@ -160,6 +182,33 @@ mod tests {
     }
 
     #[test]
+    fn dating_and_social_networks_are_offered_and_in_no_starter_profile() {
+        for category in ["dating", "social-networks"] {
+            assert!(choices().choice(category).is_some(), "{category}");
+            for profile in starter_profile_catalog() {
+                assert!(!profile.denied_categories.iter().any(|c| c == category));
+            }
+        }
+    }
+
+    #[test]
+    fn blocking_social_networks_asks_about_support_groups_first() {
+        let choices = choices();
+        let asked = |categories: &[&str]| {
+            let categories: Vec<String> = categories.iter().map(|&c| c.to_owned()).collect();
+            let asked = choices.to_ask_about(&categories);
+            asked
+                .map(|(choice, question)| (choice.id.clone(), question.to_owned()))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(asked(&["adult", "dating"]), []);
+        let social = asked(&["adult", " Social-Networks "]);
+        assert_eq!(social.len(), 1);
+        assert_eq!(social[0].0, "social-networks");
+        assert!(social[0].1.contains("support group"));
+    }
+
+    #[test]
     fn a_switch_turns_on_its_own_setting_and_has_its_name() {
         for (id, images, videos) in [("image-search", true, false), ("video-search", false, true)] {
             let choices = choices();
@@ -194,7 +243,9 @@ mod tests {
                 "filter-bypass",
                 "search-engines",
                 "ai-companions",
-                "ai-assistants"
+                "ai-assistants",
+                "dating",
+                "social-networks"
             ]
         );
     }

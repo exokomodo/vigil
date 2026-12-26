@@ -5,6 +5,8 @@
 # category that is not here. Whether something really blocks a choice depends on the compiled list of sites, and
 # list-sources.toml says for which ones there is a recommended list.
 #
+# `ask_first` is a question for the ally and the user to settle before the rules are signed.
+#
 # A choice with a `switch` turns on that setting in `safesearch` instead, and needs no list.
 
 schema_version = 1
@@ -51,6 +53,21 @@ name = "AI assistants such as ChatGPT"
 categories = ["ai-assistants"]
 covers = "Websites of ChatGPT, Claude, Copilot, DeepSeek, Duck.ai, Gemini, Meta AI, Perplexity and Poe. Their rules forbid explicit content, and many people need them for school or work."
 leaves_open = "Apps, and assistants inside other websites and apps, such as search engines, office programs and WhatsApp."
+
+[[choices]]
+id = "dating"
+name = "Dating and hook-up sites"
+categories = ["dating"]
+covers = "Websites for dating, hook-ups, affairs and paid dates, such as Tinder, Bumble, Hinge, Match and Grindr. No list tells hook-ups from ordinary dating, so it is one choice for both. A site that somebody wants to keep can be allowed by name."
+leaves_open = "Dating apps, except where they stop working because their website is blocked. Dating inside social networks and chats, and sites that are on no list yet."
+
+[[choices]]
+id = "social-networks"
+name = "Social networks, completely"
+categories = ["social-networks"]
+covers = "Websites of Facebook, Instagram, TikTok, X, Snapchat, Reddit, Pinterest, Tumblr, Threads, Bluesky, LinkedIn, Quora and many Mastodon servers. More stops working with them: Discord, Facebook Messenger, LINE, mail.ru, links shortened by X (t.co), and signing in to other websites with Facebook. A time limit on social is gentler. It counts the time and warns, and closes nothing yet."
+leaves_open = "YouTube with its Shorts, Twitch, WhatsApp and Telegram. Apps, except where they stop working because their website is blocked, and networks that are on no list yet."
+ask_first = "Does the user rely on a support group on Reddit, Facebook or Mastodon? It closes too. A whole website can be allowed by name, but not a single group on it."
 
 [[choices]]
 id = "image-search"

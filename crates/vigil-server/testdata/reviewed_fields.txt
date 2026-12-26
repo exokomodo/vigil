@@ -238,6 +238,7 @@ field AuditLogRecord.actor_type: String
 field AuditLogRecord.details_json: String
 field AuditLogRecord.target_id: Option<String>
 field BackfillResp.intact_gap_ids: Vec<u64>
+field BlockChoice.ask_first: Option<String>
 field BlockChoice.categories: Vec<String>
 field BlockChoice.covers: String
 field BlockChoice.id: String
@@ -428,6 +429,7 @@ field KeywordsConfig.search_query_deny_lists: Vec<String>
 field KeywordsConfig.url_path_deny: Vec<String>
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
+field ListSource.blocks_ordinary_sites: Vec<String>
 field ListSource.categories: Vec<String>
 field ListSource.homepage: String
 field ListSource.id: String
