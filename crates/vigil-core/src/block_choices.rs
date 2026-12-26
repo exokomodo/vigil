@@ -106,7 +106,8 @@ mod tests {
     }
 
     #[test]
-    fn starter_profiles_deny_and_describe_only_categories_with_a_choice() {
+    fn starter_profiles_deny_and_describe_only_categories_with_a_choice_and_a_list() {
+        let sources = ListSources::bundled().expect("sources");
         for (kind, profile) in StarterProfileKind::all()
             .into_iter()
             .zip(starter_profile_catalog())
@@ -115,6 +116,8 @@ mod tests {
             assert_eq!(profile.denied_categories, policy.categories.deny, "{kind}");
             for category in policy.categories.deny {
                 assert!(choices().categories_for(&category).is_some(), "{category}");
+                let wanted = BTreeSet::from([category]);
+                assert!(!sources.for_categories(&wanted).is_empty(), "{wanted:?}");
             }
         }
     }

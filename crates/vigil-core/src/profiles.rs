@@ -114,7 +114,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, proxy-bypass, anonymizer, and explicit-forums categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps to 1 hour, 20 opens a day and a 15-minute cool-down.".to_owned(),
+            summary: "Denies adult, explicit-video, proxy-bypass, and anonymizer categories, enforces Strict YouTube Restricted Mode, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps to 1 hour, 20 opens a day and a 15-minute cool-down.".to_owned(),
             safesearch_summary: "Strict All Providers + Explicit Search Screening".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -124,7 +124,6 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
                 "explicit-video".to_owned(),
                 "proxy-bypass".to_owned(),
                 "anonymizer".to_owned(),
-                "explicit-forums".to_owned(),
             ],
         },
         StarterProfileMetadata {
@@ -140,7 +139,6 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
                 "adult".to_owned(),
                 "explicit-video".to_owned(),
                 "proxy-bypass".to_owned(),
-                "late-night-streaming".to_owned(),
             ],
         },
     ]
@@ -214,7 +212,6 @@ pub fn build_starter_policy(
                     "explicit-video".to_owned(),
                     "proxy-bypass".to_owned(),
                     "anonymizer".to_owned(),
-                    "explicit-forums".to_owned(),
                 ],
                 list_bundle_sha256: None,
             },
@@ -255,7 +252,6 @@ pub fn build_starter_policy(
                     "adult".to_owned(),
                     "explicit-video".to_owned(),
                     "proxy-bypass".to_owned(),
-                    "late-night-streaming".to_owned(),
                 ],
                 list_bundle_sha256: None,
             },
@@ -368,8 +364,8 @@ mod tests {
                 3_usize,
                 0_usize,
             ),
-            (STRICT_TOML, StarterProfileKind::Strict, 5_usize, 0_usize),
-            (FOCUS_TOML, StarterProfileKind::Focus, 4_usize, 1_usize),
+            (STRICT_TOML, StarterProfileKind::Strict, 4_usize, 0_usize),
+            (FOCUS_TOML, StarterProfileKind::Focus, 3_usize, 1_usize),
         ] {
             let bundle: PolicyBundle = toml::from_str(raw).expect("parse shipped starter TOML");
             assert_eq!(bundle.categories.deny.len(), want_categories);

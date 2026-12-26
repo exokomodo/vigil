@@ -12,15 +12,8 @@ license = "CC0-1.0"
 id = "adult"
 name = "Adult content"
 categories = ["adult", "explicit-video"]
-covers = "Websites for pornography and explicit video."
+covers = "Websites for pornography and explicit video, and most forums for it."
 leaves_open = "Explicit posts and pictures on sites that are mostly about something else, such as social networks, and what apps show."
-
-[[choices]]
-id = "explicit-forums"
-name = "Explicit forums"
-categories = ["explicit-forums"]
-covers = "Forums and communities that are mostly for explicit content."
-leaves_open = "Explicit groups inside ordinary forums and social networks."
 
 [[choices]]
 id = "gambling"
@@ -35,10 +28,3 @@ name = "Ways around the filter"
 categories = ["proxy-bypass", "anonymizer"]
 covers = "Websites of proxies, VPN services, Tor and other DNS servers. That includes VPN services that some people need for work, which have to be allowed by name."
 leaves_open = "A service that is on no list yet."
-
-[[choices]]
-id = "late-night-streaming"
-name = "Late-night streaming"
-categories = ["late-night-streaming"]
-covers = "Websites for watching films, series and live streams. They are blocked at every hour and not only at night."
-leaves_open = "Apps, for which a policy can set a curfew and time limits."

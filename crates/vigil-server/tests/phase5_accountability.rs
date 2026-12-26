@@ -132,7 +132,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
         choice.expect("choice")["has_list"].clone()
     };
     assert_eq!(has_list("gambling"), true);
-    assert_eq!(has_list("late-night-streaming"), false);
+    assert_eq!(has_list("adult"), true);
 
     // 2. Verify embedded portal HTML and compiled JS are served with Phase 5 UX elements.
     let index_resp = http
