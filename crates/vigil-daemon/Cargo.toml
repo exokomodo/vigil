@@ -2,6 +2,7 @@
 name = "vigil-daemon"
 description = "Linux Vigil enforcement daemon: local DNS/SafeSearch/ECH proxy, nftables firewall watchdog, signed heartbeats, and offline unlock"
 version.workspace = true
+default-run = "vigil-daemon"
 edition.workspace = true
 license = "MIT-0"
 repository.workspace = true
