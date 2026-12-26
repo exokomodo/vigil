@@ -24,7 +24,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, without `libvigil_ffi.so` | Nothing | Release build, lint, any device or emulator, calls into Rust |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
-| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium | The extension running in Firefox, or installed from a package |
+| Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
 - `make test/deb` boots a small system with systemd and no network. It checks that the daemon runs under the
   packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
@@ -34,9 +34,10 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
   blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
   not root plays the person who tries to get around it.
-- `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium with managed settings: page loads,
-  addresses changed with `history.pushState`, embedded frames, search terms, and the first page after the service
-  worker has stopped. It does not cover managed settings that cannot be read.
+- `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
+  settings: page loads, addresses changed with `history.pushState`, embedded frames, search terms, exceptions from a
+  stand-in for the daemon, and the first page after the background script has stopped. It does not cover managed
+  settings that cannot be read, or the extension together with the real daemon.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
 

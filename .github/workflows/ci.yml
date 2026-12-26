@@ -152,12 +152,10 @@ jobs:
         if: needs.changes.outputs.browser_ext != 'false'
         run: make test/unit/browser-ext
 
-      # The runner has Chromium. sudo would not find the Node.js that setup-node installed.
-      - name: Run the extension in Chromium
+      # The runner has both browsers. sudo would not find the Node.js that setup-node installed.
+      - name: Run the extension in Chromium and Firefox
         if: needs.changes.outputs.browser_ext != 'false'
-        run: |
-          sudo mkdir -p /etc/chromium
-          make test/e2e/browser-ext SUDO="sudo env PATH=$PATH"
+        run: make test/e2e/browser-ext SUDO="sudo env PATH=$PATH"
 
   web:
     name: TypeScript Build & Generated Files
