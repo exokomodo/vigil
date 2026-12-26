@@ -39,7 +39,7 @@ async function writeHelper() {
     grant("ended.denied.test", { expires_at: now - 1 }),
     grant("once.denied.test", { single_use: true }),
   ];
-  const json = Buffer.from(JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants }));
+  const json = Buffer.from(JSON.stringify({ time: timekeeper.signTime(DEVICE, now), grants, reads_front: true }));
   const length = Buffer.alloc(4);
   // Browsers use the byte order of the machine.
   new Uint32Array(length.buffer, length.byteOffset, 1)[0] = json.length;
@@ -47,6 +47,19 @@ async function writeHelper() {
   await writeFile(message, Buffer.concat([length, json]));
   await writeFile(helper, `#!/bin/sh\ncat '${message}'\ncat >>'${REQUESTS}'\n`, { mode: 0o755 });
   return { name: "org.exokomodo.vigil", description: "Test", path: helper, type: "stdio" };
+}
+
+/** What the extension has said so far. */
+async function requests() {
+  const bytes = await readFile(REQUESTS).catch(() => Buffer.alloc(0));
+  const found = [];
+  for (let at = 0; at + 4 <= bytes.length; ) {
+    const end = at + 4 + new Uint32Array(Uint8Array.from(bytes.subarray(at, at + 4)).buffer)[0];
+    if (end > bytes.length) break;
+    found.push(JSON.parse(bytes.subarray(at + 4, end)));
+    at = end;
+  }
+  return found;
 }
 
 const SETTINGS = {
@@ -82,12 +95,22 @@ const CHECKS = {
   async "a single-use exception opens its website, and the daemon hears of it"(browser) {
     const site = "http://once.denied.test/";
     await (await browser.open(site)).assertShown(site);
-    // Its length, in four bytes, comes first.
-    const request = await until("the extension says so", async () =>
-      (await readFile(REQUESTS).catch(() => Buffer.alloc(0))).subarray(4).toString(),
-    );
-    assert.match(request, /^{"until":\d+,"use":"grt_test"}$|^{"use":"grt_test","until":\d+}$/);
+    const request = await until("the extension says so", async () => (await requests()).find(({ use }) => use));
+    assert.deepEqual(Object.keys(request).sort(), ["until", "use"]);
+    assert.equal(request.use, "grt_test");
     await (await browser.open(site)).assertShown(site);
+  },
+
+  async "the daemon hears that somebody looks at the browser, and not at what"(browser) {
+    await (await browser.open("http://fine.test/")).assertShown("http://fine.test/");
+    const said = await until("the extension says so", async () => {
+      const fronts = (await requests()).filter((message) => "front" in message);
+      return fronts.some(({ front }) => front === true) && fronts;
+    });
+    for (const message of said) {
+      assert.deepEqual(Object.keys(message), ["front"]);
+      assert.equal(typeof message.front, "boolean");
+    }
   },
 
   async "a denied path is blocked, and the rest of the website is not"(browser) {

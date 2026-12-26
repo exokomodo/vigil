@@ -9,6 +9,7 @@ use std::fs;
 use std::io;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
 use vigil_core::ExtensionState;
 
@@ -32,15 +33,27 @@ const MAX_DEPTH: usize = 32;
 /// What the last report says about the extension, by browser.
 pub type ExtensionStates = BTreeMap<String, ExtensionState>;
 
-/// The processes above each connection of `vigil-browser-helper` that is open.
+/// How long it counts that a browser said it is in front. The extension says so once a minute, and when it changes.
+const FRONT_MAX_AGE: Duration = Duration::from_mins(3);
+
+#[derive(Debug, Default)]
+struct Connection {
+    above: Vec<u32>,
+    /// Whether one of them is a browser.
+    is_browser: bool,
+    /// When the extension said that the user looks at this browser, until it says otherwise.
+    front: Mutex<Option<Instant>>,
+}
+
+/// The connections of `vigil-browser-helper` that are open.
 #[derive(Debug, Clone, Default)]
-pub struct BrowserLinks(Arc<Mutex<Vec<Arc<Vec<u32>>>>>);
+pub struct BrowserLinks(Arc<Mutex<Vec<Arc<Connection>>>>);
 
 /// An open connection. It counts until this is dropped.
 #[derive(Debug)]
 pub struct BrowserLink {
     links: BrowserLinks,
-    above: Arc<Vec<u32>>,
+    connection: Arc<Connection>,
 }
 
 impl BrowserLinks {
@@ -48,28 +61,57 @@ impl BrowserLinks {
     #[must_use]
     #[allow(clippy::missing_panics_doc)]
     pub fn open(&self, proc: &Path, pid: Option<u32>) -> BrowserLink {
-        let above = Arc::new(pid.map_or_else(Vec::new, |pid| processes_above(proc, pid)));
+        let above = pid.map_or_else(Vec::new, |pid| processes_above(proc, pid));
+        let is_browser = above
+            .iter()
+            .any(|pid| process(proc, *pid).is_ok_and(|(name, _)| browser_of(&name).is_some()));
+        let connection = Arc::new(Connection {
+            above,
+            is_browser,
+            front: Mutex::default(),
+        });
         let mut links = self.0.lock().expect("browser links lock");
-        links.push(Arc::clone(&above));
+        links.push(Arc::clone(&connection));
         BrowserLink {
             links: self.clone(),
-            above,
+            connection,
         }
+    }
+
+    /// Whether a browser says at `now` that the user looks at it.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn in_front(&self, now: Instant) -> bool {
+        let links = self.0.lock().expect("browser links lock");
+        links.iter().filter(|link| link.is_browser).any(|link| {
+            let said = *link.front.lock().expect("browser front lock");
+            said.is_some_and(|at| now.saturating_duration_since(at) <= FRONT_MAX_AGE)
+        })
     }
 
     /// The nearest of `browsers` above each connection. One browser can have started another.
     fn nearest(&self, browsers: &BTreeSet<u32>) -> BTreeSet<u32> {
         let links = self.0.lock().expect("browser links lock");
-        let nearest =
-            |above: &Arc<Vec<u32>>| above.iter().copied().find(|pid| browsers.contains(pid));
+        let nearest = |connection: &Arc<Connection>| {
+            let mut above = connection.above.iter().copied();
+            above.find(|pid| browsers.contains(pid))
+        };
         links.iter().filter_map(nearest).collect()
+    }
+}
+
+impl BrowserLink {
+    /// Note whether the user looks at this browser, as the extension said at `now`.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn set_front(&self, front: bool, now: Instant) {
+        *self.connection.front.lock().expect("browser front lock") = front.then_some(now);
     }
 }
 
 impl Drop for BrowserLink {
     fn drop(&mut self) {
         if let Ok(mut links) = self.links.0.lock() {
-            links.retain(|above| !Arc::ptr_eq(above, &self.above));
+            links.retain(|connection| !Arc::ptr_eq(connection, &self.connection));
         }
     }
 }
@@ -178,6 +220,13 @@ fn process(proc: &Path, pid: u32) -> io::Result<(String, u32)> {
     parsed.ok_or_else(|| io::Error::other("the state of a process has another form"))
 }
 
+/// The browser whose processes have this `name`.
+fn browser_of(name: &str) -> Option<&'static str> {
+    let mut browsers = BROWSERS.iter();
+    let (browser, _) = browsers.find(|(_, names)| names.contains(&name))?;
+    Some(browser)
+}
+
 /// The processes above `pid`, nearest first.
 fn processes_above(proc: &Path, pid: u32) -> Vec<u32> {
     let parent = |pid: &u32| Some(process(proc, *pid).ok()?.1).filter(|parent| *parent > 1);
@@ -204,10 +253,7 @@ fn running_browsers(proc: &Path) -> io::Result<BTreeMap<&'static str, BTreeSet<u
         let Ok((name, _)) = process(proc, pid) else {
             continue;
         };
-        if let Some((browser, _)) = BROWSERS
-            .iter()
-            .find(|(_, names)| names.contains(&name.as_str()))
-        {
+        if let Some(browser) = browser_of(&name) {
             found.insert(pid, browser);
         }
     }
@@ -340,6 +386,33 @@ mod tests {
         drop(link);
         assert_eq!(device.look(PATIENCE), Connected);
         assert_eq!(device.look(1), Missing, "it was taken out");
+    }
+
+    #[test]
+    fn a_browser_is_in_front_until_it_says_otherwise_or_nothing() {
+        let device = Device::new();
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(12, "vigil-browser-h", 11);
+        device.proc.start(21, "firefox-bin", 1);
+        device.proc.start(22, "vigil-browser-h", 21);
+        device.proc.start(31, "bash", 1);
+        device.proc.start(32, "vigil-browser-h", 31);
+        let [chromium, firefox, shell] = [12, 22, 32].map(|helper| device.connect(helper));
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let front = |secs| device.links.in_front(at(secs));
+        assert!(!front(0));
+        shell.set_front(true, at(0));
+        assert!(!front(0), "no browser made this connection");
+        chromium.set_front(true, at(0));
+        firefox.set_front(true, at(10));
+        chromium.set_front(false, at(20));
+        assert!(front(190));
+        assert!(!front(191), "it has not said so for too long");
+        firefox.set_front(true, at(200));
+        assert!(front(200));
+        drop(firefox);
+        assert!(!front(200));
     }
 
     #[test]

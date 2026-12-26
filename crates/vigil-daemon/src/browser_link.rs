@@ -4,8 +4,9 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
-//! The extension says one thing: that the use of a single-use grant has begun. Somebody else who says so only ends
-//! that grant sooner.
+//! The extension says two things. One is that the use of a single-use grant has begun. Somebody else who says so only
+//! ends that grant sooner. The other is whether the user looks at the browser, for `usage_today`, and
+//! nothing about the page.
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;
@@ -116,6 +117,8 @@ impl BrowserState {
             grants: Vec<&'a SignedEnvelope>,
             /// When the use of a single-use grant ends, by grant ID, for those whose use has begun.
             uses: BTreeMap<&'a str, u64>,
+            /// That this daemon reads which browser is in front. An older one ends the connection over it.
+            reads_front: bool,
         }
         let time = self.time.as_ref().map(|time| BrowserTime {
             server_unix_ts: time.server_unix_ts,
@@ -130,7 +133,15 @@ impl BrowserState {
             .filter_map(|g| g.single_use_id.as_deref());
         let uses = ids.filter_map(|id| Some((id, uses.ends_at(id)?))).collect();
         let mut message = vec![0; 4];
-        serde_json::to_writer(&mut message, &BrowserMessage { time, grants, uses })?;
+        serde_json::to_writer(
+            &mut message,
+            &BrowserMessage {
+                time,
+                grants,
+                uses,
+                reads_front: true,
+            },
+        )?;
         let length = u32::try_from(message.len() - 4).unwrap_or(u32::MAX);
         message[..4].copy_from_slice(&length.to_ne_bytes());
         Ok(message)
@@ -145,7 +156,7 @@ mod socket {
     use std::os::unix::fs::{FileTypeExt, PermissionsExt};
     use std::path::Path;
     use std::sync::Arc;
-    use std::time::Duration;
+    use std::time::{Duration, Instant};
 
     use serde::Deserialize;
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
@@ -156,7 +167,7 @@ mod socket {
 
     use super::BrowserState;
     use crate::dns_proxy::DnsProxy;
-    use crate::extension_watch::BrowserLinks;
+    use crate::extension_watch::{BrowserLink, BrowserLinks};
 
     /// Every profile of a browser that runs has one connection.
     const MAX_CONNECTIONS: usize = 64;
@@ -224,8 +235,7 @@ mod socket {
             let pid = peer.pid().and_then(|pid| u32::try_from(pid).ok());
             let link = links.open(Path::new("/proc"), pid);
             connections.spawn(async move {
-                let _link = link;
-                if let Err(err) = attend(stream, state, &proxy).await {
+                if let Err(err) = attend(stream, state, &proxy, &link).await {
                     tracing::debug!(error = %err, "a connection from a browser ended");
                 }
                 account
@@ -237,11 +247,12 @@ mod socket {
         stream: UnixStream,
         state: watch::Receiver<BrowserState>,
         proxy: &DnsProxy,
+        link: &BrowserLink,
     ) -> io::Result<()> {
         let (requests, messages) = stream.into_split();
         tokio::select! {
             ended = send_changes(messages, state, proxy) => ended,
-            ended = take_requests(requests, proxy) => ended,
+            ended = take_requests(requests, proxy, link) => ended,
         }
     }
 
@@ -269,16 +280,27 @@ mod socket {
 
     /// What the extension says.
     #[derive(Deserialize)]
-    struct BrowserRequest {
-        /// The ID of a single-use grant that it has begun to use.
-        #[serde(rename = "use")]
-        begun: String,
-        /// When that use ends.
-        until: u64,
+    #[serde(untagged)]
+    enum BrowserRequest {
+        Use {
+            /// The ID of a single-use grant that it has begun to use.
+            #[serde(rename = "use")]
+            begun: String,
+            /// When that use ends.
+            until: u64,
+        },
+        Front {
+            /// Whether the user looks at the browser.
+            front: bool,
+        },
     }
 
     /// Runs until the browser hangs up, or sends something else.
-    async fn take_requests(mut requests: OwnedReadHalf, proxy: &DnsProxy) -> io::Result<()> {
+    async fn take_requests(
+        mut requests: OwnedReadHalf,
+        proxy: &DnsProxy,
+        link: &BrowserLink,
+    ) -> io::Result<()> {
         loop {
             let mut length = [0; 4];
             requests.read_exact(&mut length).await?;
@@ -288,9 +310,13 @@ mod socket {
             }
             let mut json = vec![0; length as usize];
             requests.read_exact(&mut json).await?;
-            let request: BrowserRequest = serde_json::from_slice(&json)?;
-            if !proxy.begun_in_browser(&request.begun, request.until) {
-                tracing::debug!("the use of a grant in a browser was not recorded");
+            match serde_json::from_slice(&json)? {
+                BrowserRequest::Use { begun, until } => {
+                    if !proxy.begun_in_browser(&begun, until) {
+                        tracing::debug!("the use of a grant in a browser was not recorded");
+                    }
+                }
+                BrowserRequest::Front { front } => link.set_front(front, Instant::now()),
             }
         }
     }

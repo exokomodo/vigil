@@ -143,8 +143,9 @@ do not notice that the wall clock was changed.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
 - With `--browser-socket` or `VIGIL_BROWSER_SOCKET`, a local socket for the browser extension (`browser_link.rs`). It
   sends the last time that the server signed, the signed `allow_domain` and `pause_filtering` grants, and the ends of
-  the single uses that have begun, whenever they change. It takes one message, that the use of a single-use grant has
-  begun. Any local account can send it, which only ends that grant sooner. Offline codes are not sent. The browser
+  the single uses that have begun, whenever they change. It takes two messages. One is that the use of a single-use
+  grant has begun. Any local account can send it, which only ends that grant sooner. The other is whether the user looks
+  at the browser. It goes into the screen time of today below and nowhere else. Offline codes are not sent. The browser
   starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the grants, with their reasons,
   so it is off until an administrator [turns it on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -165,6 +166,10 @@ do not notice that the wall clock was changed.
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
+  Where the foreground cannot be read, as in a Wayland session, the [browser extension](#browser-extension) says when
+  the active tab has the user's attention, and that time counts for browsers. The daemon never learns the website. This
+  time is only shown here: reports and limits leave it out, because a report cannot say yet that the rest of a day is
+  unknown.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
   [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
   mark.
@@ -514,7 +519,8 @@ reimplements `verify_grant` and `verify_server_time`, so a change to one needs t
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`). Their signature is not
-  checked. The extension does not contact the server or report events. The usage it keeps is therefore never sent (#32).
+  checked. The extension does not contact the server or report events. The usage it keeps per website is therefore never sent (#32). The Linux daemon
+  learns only whether the user looks at the browser.
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of

@@ -20,15 +20,16 @@ use uuid::Uuid;
 use vigil_core::usage::local_day;
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
-    AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockGuard, ClockHealth,
-    ContentAnalysisState, CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision, DecisionReason,
-    DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload, HeartbeatResponse,
-    JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret, OfflineVerifier,
-    PolicyBundle, PolicyEvaluator, PolicyTarget, PolicyVersionGuard, ProtectionTier,
-    ReleaseKeyHolders, ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION, UnlockGrant, UsageAggregator,
-    UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id, records_use, sign_device_request,
-    sign_heartbeat, verify_grant, verify_policy, verify_server_time,
+    AppCategory, AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockGuard,
+    ClockHealth, ContentAnalysisState, CryptoError, DEFAULT_MAX_WALL_DRIFT_SECS, Decision,
+    DecisionReason, DeviceKeypair, GrantScope, GrantUses, HealthFlags, HeartbeatPayload,
+    HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
+    OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
+    PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION,
+    UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id,
+    records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
+    verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -937,12 +938,31 @@ impl DaemonAgent {
         monotonic_secs: u64,
         wall_unix_ts: u64,
     ) {
+        self.record_usage_beside(sample, None, monotonic_secs, wall_unix_ts);
+    }
+
+    /// As [`Self::record_usage`]. `browser_front` is how many minutes local time is ahead of UTC, if a browser says
+    /// that the user looks at it. Where there is no `sample`, [`Self::usage_today`] then counts the time for
+    /// browsers. Reports and limits leave it out, because a report cannot say that the rest of a day is unknown.
+    pub fn record_usage_beside(
+        &mut self,
+        sample: Option<&ForegroundSample>,
+        browser_front: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
         let elapsed = monotonic_secs
             .saturating_sub(self.usage_sampled_at)
             .min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
         self.usage_sampled_at = monotonic_secs;
         let Some(sample) = sample else {
-            self.usage_day.note_unknown(elapsed);
+            match browser_front {
+                Some(offset) => {
+                    let browsers = Some(AppCategory::Browsers);
+                    self.usage_day.note(browsers, elapsed, wall_unix_ts, offset);
+                }
+                None => self.usage_day.note_unknown(elapsed),
+            }
             return;
         };
         let nothing_named = AppsConfig::default();

@@ -41,6 +41,10 @@ export class DaemonLink {
     #grants = [];
     /** Settles when the daemon has answered, or will not. */
     #answered = Promise.resolve();
+    /** Whether the user looks at this browser. */
+    #front = false;
+    /** An older daemon ends the connection over a message that it does not know. */
+    #readsFront = false;
     /** `null` unless an administrator set the keys that grants are checked with. */
     static forPolicy(policy, host) {
         if (!policy?.ally_public_key || !policy.server_public_key || !policy.device_id) {
@@ -94,6 +98,19 @@ export class DaemonLink {
     close() {
         this.#port?.disconnect();
         this.#forget();
+    }
+    /** Tells the daemon whether the user looks at this browser, for the screen time of today. It learns no website. */
+    tellFront(front) {
+        this.#front = front;
+        if (!this.#readsFront)
+            return;
+        try {
+            this.#port?.postMessage({ front });
+        }
+        catch (error) {
+            // The daemon counts the time as unknown.
+            console.error("vigil: use of the browser not reported", error);
+        }
     }
     /** What an ally allows now, or `null` if nothing. With `wait`, it gives the daemon time to answer after a start. */
     async exceptions(wait) {
@@ -173,9 +190,10 @@ export class DaemonLink {
     #forget() {
         this.#port = null;
         this.#grants = [];
+        this.#readsFront = false;
     }
     async #take(port, message) {
-        const { time, grants, uses } = (message ?? {});
+        const { time, grants, uses, reads_front } = (message ?? {});
         const { ally, server, device } = this.#keys;
         const signedTime = await verifyServerTime(time, server, device);
         const clock = await this.#clock;
@@ -189,6 +207,10 @@ export class DaemonLink {
         if (knownUses)
             this.#syncUses(knownUses, usable, uses);
         this.#grants = usable;
+        if (reads_front === true && !this.#readsFront) {
+            this.#readsFront = true;
+            this.tellFront(this.#front);
+        }
         if (signedTime !== null && clock.accept(signedTime, time?.age_secs)) {
             await this.saveTime();
         }
