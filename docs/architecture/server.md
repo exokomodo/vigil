@@ -322,7 +322,8 @@ known.
 
 Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
-takes a signing key (`/key-setup` does), a bootstrap token or an alert channel's settings. Every form is `method="post"`, so if the script
+takes a signing key (`/key-setup` does), a bootstrap token or the password or token of an alert channel. It sets up ntfy
+only, with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. Every form is `method="post"`, so if the script
 does not run, what was typed goes into the request body and not into the address, and the server answers 405.
 The moderator sign-in form is removed from the page while a session is active, not only hidden, because Firefox offers
 to save the password when the form is removed; the detached password field is cleared immediately afterwards, and an
@@ -875,13 +876,13 @@ Each sweep reads the last 48 hours of signals, or the number of hours that the r
 `AlertDispatcher::dispatch_for_user` in `notify.rs` sends an alert to every enabled channel of every
 moderator assigned to the user, in any role, if the alert meets the channel's `min_severity`.
 
-| Channel | Delivery |
-| --- | --- |
-| `webhook` | JSON POST with an HMAC-SHA256 `X-Vigil-Signature` header |
-| `ntfy` | HTTP push, with priority based on severity |
-| `email` or `smtp` | Plain-text email over STARTTLS, or over TLS on port 465 |
-| `matrix` | Room message through the client-server API |
-| `signal` | Message through a self-hosted `signal-cli-rest-api` |
+| Channel | Delivery | `config`, with optional fields in brackets |
+| --- | --- | --- |
+| `webhook` | JSON POST with an HMAC-SHA256 `X-Vigil-Signature` header | `url`, `secret` |
+| `ntfy` | HTTP push, with priority based on severity | `topic`, [`base_url`], [`bearer_token`] |
+| `email` or `smtp` | Plain-text email over STARTTLS, or over TLS on port 465 | `host`, `port` as a number, `from`, `to`, [`username`], [`password`], [`starttls`] |
+| `matrix` | Room message through the client-server API | `homeserver_url`, `room_id`, `access_token` |
+| `signal` | Message through a self-hosted `signal-cli-rest-api` | `api_url`, `sender_number`, `recipients` as a list, [`bearer_token`] |
 
 Severities, lowest first, are `INFO`, `WARN`, `HIGH_TAMPER` and `CRITICAL_DEADMAN`. Channels default
 to `WARN`.
@@ -928,7 +929,8 @@ the severity, the time, the device ID (`portal` for a check-in), the user ID and
 moderator to sign in to the console. The server has no configured public address, so that line is not a
 link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
-one exception: its body holds the week's totals by category, which a moderator asked for by setting a channel to `INFO`.
+one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
+findings with their evidence. A moderator asks for it by setting a channel to `INFO`.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,

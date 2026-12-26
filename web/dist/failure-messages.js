@@ -136,6 +136,37 @@ const WORDINGS = {
             409: "The rules were not published. Their version has to be higher than the last one, their ID has to be new, and the devices have to take rules from your key. Change them and sign them again.",
         },
     },
+    load_alerts: {
+        failed: "Could not load where your alerts go, so it is not known whether they reach you.",
+        view: "mod",
+    },
+    add_alerts: {
+        failed: "The alerts were not set up.",
+        view: "mod",
+        noAnswer: "The Vigil server did not answer, so the alerts may not be set up. Press Refresh Dashboard, but do not reload the page. If they are in the list, subscribe with the topic below. If not, set them up again.",
+        secret: true,
+        byStatus: {
+            400: "The alerts were not set up. The server cannot send to that address. Check it, or ask the person who runs the server to allow it.",
+        },
+    },
+    test_alerts: {
+        failed: "No test was sent.",
+        view: "mod",
+        unsure: "a test was sent",
+        byStatus: {
+            404: "This way to alert you no longer exists. Press Refresh Dashboard to see the current list.",
+            409: "No test was sent, because this was turned off. Press Refresh Dashboard to see the current list.",
+            429: "No test was sent, because there were too many in the last hour. Try again later.",
+        },
+    },
+    switch_alerts: {
+        failed: "Nothing was changed.",
+        view: "mod",
+        unsure: "this was turned on or off",
+        byStatus: {
+            404: "This way to alert you no longer exists. Press Refresh Dashboard to see the current list.",
+        },
+    },
     load_held_passcodes: { failed: "Could not load who holds passcodes.", view: "mod" },
     change_held_passcode: {
         failed: "The record was not changed.",
@@ -182,6 +213,8 @@ export function failureMessage(action, err) {
             `${wording.failed} ${reason(err.status, wording.view ?? "mod")}`);
     }
     if (err instanceof NoAnswerError) {
+        if (wording.noAnswer)
+            return wording.noAnswer;
         return wording.unsure
             ? `The Vigil server did not answer, so it is not known whether ${wording.unsure}. Check your internet connection, then load the page again to see.`
             : `${wording.failed} The Vigil server did not answer. Check your internet connection, then try again.`;

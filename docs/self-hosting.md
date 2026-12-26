@@ -31,7 +31,7 @@ Decide who runs it:
   ([Accounts and keys](#accounts-and-keys)).
 
 These things are manual today: there is no installer, no automatic backup, no page in the console to create
-accounts, users or alert channels, and no way to change a password. The steps below use the command line for them.
+accounts or users, and no way to change a password. The steps below use the command line for them.
 
 ## 1. Install the server
 
@@ -389,6 +389,11 @@ echo "$USER_ID"
 
 **Without an alert channel, nobody is told when protection stops.** Alerts only appear in the console, for whoever
 happens to look. The simplest channel is [ntfy](https://ntfy.sh/), an app that shows notifications on a phone.
+
+The console can set it up, test it and turn it off: open **How Alerts Reach You** and follow the steps. Every moderator can
+do that for themselves. The rest of this section does the same on the command line, which the other kinds of channel
+need.
+
 Anyone who knows an ntfy topic can read it, so this makes up one that nobody can guess:
 
 ```bash
@@ -402,7 +407,7 @@ echo "$TOPIC"
 Subscribe to that topic in the app. An alert
 [says that something happened, not what](./architecture/server.md#what-an-alert-says). `INFO` also sends access
 requests and difficult check-ins. Use `WARN` for problems only. [Alerts](./architecture/server.md#alerts) lists the
-other kinds of channel, and which addresses are refused.
+other kinds of channel with their settings, and which addresses are refused.
 
 **Test the channel** with the `id` in the answer above:
 
