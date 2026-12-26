@@ -129,6 +129,14 @@ curl -fsS "${server}/api/v1/mod/register" -H 'Content-Type: application/json' \
 token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
   -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -r .token)
 user=$(api mod/users -d '{"display_name": "Sam"}' | jq -r .id)
+vigilctl keygen --out second.key --pub-out second.pub >/dev/null
+second=$(jq -n --arg pk "$(cat second.pub)" --arg pw "${password}" \
+  '{email: "second@example.test", display_name: "Second", password: $pw, signing_pk_b64: $pk}' |
+  api mod/register -d @- | jq -r .moderator.id)
+jq -n --arg m "${second}" --arg u "${user}" '{moderator_id: $m, user_id: $u, role: "quorum_cosigner"}' |
+  api mod/assignments -d @- >/dev/null
+second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
+  -d "$(jq -n --arg pw "${password}" '{email: "second@example.test", password: $pw}')" | jq -r .token)
 
 vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
 sed -i '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["denied.test", "*.denied.test"]/' policy.toml
@@ -147,13 +155,23 @@ start_daemon() {
     --inh-caps -all,+net_admin,+net_bind_service --ambient-caps -all,+net_admin,+net_bind_service \
     --bounding-set -all,+net_admin,+net_bind_service \
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
-    --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
+    --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
     --usage-account nobody --usage-socket "${work}/run/usage.sock" >>daemon.log 2>&1 &
   daemon=$!
 }
 device() { api mod/devices | jq -r ".[0].$1"; }
 event() { api mod/events | jq -e --arg kind "$1" 'any(.[]; .kind == $kind)'; }
 heartbeat_after() { api mod/devices | jq -e --argjson after "$1" 'any(.[]; .last_heartbeat_seq > $after)'; }
+
+# What the unit runs as root whenever the daemon ended, on a directory in place of the system's files.
+system="${work}/system"
+after_stop() {
+  local command
+  command=$(vigil-daemon print-templates --kind systemd | sed -n 's#^ExecStopPost=+/usr/local/bin/##p')
+  [[ ${command} == *"--state-dir /var/lib/vigil"* ]] || fail "the unit has no step that restores the system"
+  # shellcheck disable=SC2086
+  ${command/\/var\/lib\/vigil/${work}\/state} --root "${system}" >>restore.log 2>&1
+}
 
 step "Enroll a device"
 VIGIL_ENROLLMENT_TOKEN=$(api mod/enrollment-tokens -d "$(jq -n --arg u "${user}" '{user_id: $u}')" | jq -r .enrollment_token)
@@ -245,5 +263,57 @@ wait "${daemon}" || status=$?
 ((status == 143)) || fail "it ended with ${status}, so systemd would take the stop for a release"
 direct_dns_is_blocked stopped || fail "stopping the daemon removed the rules"
 ok "it ends with 143 and leaves the rules in place"
+
+step "Leave the system alone without a release"
+mkdir -p "${system}"/etc/{vigil,chromium/policies/managed,polkit-1/rules.d} "${system}/var/log"
+echo 'nameserver 192.0.2.1' >"${system}/etc/vigil/resolv.conf.before"
+printf 'nameserver 127.0.0.1\noptions edns0\n' >"${system}/etc/resolv.conf"
+vigil-daemon print-templates --kind chromium >"${system}/etc/chromium/policies/managed/vigil.json"
+vigil-daemon print-templates --kind polkit >"${system}/etc/polkit-1/rules.d/50-vigil-lockdown.rules"
+before=$(find "${system}" -type f -exec sha256sum {} + | sort)
+unchanged() { [[ $(find "${system}" -type f -exec sha256sum {} + | sort) == "${before}" ]]; }
+after_stop || fail "the step fails after an ordinary stop"
+! vigil-daemon restore-system --state-dir "${work}/state" --root "${system}" 2>>restore.log ||
+  fail "it was restored by hand without a release"
+mv state/state.json state.json
+after_stop || fail "the step fails without a device"
+! vigil-daemon restore-system --state-dir "${work}/state" --root "${system}" 2>>restore.log ||
+  fail "a lost state was taken for a release"
+mv state.json state/state.json
+unchanged || fail "the settings of the system changed without a release"
+direct_dns_is_blocked unreleased || fail "the rules were removed without a release"
+ok "neither a stop nor a lost state restores anything"
+
+step "Release the device and restore the system"
+start_daemon
+seq=$(device last_heartbeat_seq)
+wait_for "it reports again" 30 heartbeat_after "${seq}"
+vigilctl sign-release --device-id "${device_id}" --holders-version 1 --reason "end-to-end test" \
+  --key moderator.key --out release.json >/dev/null
+request=$(jq '{envelope: .}' release.json | api "mod/devices/${device_id}/unenroll-quorum" -d @- | jq -r .quorum.id)
+vigilctl cosign --envelope release.json --key second.key --out release.both.json >/dev/null
+jq '{envelope: .}' release.both.json | token=${second_token} api "mod/quorum/${request}/approve" -d @- >/dev/null
+ended() { ! kill -0 "${daemon}"; }
+wait_for "the daemon ends" 30 ended
+status=0
+wait "${daemon}" || status=$?
+((status == 0)) || fail "it ended with ${status}, so systemd would start it again"
+event CLEAN_UNENROLL >/dev/null || fail "the server has no CLEAN_UNENROLL event"
+! nft list table inet vigil >/dev/null 2>&1 || fail "the firewall rules are still there"
+resolves "${upstream}:53" released.test || fail "direct DNS is still blocked"
+ok "the server knows, and the firewall rules are gone"
+after_stop || fail "the system was not restored"
+[[ $(cat "${system}/etc/resolv.conf") == "nameserver 192.0.2.1" ]] || fail "the resolver was not restored"
+[[ -z $(find "${system}/etc" -name '*vigil*' -type f) ]] || fail "files of Vigil were left"
+record="${system}/var/log/vigil-releases.jsonl"
+jq --exit-status --arg d "${device_id}" '.device_id == $d' "${record}" >/dev/null || fail "there is no record"
+ok "the resolver, the browser policy and the Polkit rule are as before, and that is recorded"
+after_stop && [[ $(wc -l <"${record}") == 1 ]] || fail "the release was handled twice"
+printf 'nameserver 127.0.0.1\n' >"${system}/etc/resolv.conf"
+! vigil-daemon restore-system --state-dir "${work}/state" --root "${system}" >>restore.log 2>&1 ||
+  fail "a resolver without an earlier file was called restored"
+tail -n 1 "${record}" | jq --exit-status 'any(.steps[]; .what == "/etc/resolv.conf" and .outcome == "not_restored")' \
+  >/dev/null || fail "the record does not say what was not restored"
+ok "what cannot be restored is reported and recorded"
 
 printf '\nAll end-to-end checks passed.\n'

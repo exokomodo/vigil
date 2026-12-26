@@ -10,6 +10,19 @@ const HELPER_NAME: &str = "org.exokomodo.vigil";
 /// `browser_specific_settings.gecko.id` in `browser-ext/manifest.json`.
 const FIREFOX_EXTENSION_ID: &str = "vigil@exokomodo.org";
 
+/// Every file that [`setup_files`] names. Each belongs to Vigil alone.
+pub const EXTENSION_FILES: [&str; 9] = [
+    "/etc/chromium/policies/managed/vigil-extension.json",
+    "/etc/opt/chrome/policies/managed/vigil-extension.json",
+    "/etc/brave/policies/managed/vigil-extension.json",
+    "/etc/opt/edge/policies/managed/vigil-extension.json",
+    "/usr/lib/mozilla/managed-storage/vigil@exokomodo.org.json",
+    "/etc/chromium/native-messaging-hosts/org.exokomodo.vigil.json",
+    "/etc/opt/chrome/native-messaging-hosts/org.exokomodo.vigil.json",
+    "/etc/opt/edge/native-messaging-hosts/org.exokomodo.vigil.json",
+    "/usr/lib/mozilla/native-messaging-hosts/org.exokomodo.vigil.json",
+];
+
 /// A browser for which it is known where it reads both files on Linux.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
 pub enum ExtensionBrowser {
@@ -178,6 +191,17 @@ mod tests {
             helper.content["allowed_extensions"],
             json!([FIREFOX_EXTENSION_ID])
         );
+    }
+
+    #[test]
+    fn every_file_for_every_browser_is_removed_after_a_release() {
+        use std::collections::BTreeSet;
+        let named: BTreeSet<_> = <ExtensionBrowser as clap::ValueEnum>::value_variants()
+            .iter()
+            .flat_map(|browser| setup_files(*browser, Some(ID), &state(), HELPER).expect("files"))
+            .map(|file| file.path)
+            .collect();
+        assert_eq!(named, EXTENSION_FILES.map(str::to_owned).into());
     }
 
     #[test]

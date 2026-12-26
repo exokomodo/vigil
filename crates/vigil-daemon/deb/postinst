@@ -26,8 +26,15 @@ if [ ! -e "$settings" ]; then
     install -m 0600 "$share/daemon.env" "$settings"
 fi
 
+# After a release the policies were taken away, and an upgrade must not bring them back.
+released=
+if [ -e "$state/release.json" ] && [ ! -e "$state/state.json" ]; then
+    released=yes
+fi
+
 # Each of these browsers reads one file only, which may belong to somebody else, so an existing one stays.
 for policy in $firefox_policies; do
+    [ -z "$released" ] || continue
     if [ ! -e "$policy" ] && [ ! -L "$policy" ]; then
         install -d -m 0755 "${policy%/*}"
         install -m 0644 "$share/firefox-policies.json" "$policy"
@@ -50,7 +57,11 @@ if [ -d /run/systemd/system ]; then
     fi
 fi
 
-if [ ! -e "$state/state.json" ]; then
+if [ -n "$released" ]; then
+    say "this device was released and is not enrolled. If Vigil is no longer needed, run: apt purge vigil-daemon"
+    say "To enroll this computer again, purge the package first and then install it, which brings the browser"
+    say "policies back."
+elif [ ! -e "$state/state.json" ]; then
     say "this device is not enrolled, so nothing is filtered or reported yet. As root:"
     say "  1. Fill in $settings"
     say "  2. Run: systemctl enable --now $unit"

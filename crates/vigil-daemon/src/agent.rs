@@ -600,6 +600,9 @@ impl DaemonAgent {
         );
         // The token is used up, so the device has to be saved before anything else can fail.
         agent.use_store(store, GrantUses::default());
+        if let Some(store) = &agent.store {
+            store.remove_release_proof()?;
+        }
         agent.try_save(false)?;
 
         if let Some(env) = enrolled.initial_policy {
@@ -2124,8 +2127,7 @@ impl DaemonAgent {
                 tokio::time::sleep(Duration::from_secs(1 << (attempt - 1))).await;
             }
         }
-        self.firewall.clean_teardown()?;
-        self.unenrolled = true;
+        self.end_enforcement()?;
         self.forget_reported_release()
     }
 
@@ -2142,10 +2144,18 @@ impl DaemonAgent {
                 "device was not released".to_owned(),
             ));
         }
-        self.firewall.clean_teardown()?;
-        self.unenrolled = true;
+        self.end_enforcement()?;
         self.flush_events(wall_unix_ts).await?;
         self.forget_reported_release()
+    }
+
+    /// Remove the firewall table and let every lookup through. The proxy goes on answering, because the system
+    /// may have no other resolver until its settings are restored, and the report needs one too.
+    fn end_enforcement(&mut self) -> Result<(), DaemonError> {
+        self.firewall.clean_teardown()?;
+        self.dns_proxy.stop_filtering();
+        self.unenrolled = true;
+        Ok(())
     }
 
     /// Delete the saved identity once the server knows about the release.

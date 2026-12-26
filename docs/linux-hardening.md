@@ -67,7 +67,8 @@ device:
   everything. They hold the device's identity and reports that the server may not have yet. `dpkg` itself deletes the
   policies of the Chromium browsers.
 - After a [release that enough key holders signed](./architecture/trust-and-keys.md#release) the daemon has
-  deleted its device. Purging then deletes the settings and the browser policies that Vigil installed.
+  deleted its device, and the unit has [restored the system](#7-after-a-release). Purging then deletes the settings and
+  the Polkit rule. The record of the release in `/var/log/vigil-releases.jsonl` stays.
 - The `_vigil` account always stays. The firewall rules exempt its number, which a later account could otherwise get.
 
 **Moving from an installation by hand.** Delete `/etc/systemd/system/vigil-daemon.service`, which would override the
@@ -142,12 +143,15 @@ sudo systemctl enable --now vigil-daemon.service
 
 ### System Resolver
 
-Configure `systemd-resolved` or `/etc/resolv.conf` so all system lookups hit `vigil-daemon`'s local enforcing DNS proxy (`127.0.0.1:53`), and make `/etc/resolv.conf` immutable (`chattr +i`) if desired:
+Set `/etc/resolv.conf` so that all system lookups hit `vigil-daemon`'s local enforcing DNS proxy (`127.0.0.1:53`), and make the file immutable (`chattr +i`) if desired. The first command keeps the present file, or the link that it is, so that [a release](#7-after-a-release) can put it back:
 
 ```sh
+sudo mv --no-clobber /etc/resolv.conf /etc/vigil/resolv.conf.before
 printf "nameserver 127.0.0.1\noptions edns0\n" | sudo tee /etc/resolv.conf
 sudo chattr +i /etc/resolv.conf
 ```
+
+If you set the DNS server in `systemd-resolved` or NetworkManager instead, write down what was there. Vigil cannot put that back.
 
 ### Content Categories
 
@@ -252,10 +256,13 @@ opera    /etc/opt/opera
 whale    /etc/opt/whale
 LIST
 
-# Firefox and the browsers built on it. The file replaces the policies that came with the browser.
+# Firefox and the browsers built on it. The file replaces the policies that came with the browser, which are
+# kept beside it for the day that the device is released.
 for kind in firefox librewolf zen waterfox floorp; do
+  file="/etc/$kind/policies/policies.json"
   sudo install -d -m 0755 "/etc/$kind/policies"
-  vigil-daemon print-templates --kind "$kind" | sudo tee "/etc/$kind/policies/policies.json"
+  [ ! -e "$file" ] || sudo mv --no-clobber "$file" "$file.before-vigil"
+  vigil-daemon print-templates --kind "$kind" | sudo tee "$file"
 done
 ```
 
@@ -407,5 +414,37 @@ Execute every check below from the **non-`sudo` daily user** account:
 | ECH stripped | `dig @127.0.0.1 example.com HTTPS` | `ech=` parameter absent |
 | Daemon stop or disable denied | `systemctl stop vigil-daemon` and `systemctl disable vigil-daemon` | Polkit access denied |
 | Clock edit denied | `timedatectl set-time "+7 days"` | Polkit auth required; if changed offline, `CLOCK_TAMPER` fails closed |
-| Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits |
+| Clean unenroll | Two key holders sign a release | `inet vigil` cleanly flushed, `CLEAN_UNENROLL` recorded, daemon exits, [the system is restored](#7-after-a-release) |
+| Restore without a release | `sudo vigil-daemon restore-system` as the Moderator | Refused, and nothing changes |
 | Release with one signature | Moderator signs alone | Refused by the server and the daemon |
+
+---
+
+## 7. After a Release
+
+When enough key holders have signed a release, the daemon checks it, reports it, removes the firewall rules, deletes the device's key and ends. It may not change anything else, so the unit then runs `vigil-daemon restore-system` as `root`. That command checks the signed release again and refuses to do anything without one. Stopping the service, removing the package or losing `/var/lib/vigil/state.json` is not a release.
+
+| Setting | After a release |
+| --- | --- |
+| Firewall table `inet vigil` | Removed |
+| `/etc/resolv.conf` | The file kept in `/etc/vigil/resolv.conf.before` is back, if the settings are still those of [section 4](#system-resolver) |
+| Browser policies | Removed if they are what this version installs, with or without a search engine. A Firefox policy from before, kept as `policies.json.before-vigil`, is back |
+| Files of the browser extension | Removed. The extension itself stays, so remove it in the browser |
+| `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed |
+| The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list |
+| The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
+
+What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground`, and the GNOME extension that is turned on. They do nothing without the daemon.
+
+**A file that somebody edited is left alone** and reported as `NOT RESTORED`. So is a resolver without an earlier file, for example because it was set up with an older version of this guide. The computer then cannot look up names until somebody changes `/etc/resolv.conf`, and the output says how. The service is shown as failed in that case. To see what happened, and to try again after a change:
+
+```sh
+sudo journalctl -u vigil-daemon.service
+sudo vigil-daemon restore-system
+```
+
+The record is in `/var/log/vigil-releases.jsonl`, which only `root` can read: the device, the release, the time, and what became of each setting. The server learns of the release itself, but not of this list, because the device's key is gone by then.
+
+**Installed by hand with an older version?** Print the unit [again](#3-install-the-systemd-unit-and-polkit-lockdown) and run `sudo systemctl daemon-reload`, or run the second command above yourself after the release. A device that was released before this version has no signed release to check, so its settings have to be changed back by hand.
+
+**To enroll the computer again**, purge the package and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away.

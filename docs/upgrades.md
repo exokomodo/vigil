@@ -38,6 +38,9 @@ connected.
 4. **Upgrade the daemons** last, with the same `--state-dir`. Stopping the daemon leaves its firewall rules in the
    kernel. It reports `DAEMON_KILLED_RESTARTED` when it starts again.
 
+A daemon that was installed by hand on Linux keeps its old systemd unit. Print it again, or a release
+[does not restore the system](./linux-hardening.md#7-after-a-release).
+
 Clients always go after the server, because a server accepts what the previous release sends but not what a newer
 one sends.
 

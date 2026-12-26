@@ -242,6 +242,23 @@ enum Commands {
         heartbeat_secs: u64,
     },
 
+    /// Put back the resolver, the browser policies and the Polkit rule after this device was released. Needs root. The
+    /// systemd unit runs it, so it is needed by hand only if that did not work. Linux only.
+    RestoreSystem {
+        /// State directory of the daemon, which has the release.
+        #[arg(long, default_value = "/var/lib/vigil")]
+        state_dir: PathBuf,
+
+        /// Do nothing, and do not fail, if the device was not released or this release was handled before. For the
+        /// systemd unit, which runs this whenever the daemon ends.
+        #[arg(long)]
+        after_stop: bool,
+
+        /// Directory that holds the files of the system.
+        #[arg(long, default_value = "/")]
+        root: PathBuf,
+    },
+
     /// Tell the daemon which app is in front in this Wayland session, until the session ends. Start it with the
     /// session, as the user. Works with Hyprland, sway and KDE Plasma 6, and with GNOME if its Vigil extension is on.
     ReportForeground {
@@ -499,6 +516,11 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
             })
         }
+        Commands::RestoreSystem {
+            state_dir,
+            after_stop,
+            root,
+        } => restore_system(&state_dir, after_stop, &root),
         Commands::ReportForeground { socket } => report_foreground(socket).await,
         Commands::UsageToday { json, svg, socket } => print_usage_today(json, svg, &socket)
             .await
@@ -597,9 +619,10 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     .map_err(|e| format!("could not start: {e}"))?;
 
     if agent.is_released() {
+        answer_lookups_until_reported(&agent, options.dns_bind).await;
         return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
     }
-    let (bound_dns, dns_task) = agent
+    let (bound_dns, _) = agent
         .dns_proxy()
         .bind_and_serve(options.dns_bind)
         .await
@@ -671,7 +694,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
             }
         };
         if agent.is_released() {
-            dns_task.abort();
+            // The DNS proxy stays, and lets everything through. The report needs it to find the server.
             drop((browser_link, session_link, usage_link));
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
@@ -749,6 +772,50 @@ fn receive_foreground(path: Option<&Path>, _: &SessionReports) -> JoinSet<()> {
         tracing::warn!("--foreground-socket is not available on this system");
     }
     JoinSet::new()
+}
+
+/// Restore the settings below `root` if the device was released, and say what became of each.
+#[cfg(target_os = "linux")]
+fn restore_system(state_dir: &Path, after_stop: bool, root: &Path) -> Result<ExitCode, String> {
+    use vigil_daemon::system_restore::{
+        CheckedRelease, Outcome, RELEASE_LOG, RestoreRefused, SystemRestore,
+    };
+
+    let release = match CheckedRelease::read(state_dir) {
+        Err(RestoreRefused::StillEnrolled(_) | RestoreRefused::NoRelease(_)) if after_stop => {
+            return Ok(ExitCode::SUCCESS);
+        }
+        release => release.map_err(|e| format!("nothing was changed: {e}"))?,
+    };
+    let system = SystemRestore::new(root, &NftablesBackend);
+    if after_stop && system.is_recorded(&release) {
+        return Ok(ExitCode::SUCCESS);
+    }
+    let report = system.run(&release, unix_now());
+    for step in &report.steps {
+        let outcome = match step.outcome {
+            Outcome::Restored => "restored",
+            Outcome::NothingToDo => "nothing to do",
+            Outcome::Remains => "remains",
+            Outcome::NotRestored => "NOT RESTORED",
+        };
+        println!("{outcome}: {}: {}", step.what, step.detail);
+    }
+    system
+        .record(&report)
+        .map_err(|e| format!("could not write {RELEASE_LOG}: {e}"))?;
+    if !report.is_complete() {
+        return Err(
+            "some settings were not restored. After changing them, run: vigil-daemon restore-system"
+                .to_owned(),
+        );
+    }
+    Ok(ExitCode::SUCCESS)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn restore_system(_: &Path, _: bool, _: &Path) -> Result<ExitCode, String> {
+    Err("restore-system works on Linux only".to_owned())
 }
 
 #[cfg(target_os = "linux")]
@@ -859,6 +926,14 @@ async fn print_usage_today(
 #[cfg(not(unix))]
 async fn print_usage_today(_: bool, _: Option<PictureKind>, _: &Path) -> Result<(), String> {
     std::future::ready(Err("this is not available on this system".to_owned())).await
+}
+
+/// After a restart in the middle of a release, answer lookups again. The system may still send them here, those for
+/// the server included.
+async fn answer_lookups_until_reported(agent: &DaemonAgent, address: SocketAddr) {
+    if let Err(err) = agent.dns_proxy().bind_and_serve(address).await {
+        tracing::warn!(error = %err, "no DNS proxy while the release is reported");
+    }
 }
 
 /// See that the server learns of a release, however long that takes. Enforcement has ended.
@@ -1327,6 +1402,26 @@ mod tests {
                 .find_map(|(name, val)| (*name == ENROLLMENT_TOKEN_ENV).then(|| val.clone()));
             assert_runs(&command_line, &settings, env_token, "/var/lib/vigil");
         }
+    }
+
+    #[test]
+    fn the_systemd_unit_restores_the_system_as_root_after_the_daemon_ended() {
+        let command = SYSTEMD_UNIT_TEMPLATE
+            .lines()
+            .find_map(|line| line.strip_prefix("ExecStopPost=+"))
+            .expect("a step that runs with full rights");
+        let cli = Cli::try_parse_from(command.split_whitespace()).expect("a valid command line");
+        let Commands::RestoreSystem {
+            state_dir,
+            after_stop,
+            root,
+        } = cli.command
+        else {
+            panic!("not the step that restores the system");
+        };
+        assert!(after_stop);
+        assert_eq!(state_dir, Path::new("/var/lib/vigil"));
+        assert_eq!(root, Path::new("/"));
     }
 
     /// Runs the job as launchd would, with a program in place of the daemon that prints its environment

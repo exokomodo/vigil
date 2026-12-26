@@ -1,0 +1,469 @@
+//! Puts back the settings of a Linux system after its device was released.
+//!
+//! The daemon has too few rights for this, so root runs it: the systemd unit after the daemon ended, or a person
+//! with `vigil-daemon restore-system`. It does nothing without a release that the device verified, and checks that
+//! release again itself. The files it may change are fixed. One that somebody edited is left alone and reported.
+
+use std::fs::{self, OpenOptions};
+use std::io::{self, Write as _};
+use std::os::unix::fs::OpenOptionsExt as _;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Stdio};
+
+use serde::Serialize;
+use serde_json::Value;
+use vigil_core::{ReleaseError, ReleaseGrant};
+
+use crate::extension_setup::EXTENSION_FILES;
+use crate::firewall::FirewallBackend;
+use crate::state::{StateError, holds_device, read_release_proof};
+use crate::templates::{
+    CHROMIUM_BROWSERS, FIREFOX_BROWSERS, POLKIT_RULE_TEMPLATE, SearchEngine, firefox_policy,
+};
+
+/// Where every release is recorded, one JSON object in a line. Purging the package keeps it.
+pub const RELEASE_LOG: &str = "/var/log/vigil-releases.jsonl";
+
+const RESOLV_CONF: &str = "/etc/resolv.conf";
+
+/// Where the Linux guide keeps the resolver settings from before Vigil.
+pub const RESOLV_CONF_BEFORE: &str = "/etc/vigil/resolv.conf.before";
+
+/// Added to the name of a Firefox policy that was there before Vigil's.
+const BEFORE_SUFFIX: &str = ".before-vigil";
+
+/// The resolver settings of the Linux guide.
+const VIGIL_RESOLV_CONF: [&str; 2] = ["nameserver 127.0.0.1", "options edns0"];
+
+const POLKIT_RULE: &str = "/etc/polkit-1/rules.d/50-vigil-lockdown.rules";
+
+/// What stays without filtering anything, and how to remove it.
+const LEFTOVERS: [(&str, &str); 5] = [
+    (
+        "/etc/systemd/system/multi-user.target.wants/vigil-daemon.service",
+        "the service is still enabled; run: systemctl disable vigil-daemon.service",
+    ),
+    (
+        "/etc/systemd/system/vigil-daemon.service",
+        "from an installation by hand; disable the service, then delete this file",
+    ),
+    (
+        "/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules",
+        "part of the package, and limits who may manage services until it is gone; run: apt purge vigil-daemon",
+    ),
+    (
+        "/etc/vigil/daemon.env",
+        "the settings of the daemon; delete them, or purge the package",
+    ),
+    (
+        "/etc/vigil/lists.blk",
+        "a category list that was copied here; delete it",
+    ),
+];
+
+/// Why nothing was restored.
+#[derive(Debug, thiserror::Error)]
+pub enum RestoreRefused {
+    /// The device is enrolled, or its release has not been reported.
+    #[error("{0} still holds a device. Only a release that its key holders signed ends that")]
+    StillEnrolled(PathBuf),
+
+    /// No release was accepted on this computer.
+    #[error("{0} has no release that the device accepted")]
+    NoRelease(PathBuf),
+
+    /// What the daemon kept cannot be read.
+    #[error(transparent)]
+    State(#[from] StateError),
+
+    /// The release does not pass the check that the daemon made.
+    #[error("the release that was kept is not valid: {0}")]
+    Invalid(#[from] ReleaseError),
+}
+
+/// A release that was checked here, on a computer that holds no device any more.
+#[derive(Debug)]
+pub struct CheckedRelease {
+    grant: ReleaseGrant,
+    accepted_at: u64,
+}
+
+impl CheckedRelease {
+    /// Check the release that the daemon left in `state_dir`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`RestoreRefused`] if there is a device or no valid release.
+    pub fn read(state_dir: &Path) -> Result<Self, RestoreRefused> {
+        if holds_device(state_dir) {
+            return Err(RestoreRefused::StillEnrolled(state_dir.to_owned()));
+        }
+        let proof = read_release_proof(state_dir)?
+            .ok_or_else(|| RestoreRefused::NoRelease(state_dir.to_owned()))?;
+        Ok(Self {
+            grant: proof.verify()?,
+            accepted_at: proof.accepted_at,
+        })
+    }
+}
+
+/// What became of one setting.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Outcome {
+    /// It is as it was before Vigil.
+    Restored,
+    /// Vigil had not changed it, or it was already restored.
+    NothingToDo,
+    /// It stays until somebody removes it, and filters nothing.
+    Remains,
+    /// It still has an effect, and somebody has to look at it.
+    NotRestored,
+}
+
+/// One setting of the system.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Step {
+    /// The file, or a name.
+    pub what: String,
+    /// What became of it.
+    pub outcome: Outcome,
+    /// The reason, or what is left to do.
+    pub detail: String,
+}
+
+impl Step {
+    fn new(what: impl Into<String>, outcome: Outcome, detail: impl Into<String>) -> Self {
+        Self {
+            what: what.into(),
+            outcome,
+            detail: detail.into(),
+        }
+    }
+
+    fn failed(what: &str, err: &dyn std::error::Error) -> Self {
+        Self::new(what, Outcome::NotRestored, err.to_string())
+    }
+}
+
+/// What is kept about a release on this computer.
+#[derive(Debug, Serialize)]
+pub struct RestoreReport {
+    /// The device that was released.
+    pub device_id: String,
+    /// The release that its key holders signed.
+    pub release_id: String,
+    /// When the device accepted it.
+    pub released_at: u64,
+    /// When the settings were restored.
+    pub restored_at: u64,
+    /// Every setting that was looked at.
+    pub steps: Vec<Step>,
+}
+
+impl RestoreReport {
+    /// Whether nothing is left that still has an effect.
+    #[must_use]
+    pub fn is_complete(&self) -> bool {
+        self.steps
+            .iter()
+            .all(|step| step.outcome != Outcome::NotRestored)
+    }
+}
+
+/// Restores the settings below one root directory.
+pub struct SystemRestore<'a> {
+    root: &'a Path,
+    firewall: &'a dyn FirewallBackend,
+}
+
+impl<'a> SystemRestore<'a> {
+    /// `root` is `/`, except in tests.
+    #[must_use]
+    pub const fn new(root: &'a Path, firewall: &'a dyn FirewallBackend) -> Self {
+        Self { root, firewall }
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.root.join(path.trim_start_matches('/'))
+    }
+
+    /// Whether [`RELEASE_LOG`] has `release` already. A log that cannot be read counts as one that does not.
+    #[must_use]
+    pub fn is_recorded(&self, release: &CheckedRelease) -> bool {
+        let log = fs::read_to_string(self.at(RELEASE_LOG)).unwrap_or_default();
+        log.lines()
+            .filter_map(|line| serde_json::from_str::<Value>(line).ok())
+            .any(|entry| entry["release_id"] == release.grant.release_id)
+    }
+
+    /// Restore what Vigil changed. A step that fails does not hold back the others.
+    #[must_use]
+    pub fn run(&self, release: &CheckedRelease, now: u64) -> RestoreReport {
+        let mut steps = vec![self.remove_firewall_table(), self.restore_resolver()];
+        steps.extend(self.resolved_settings());
+        steps.extend(self.remove_browser_policies());
+        steps.extend(self.remove_polkit_rule());
+        steps.extend(
+            LEFTOVERS
+                .iter()
+                .filter(|(path, _)| exists(&self.at(path)))
+                .map(|(path, detail)| Step::new(*path, Outcome::Remains, *detail)),
+        );
+        RestoreReport {
+            device_id: release.grant.device_id.clone(),
+            release_id: release.grant.release_id.clone(),
+            released_at: release.accepted_at,
+            restored_at: now,
+            steps,
+        }
+    }
+
+    /// Append `report` to [`RELEASE_LOG`], which only root can read.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] if the file cannot be written.
+    pub fn record(&self, report: &RestoreReport) -> io::Result<()> {
+        let mut line = serde_json::to_vec(report)?;
+        line.push(b'\n');
+        let mut log = OpenOptions::new()
+            .create(true)
+            .append(true)
+            .mode(0o600)
+            .open(self.at(RELEASE_LOG))?;
+        log.write_all(&line)?;
+        log.sync_all()
+    }
+
+    fn remove_firewall_table(&self) -> Step {
+        const WHAT: &str = "firewall table inet vigil";
+        match self.firewall.read_active_ruleset() {
+            Ok(None) => Step::new(WHAT, Outcome::NothingToDo, "it is gone"),
+            Ok(Some(_)) => match self.firewall.flush_vigil_table() {
+                Ok(()) => Step::new(WHAT, Outcome::Restored, "removed"),
+                Err(err) => Step::failed(WHAT, &err),
+            },
+            Err(err) => Step::failed(WHAT, &err),
+        }
+    }
+
+    fn restore_resolver(&self) -> Step {
+        let not_restored = |detail: String| Step::new(RESOLV_CONF, Outcome::NotRestored, detail);
+        let current = self.at(RESOLV_CONF);
+        let before = self.at(RESOLV_CONF_BEFORE);
+        let has_earlier = exists(&before)
+            && !fs::read_to_string(&before).is_ok_and(|text| is_vigil_resolv_conf(&text));
+
+        if exists(&current) {
+            let text = match fs::read_to_string(&current) {
+                Ok(text) => text,
+                Err(err) => return Step::failed(RESOLV_CONF, &err),
+            };
+            if !is_vigil_resolv_conf(&text) {
+                return if settings(&text).any(|line| line == VIGIL_RESOLV_CONF[0]) {
+                    not_restored(
+                        "it still sends lookups to 127.0.0.1, where Vigil answered, but was edited; \
+                         unless another resolver runs there, name one that works"
+                            .to_owned(),
+                    )
+                } else {
+                    Step::new(
+                        RESOLV_CONF,
+                        Outcome::NothingToDo,
+                        "it does not have the settings of the guide",
+                    )
+                };
+            }
+        } else if !has_earlier {
+            return Step::new(RESOLV_CONF, Outcome::NothingToDo, "there is no such file");
+        }
+        if !has_earlier {
+            return not_restored(format!(
+                "nothing answers lookups any more, and there is no earlier file in {RESOLV_CONF_BEFORE}; run: \
+                 chattr -i {RESOLV_CONF}, then name a resolver that works, or with systemd-resolved run: \
+                 ln -sf ../run/systemd/resolve/stub-resolv.conf {RESOLV_CONF}"
+            ));
+        }
+        // The guide makes the file immutable. Where that is not possible, neither is this, and the rename decides.
+        let _ = Command::new("chattr")
+            .arg("-i")
+            .arg(&current)
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status();
+        match fs::rename(&before, &current) {
+            Ok(()) => Step::new(RESOLV_CONF, Outcome::Restored, "the earlier file is back"),
+            Err(err) => Step::failed(RESOLV_CONF, &err),
+        }
+    }
+
+    /// The settings of `systemd-resolved` that name Vigil. The guide does not say how to write them, so nobody can
+    /// tell what was there before.
+    fn resolved_settings(&self) -> Vec<Step> {
+        const MAIN: &str = "/etc/systemd/resolved.conf";
+        const DIR: &str = "/etc/systemd/resolved.conf.d";
+        let mut files = vec![MAIN.to_owned()];
+        let mut steps = Vec::new();
+        match fs::read_dir(self.at(DIR)) {
+            Ok(entries) => files.extend(
+                entries
+                    .flatten()
+                    .filter(|entry| entry.path().extension().is_some_and(|ext| ext == "conf"))
+                    .map(|entry| format!("{DIR}/{}", entry.file_name().to_string_lossy())),
+            ),
+            Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+            Err(err) => steps.push(Step::failed(DIR, &err)),
+        }
+        for file in files {
+            match fs::read_to_string(self.at(&file)) {
+                Ok(text) if settings(&text).any(names_local_resolver) => steps.push(Step::new(
+                    file,
+                    Outcome::NotRestored,
+                    "it sends lookups to 127.0.0.1, where Vigil answered; unless another resolver runs there, \
+                     take that out and restart systemd-resolved",
+                )),
+                Ok(_) => {}
+                Err(err) if err.kind() == io::ErrorKind::NotFound => {}
+                Err(err) => steps.push(Step::failed(&file, &err)),
+            }
+        }
+        steps
+    }
+
+    fn remove_browser_policies(&self) -> Vec<Step> {
+        let engines = [
+            None,
+            Some(SearchEngine::DuckDuckGo),
+            Some(SearchEngine::Google),
+        ];
+        let mut steps = Vec::new();
+        for browser in &CHROMIUM_BROWSERS {
+            let known = engines.map(|engine| browser.policy(engine));
+            steps.extend(self.remove_policy(browser.path, &known, |_| true));
+        }
+        let known = engines.map(firefox_policy);
+        for browser in &FIREFOX_BROWSERS {
+            steps.extend(self.remove_policy(browser.path, &known, has_firefox_settings));
+        }
+        // They set up Vigil's own extension and nothing else, whatever an administrator added.
+        for path in EXTENSION_FILES {
+            steps.extend(
+                exists(&self.at(path)).then(|| removed(path, fs::remove_file(self.at(path)))),
+            );
+        }
+        steps
+    }
+
+    /// Remove the policy at `path` if it is one of `known`. Another one is reported if `is_ours` says that it has
+    /// settings of Vigil, and otherwise not mentioned.
+    fn remove_policy(
+        &self,
+        path: &str,
+        known: &[Result<String, serde_json::Error>],
+        is_ours: impl Fn(&Value) -> bool,
+    ) -> Option<Step> {
+        let file = self.at(path);
+        if !exists(&file) {
+            return None;
+        }
+        let raw = match fs::read(&file) {
+            Ok(raw) => raw,
+            Err(err) => return Some(Step::failed(path, &err)),
+        };
+        let Ok(policy) = serde_json::from_slice::<Value>(&raw) else {
+            let detail = "it is not valid JSON; look at it and delete it";
+            return Some(Step::new(path, Outcome::NotRestored, detail));
+        };
+        let is_known = |policy: &Value| {
+            known
+                .iter()
+                .flatten()
+                .any(|text| serde_json::from_str::<Value>(text).is_ok_and(|ours| ours == *policy))
+        };
+        if !is_known(&policy) {
+            return is_ours(&policy).then(|| {
+                Step::new(
+                    path,
+                    Outcome::NotRestored,
+                    "it has settings of Vigil but differs from what this version installs; \
+                     take them out, or delete the file",
+                )
+            });
+        }
+        let before = self.at(&format!("{path}{BEFORE_SUFFIX}"));
+        let earlier_is_ours = fs::read(&before)
+            .ok()
+            .and_then(|raw| serde_json::from_slice(&raw).ok())
+            .is_some_and(|earlier| is_known(&earlier));
+        if exists(&before) && !earlier_is_ours {
+            return Some(match fs::rename(&before, &file) {
+                Ok(()) => Step::new(path, Outcome::Restored, "the earlier file is back"),
+                Err(err) => Step::failed(path, &err),
+            });
+        }
+        if earlier_is_ours && let Err(err) = fs::remove_file(&before) {
+            tracing::warn!(error = %err, path, "could not remove a second copy of the policy");
+        }
+        Some(removed(path, fs::remove_file(&file)))
+    }
+
+    fn remove_polkit_rule(&self) -> Option<Step> {
+        let file = self.at(POLKIT_RULE);
+        if !exists(&file) {
+            return None;
+        }
+        Some(match fs::read_to_string(&file) {
+            Ok(text) if text.trim_end() == POLKIT_RULE_TEMPLATE.trim_end() => {
+                removed(POLKIT_RULE, fs::remove_file(&file))
+            }
+            Ok(_) => Step::new(
+                POLKIT_RULE,
+                Outcome::NotRestored,
+                "it differs from the rule that this version installs; look at it and delete it",
+            ),
+            Err(err) => Step::failed(POLKIT_RULE, &err),
+        })
+    }
+}
+
+fn removed(path: &str, result: io::Result<()>) -> Step {
+    match result {
+        Ok(()) => Step::new(path, Outcome::Restored, "removed"),
+        Err(err) => Step::failed(path, &err),
+    }
+}
+
+/// Whether there is something at `path`, a link that leads nowhere included. What cannot be looked at counts as
+/// there, so that the next step reports why.
+fn exists(path: &Path) -> bool {
+    !matches!(fs::symlink_metadata(path), Err(e)
+        if matches!(e.kind(), io::ErrorKind::NotFound | io::ErrorKind::NotADirectory))
+}
+
+/// The lines of a settings file that are not empty or a comment.
+fn settings(text: &str) -> impl Iterator<Item = &str> {
+    text.lines()
+        .map(str::trim)
+        .filter(|line| !line.is_empty() && !line.starts_with(['#', ';']))
+}
+
+fn is_vigil_resolv_conf(text: &str) -> bool {
+    settings(text).eq(VIGIL_RESOLV_CONF) || settings(text).eq([VIGIL_RESOLV_CONF[0]])
+}
+
+/// Whether a line of `resolved.conf` names the address where Vigil's proxy listens.
+fn names_local_resolver(line: &str) -> bool {
+    line.split_once('=').is_some_and(|(key, servers)| {
+        key.trim() == "DNS"
+            && servers
+                .split_whitespace()
+                .any(|server| server == "127.0.0.1" || server == "127.0.0.1:53")
+    })
+}
+
+/// Whether a Firefox policy has the setting that keeps lookups in Vigil's proxy. Other settings of Vigil are common
+/// in the files of administrators.
+fn has_firefox_settings(policy: &Value) -> bool {
+    policy["policies"]["DNSOverHTTPS"]["Enabled"] == false
+}
