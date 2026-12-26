@@ -165,7 +165,9 @@ do not notice that the wall clock was changed.
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
-  Nothing draws a chart of it yet (#341).
+  With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
+  [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
+  mark.
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.

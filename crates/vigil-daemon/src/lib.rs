@@ -23,6 +23,7 @@
 //! - The check whether people on the device can become root (`health`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
+//! - Pictures of that time for a desktop bar (`usage_chart`);
 //! - Today's time by category, for the user's own desktop (`usage_today`);
 //! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
@@ -45,6 +46,7 @@ pub mod state;
 pub mod status;
 pub mod templates;
 pub mod usage;
+pub mod usage_chart;
 pub mod usage_today;
 pub mod windows;
 #[cfg(target_os = "linux")]

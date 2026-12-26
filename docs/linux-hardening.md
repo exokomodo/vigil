@@ -288,6 +288,39 @@ The user can see how today's screen time is split up without waiting for the wee
 
 The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). In a Wayland session all time is unknown so far (#32).
 
+**A ring in the desktop bar.** `vigil-daemon usage-today --svg ring` prints a small picture, and `--svg chart` a larger one with the hours and minutes of each category and what is used of each limit. Any bar that runs a command and shows an image can use them. The ring has six colors, clockwise from the top: browsers, social and messaging, video and audio, games, work and learning, and the rest. The striped slice is unknown time. An exclamation mark in the middle means that the firewall rules were not in force at the last check, or that the server has not confirmed a report for an hour. A question mark means that the daemon gave no numbers.
+
+For Waybar, save this as `~/.config/waybar/vigil.sh` and make it executable with `chmod +x`:
+
+```sh
+#!/bin/sh
+picture="${XDG_RUNTIME_DIR:?}/vigil-today.svg"
+if [ "$1" = chart ]; then
+  picture="${XDG_RUNTIME_DIR}/vigil-chart.svg"
+  vigil-daemon usage-today --svg chart >"${picture}"
+  exec xdg-open "${picture}"
+fi
+vigil-daemon usage-today --svg ring >"${picture}" 2>/dev/null
+echo "${picture}"
+# Waybar takes one line of markup for the tooltip.
+vigil-daemon usage-today 2>&1 | sed 's/&/\&amp;/g; s/</\&lt;/g; s/$/\&#10;/' | tr -d '\n'
+```
+
+Then add `"image#vigil"` to one of the lists of modules in `~/.config/waybar/config.jsonc`, and this beside them:
+
+```json
+"image#vigil": {
+  "exec": "~/.config/waybar/vigil.sh",
+  "size": 20,
+  "interval": 60,
+  "on-click": "~/.config/waybar/vigil.sh chart"
+}
+```
+
+To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "vigil-daemon usage-today 2>&1 | head -n 1"` and the same `interval`.
+
+Taking the ring out of the bar again changes nothing about filtering or reporting.
+
 ---
 
 ## 5. Declarative `nftables` (`inet vigil`) & Drift Watchdog

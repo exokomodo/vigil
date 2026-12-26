@@ -157,7 +157,7 @@ impl UsageAnswer {
 }
 
 /// Hours and minutes, rounded down.
-fn duration(secs: u64) -> String {
+pub(crate) fn duration(secs: u64) -> String {
     let (hours, minutes) = (secs / 3_600, secs / 60 % 60);
     if hours == 0 {
         format!("{minutes} min")

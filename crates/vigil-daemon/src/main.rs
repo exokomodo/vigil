@@ -32,6 +32,8 @@ use vigil_daemon::templates::{
     firefox_policy,
 };
 use vigil_daemon::usage::{USAGE_SAMPLE_INTERVAL, local_utc_offset, sample_foreground};
+#[cfg(unix)]
+use vigil_daemon::usage_chart::{render_chart, render_ring, render_ring_without_numbers};
 use vigil_daemon::usage_today::{DEFAULT_USAGE_SOCKET, UsageToday};
 #[cfg(unix)]
 use vigil_daemon::usage_today::{ask_usage, offer_usage, render_usage_lines};
@@ -89,6 +91,14 @@ enum SetupFileKind {
     Settings,
     /// The file that names the helper program.
     Helper,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum PictureKind {
+    /// A small ring for a bar.
+    Ring,
+    /// A larger chart with the numbers.
+    Chart,
 }
 
 #[derive(Debug, Subcommand)]
@@ -228,6 +238,10 @@ enum Commands {
         /// Print JSON, for a widget of the desktop.
         #[arg(long)]
         json: bool,
+
+        /// Print a picture as SVG. If there are no numbers, it is a ring with a question mark.
+        #[arg(long, conflicts_with = "json")]
+        svg: Option<PictureKind>,
 
         /// Socket of the running daemon.
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
@@ -468,7 +482,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 Ended::Stopped => ExitCode::from(STOPPED_EXIT_CODE),
             })
         }
-        Commands::UsageToday { json, socket } => print_usage_today(json, &socket)
+        Commands::UsageToday { json, svg, socket } => print_usage_today(json, svg, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
         Commands::Status {
@@ -739,23 +753,39 @@ fn link_usage(account: Option<&str>, path: &Path) -> Option<UsageLink> {
 }
 
 #[cfg(unix)]
-async fn print_usage_today(json: bool, socket: &Path) -> Result<(), String> {
+async fn print_usage_today(
+    json: bool,
+    picture: Option<PictureKind>,
+    socket: &Path,
+) -> Result<(), String> {
+    let now = unix_now();
     let answer = ask_usage(socket)
         .await
-        .map_err(|e| format!("no answer from the daemon at {}: {e}", socket.display()))?;
-    let now = unix_now();
-    let today = answer.current(now)?;
-    if json {
-        let json = serde_json::to_string(&today).map_err(|e| e.to_string())?;
-        println!("{json}");
-    } else {
-        println!("{}", render_usage_lines(&today, now).join("\n"));
+        .map_err(|e| format!("no answer from the daemon at {}: {e}", socket.display()));
+    let today = match answer.and_then(|answer| answer.current(now).map_err(str::to_owned)) {
+        Ok(today) => today,
+        Err(reason) => {
+            // Whoever shows the picture may not look at the exit code.
+            if picture.is_some() {
+                print!("{}", render_ring_without_numbers(&reason));
+            }
+            return Err(reason);
+        }
+    };
+    match picture {
+        Some(PictureKind::Ring) => print!("{}", render_ring(&today, now)),
+        Some(PictureKind::Chart) => print!("{}", render_chart(&today, now)),
+        None if json => {
+            let json = serde_json::to_string(&today).map_err(|e| e.to_string())?;
+            println!("{json}");
+        }
+        None => println!("{}", render_usage_lines(&today, now).join("\n")),
     }
     Ok(())
 }
 
 #[cfg(not(unix))]
-async fn print_usage_today(_: bool, _: &Path) -> Result<(), String> {
+async fn print_usage_today(_: bool, _: Option<PictureKind>, _: &Path) -> Result<(), String> {
     std::future::ready(Err("this is not available on this system".to_owned())).await
 }
 
