@@ -519,10 +519,13 @@ async fn an_unknown_kind_is_stored_as_received_and_the_batch_is_kept() {
                 "reported_metadata": { "n": 1 },
             })
         );
-        assert_eq!(h.alerted().len(), 3);
+        // The last event is of the same kind as the first, so its alert is counted and not sent.
         assert_eq!(
-            h.alerted()[1],
-            ("UNKNOWN_EVENT_KIND", TelemetrySeverity::HighTamper)
+            h.alerted(),
+            [
+                ("BYPASS_DOH_ATTEMPT", TelemetrySeverity::Warn),
+                ("UNKNOWN_EVENT_KIND", TelemetrySeverity::HighTamper),
+            ]
         );
         let state = if by_heartbeat { "healthy" } else { "unknown" };
         assert_eq!(h.device_state(), state);
