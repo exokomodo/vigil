@@ -4369,7 +4369,7 @@ fn build_triage_items(devices: &[DeviceRecord]) -> Vec<TriageItem> {
                 severity: "info".to_owned(),
                 headline: format!("{} ({}) cleanly unenrolled", dev.name, dev.platform),
                 next_step:
-                    "Re-enroll the device from its companion app when protection should resume."
+                    "Set the device up again, with a new enrollment token, when protection should resume."
                         .to_owned(),
             });
             continue;

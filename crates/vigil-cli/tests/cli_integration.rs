@@ -1165,8 +1165,8 @@ fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
     ]);
 
     let expected = "Compared with version 1, version 2 of the policy\n  loosens:\n    \
-                    - No longer blocks the site \"a.example\"\n  tightens:\n    \
-                    - Blocks the site \"b.example\"\n  Not every device enforces every setting: see \
+                    - No longer blocks the site \"a.example\" (only this exact name)\n  tightens:\n    \
+                    - Blocks the site \"b.example\" (only this exact name)\n  Not every device enforces every setting: see \
                     docs/architecture/platforms.md\n";
     // A signed policy and its unsigned file read the same.
     for old in [&old, &signed] {
@@ -1403,7 +1403,7 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
 }
 
 #[test]
-fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_help_denied_by_name() {
+fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_sites_denied_by_name() {
     let dir = unique_temp_dir("help-sites");
     let path = |name: &str| dir.join(name).display().to_string();
     let run = |args: &[&str]| {
@@ -1446,6 +1446,15 @@ fn a_list_of_ones_own_leaves_help_open_and_signing_warns_about_help_denied_by_na
         "{named}"
     );
     assert!(!warning(serde_json::json!(["bets.test", "notaa.org"])).contains("get help:"));
+
+    let exact = warning(serde_json::json!(["bets.test", "*.casino.test"]));
+    assert!(
+        exact.contains(
+            "only the exact name of: bets.test. Names below them, such as www.bets.test,"
+        ),
+        "{exact}"
+    );
+    assert!(!warning(serde_json::json!(["*.bets.test", "www.casino.test"])).contains("exact name"));
     let _ = fs::remove_dir_all(&dir);
 }
 

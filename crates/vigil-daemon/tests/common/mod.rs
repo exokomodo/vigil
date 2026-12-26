@@ -48,7 +48,7 @@ pub fn random() -> String {
     Uuid::new_v4().simple().to_string()
 }
 
-struct NoUpstream;
+pub struct NoUpstream;
 
 #[async_trait]
 impl UpstreamResolver for NoUpstream {

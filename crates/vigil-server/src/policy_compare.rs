@@ -93,7 +93,7 @@ async fn mod_compare_policy(
             ));
         }
     }
-    devices.retain(|device| device.unenrolled_at.is_none());
+    devices.retain(|device| device.unenrolled_at.is_none() && !device.is_setup_closed());
     let user_id = new.user_id.clone();
     let (baselines, other_key_device_ids) =
         baselines(&state, &user_id, devices, &moderator.signing_key_id)?;

@@ -131,7 +131,52 @@ impl AlertKind {
             Self::Event(TamperEventKind::ClosedSetupReported) => {
                 "A device whose setup was closed is reporting after all"
             }
-            Self::Event(kind) => kind.as_str(),
+            Self::Event(TamperEventKind::UninstallAttempt) => {
+                "An attempt to remove Vigil, or a release that was refused"
+            }
+            Self::Event(TamperEventKind::VpnLockdownRevoked) => "The VPN lockdown was turned off",
+            Self::Event(TamperEventKind::AccessibilityRevoked) => {
+                "The accessibility guard was turned off"
+            }
+            Self::Event(TamperEventKind::FirewallRuleTamper) => {
+                "The firewall rules or the list of sites have a problem"
+            }
+            Self::Event(TamperEventKind::DaemonKilledRestarted) => {
+                "Vigil was stopped and restarted"
+            }
+            Self::Event(TamperEventKind::SafeModeBoot) => "A device started in safe mode",
+            Self::Event(TamperEventKind::ClockTamper) => "The clock of a device was changed",
+            Self::Event(TamperEventKind::PolicyRollbackAttempt) => {
+                "A device reported an older or conflicting set of rules or keys"
+            }
+            Self::Event(TamperEventKind::BypassDohAttempt) => {
+                "A lookup past the filter was blocked"
+            }
+            Self::Event(TamperEventKind::BypassVpnAttempt) => {
+                "A VPN or Tor connection that is not allowed was blocked"
+            }
+            Self::Event(TamperEventKind::BypassQuicAttempt) => {
+                "A QUIC connection past the filter was blocked"
+            }
+            Self::Event(TamperEventKind::BypassDnsAttempt) => {
+                "A direct lookup past the filter was blocked"
+            }
+            Self::Event(TamperEventKind::UnauthorizedBrowserLaunched) => {
+                "A browser that is not allowed was opened"
+            }
+            Self::Event(TamperEventKind::BrowsersCovered) => {
+                "Browsers are covered again, or fewer have a problem"
+            }
+            Self::Event(TamperEventKind::CategoriesChecked) => "The denied categories were checked",
+            Self::Event(TamperEventKind::AppLimitsEnforced) => "Strict app limits can be enforced",
+            Self::Event(TamperEventKind::OfflineUnlockUsed) => "An offline code was used",
+            Self::Event(TamperEventKind::CleanUnenroll) => {
+                "A device was released. Vigil no longer protects it"
+            }
+            Self::Event(TamperEventKind::LocalAiFlagged) => "A device reported a content finding",
+            Self::Event(TamperEventKind::JournalChainBroken) => {
+                "The offline journal of a device did not verify"
+            }
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
             Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
             Self::Notice(NoticeKind::UnknownEventKind) => {
@@ -1803,6 +1848,20 @@ mod tests {
         assert!(verify_webhook_signature(secret, payload, &sig));
         assert!(!verify_webhook_signature(b"wrong-key", payload, &sig));
         assert!(!verify_webhook_signature(secret, b"{}", &sig));
+    }
+
+    #[test]
+    fn the_title_of_an_alert_is_no_raw_name() {
+        for kind in [
+            TamperEventKind::DaemonKilledRestarted,
+            TamperEventKind::BypassDohAttempt,
+            TamperEventKind::CleanUnenroll,
+            TamperEventKind::ClockTamper,
+        ] {
+            let headline = AlertKind::Event(kind).headline();
+            assert_ne!(headline, kind.as_str());
+            assert!(!headline.contains('_'), "{headline}");
+        }
     }
 
     #[test]

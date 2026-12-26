@@ -24,10 +24,10 @@ use vigil_core::{
     OfflineSecret, PolicyBundle, PolicyTarget, PolicyVersionGuard, SignedEnvelope,
     StarterProfileKind, UnlockGrant, allowed_engines_without_safesearch, blocked_help_site,
     build_starter_policy, check_grant_limits, check_policy_limits, check_policy_version_step,
-    compute_response_code, denied_help_sites, keep_help_sites_open, moderator_key_json,
-    moderator_key_text, parse_moderator_key, refuse_unlisted_sites, render_mobileconfig,
-    sign_grant, sign_policy, validate_apk_checksum, validate_device_id, validate_https_url,
-    validate_sha256_hex, validate_web_url, verify_policy,
+    compute_response_code, denied_exact_names, denied_help_sites, keep_help_sites_open,
+    moderator_key_json, moderator_key_text, parse_moderator_key, refuse_unlisted_sites,
+    render_mobileconfig, sign_grant, sign_policy, validate_apk_checksum, validate_device_id,
+    validate_https_url, validate_sha256_hex, validate_web_url, verify_policy,
 };
 use zeroize::Zeroizing;
 
@@ -927,6 +927,15 @@ fn cmd_sign_policy(
         eprintln!(
             "warning: domains.deny blocks places to get help: {}",
             help_sites.join(", ")
+        );
+    }
+    let exact_names = denied_exact_names(policy);
+    if !exact_names.is_empty() {
+        eprintln!(
+            "warning: domains.deny blocks only the exact name of: {}. Names below them, such as www.{}, stay \
+             open. Put *. in front of a site to block it with everything under it",
+            exact_names.join(", "),
+            exact_names[0]
         );
     }
 

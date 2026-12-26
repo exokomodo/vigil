@@ -42,8 +42,8 @@ sends the new kind. Say this in the pull request. See the `protocol-change` skil
    and alerts on any kind generically. Change it only if the kind must alter device state or write an
    audit entry, as `CleanUnenroll` does. Severity, not kind, decides delivery in
    `crates/vigil-server/src/notify.rs`. Keep event metadata to short structured facts. It is stored,
-   but never sent to alert channels: an alert carries only what `AlertMessage::new` writes, and a new kind
-   shows its raw name as the headline until one is added there.
+   but never sent to alert channels: an alert carries only what `AlertMessage::new` writes, and
+   `AlertKind::headline` needs a title in plain words for a new kind, or it does not compile.
 
 4. **Console.** `renderEvents` in `web/src/app.ts` shows the kind and severity as received, so a new
    kind needs no console change. Metadata keys are shown too, and one that reads badly gets a label

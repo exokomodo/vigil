@@ -154,7 +154,9 @@ pub use policy::{
     PolicyEvaluator, PolicyLayer, ProtectionTier, SafeSearchConfig, SafeSearchLevel, UnlockGrant,
     Weekday, merge_policy_layers, normalize_domain,
 };
-pub use policy_changes::{ChangeEffect, OtherUser, PolicyChange, policy_changes, unknown_settings};
+pub use policy_changes::{
+    ChangeEffect, OtherUser, PolicyChange, denied_exact_names, policy_changes, unknown_settings,
+};
 pub use policy_version::{
     FREE_POLICY_VERSIONS, MAX_POLICY_VERSION_STEP, PolicyVersionTooHigh, check_policy_version_step,
 };

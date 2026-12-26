@@ -186,7 +186,7 @@ pub fn cosign(args: &Cosign) -> Result<(), String> {
         .map_err(|e| format!("failed to read {}: {e}", args.envelope.display()))?;
     let mut envelope: CosignedEnvelope = serde_json::from_str(&raw)
         .map_err(|e| format!("failed to parse {}: {e}", args.envelope.display()))?;
-    let (kind, summary) = describe(&envelope)?;
+    let (kind, summary) = describe(&envelope, unix_now_secs())?;
     let keypair = args.key.load()?;
     eprintln!("{summary}");
     envelope
@@ -196,13 +196,16 @@ pub fn cosign(args: &Cosign) -> Result<(), String> {
 }
 
 /// What a person puts their signature under.
-fn describe(envelope: &CosignedEnvelope) -> Result<(CosignedKind, String), String> {
+fn describe(envelope: &CosignedEnvelope, now: u64) -> Result<(CosignedKind, String), String> {
     if let Ok(release) = ReleaseGrant::read_unverified(envelope) {
         return Ok((
             CosignedKind::Release,
             format!(
-                "You are signing the RELEASE of device {}. Vigil stops protecting it.\n  reason: {:?}\n  signatures needed: {}\n  valid until: {} (Unix time)",
-                release.device_id, release.reason, release.threshold, release.expires_at
+                "You are signing the RELEASE of device {}. Vigil stops protecting it.\n  reason: {:?}\n  signatures needed: {}\n  {}",
+                release.device_id,
+                release.reason,
+                release.threshold,
+                time_left(release.expires_at, now)
             ),
         ));
     }
@@ -222,10 +225,30 @@ fn describe(envelope: &CosignedEnvelope) -> Result<(CosignedKind, String), Strin
     Ok((
         CosignedKind::KeyHolders,
         format!(
-            "You are signing version {} of the KEY HOLDERS who can release device {}.\n  reason: {:?}\n  signatures needed for a release from then on: {}\n  valid until: {} (Unix time)\n  key holders:{holders}\n{RULES_KEY_STAYS}{warning}",
-            change.version, change.device_id, change.reason, change.threshold, change.expires_at
+            "You are signing version {} of the KEY HOLDERS who can release device {}.\n  reason: {:?}\n  signatures needed for a release from then on: {}\n  {}\n  key holders:{holders}\n{RULES_KEY_STAYS}{warning}",
+            change.version,
+            change.device_id,
+            change.reason,
+            change.threshold,
+            time_left(change.expires_at, now)
         ),
     ))
+}
+
+/// How long a message is still valid, because nobody can read a Unix timestamp.
+fn time_left(expires_at: u64, now: u64) -> String {
+    let hours = expires_at.saturating_sub(now) / 3_600;
+    let unit =
+        |count: u64, name: &str| format!("{count} {name}{}", if count == 1 { "" } else { "s" });
+    if expires_at <= now {
+        "no longer valid: its time has ended, and no device accepts it".to_owned()
+    } else if hours == 0 {
+        "valid for less than an hour".to_owned()
+    } else if hours < 48 {
+        format!("valid for {}", unit(hours, "more hour"))
+    } else {
+        format!("valid for {}", unit(hours / 24, "more day"))
+    }
 }
 
 fn write_envelope(envelope: &CosignedEnvelope, out: Option<&Path>) -> Result<(), String> {
@@ -237,4 +260,25 @@ fn write_envelope(envelope: &CosignedEnvelope, out: Option<&Path>) -> Result<(),
     }
     println!("{rendered}");
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_time_left_is_in_words() {
+        let now = 1_000_000;
+        for (secs, text) in [
+            (60, "valid for less than an hour"),
+            (3_600, "valid for 1 more hour"),
+            (47 * 3_600, "valid for 47 more hours"),
+            (71 * 3_600 + 5, "valid for 2 more days"),
+        ] {
+            assert_eq!(time_left(now + secs, now), text);
+        }
+        for ended in [now, now - 1] {
+            assert!(time_left(ended, now).starts_with("no longer valid"));
+        }
+    }
 }

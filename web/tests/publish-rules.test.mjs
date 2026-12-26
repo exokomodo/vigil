@@ -103,7 +103,7 @@ test("what the rules loosen comes first, and an unknown is not called no change"
   ];
   const all = sections({ changes, not_compared: ["later"] });
   assert.deepEqual(all.map(({ lines }) => lines), [[], ["later"], ["L"], ["U"], ["T"]]);
-  assert.equal(all[0].heading, "Compared with version 6, the latest rules on Sam's laptop, dev_new.");
+  assert.equal(all[0].heading, "Compared with version 6, the latest rules on Sam's laptop, Device new.");
   assert.match(all[1].heading, /^Not compared/);
   assert.match(sections()[0].heading, /Nothing changes that Vigil can compare/);
   assert.doesNotMatch(sections({ not_compared: ["later"] })[0].heading, /Nothing changes/);

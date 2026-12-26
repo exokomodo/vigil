@@ -462,7 +462,10 @@ impl Changes {
         ] {
             for site in entries {
                 if !elsewhere.iter().any(|patterns| covers(patterns, site)) {
-                    self.add(effect, format!("{text} {}", quoted(site)));
+                    self.add(
+                        effect,
+                        format!("{text} {}{}", quoted(site), exact_note(site)),
+                    );
                 }
             }
         }
@@ -980,6 +983,32 @@ fn covers(patterns: &BTreeSet<String>, site: &str) -> bool {
     patterns.contains(site) || parents.any(|parent| patterns.contains(&format!("*.{parent}")))
 }
 
+/// Said of an entry without `*.`, because a person who writes a site there expects `www.` to be meant too.
+fn exact_note(site: &str) -> &'static str {
+    if site.starts_with("*.") {
+        ""
+    } else {
+        " (only this exact name)"
+    }
+}
+
+/// The entries of `domains.deny` that leave the names below them open, such as `example.com`, which does not block
+/// `www.example.com`. An entry that a pattern in the same policy covers is left out.
+#[must_use]
+pub fn denied_exact_names(policy: &PolicyBundle) -> Vec<String> {
+    let denied = &policy.domains.deny;
+    let sites: BTreeSet<String> = denied
+        .iter()
+        .map(|site| normalize_rule_pattern(site))
+        .collect();
+    let is_exact = |site: &&String| {
+        !site.starts_with("*.")
+            && !site.starts_with("www.")
+            && !covers(&sites, &format!("*.{site}"))
+    };
+    sites.iter().filter(is_exact).cloned().collect()
+}
+
 fn curfew_window(curfew: &AppSchedule) -> LimitSchedule {
     LimitSchedule {
         days: curfew.days.clone(),
@@ -1192,6 +1221,20 @@ mod tests {
     }
 
     #[test]
+    fn exact_names_are_those_that_leave_the_names_below_them_open() {
+        let mut policy = policy();
+        policy.domains.deny = [
+            "Bad.example.",
+            "*.whole.example",
+            "whole.example",
+            "www.one.example",
+        ]
+        .map(str::to_owned)
+        .to_vec();
+        assert_eq!(denied_exact_names(&policy), ["bad.example"]);
+    }
+
+    #[test]
     fn what_differs_in_every_policy_is_no_change() {
         let mut new = policy();
         new.policy_id = "pol_2".to_owned();
@@ -1337,12 +1380,12 @@ mod tests {
             (
                 |p| p.domains.deny.push("Bad.example.".to_owned()),
                 Tightens,
-                "Blocks the site \"bad.example\"",
+                "Blocks the site \"bad.example\" (only this exact name)",
             ),
             (
                 |p| p.domains.allow.push("ok.example".to_owned()),
                 Loosens,
-                "Allows, whatever its category, the site \"ok.example\"",
+                "Allows, whatever its category, the site \"ok.example\" (only this exact name)",
             ),
             (
                 |p| p.keywords.url_path_deny.push("/x".to_owned()),

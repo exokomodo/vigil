@@ -360,7 +360,8 @@ function renderTimeUse(view, week, reason) {
         return;
     }
     table.innerHTML = timeUseTableHtml(week, formatDuration, escapeHtml);
-    notes.innerHTML = timeUseNotesHtml(week, formatDuration, escapeHtml);
+    const label = deviceLabels(week.signed_limits.map((device) => ({ id: device.device_id, name: device.device_name })));
+    notes.innerHTML = timeUseNotesHtml(week, formatDuration, escapeHtml, label);
 }
 let latestModTimeUse = 0;
 async function loadModeratorTimeUse(userId) {

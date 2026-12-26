@@ -12,7 +12,8 @@ connected.
   `state.json` written by a newer daemon. Neither changes the file. Run the newer version again, and do not delete
   the file: a daemon without its state enrolls again as a new device, and the old one is reported as missing.
   Releases before the schema version (0.2.0 and earlier) do not check, so they would open a database that a newer
-  server upgraded.
+  server upgraded. The same is true of two builds between releases that have the same schema version: the older one
+  opens the database and ignores the tables that it does not know. Do not go back that way. Restore the backup.
 - **Clients may lag the server by one release.** `vigil-server` `N` accepts heartbeats, events and requests from
   clients of release `N-1`. The rules that keep this true are in
   [the wire-format guide](../crates/vigil-core/AGENTS.md#wire-format-changes). The reverse is not supported: a

@@ -11,8 +11,8 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, HealthFlags, HeartbeatPayload, ModeratorKeypair, OfflineSecret, ProtectionTier,
-    ServerKeypair, TamperEventKind, TelemetryCounters, TelemetrySeverity, sign_device_request,
-    sign_heartbeat,
+    ServerKeypair, StarterProfileKind, TamperEventKind, TelemetryCounters, TelemetrySeverity,
+    build_starter_policy, sign_device_request, sign_heartbeat,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, DeviceRecord, NewDevice};
@@ -298,6 +298,27 @@ async fn a_closed_entry_says_who_closed_it_and_stops_the_reminders_only() {
 
     assert_eq!(h.close(ALLY).await.0, StatusCode::CONFLICT);
     assert_eq!(h.audited("UNFINISHED_SETUP_CLOSED"), 1);
+}
+
+#[tokio::test]
+async fn new_rules_are_not_compared_for_a_closed_entry() {
+    let h = harness();
+    let policy = build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);
+    let body = json!({ "policy": policy }).to_string();
+    let compared = async || {
+        let request = Request::post("/api/v1/mod/policies/compare")
+            .header(header::CONTENT_TYPE, "application/json")
+            .header(header::AUTHORIZATION, format!("Bearer {}", h.session(ALLY)))
+            .body(Body::from(body.clone()))
+            .expect("request");
+        let (status, answer) = send(&h.app, request).await;
+        assert_eq!(status, StatusCode::OK, "{answer}");
+        answer.to_string()
+    };
+    assert!(compared().await.contains(LAPTOP));
+    assert_eq!(h.close(ALLY).await.0, StatusCode::OK);
+    let answer = compared().await;
+    assert!(!answer.contains(LAPTOP), "{answer}");
 }
 
 /// Even a device that is only not late yet can be closed, and is not reported as missing afterwards.

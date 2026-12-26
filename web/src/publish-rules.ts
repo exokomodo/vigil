@@ -5,7 +5,7 @@ import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SignedEnvelope, holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
-import { canModeratorAct, localTime } from "./readable.js";
+import { canModeratorAct, deviceLabels, localTime } from "./readable.js";
 
 export interface KnownUser {
   id: string;
@@ -199,7 +199,7 @@ const EFFECTS: [RuleChange["effect"], string][] = [
 ];
 
 function deviceNames(ids: string[], devices: KnownDevice[]): string {
-  return ids.map((id) => devices.find((device) => device.id === id)?.name ?? id).join(", ");
+  return ids.map(deviceLabels(devices)).join(", ");
 }
 
 /** A section for each kind of change that there is, what is loosened first. */

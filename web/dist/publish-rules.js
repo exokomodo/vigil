@@ -4,7 +4,7 @@ import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
-import { canModeratorAct, localTime } from "./readable.js";
+import { canModeratorAct, deviceLabels, localTime } from "./readable.js";
 // What the server takes at most.
 const LARGEST_RULES = 2 * 1024 * 1024;
 const LARGEST_LIST = 64 * 1024 * 1024;
@@ -118,7 +118,7 @@ const EFFECTS = [
     ["tightens", "Tightens"],
 ];
 function deviceNames(ids, devices) {
-    return ids.map((id) => devices.find((device) => device.id === id)?.name ?? id).join(", ");
+    return ids.map(deviceLabels(devices)).join(", ");
 }
 /** A section for each kind of change that there is, what is loosened first. */
 export function effectSections(changes) {
