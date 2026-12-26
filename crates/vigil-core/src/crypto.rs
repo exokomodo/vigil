@@ -911,6 +911,40 @@ mod tests {
         ));
     }
 
+    #[test]
+    fn whether_a_limit_includes_websites_is_signed_and_an_old_reader_ignores_it() {
+        // A limit as a build without the field reads it.
+        #[derive(serde::Deserialize)]
+        struct OldLimit {
+            daily_budget_minutes: Option<u32>,
+        }
+
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let kind = crate::profiles::StarterProfileKind::Focus;
+        let policy = crate::profiles::build_starter_policy(kind, "pol", "usr", None, 0, 1);
+        let signed = sign_policy(&policy, &keypair).expect("sign");
+        let verified = verify_policy(&signed, keypair.public_key()).expect("verify");
+        assert_eq!(verified.policy, policy);
+        let payload: serde_json::Value = serde_json::from_str(&signed.payload_jcs).expect("json");
+        let limit = &payload["apps"]["limits"][0];
+        assert_eq!(limit["include_websites"], true);
+        let old: OldLimit = serde_json::from_value(limit.clone()).expect("old reader");
+        assert_eq!(old.daily_budget_minutes, Some(90));
+
+        let field = r#""include_websites":true"#;
+        assert!(signed.payload_jcs.contains(field));
+        let tampered = SignedEnvelope {
+            payload_jcs: signed
+                .payload_jcs
+                .replace(field, r#""include_websites":false"#),
+            ..signed
+        };
+        assert!(matches!(
+            verify_policy(&tampered, keypair.public_key()),
+            Err(CryptoError::InvalidSignature)
+        ));
+    }
+
     // `browser-ext/src/grants.ts` checks grants, policies and the server's time itself, and is tested with the same
     // file.
     // To write it again after adding a case, take what this test prints when it fails.

@@ -50,6 +50,9 @@ pub enum LimitProblem {
         "set at least one of daily_budget_minutes, blocked_schedules, max_opens_per_day or cool_down_minutes"
     )]
     NoRule,
+    /// Websites are to count, but there is no daily budget or no category that they could count toward.
+    #[error("include_websites needs daily_budget_minutes and a category in apps")]
+    Websites,
     /// The daily budget is zero or longer than a day.
     #[error(
         "daily_budget_minutes must be 1 to {MAX_DAILY_BUDGET_MINUTES}; use apps.deny to block an app"
@@ -133,6 +136,10 @@ fn check_limit(limit: &AppLimit) -> Result<(), LimitProblem> {
     if !limit.needs_usage() && limit.blocked_schedules.is_empty() {
         return Err(LimitProblem::NoRule);
     }
+    let names_category = limit.apps.iter().any(|app| app.starts_with("category:"));
+    if limit.include_websites && (limit.daily_budget_minutes.is_none() || !names_category) {
+        return Err(LimitProblem::Websites);
+    }
     let in_range = |value: Option<u32>, max: u32| value.is_none_or(|v| (1..=max).contains(&v));
     if !in_range(limit.daily_budget_minutes, MAX_DAILY_BUDGET_MINUTES) {
         return Err(LimitProblem::DailyBudget);
@@ -187,6 +194,7 @@ mod tests {
             }],
             max_opens_per_day: Some(10),
             cool_down_minutes: Some(15),
+            include_websites: true,
             mode: LimitMode::Strict,
         }
     }
@@ -242,6 +250,7 @@ mod tests {
             daily_budget_minutes: None,
             max_opens_per_day: None,
             cool_down_minutes: None,
+            include_websites: false,
             ..limit()
         };
         assert_eq!(
@@ -293,6 +302,14 @@ mod tests {
                     l.cool_down_minutes = None;
                     l.blocked_schedules.clear();
                 }),
+            ),
+            (
+                LimitProblem::Websites,
+                Box::new(|l| l.daily_budget_minutes = None),
+            ),
+            (
+                LimitProblem::Websites,
+                Box::new(|l| l.apps = vec!["com.example.chat".to_owned()]),
             ),
             (
                 LimitProblem::DailyBudget,

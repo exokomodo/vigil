@@ -214,6 +214,7 @@ field AppLimit.apps: Vec<String>
 field AppLimit.id: String
 field AppLimitTracker.apps: BTreeMap<String, AppDay>
 field AppLimitTracker.reported: BTreeSet<String>
+field AppLimitTracker.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
 field AppSchedule.apps: Vec<String>
 field AppSchedule.block_end_local: String
 field AppSchedule.block_start_local: String
@@ -754,6 +755,8 @@ field VerifySummary.moderator_key_id: String
 field VerifySummary.payload_sha256: String
 field VerifySummary.policy_id: String
 field VerifySummary.user_id: String
+field WebsiteSession.denied_by: Option<String>
+field WebsiteSession.overridden: BTreeSet<String>
 field WeeklyTimeUse.from: String
 field WeeklyTimeUse.outliers: Vec<String>
 field WeeklyTimeUse.to: String

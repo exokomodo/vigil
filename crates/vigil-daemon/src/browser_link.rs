@@ -5,8 +5,8 @@
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
 //! The extension says two things. One is that the use of a single-use grant has begun. Somebody else who says so only
-//! ends that grant sooner. The other is whether the user looks at the browser, for `usage_today`, and
-//! nothing about the page.
+//! ends that grant sooner. The other is whether the user looks at the browser, and what the page is for, such as
+//! video. `usage_today` and the limits that include websites use that. It does not say which page.
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
 use std::time::Instant;

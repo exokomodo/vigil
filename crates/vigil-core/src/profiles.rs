@@ -99,7 +99,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "standard".to_owned(),
             name: "Standard Accountability".to_owned(),
             tagline: "Balanced everyday protection with anti-bypass DNS/QUIC controls".to_owned(),
-            summary: "Blocks adult & explicit-video categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Warns after 2 hours a day of social and video apps.".to_owned(),
+            summary: "Blocks adult & explicit-video categories, enforces Google/Bing/DuckDuckGo Strict SafeSearch and YouTube Moderate mode, disables iCloud Private Relay/third-party DoH, and checks heartbeats every 15 minutes (4h grace). Warns after 2 hours a day of social and video apps and websites.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate".to_owned(),
             heartbeat_interval_sec: 900,
             heartbeat_grace_sec: 14_400,
@@ -114,7 +114,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "strict".to_owned(),
             name: "Strict Guardrail".to_owned(),
             tagline: "Tight dead-man telemetry, strict SafeSearch everywhere, and URL keyword checks".to_owned(),
-            summary: "Denies adult, explicit-video, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps to 1 hour, 20 opens a day and a 15-minute cool-down.".to_owned(),
+            summary: "Denies adult, explicit-video, proxy-bypass and anonymizer categories, and search engines other than Google and DuckDuckGo. Enforces Strict YouTube Restricted Mode, turns off image and video search, scans search queries against CC0 explicit/bypass lists, and shortens dead-man grace to 30 minutes. Limits social and video apps and websites to 1 hour a day, and the apps to 20 opens a day with a 15-minute cool-down.".to_owned(),
             safesearch_summary: "Strict All Providers + No Image or Video Search".to_owned(),
             heartbeat_interval_sec: 300,
             heartbeat_grace_sec: 1_800,
@@ -131,7 +131,7 @@ pub fn starter_profile_catalog() -> Vec<StarterProfileMetadata> {
             id: "focus".to_owned(),
             name: "Focus & Rest Curfew".to_owned(),
             tagline: "Standard filtering plus a nightly 22:00–07:00 distraction curfew".to_owned(),
-            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Limits social and video apps to 90 minutes a day with a 10-minute cool-down.".to_owned(),
+            summary: "Combines Standard accountability rules with a local evening curfew blocking distracting browser/social categories between 22:00 and 07:00 while failing closed if system time is tampered. Limits social and video apps and websites to 90 minutes a day, and the apps to a 10-minute cool-down.".to_owned(),
             safesearch_summary: "Strict Search · YouTube Moderate + Nightly Curfew".to_owned(),
             heartbeat_interval_sec: 600,
             heartbeat_grace_sec: 7_200,
@@ -310,7 +310,7 @@ pub fn build_starter_policy(
     }
 }
 
-/// The limit each starter profile puts on social and video apps.
+/// The limit each starter profile puts on social and video apps and websites.
 fn social_video_limit(
     daily_budget_minutes: u32,
     max_opens_per_day: Option<u32>,
@@ -324,6 +324,7 @@ fn social_video_limit(
         blocked_schedules: Vec::new(),
         max_opens_per_day,
         cool_down_minutes,
+        include_websites: true,
         mode,
     }
 }

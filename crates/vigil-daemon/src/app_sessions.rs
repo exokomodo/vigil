@@ -126,6 +126,7 @@ mod tests {
             blocked_schedules: Vec::new(),
             max_opens_per_day: None,
             cool_down_minutes: None,
+            include_websites: false,
             mode: LimitMode::Strict,
         }
     }

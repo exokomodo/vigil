@@ -17,6 +17,7 @@ export interface AppLimit {
   blocked_schedules?: { days: string[]; block_start_local: string; block_end_local: string }[];
   max_opens_per_day?: number;
   cool_down_minutes?: number;
+  include_websites?: boolean;
   mode: string;
 }
 
@@ -166,7 +167,8 @@ export function limitText(limit: AppLimit): string {
   const covered = [...(categories.length > 0 ? [`${joined(categories)} apps`] : []), ...apps];
   const rules: string[] = [];
   if (limit.daily_budget_minutes !== undefined) {
-    rules.push(`at most ${counted(limit.daily_budget_minutes, "minute")} a day`);
+    const websites = limit.include_websites ? ", together with websites of the same kind" : "";
+    rules.push(`at most ${counted(limit.daily_budget_minutes, "minute")} a day${websites}`);
   }
   if (limit.max_opens_per_day !== undefined) {
     rules.push(`opened at most ${counted(limit.max_opens_per_day, "time")} a day`);

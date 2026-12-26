@@ -14,6 +14,7 @@ use serde::{Deserialize, Serialize};
 use crate::antibypass::{TamperEventKind, TelemetrySeverity};
 use crate::blocklist::{BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
+use crate::usage::AppCategory;
 
 /// Verified OS enforcement tier reported by enrolled devices.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
@@ -287,6 +288,11 @@ pub struct AppLimit {
     /// Minutes that must pass after a session ends before the apps open again.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cool_down_minutes: Option<u32>,
+    /// Whether time on websites of the listed categories counts toward `daily_budget_minutes` too. The other rules
+    /// are about apps only. Left out when off, so that a limit from before this existed keeps its bytes and its
+    /// meaning.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub include_websites: bool,
     /// Whether reaching the limit blocks or only warns.
     #[serde(default)]
     pub mode: LimitMode,
@@ -305,6 +311,23 @@ impl AppLimit {
     #[must_use]
     pub fn applies_to(&self, app_id: &str, app_categories: &[&str]) -> bool {
         targets_app(&self.apps, app_id, app_categories)
+    }
+
+    /// Whether time on websites of `category` counts toward the daily budget, seen in the browser `browser_id`. It
+    /// does not when the limit covers that browser itself, because all of its time counts then. `None` is a browser
+    /// that the device cannot tell, whose own time it does not count.
+    #[must_use]
+    pub fn counts_websites(&self, browser_id: Option<&str>, category: AppCategory) -> bool {
+        let covers_browser = |id: &str| self.applies_to(id, &[AppCategory::Browsers.as_str()]);
+        self.include_websites
+            && self.daily_budget_minutes.is_some()
+            && targets_app(&self.apps, "", &[category.as_str()])
+            && !browser_id.is_some_and(covers_browser)
+    }
+
+    fn budget_is_used_up(&self, usage: LimitUsage) -> bool {
+        self.daily_budget_minutes
+            .is_some_and(|minutes| usage.foreground_secs_today >= u64::from(minutes) * 60)
     }
 
     /// The rule of this limit that is reached, if any. `usage` is `None` when the device could not
@@ -335,9 +358,7 @@ impl AppLimit {
         let Some(usage) = usage else {
             return Some(LimitKind::Unknown);
         };
-        if let Some(minutes) = self.daily_budget_minutes
-            && usage.foreground_secs_today >= u64::from(minutes) * 60
-        {
+        if self.budget_is_used_up(usage) {
             return Some(LimitKind::DailyBudget);
         }
         if let Some(max) = self.max_opens_per_day
@@ -1058,6 +1079,52 @@ impl PolicyEvaluator {
         Decision::Allow(soft.unwrap_or(DecisionReason::DefaultAllow))
     }
 
+    /// Decide about time on websites of `category` in the browser `browser_id`, against the limits that
+    /// [count it](AppLimit::counts_websites). `usage` is as for [`Self::evaluate_app_with_usage`]. Of the grants, only
+    /// one that pauses filtering lifts these limits, because the device does not know the website.
+    #[must_use]
+    pub fn evaluate_websites_with_usage(
+        &self,
+        browser_id: Option<&str>,
+        category: AppCategory,
+        clock: ClockHealth,
+        usage: impl Fn(&AppLimit) -> Option<LimitUsage>,
+    ) -> Decision {
+        let limits = || {
+            let limits = self.policy.apps.limits.iter();
+            limits.filter(|limit| limit.counts_websites(browser_id, category))
+        };
+        if clock.is_tampered() && self.policy.enforcement.fail_closed_on_clock_tamper {
+            return if limits().next().is_some() {
+                Decision::Deny(DecisionReason::ClockTamperFailClosed)
+            } else {
+                Decision::Allow(DecisionReason::DefaultAllow)
+            };
+        }
+        if let Some(grant_id) = self.find_app_grant("", clock.trusted_now()) {
+            return Decision::Allow(DecisionReason::ActiveGrant { grant_id });
+        }
+        let mut soft = None;
+        for limit in limits() {
+            let kind = match usage(limit) {
+                None => LimitKind::Unknown,
+                Some(usage) if limit.budget_is_used_up(usage) => LimitKind::DailyBudget,
+                Some(_) => continue,
+            };
+            let reason = DecisionReason::LimitReached {
+                limit_id: limit.id.clone(),
+                kind,
+            };
+            match limit.mode {
+                LimitMode::Strict => return Decision::Deny(reason),
+                LimitMode::Soft => {
+                    soft.get_or_insert(reason);
+                }
+            }
+        }
+        Decision::Allow(soft.unwrap_or(DecisionReason::DefaultAllow))
+    }
+
     /// The attached `allow_domain` grant with this ID, if it is active at the time of `clock`. There is none when
     /// `clock` is tampered and `fail_closed_on_clock_tamper` is set.
     #[must_use]
@@ -1728,9 +1795,57 @@ mod tests {
             }],
             max_opens_per_day: Some(5),
             cool_down_minutes: Some(15),
+            include_websites: false,
             mode,
         }];
         policy
+    }
+
+    #[test]
+    fn a_limit_from_before_websites_counted_keeps_its_bytes_and_its_meaning() {
+        let old =
+            r#"{"id":"video","apps":["category:video"],"daily_budget_minutes":60,"mode":"soft"}"#;
+        let limit: AppLimit = serde_json::from_str(old).expect("limit");
+        assert!(!limit.counts_websites(Some("firefox"), AppCategory::Video));
+        assert_eq!(serde_json::to_string(&limit).expect("json"), old);
+
+        let new = AppLimit {
+            include_websites: true,
+            ..limit
+        };
+        assert!(new.counts_websites(Some("firefox"), AppCategory::Video));
+        let written = serde_json::to_string(&new).expect("json");
+        assert!(written.contains(r#""include_websites":true"#), "{written}");
+    }
+
+    #[test]
+    fn websites_are_denied_when_the_clock_is_wrong_only_if_a_limit_counts_them() {
+        let mut policy = limited_policy(LimitMode::Strict);
+        let tampered = ClockHealth::Tampered {
+            trusted_now: NOW,
+            reason: crate::clock::ClockTamperReason::WallClockMovedBackwards,
+            detected_wall_ts: NOW - 1,
+        };
+        let decide = |policy: &PolicyBundle, clock| {
+            let evaluator = PolicyEvaluator::new(policy.clone());
+            evaluator.evaluate_websites_with_usage(
+                Some("firefox"),
+                AppCategory::Social,
+                clock,
+                |_| None,
+            )
+        };
+        assert!(decide(&policy, tampered).is_allowed());
+        policy.apps.limits[0].include_websites = true;
+        assert_eq!(
+            decide(&policy, tampered),
+            Decision::Deny(DecisionReason::ClockTamperFailClosed)
+        );
+        assert_eq!(
+            decide(&policy, VERIFIED),
+            Decision::Deny(reached("social-budget", LimitKind::Unknown)),
+            "unknown use is never within the budget"
+        );
     }
 
     const NOW: u64 = 1_797_600_000;

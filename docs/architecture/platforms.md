@@ -113,7 +113,7 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in X11, Hyprland and sway sessions, not enforced | No | No |
+| `apps` | Measured and reported in X11, Hyprland and sway sessions, not enforced. [Websites](#linux) are measured in every session | No | No |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
@@ -146,8 +146,8 @@ do not notice that the wall clock was changed.
   It sends the last time that the server signed, the signed policy in force, the signed `allow_domain` and
   `pause_filtering` grants, and the ends of the single uses that have begun, whenever they change. It takes two
   messages. One is that the use of a single-use grant has begun. Any local account can send it, which only ends that
-  grant sooner. The other is whether the user looks at the browser. It goes into the screen time of today below and
-  nowhere else. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  grant sooner. The other is whether the user looks at the browser. It goes into the screen time of today and
+  the app limits below, and nowhere else. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -177,7 +177,7 @@ do not notice that the wall clock was changed.
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
   Where the foreground cannot be read, as in a GNOME session on Wayland, the [browser extension](#browser-extension) says when
   the active tab has the user's attention, and that time counts for browsers. The daemon never learns the website. This
-  time is only shown here. Limits leave it out, and a report says that it could not be read.
+  time is shown here and counts toward limits that include websites. A report says that it could not be read.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for
   [Waybar](../linux-hardening.md#todays-screen-time). If there are no numbers, the picture is a ring with a question
   mark.
@@ -197,9 +197,13 @@ do not notice that the wall clock was changed.
   first sample that denies queues `vigil.limit.reached`, once a day for each rule. If the next sample still finds the
   app in use, `vigil.limit.overridden` follows, once a session. A `soft` limit queues both at once. `allow_app`
   grants lift a limit, and the use of a single-use one begins when it is first needed.
+- Time on websites counts toward a budget with `include_websites`, for the category that the connected
+  [extension](#browser-extension) says. It counts also where the app in the foreground is unknown. The events are the
+  same, with the category and without an app or a website. Going past the limit is reported again after the user has
+  looked at something else. An `allow_domain` or `allow_app` grant does not lift such a limit, and a pause does.
 - Use of an app in `apps.deny` counts as time and queues no event.
 - The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
-  another category, such as `social` and `video` in the starter profiles, covers no app. One that names the process,
+  another category, such as `social` and `video` in the starter profiles, covers no app, and counts websites if it includes them. One that names the process,
   such as `steam`, works.
 - Time is trusted time. If the wall clock is more than 5 minutes off at any sample, the next heartbeat reports
   `CLOCK_TAMPER`, as it does after a long sleep. While the clock is not trusted, app time goes on counting. With
@@ -534,8 +538,8 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
   and video search come from the signed policy too. The extension does not contact the server or report events. The usage it keeps per website is therefore never sent (#32). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
-  video. It counts time in the browser for that category, `browsers` if the website is not in the list. Limits on apps
-  still go by the app.
+  video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit
+  counts that time if it [includes websites](./protocol.md#app-limits).
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of

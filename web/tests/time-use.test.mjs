@@ -105,6 +105,8 @@ for (const [name, { timeUseTableHtml, timeUseNotesHtml, signedLimitsHtml, limitT
         "10 minutes of waiting after each use; not from 21:00 to 07:00 on Monday, Tuesday and Wednesday; " +
         "not at all on Sunday. Meant to block until it resets or a moderator allows more."
     );
+    const withWebsites = { id: "a", apps: ["category:video"], daily_budget_minutes: 60, include_websites: true, mode: "soft" };
+    assert.match(limitText(withWebsites), /video apps: at most 60 minutes a day, together with websites of the same kind\./);
     assert.match(limitText({ id: "a", apps: ["x"], mode: "soft" }), /no rule this page knows\. A warning only\./);
     assert.match(limitText({ id: "a", apps: ["x"], mode: "later" }), /Mode: later\./);
   });

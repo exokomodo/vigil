@@ -42,6 +42,7 @@ schedules = []
 id = "social-video-budget"
 apps = ["category:social", "category:video"]
 daily_budget_minutes = 120
+include_websites = true
 mode = "soft"
 
 [keywords]

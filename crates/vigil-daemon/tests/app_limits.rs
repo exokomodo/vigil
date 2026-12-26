@@ -9,8 +9,8 @@ use std::path::Path;
 
 use common::{T0, UPTIME, World};
 use vigil_core::{
-    AppId, AppLimit, Decision, DecisionReason, GrantScope, LimitKind, LimitMode, PolicyBundle,
-    StarterProfileKind, build_starter_policy,
+    AppCategory, AppId, AppLimit, Decision, DecisionReason, GrantScope, LimitKind, LimitMode,
+    PolicyBundle, StarterProfileKind, build_starter_policy,
 };
 use vigil_daemon::DaemonAgent;
 use vigil_daemon::usage::ForegroundSample;
@@ -33,6 +33,7 @@ fn limit(mode: LimitMode) -> AppLimit {
         blocked_schedules: Vec::new(),
         max_opens_per_day: None,
         cool_down_minutes: None,
+        include_websites: false,
         mode,
     }
 }
@@ -270,6 +271,43 @@ async fn sampled_use_past_a_strict_limit_reaches_the_server_and_survives_a_resta
         .map(|a| a.foreground_seconds)
         .collect();
     assert_eq!(seconds, [45 + 150], "the use after the limit is reported");
+}
+
+#[tokio::test]
+async fn use_of_websites_past_a_limit_reaches_the_server_without_naming_one() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let video = AppLimit {
+        apps: vec!["category:video".to_owned()],
+        daily_budget_minutes: Some(1),
+        include_websites: true,
+        ..limit(LimitMode::Strict)
+    };
+    let mut agent = daemon_with(&world, tmp.path(), video).await;
+    beat(&world, &mut agent, UPTIME, T0).await;
+    let firefox = ForegroundSample {
+        app: Some(AppId::try_from("firefox".to_owned()).expect("app id")),
+        ..focused()
+    };
+    // Where the app in front cannot be told, the extension still says what the website is for.
+    for (step, sample) in [None, None, Some(&firefox), Some(&firefox), Some(&firefox)]
+        .into_iter()
+        .enumerate()
+    {
+        let passed = 15 * (step as u64 + 1);
+        let browsing = Some(AppCategory::Video);
+        agent.record_usage_beside(sample, browsing, UTC, UPTIME + passed, T0 + passed);
+    }
+    let today = agent.usage_today(UTC, UPTIME + 75, T0 + 75).expect("today");
+    assert_eq!(today.budgets[0].used_secs, Some(75));
+    beat(&world, &mut agent, UPTIME + 80, T0 + 80).await;
+    assert_eq!(
+        stored_events(&world),
+        ["vigil.limit.overridden", "vigil.limit.reached"]
+    );
+    for event in stored(&world).events {
+        assert_eq!(event.app_id, None);
+    }
 }
 
 #[tokio::test]
