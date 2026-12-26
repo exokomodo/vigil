@@ -15,7 +15,7 @@ import { grantText, newSigner } from "../../browser-ext/tests/signing.mjs";
 
 const { CHROMIUM, EXTENSION, NATIVE_HOSTS, POLICIES, WORK } = process.env;
 const TIMEOUT_MS = 20_000;
-// The first start on a fresh CI machine reads the whole browser from a slow disk, which took up to 18 seconds.
+// The first start on a fresh CI machine reads the whole browser from a slow disk, which took up to 19 seconds.
 const START_TIMEOUT_MS = 60_000;
 
 // Chromium derives the ID of an unpacked extension from its path, in hexadecimal with the digits a to p.
@@ -69,6 +69,7 @@ class Browser {
     browser.exited = new Promise((resolve) => browser.process.once("close", resolve));
     browser.process.stderr.on("data", (chunk) => (browser.log += chunk));
     const devTools = async () => {
+      if (browser.process.exitCode) throw new Error("it has ended");
       const file = await readFile(join(browser.profile, "DevToolsActivePort"), "utf8").catch(() => "");
       return file.includes("\n") && file.split("\n");
     };
