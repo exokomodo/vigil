@@ -2,4 +2,11 @@
 <!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
 <resources>
     <string name="vigil_device_admin_description">Enforces Vigil Tier 2 Device Owner Always-On VPN lockdown, Private DNS lock, and tamper accountability.</string>
+    <string name="usage_title">Time in apps</string>
+    <string name="usage_on">On. Vigil measures your time in apps.</string>
+    <string name="usage_off">Off. Vigil does not measure your time in apps, and your ally is told so.</string>
+    <string name="usage_explanation">If you allow usage access, Vigil counts how long each app is in front while the screen is on, for each hour. It sends the name of the app, what kind of app it is, and the time to your Vigil server. You and your ally can see it there.\n\nBanking apps, health apps and password managers that Vigil knows are sent without their name, only as “finance”, “health” or “system”.\n\nVigil does not send what you do in an app, window titles, notifications or websites from here.\n\nYou decide this in Android\'s settings, and can change it there at any time. Your ally is told if you turn it off.</string>
+    <string name="usage_reason">Vigil counts how long each app is in front, for you and your ally. Your ally is told if you turn this off.</string>
+    <string name="usage_no_setting">Vigil cannot open the setting. Look for “Usage access” in Android\'s settings.</string>
+    <string name="usage_open_settings">Open the setting</string>
 </resources>

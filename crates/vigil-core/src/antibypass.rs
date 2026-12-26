@@ -350,6 +350,8 @@ pub enum TamperEventKind {
     AppLimitNotEnforced,
     /// The device can enforce the strict limits and curfews of the policy.
     AppLimitsEnforced,
+    /// The device cannot measure the time spent in apps.
+    UsageNotMeasured,
     /// Moderator-authorized offline break-glass unlock redeemed.
     OfflineUnlockUsed,
     /// Moderator-authorized clean device unenrollment completed.
@@ -391,6 +393,7 @@ impl TamperEventKind {
             Self::CategoriesChecked => "CATEGORIES_CHECKED",
             Self::AppLimitNotEnforced => "APP_LIMIT_NOT_ENFORCED",
             Self::AppLimitsEnforced => "APP_LIMITS_ENFORCED",
+            Self::UsageNotMeasured => "USAGE_NOT_MEASURED",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
             Self::CleanUnenroll => "CLEAN_UNENROLL",
             Self::CriticalDeadman => "CRITICAL_DEADMAN",
@@ -418,6 +421,7 @@ impl TamperEventKind {
             | Self::BrowserNotCovered
             | Self::CategoryNotBlocked
             | Self::AppLimitNotEnforced
+            | Self::UsageNotMeasured
             | Self::OfflineUnlockUsed
             | Self::LocalAiFlagged => (true, TelemetrySeverity::Warn),
             Self::UninstallAttempt

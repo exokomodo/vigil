@@ -234,6 +234,33 @@ char *vigil_ffi_settle_failed_heartbeat(const char *request_json);
 char *vigil_ffi_choose_reports(const char *request_json);
 
 /**
+ * Say which events to ask Android's UsageStatsManager for, just before vigil_ffi_collect_android_usage.
+ * reading: { wall_ms, monotonic_ms, boot_count, utc_offset_min, trusted_now }, with trusted_now in seconds.
+ * Ask for the events from events_from_ms to reading.wall_ms, and hand on those of event_types.
+ * Request JSON: { state?, reading }
+ * Response data: { events_from_ms, event_types }
+ */
+char *vigil_ffi_plan_android_usage(const char *request_json);
+
+/**
+ * Count the time in apps since the last call. Save state before you send usage with a heartbeat, and keep it as it is.
+ * Leave out access or events if Android does not give them. An empty list says that nothing happened.
+ * state_lost says that there was a state and it cannot be read.
+ * events: [{ type, time_ms, package, class, category? }], with ApplicationInfo.category
+ * Request JSON: { state?, state_lost?, reading, access?, events? }
+ * Response data: { state, usage, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_collect_android_usage(const char *request_json);
+
+/**
+ * Take over what the answer to a heartbeat says about its usage. Without a verified answer, leave out acknowledged and
+ * usage_schema_version. trusted_now is the one of the reading that sent was made at. Save state.
+ * Request JSON: { state, sent?, trusted_now, acknowledged?, usage_schema_version? }
+ * Response data: { state }
+ */
+char *vigil_ffi_settle_android_usage(const char *request_json);
+
+/**
  * Check that the pinned server signed the answer for this device, and take over its time.
  * Forget the events and counters that were sent only if data.acknowledged is true. Treat an error like a failed
  * heartbeat, with its status.

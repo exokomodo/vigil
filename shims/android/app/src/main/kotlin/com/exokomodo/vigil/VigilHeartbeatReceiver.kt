@@ -85,15 +85,26 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
 
         private fun newClient(app: Context): VigilDeviceClient {
             val transport = VigilHttpTransport()
+            val events = VigilTelemetryBridge.queue(app)
+            val log = { message: String ->
+                Log.w("VigilClient", message)
+                Unit
+            }
             return VigilDeviceClient(
                 settings = { VigilProvisioning.savedSettings(app) },
                 store = VigilStateStore(File(app.filesDir, "device-state.json")),
                 key = VigilKeystoreKey,
                 transport = transport,
                 facts = VigilAndroidFacts(app),
-                events = VigilTelemetryBridge.queue(app),
+                events = events,
                 lists = VigilLists(app.filesDir, transport, { downloads.execute(it) }) { runNow(app) },
-                log = { Log.w("VigilClient", it) },
+                usage = VigilUsage(
+                    VigilStateStore(File(app.filesDir, "usage.json")),
+                    VigilAndroidUsageSource(app),
+                    events,
+                    log,
+                ),
+                log = log,
             )
         }
     }

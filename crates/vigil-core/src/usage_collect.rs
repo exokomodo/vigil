@@ -39,6 +39,10 @@ const BROWSERS: &[&str] = &[
     "com.apple.safari",
     "com.microsoft.edgemac",
     "com.brave.browser",
+    "com.microsoft.emmx",
+    "com.sec.android.app.sbrowser",
+    "com.duckduckgo.mobile.android",
+    "org.torproject.torbrowser",
 ];
 
 /// The category of an app, and whether it is sensitive and so reported by category only.
@@ -157,6 +161,25 @@ impl UsageAggregator {
         if let (Some(app), false) = (app, idle) {
             self.add(now, utc_offset_min, elapsed_secs, &reported_attributes(app));
         }
+        self.forget_old(now);
+    }
+
+    /// Count the `elapsed_secs` before `now` for `app`, which is in the category `fallback` if Vigil's own lists do not
+    /// know it.
+    pub fn record_app(
+        &mut self,
+        now: u64,
+        utc_offset_min: i32,
+        elapsed_secs: u32,
+        app: &AppId,
+        fallback: AppCategory,
+    ) {
+        self.note_hours(now, utc_offset_min, elapsed_secs, false);
+        let mut attributes = reported_attributes(app);
+        if attributes.app_category == Some(AppCategory::Uncategorized) {
+            attributes.app_category = Some(fallback);
+        }
+        self.add(now, utc_offset_min, elapsed_secs, &attributes);
         self.forget_old(now);
     }
 

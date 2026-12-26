@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, policy sync, grants and answers to allowed DNS queries. No forwarding of other traffic, so no internet. Tried in an emulator, never on a phone |
+| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, time in apps, policy sync, grants and answers to allowed DNS queries. No forwarding of other traffic, so no internet. Tried in an emulator, never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, policy sync, grants, the decisions, DNS lookups against servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups against servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -99,6 +99,9 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_settle_failed_heartbeat` | Say which sequence number counts as used after a failure |
 | `vigil_ffi_verify_heartbeat_answer` | Check the server's signature in the answer and take over its time |
 | `vigil_ffi_choose_reports` | Say which waiting reports go into the next heartbeat |
+| `vigil_ffi_plan_android_usage` | Say which of Android's events about apps to read |
+| `vigil_ffi_collect_android_usage` | Count time in apps from those events, and return the usage for the next heartbeat |
+| `vigil_ffi_settle_android_usage` | Take over what the answer to a heartbeat says about its usage |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 
@@ -593,6 +596,7 @@ cargo build --release -p vigil-daemon
 - `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
+- `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
   when. `VigilLists.kt` fetches and keeps category lists.
 
@@ -648,6 +652,30 @@ on disk before the grant opens anything. If it cannot be saved, or the saved use
 Grants are not saved. After a restart they apply again from the first heartbeat on, except those that are used up. A pause
 opens sites. Heartbeats, events and counters go on during it, and ways around the filter stay blocked.
 
+**Time in apps.** Before each heartbeat the app reads what Android recorded about activities and the screen, through
+`UsageStatsManager`. `crates/vigil-core/src/android_usage.rs` counts it into the same [hourly report](./protocol.md#usage) as on
+Linux. `VigilUsage.kt` keeps the state in a file of its own, and `VigilUsageAccess.kt` reads the events.
+
+- **Only the user can turn it on.** Android calls this usage access, under *Settings > Apps > Special app access*. By
+  [Android's documentation](https://developer.android.com/reference/android/Manifest.permission#PACKAGE_USAGE_STATS) it is not a
+  runtime permission, and those are the only ones that a Device Owner can
+  [grant or lock](https://developer.android.com/reference/android/app/admin/DevicePolicyManager#setPermissionGrantState(android.content.ComponentName,%20java.lang.String,%20java.lang.String,%20int)).
+  So the user can also turn it off again, at any time.
+- **The page "Vigil" in the app list says what is counted and who sees it**, whether it is on, and leads to the setting.
+- **Without access the time is unknown**, never zero: the report says that it could not be read. `USAGE_NOT_MEASURED` goes out once,
+  as `WARN` if the user never gave access and as `HIGH_TAMPER` if it was taken away. What happened meanwhile is not read later,
+  although Android keeps it.
+- **An app counts while it was opened last and the screen is on.** Of two apps side by side only that one counts. Before the
+  first event, after a crash of the phone and for events older than three days, what was open is unknown.
+- **Which kind of app it is** comes from Vigil's own lists, then from what the app says about itself (`ApplicationInfo.category`).
+  Android has one kind for social networks, chat and email, which counts as `social`. Most apps say nothing and are
+  `uncategorized`. Home screens and settings are `system`.
+- **What was measured waits in the file** until the server confirmed it, also across restarts, for up to 31 days. Time in which the phone
+  was off is not counted at all.
+- **A changed clock moves no time.** Android moves its events along with the clock, and Rust finds its place in them by the clock
+  that runs on during sleep. The hours are those of trusted time. If the clock was changed while the phone was off, some of
+  the time around that can be unknown.
+
 **DNS.** Lookups of the apps go to Vigil's own address in the tunnel, over IPv4 or IPv6. A lookup that an app sends to another DNS
 server over UDP is answered the same way, and never reaches that server.
 
@@ -686,7 +714,8 @@ still checks each query and each answer, and the block for the apps stays. The l
   time. What follows is counted, and one report a minute says how often. What was counted since the last one is lost if Android ends the app.
 - Some reports are false alarms. The VPN service reports each IPv6 packet as one that it cannot parse, and Android's own attempts at DNS
   over TLS count as attempts to get around the filter.
-- There is no app screen and no usage reporting (#31).
+- The app has one page, about time in apps. It shows nothing else, such as the state of the filter.
+- The phone keeps no journal (#25). The time in apps that waits to be sent is in one file.
 - The app cannot release a device: nothing clears Device Owner or lifts its locks. The C ABI can verify a release, but
   the app does not call it. It pins the moderator of the QR code as the only release key holder, and a release needs two.
 
