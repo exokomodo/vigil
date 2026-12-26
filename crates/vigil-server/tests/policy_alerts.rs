@@ -217,9 +217,12 @@ async fn an_alert_says_who_loosened_how_much_for_which_devices_and_not_what() {
         matrix_payload(&alert).to_string(),
         json!(alert).to_string(),
     ];
-    for text in sent {
-        for secret in ["Name of", "typed-by-pat", "SafeSearch", "Google"] {
-            assert!(!text.contains(secret), "{secret} in {text}");
+    for (format, text) in sent.iter().enumerate() {
+        for (word, left_out) in ["Name of", "typed-by-pat", "SafeSearch", "Google"]
+            .iter()
+            .enumerate()
+        {
+            assert!(!text.contains(left_out), "word {word} in format {format}");
         }
     }
 }
