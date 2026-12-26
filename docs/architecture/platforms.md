@@ -826,7 +826,7 @@ set. Without the file, the page came through the proxy. With it, the page came d
 | Browsers | How the proxy was set |
 | --- | --- |
 | Chromium 159.0.8154.112 and the eight in the table | On the command line, in the environment, and by an extension with `chrome.proxy.settings`, as a fixed server and as a script |
-| Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10, Floorp 12.21.6 | In the profile, and by an extension with `browser.proxy.settings` |
+| Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10, Floorp 12.21.6 | In the profile |
 
 **Tor and VPN.** Tried with a window on a hidden desktop, with the file and without it:
 
