@@ -3,6 +3,8 @@
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
+use axum::routing::post;
+use axum::{Json, Router};
 use common::{T0, UPTIME, World};
 use serde_json::json;
 use vigil_core::{
@@ -102,12 +104,40 @@ fn listed_policy(version: u64) -> PolicyBundle {
     listed
 }
 
+/// A server that enrolls devices like the one at `real`, but without asking what they can enforce.
+async fn server_that_does_not_ask(real: String) -> String {
+    let enroll = move |Json(mut request): Json<serde_json::Value>| {
+        let url = format!("{real}/api/v1/enroll");
+        async move {
+            request["enforces_unlisted_sites"] = json!(true);
+            let sent = reqwest::Client::new().post(url).json(&request).send().await;
+            let answer = sent.expect("send").error_for_status().expect("enrolled");
+            Json(answer.json::<serde_json::Value>().await.expect("json"))
+        }
+    };
+    let app = Router::new().route("/api/v1/enroll", post(enroll));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("bind");
+    let url = format!("http://{}", listener.local_addr().expect("address"));
+    tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    url
+}
+
 #[tokio::test]
 async fn a_first_policy_with_unlisted_sites_is_refused_and_reported() {
     let world = World::new().await;
     let tmp = tempfile::tempdir().expect("tempdir");
     world.store_policy(&listed_policy(1), &world.moderator);
+    // The server turns the device away, which leaves nothing behind.
     let refused = world.try_enroll(tmp.path()).await.err().expect("refused");
+    let refused = refused.to_string();
+    assert!(refused.contains("token was not used up"), "{refused}");
+
+    // The device does not rely on that: another server may hand it the policy all the same.
+    let mut options = world.options(world.enrollment_token());
+    options.server_url = server_that_does_not_ask(options.server_url).await;
+    let enrolled = world.start_with(tmp.path(), options, UPTIME, T0).await;
+    let refused = enrolled.err().expect("refused");
     assert!(refused.to_string().contains("unlisted_sites"), "{refused}");
 
     // The device is enrolled all the same. It reports the refusal and takes the next policy that it can enforce.

@@ -8,7 +8,8 @@ use serde_json::Value;
 use uuid::Uuid;
 use vigil_core::{
     BlocklistBuilder, BlocklistRef, DeviceKeypair, ModeratorKeypair, OfflineSecret, ServerKeypair,
-    StarterProfileKind, build_starter_policy, sign_device_request, sign_policy,
+    StarterProfileKind, UnlistedSites, UnlistedSitesMode, build_starter_policy,
+    sign_device_request, sign_policy,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice, PolicyRecord, TamperEventRecord};
@@ -133,10 +134,23 @@ impl Harness {
     }
 
     fn publish_for(&self, device_id: Option<&str>, version: u64, digest: &str) {
+        self.store(device_id, version, digest, None);
+    }
+
+    /// Store a policy that names a category list and perhaps a list of known sites. No route accepts the second kind
+    /// yet.
+    fn store(&self, device_id: Option<&str>, version: u64, digest: &str, known: Option<&str>) {
         let mut policy =
             build_starter_policy(StarterProfileKind::Standard, "pol", SAM, None, T0, 10);
         policy.policy_version = version;
         policy.categories.list_bundle_sha256 = Some(digest.to_uppercase());
+        policy.unlisted_sites = known.map(|known| UnlistedSites {
+            mode: UnlistedSitesMode::KnownSites,
+            list_sha256: known.to_owned(),
+            starts_at: None,
+            part_hosts: Vec::new(),
+            step_hosts: Vec::new(),
+        });
         let envelope = sign_policy(&policy, &ModeratorKeypair::generate()).expect("sign");
         self.state
             .db
@@ -248,6 +262,33 @@ async fn old_lists_go_but_never_one_that_a_policy_in_force_names() {
         "a later policy replaced the one that names it"
     );
     assert!(h.has(&digests[4]));
+}
+
+#[tokio::test]
+async fn both_lists_of_a_policy_in_force_stay() {
+    let h = Harness::new().await;
+    let ally = h.moderator("mod_ally", SAM, "primary");
+    let upload = async |site: &str| {
+        let (bytes, digest) = list(site);
+        h.clock.advance(1);
+        assert_eq!(h.upload(&ally, SAM, bytes).await.0, StatusCode::CREATED);
+        digest
+    };
+    let (bets, known) = (upload("bets.test").await, upload("known.test").await);
+    h.store(None, 1, &bets, Some(&known));
+    for number in 0..3 {
+        upload(&format!("spare{number}.test")).await;
+    }
+    assert!(h.has(&bets) && h.has(&known));
+
+    // A policy for one device does not replace the one for all devices. A later one for all of them does.
+    h.device("dev_sam", SAM);
+    h.publish_for(Some("dev_sam"), 2, &bets);
+    upload("spare3.test").await;
+    assert!(h.has(&bets) && h.has(&known));
+    h.publish(3, &bets);
+    upload("spare4.test").await;
+    assert!(h.has(&bets) && !h.has(&known));
 }
 
 #[tokio::test]
