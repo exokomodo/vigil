@@ -505,6 +505,52 @@ async fn a_change_of_the_holders_needs_two_of_them_and_every_new_one() {
 }
 
 #[tokio::test]
+async fn a_request_to_change_the_holders_is_announced_at_once() {
+    let h = reported().await;
+    let changes = async |moderator| {
+        let path = format!("users/{SAM}/key-checks");
+        let (status, body) = h.call(Method::GET, moderator, &path, &Value::Null).await;
+        assert_eq!(status, StatusCode::OK);
+        body["holder_changes"].clone()
+    };
+    let refused = h.open_change(ANN, &h.change(&[ANN, BEN], 1)).await;
+    assert_eq!(refused.0, StatusCode::BAD_REQUEST);
+    h.open(ANN, &h.signed(&release(), &[ANN])).await;
+    assert_eq!(h.notifier.snapshot().len(), 0);
+    assert_eq!(changes(BEN).await, json!([]));
+
+    let (_, opened) = h.open_change(ANN, &h.change(&[ANN, BEN], 2)).await;
+    let alerts = h.notifier.snapshot();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(
+        alerts[0].kind,
+        AlertKind::from(NoticeKind::KeyHolderChangeRequested)
+    );
+    assert_eq!(alerts[0].severity, TelemetrySeverity::Warn);
+    assert_eq!(alerts[0].device_id, LAPTOP);
+    assert_eq!(alerts[0].user_id, SAM);
+    let mut expected = json!([{
+        "device_id": LAPTOP, "asked_by": ANN, "asked_at": T0, "expires_at": T0 + DAY,
+        "state": "waiting",
+    }]);
+    assert_eq!(changes(BEN).await, expected);
+
+    h.approve(BEN, CosignedKind::KeyHolders, &opened).await;
+    expected[0]["state"] = json!("signed");
+    assert_eq!(changes(BEN).await, expected);
+    assert_eq!(h.notifier.snapshot().len(), 1, "one alert for the request");
+
+    // Nobody signs the next one, and after a month neither is news.
+    h.clock.advance(60);
+    h.open_change(BEN, &h.change(&[ANN, BEN], 2)).await;
+    h.clock.advance(DAY + 1);
+    assert_eq!(changes(ANN).await[0]["state"], "not_signed");
+    assert_eq!(changes(ANN).await[1]["state"], "signed");
+    h.clock.advance(30 * DAY);
+    assert_eq!(changes(ANN).await, json!([]));
+}
+
+#[tokio::test]
 async fn a_new_set_of_holders_cancels_releases_signed_before() {
     let h = reported().await;
     h.approved(&release()).await;

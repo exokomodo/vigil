@@ -9,10 +9,11 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use vigil_core::{
     CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload,
-    HeartbeatResponse, KeyCheckChallenge, MIN_RELEASE_THRESHOLD, ModeratorKeypair, PolicyBundle,
-    ProtectionTier, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, TamperEventKind,
-    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, sign_device_request,
-    sign_grant, sign_heartbeat, sign_policy, verify_policy, verify_release,
+    HeartbeatResponse, KeyCheckChallenge, KeyHolderChange, MIN_RELEASE_THRESHOLD, ModeratorKeypair,
+    ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseGrant, ReleaseKeyHolders,
+    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
+    UnlockGrant, sign_device_request, sign_grant, sign_heartbeat, sign_policy, verify_policy,
+    verify_release,
 };
 use vigil_server::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use vigil_server::db::{AccessRequestRecord, UserRecord};
@@ -393,6 +394,28 @@ impl Moderator {
             .post::<Value>(&path, &json!({ "envelope": envelope }))
             .await
             .map(drop)
+    }
+
+    /// Ask to add the second moderator to the key holders of a device that has only this one. Nobody else signs it.
+    pub async fn ask_for_second_holder(&self, device_id: &str) -> Result<()> {
+        let now = unix_now();
+        let holders = key_holders(true)?;
+        let change = KeyHolderChange {
+            device_id: device_id.to_owned(),
+            version: 2,
+            threshold: MIN_RELEASE_THRESHOLD,
+            holders: holders
+                .keys()
+                .iter()
+                .map(ModeratorPublicKey::to_base64url)
+                .collect(),
+            reason: "Two people should be able to release it".to_owned(),
+            not_before: now,
+            expires_at: now + 86_400,
+        };
+        let path = format!("/api/v1/mod/devices/{device_id}/key-holders");
+        let body = json!({ "envelope": change.sign(&self.keypair)? });
+        self.post::<Value>(&path, &body).await.map(drop)
     }
 
     pub async fn approve(&self, request: &AccessRequestRecord, scope: GrantScope) -> Result<()> {

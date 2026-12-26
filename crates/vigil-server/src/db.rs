@@ -2547,6 +2547,27 @@ impl Database {
         Ok(changed == 1)
     }
 
+    /// The highest version of the policies that `moderator_key_id` signed for `user_id` or for one of the
+    /// user's devices. `None` if there is none.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn highest_policy_version(
+        &self,
+        user_id: &str,
+        moderator_key_id: &str,
+    ) -> Result<Option<u64>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let highest: Option<i64> = conn.query_row(
+            "SELECT MAX(version) FROM policies WHERE user_id = ?1 AND moderator_key_id = ?2",
+            params![user_id, moderator_key_id],
+            |r| r.get(0),
+        )?;
+        Ok(highest.map(from_i64))
+    }
+
     /// Publish a verified, Moderator-signed policy version (enforcing strictly monotonic version).
     ///
     /// # Errors

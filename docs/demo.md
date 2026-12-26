@@ -34,7 +34,7 @@ All can sign out in the console. **Sign Out Everywhere** also ends their session
 | Device | Platform | State | How it got there |
 | --- | --- | --- | --- |
 | Work laptop | `linux` | `healthy` | Sent a healthy heartbeat. Can be released by two key holders |
-| Family desktop | `windows` | `degraded` | Reported its network filter as off, and runs at Tier 1. Cannot be released, because it has one key holder |
+| Family desktop | `windows` | `degraded` | Reported its network filter as off, and runs at Tier 1. Cannot be released, because it has one key holder. The moderator has asked to add the second one, who has not signed yet |
 | Old MacBook | `macos` | `tamper_suspected` | Replayed a heartbeat |
 | Traded-in phone | `android` | `unenrolled` | Checked a release that both moderators signed |
 | Spare laptop | `linux` | `unknown` | Enrolled, and never sent a heartbeat |

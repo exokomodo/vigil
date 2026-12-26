@@ -1143,7 +1143,7 @@ fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
         "other.toml",
     ]
     .map(path);
-    let write = |file: &str, version: u32, user: &str, rules: &str| {
+    let write = |file: &str, version: u64, user: &str, rules: &str| {
         let head = format!(
             "policy_id = \"pol\"\npolicy_version = {version}\nuser_id = \"{user}\"\nissued_at = 1\n\
              not_before = 1\nexpires_at = 2\n[domains]\n"
@@ -1183,6 +1183,19 @@ fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
     assert!(same.contains("changes nothing that"), "{same}");
     let back = run_ok(&["compare-policies", "--old", &new, "--new", &old]);
     assert!(back.contains("has no higher version"), "{back}");
+    let far = dir.join("far.toml").to_str().expect("utf8").to_owned();
+    write(&far, 9_000_000_000_000_000_000, "usr_a", "");
+    let shown = run_ok(&["compare-policies", "--old", &old, "--new", &far]);
+    assert!(shown.contains("will not be accepted"), "{shown}");
+    let sign_far = ["sign-policy", "--policy", &far, "--key", &key];
+    assert_refused(&sign_far, "name it with --replaces");
+    assert_refused(
+        &[&sign_far[..], &["--replaces", &old]].concat(),
+        "is too high",
+    );
+    let near = dir.join("near.toml").to_str().expect("utf8").to_owned();
+    write(&near, 8_999_999_999_999_999_999, "usr_a", "");
+    run_ok(&[&sign_far[..], &["--replaces", &near]].concat());
     let typo = dir.join("typo.toml").to_str().expect("utf8").to_owned();
     write(&typo, 1, "usr_a", "denny = [\"a.example\"]\n");
     let shown = run_ok(&["compare-policies", "--old", &typo, "--new", &new]);

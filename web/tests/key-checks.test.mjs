@@ -38,12 +38,27 @@ test("the list names holders and devices, and says what is not known", () => {
   const label = (id) => `<${id}>`;
   const holder = { ...PROVEN, display_name: "<b>Kim", device_ids: ["dev_1"] };
   const outsider = { ...PROVEN, state: "never_checked", last_proven_at: null, display_name: null, device_ids: [] };
-  const html = holdersHtml({ holders: [holder, outsider], unknown_device_ids: ["dev_2"] }, label);
+  const html = holdersHtml({ holders: [holder, outsider], unknown_device_ids: ["dev_2"], holder_changes: [] }, label);
   assert.ok(!html.includes("<b>") && !html.includes("<dev_"));
   assert.match(html, /&lt;b&gt;Kim[\s\S]*Helps to release: &lt;dev_1&gt;/);
   assert.match(html, /not one of the allies/);
   assert.match(html, /holders may be missing here: &lt;dev_2&gt;/);
-  assert.match(holdersHtml({ holders: [], unknown_device_ids: [] }, label), /No keys are known/);
+  assert.match(holdersHtml({ holders: [], unknown_device_ids: [], holder_changes: [] }, label), /No keys are known/);
+});
+
+test("a request to change the holders is shown first, with what became of it", () => {
+  const change = { device_id: "dev_1", asked_by: "<b>Kim", asked_at: T0, expires_at: T0 + 86_400 };
+  const show = (state) =>
+    holdersHtml(
+      { holders: [{ ...PROVEN, display_name: "Lee", device_ids: [] }], unknown_device_ids: [], holder_changes: [{ ...change, state }] },
+      (id) => `<${id}>`
+    );
+  const waiting = show("waiting");
+  assert.match(waiting, /^<p><span class="badge badge-warn">Change requested.*&lt;b&gt;Kim asked on.*&lt;dev_1&gt;.*until.*Lee/);
+  assert.ok(!waiting.includes("<b>") && !waiting.includes("<dev_"));
+  assert.match(show("signed"), /Change signed.*for the device to accept it/);
+  assert.match(show("not_signed"), /Not enough people signed it in time/);
+  assert.match(show("something new"), /badge-bad">Unknown/);
 });
 
 test("only a plain challenge goes into a command", async () => {

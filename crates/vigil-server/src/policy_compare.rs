@@ -16,7 +16,10 @@ use vigil_core::{
 };
 
 use crate::AppState;
-use crate::api::{ApiError, authenticate_moderator, ensure_moderator_signing_role, record_view};
+use crate::api::{
+    ApiError, authenticate_moderator, check_version_step, ensure_moderator_signing_role,
+    record_view,
+};
 use crate::db::{DeviceRecord, PolicyRecord, RecordKind};
 
 /// Most curfews in a policy to compare. Their hours are compared minute by minute.
@@ -76,6 +79,7 @@ async fn mod_compare_policy(
     ensure_moderator_signing_role(&state, &moderator.id, &new.user_id)?;
     refuse_unlisted_sites(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
     check_policy_limits(&new).map_err(|e| ApiError::BadRequest(e.to_string()))?;
+    check_version_step(&state, &new, &moderator.signing_key_id)?;
     if new.apps.schedules.len() > MAX_CURFEWS || new.categories.deny.len() > MAX_CATEGORIES {
         return Err(too_long());
     }
