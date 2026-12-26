@@ -21,6 +21,7 @@
 //! - Which app sessions a sample of the foreground starts, continues and ends (`app_sessions`);
 //! - The compiled list behind the policy's denied categories (`category_list`);
 //! - The check whether people on the device can become root (`health`);
+//! - The socket over which a Wayland session says what is in front (`session_link`, `wayland`);
 //! - What `vigil-daemon status` reports about the running daemon (`status`);
 //! - Samples of the foreground app and idle state, for usage reports (`usage`);
 //! - Pictures of that time for a desktop bar (`usage_chart`);
@@ -42,12 +43,16 @@ pub mod health;
 pub mod journal;
 pub mod macos;
 pub mod outbox;
+#[cfg(target_os = "linux")]
+pub mod session_link;
 pub mod state;
 pub mod status;
 pub mod templates;
 pub mod usage;
 pub mod usage_chart;
 pub mod usage_today;
+#[cfg(target_os = "linux")]
+pub mod wayland;
 pub mod windows;
 #[cfg(target_os = "linux")]
 mod x_idle;

@@ -286,7 +286,7 @@ The user can see how today's screen time is split up without waiting for the wee
 1. Set `VIGIL_USAGE_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, and run `sudo systemctl restart vigil-daemon`.
 2. As that user, run `vigil-daemon usage-today`. With `--json` the output suits a widget of the desktop.
 
-The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). In a Wayland session only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) is known so far, and the rest is unknown (#32).
+The daemon refuses other accounts except root. On a shared computer the numbers cover everybody who sat at it. They are by category and [name no app](./architecture/platforms.md#linux). In a Wayland session the daemon needs [help from the session](#screen-time-in-a-wayland-session).
 
 **A ring in the desktop bar.** `vigil-daemon usage-today --svg ring` prints a small picture, and `--svg chart` a larger one with the hours and minutes of each category and what is used of each limit. Any bar that runs a command and shows an image can use them. The ring has six colors, clockwise from the top: browsers, social and messaging, video and audio, games, work and learning, and the rest. The striped slice is unknown time. An exclamation mark in the middle means that the firewall rules were not in force at the last check, or that the server has not confirmed a report for an hour. A question mark means that the daemon gave no numbers.
 
@@ -320,6 +320,18 @@ Then add `"image#vigil"` to one of the lists of modules in `~/.config/waybar/con
 To have the total beside the ring, add a module `"custom/vigil"` with `"exec": "vigil-daemon usage-today 2>&1 | head -n 1"` and the same `interval`.
 
 Taking the ring out of the bar again changes nothing about filtering or reporting.
+
+### Screen Time in a Wayland Session
+
+On Wayland the daemon cannot see which app is in front. On Hyprland and sway a small program in the user's session can tell it:
+
+1. Set `VIGIL_FOREGROUND_SOCKET=/run/vigil/foreground.sock` in `/etc/vigil/daemon.env`, and run `sudo systemctl restart vigil-daemon`.
+2. Start `vigil-daemon report-foreground` with the session. For Hyprland, add `exec-once = vigil-daemon report-foreground` to `~/.config/hypr/hyprland.conf`. For sway, add `exec vigil-daemon report-foreground` to `~/.config/sway/config`.
+3. Sign in again. After a few minutes `vigil-daemon usage-today` shows the time, and app limits are measured.
+
+The program sends the process and the class of the focused window, never its title. When it does not run, the time is unknown, and the weekly report says for how long.
+
+On GNOME, KDE Plasma and other Wayland desktops this does not work yet (#271). There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) appears in the user's own numbers, and all time is unknown in reports.
 
 ---
 

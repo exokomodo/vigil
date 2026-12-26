@@ -113,7 +113,7 @@ do not notice that the wall clock was changed.
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in an X11 session, not enforced | No | No |
+| `apps` | Measured and reported in X11, Hyprland and sway sessions, not enforced | No | No |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
@@ -155,10 +155,17 @@ do not notice that the wall clock was changed.
   instead of the process if the policy names it, or if it is a known browser. Time while the session is idle or locked, or nobody is signed in,
   counts for nothing. A session that says it is idle or locked is so only once the X server has had no input for a
   minute (`x_idle.rs`). If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
-  `xhost +si:localuser:_vigil`. Otherwise, and in a Wayland session, the foreground is unknown, and the
-  usage report only says for how long. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
+  `xhost +si:localuser:_vigil`. Otherwise the foreground is unknown, and the usage report only says for how long. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
   banking and health apps as `vigil.sensitive` with their category only, and moves browser time to websites when
   they are known. Nothing reports websites yet.
+- With `--foreground-socket` or `VIGIL_FOREGROUND_SOCKET`, a local socket for Wayland sessions (`session_link.rs`). There
+  the daemon cannot ask, so `vigil-daemon report-foreground` runs in the session, as the user. Every 5 seconds it asks
+  Hyprland or sway for the focused window and sends its process and class (`wayland.rs`). These compositors answer with
+  the title too, which is dropped at once. The session is idle after 5 minutes without input, unless a video or a call
+  keeps it awake, by the `ext-idle-notify-v1` protocol. The last app gets those 5 minutes, and a
+  locked screen is not noticed. The daemon takes reports only for the session that is active at `seat0`, and from its account, reads the name of the
+  process itself, and refuses a process of another account. Without a report for 20 seconds, and in every other
+  Wayland session, such as GNOME and KDE Plasma (#271), the foreground is unknown.
 - With `--usage-account` or `VIGIL_USAGE_ACCOUNT`, a local socket with today's time by category
   (`usage_today.rs`). It answers that account and root, and refuses the others. `vigil-daemon usage-today` prints the
   answer as text or JSON: the time in each category since local midnight, what is left of each daily limit, whether the
@@ -166,7 +173,7 @@ do not notice that the wall clock was changed.
   but shows the ID of a limit as the ally wrote it. Time without use, time for which the foreground could not be read,
   and time without a record, as when the computer was off or asleep or the daemon did not run, are numbers of their own. Without an answer from the last two minutes the command fails and prints no
   numbers. The time is that of everybody who used the computer at `seat0`, because the daemon does not tell accounts apart.
-  Where the foreground cannot be read, as in a Wayland session, the [browser extension](#browser-extension) says when
+  Where the foreground cannot be read, as in a GNOME session on Wayland, the [browser extension](#browser-extension) says when
   the active tab has the user's attention, and that time counts for browsers. The daemon never learns the website. This
   time is only shown here. Limits leave it out, and a report says that it could not be read.
   With `--svg ring` or `--svg chart` it prints a picture (`usage_chart.rs`), for example for

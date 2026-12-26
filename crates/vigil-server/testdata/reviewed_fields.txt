@@ -405,6 +405,7 @@ field HeldPasscodeRecord.id: String
 field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
 field HoldersRecord.holders: Vec<String>
+field HyprlandWindow.class: Option<String>
 field KeyHolderChange.device_id: String
 field KeyHolderChange.holders: Vec<String>
 field KeyHolderChange.reason: String
@@ -606,6 +607,8 @@ field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
 field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
+field SessionFront::Window.class: Option<String>
+field SessionReport.session: String
 field SharedDomains.domains: Vec<String>
 field SignalConfig.api_url: String
 field SignalConfig.bearer_token: Option<String>
@@ -637,6 +640,11 @@ field StoredUsageEvent.day: String
 field StoredUsageEvent.device_id: String
 field StoredUsageEvent.domain: Option<String>
 field StoredUsageEvent.name: String
+field SwayNode.app_id: Option<String>
+field SwayNode.floating_nodes: Vec<Self>
+field SwayNode.kind: String
+field SwayNode.nodes: Vec<Self>
+field SwayProperties.class: Option<String>
 field TamperEventRecord.device_id: String
 field TamperEventRecord.id: String
 field TamperEventRecord.kind: String

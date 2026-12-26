@@ -2,17 +2,30 @@
 //!
 //! Only the process name of the focused window is read, never its title or contents. On Linux this works
 //! for an X11 session at `seat0` whose X server lets the daemon's user connect, for example after
-//! `xhost +si:localuser:_vigil`. Anything else, including a Wayland session, counts as unknown.
-//! Whether the session is idle is checked against the last input that the X server saw.
+//! `xhost +si:localuser:_vigil`, and for a Wayland session that reports what is in front ([`SessionReports`]).
+//! Anything else counts as unknown.
+//! Whether an X11 session is idle is checked against the last input that the X server saw.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
 use std::process::Command;
-use std::time::Duration;
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use vigil_core::AppId;
 
 /// How often the foreground is sampled.
 pub const USAGE_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
+
+/// How often a Wayland session says what is in front.
+pub const SESSION_REPORT_INTERVAL: Duration = Duration::from_secs(5);
+
+/// How long that counts, a few reports so that a late one makes no hole.
+const SESSION_REPORT_MAX_AGE: Duration = Duration::from_secs(20);
+
+/// Far above what anybody has open.
+const MAX_SESSIONS_PER_ACCOUNT: usize = 8;
 
 /// A session counts as idle or locked only if there was no input for this long.
 const MIN_IDLE: Duration = Duration::from_mins(1);
@@ -30,9 +43,70 @@ pub struct ForegroundSample {
     pub utc_offset_min: i32,
 }
 
-/// Sample the foreground now. Returns `None` when it cannot be known. This runs commands and blocks.
+/// What has the input focus in a Wayland session, as the session says.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SessionFront {
+    /// A window of the process `pid`, and the class that it gives itself.
+    Window {
+        /// The process.
+        pid: u32,
+        /// The class.
+        class: Option<String>,
+    },
+    /// No window.
+    Nothing,
+    /// Nobody has used the session for a while.
+    Idle,
+    /// The session cannot tell.
+    Unknown,
+}
+
+/// What a Wayland session says about itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct SessionReport {
+    /// The ID that `loginctl` has for the session.
+    pub session: String,
+    /// What is in front.
+    pub front: SessionFront,
+}
+
+/// The account that sent a report, and the ID of its session.
+type SessionKey = (u32, String);
+
+/// The latest report of each session.
+#[derive(Debug, Clone, Default)]
+pub struct SessionReports(Arc<Mutex<HashMap<SessionKey, (SessionFront, Instant)>>>);
+
+impl SessionReports {
+    /// Keep `report`, which a process of `account` sent at `now`.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn note(&self, account: u32, report: SessionReport, now: Instant) {
+        let mut reports = self.0.lock().expect("session reports lock");
+        reports.retain(|_, (_, at)| now.saturating_duration_since(*at) <= SESSION_REPORT_MAX_AGE);
+        let sessions = reports.keys().filter(|(of, _)| *of == account).count();
+        let key = (account, report.session);
+        if sessions < MAX_SESSIONS_PER_ACCOUNT || reports.contains_key(&key) {
+            reports.insert(key, (report.front, now));
+        }
+    }
+
+    /// What `session` of `account` last said, unless that was too long before `now`.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn latest(&self, account: u32, session: &str, now: Instant) -> Option<SessionFront> {
+        let reports = self.0.lock().expect("session reports lock");
+        let (front, at) = reports.get(&(account, session.to_owned()))?;
+        let recent = now.saturating_duration_since(*at) <= SESSION_REPORT_MAX_AGE;
+        recent.then(|| front.clone())
+    }
+}
+
+/// Sample the foreground now, in a Wayland session from `reports`. Returns `None` when it cannot be known. This runs
+/// commands and blocks.
 #[must_use]
-pub fn sample_foreground() -> Option<ForegroundSample> {
+pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
     let utc_offset_min = local_utc_offset()?;
     let nobody = |idle| ForegroundSample {
         app: None,
@@ -56,6 +130,8 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
             "-p",
             "Type",
             "-p",
+            "User",
+            "-p",
             "Display",
             "-p",
             "Active",
@@ -69,8 +145,14 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
     if property("Active") == Some("no") {
         return Some(nobody(true));
     }
-    if property("Type") != Some("x11") {
-        return None;
+    match property("Type") {
+        Some("x11") => {}
+        Some("wayland") => {
+            let account = property("User")?.parse().ok()?;
+            let front = reports.latest(account, session, Instant::now())?;
+            return sample_of_session(Path::new("/proc"), account, &front, utc_offset_min);
+        }
+        _ => return None,
     }
     let display = property("Display")?;
     let said_idle = property("IdleHint") == Some("yes") || property("LockedHint") == Some("yes");
@@ -95,6 +177,50 @@ pub fn sample_foreground() -> Option<ForegroundSample> {
         idle: false,
         utc_offset_min,
     })
+}
+
+/// What `front`, from a session of `account`, says about the foreground. `None` if the session cannot tell, or its
+/// process is not one of `account`, or has ended.
+fn sample_of_session(
+    proc: &Path,
+    account: u32,
+    front: &SessionFront,
+    utc_offset_min: i32,
+) -> Option<ForegroundSample> {
+    let nobody = |idle| ForegroundSample {
+        app: None,
+        window_class: None,
+        idle,
+        utc_offset_min,
+    };
+    let (pid, class) = match front {
+        SessionFront::Window { pid, class } => (pid, class),
+        SessionFront::Nothing => return Some(nobody(false)),
+        SessionFront::Idle => return Some(nobody(true)),
+        SessionFront::Unknown => return None,
+    };
+    let process = proc.join(pid.to_string());
+    if owner_of(&process)? != account {
+        return None;
+    }
+    let comm = std::fs::read_to_string(process.join("comm")).ok()?;
+    Some(ForegroundSample {
+        app: Some(app_id_from_name(&comm)?),
+        window_class: class.as_deref().and_then(app_id_from_name),
+        ..nobody(false)
+    })
+}
+
+/// The account that `path` belongs to.
+#[cfg(unix)]
+fn owner_of(path: &Path) -> Option<u32> {
+    use std::os::unix::fs::MetadataExt;
+    Some(std::fs::metadata(path).ok()?.uid())
+}
+
+#[cfg(not(unix))]
+const fn owner_of(_path: &Path) -> Option<u32> {
+    None
 }
 
 /// Minutes that local time is ahead of UTC, or `None` if that cannot be known. This runs a command and blocks.
@@ -225,6 +351,81 @@ mod tests {
         ] {
             assert_eq!(parse_utc_offset(text), offset, "{text}");
         }
+    }
+
+    #[test]
+    fn a_session_is_believed_for_a_while() {
+        let reports = SessionReports::default();
+        let start = Instant::now();
+        let at = |secs| start + Duration::from_secs(secs);
+        let note = |account, session: &str, front: &SessionFront, secs| {
+            let (session, front) = (session.to_owned(), front.clone());
+            reports.note(account, SessionReport { session, front }, at(secs));
+        };
+        let latest = |account, session, secs| reports.latest(account, session, at(secs));
+        let window = SessionFront::Window {
+            pid: 1,
+            class: None,
+        };
+        assert_eq!(latest(1000, "1", 0), None);
+        note(1000, "1", &window, 0);
+        note(1000, "2", &SessionFront::Idle, 10);
+        note(1001, "1", &SessionFront::Nothing, 10);
+        assert_eq!(latest(1000, "1", 20), Some(window.clone()));
+        assert_eq!(latest(1000, "1", 21), None);
+        assert_eq!(latest(1000, "2", 21), Some(SessionFront::Idle));
+        assert_eq!(latest(1001, "1", 21), Some(SessionFront::Nothing));
+        assert_eq!(latest(1001, "2", 21), None);
+        note(1000, "1", &SessionFront::Unknown, 30);
+        assert_eq!(latest(1000, "1", 30), Some(SessionFront::Unknown));
+
+        for session in 10..30 {
+            note(1000, &session.to_string(), &window, 30);
+        }
+        note(1000, "1", &window, 31);
+        assert_eq!(latest(1000, "1", 31), Some(window), "it was there before");
+        assert_eq!(latest(1000, "29", 31), None, "one account fills no memory");
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn the_name_of_the_process_in_front_is_looked_up() {
+        let proc = tempfile::tempdir().expect("tempdir");
+        let account = owner_of(proc.path()).expect("owner");
+        std::fs::create_dir(proc.path().join("42")).expect("process");
+        std::fs::write(proc.path().join("42/comm"), "electron\n").expect("comm");
+        let sample = |account, front| sample_of_session(proc.path(), account, &front, 60);
+        let window = |pid, class: Option<&str>| SessionFront::Window {
+            pid,
+            class: class.map(str::to_owned),
+        };
+        let expected = |app: Option<&str>, class: Option<&str>, idle| {
+            Some(ForegroundSample {
+                app: app.and_then(app_id_from_name),
+                window_class: class.and_then(app_id_from_name),
+                idle,
+                utc_offset_min: 60,
+            })
+        };
+        assert_eq!(
+            sample(account, window(42, Some("Signal"))),
+            expected(Some("electron"), Some("Signal"), false)
+        );
+        assert_eq!(
+            sample(account, window(42, None)),
+            expected(Some("electron"), None, false)
+        );
+        assert_eq!(
+            sample(account, SessionFront::Nothing),
+            expected(None, None, false)
+        );
+        assert_eq!(
+            sample(account, SessionFront::Idle),
+            expected(None, None, true)
+        );
+        assert_eq!(sample(account, SessionFront::Unknown), None);
+        assert_eq!(sample(account, window(43, None)), None, "it has ended");
+        assert_eq!(sample(account + 1, window(42, None)), None);
     }
 
     #[test]
