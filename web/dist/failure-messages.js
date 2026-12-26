@@ -234,6 +234,31 @@ const WORDINGS = {
             404: "This way to alert you no longer exists. Press Refresh Dashboard to see the current list.",
         },
     },
+    load_key_check: {
+        failed: "Could not load when you last proved your key.",
+        view: "mod",
+    },
+    load_key_holders: {
+        failed: "Could not load who still has their key.",
+        view: "mod",
+    },
+    start_key_check: {
+        failed: "The check-up was not started.",
+        view: "mod",
+        unsure: "a check-up was started",
+        byStatus: {
+            429: "The check-up was not started, because there were too many in the last hour. Try again later.",
+        },
+    },
+    answer_key_check: {
+        failed: "Your key was not proven.",
+        view: "mod",
+        unsure: "your key was proven",
+        byStatus: {
+            400: "Your key was not proven. The signature does not fit this check-up, or it was made with another key than the one of your account. Start a new check-up, and run the new command.",
+            409: "Your key was not proven. This check-up has expired, was already answered, or was replaced by a newer one. Start a new one.",
+        },
+    },
     load_held_passcodes: { failed: "Could not load who holds passcodes.", view: "mod" },
     change_held_passcode: {
         failed: "The record was not changed.",

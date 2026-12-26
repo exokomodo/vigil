@@ -259,6 +259,37 @@ The rule is the same on a loopback address. The server is meant to sit behind a 
 listening on loopback does not mean that nobody else can reach it. Guesses are not rate limited: a
 random token of the required length cannot be found by guessing.
 
+## Key check-ups
+
+A key that was saved once and never used may be gone when a release needs it. Each moderator is therefore asked to prove
+**every 90 days** that they still have theirs:
+
+1. They press **Start a Check-Up** under **Signing Key** in the console. The server makes a challenge that is valid for
+   an hour, for this moderator, this key and this server.
+2. They run the `vigilctl prove-key` command that the console shows, on the computer that has the key.
+3. They paste the signature into the console. The server checks it and uses up the challenge, whether it was right or
+   not.
+
+The signature [approves nothing](./protocol.md#key-check-up). The user and everyone assigned to them see the result
+under **Who Still Has Their Key**, for each key that signs rules for the user or that one of their devices pinned for a
+release:
+
+| Shown | Meaning |
+| --- | --- |
+| Key proven | The last proof is less than 90 days old |
+| Check-up overdue | The last proof is older, or dated in the future because a clock was wrong |
+| Never checked | There was no proof yet. This is so for every key after an update from a version without check-ups |
+
+- A key whose holder is not assigned to the user is listed without a name. A holder without an account on the server
+  cannot do a check-up, so their key stays at "Never checked".
+- A device that did not report its key holders is named, because holders may be missing from the list.
+- **A missing check-up changes nothing else.** The key keeps working, and no alert is sent. Ask the person.
+- **It shows that somebody had the key at that time**, not who, and not that nobody else has a copy.
+- **It is what the server says.** A server that was changed can show a proof that did not happen.
+
+If a holder cannot prove their key, [change the key holders](#changing-the-key-holders) of each device while enough
+others still have theirs.
+
 ## Enrollment and pinning
 
 1. A moderator assigned to the user, other than as `viewer`, creates an enrollment token

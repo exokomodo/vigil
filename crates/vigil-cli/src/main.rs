@@ -4,6 +4,7 @@ mod block_choices;
 mod fetch_lists;
 mod key_command;
 mod policy_changes;
+mod prove_key;
 mod release;
 mod signing_key;
 mod verify_log;
@@ -188,6 +189,11 @@ enum Commands {
         #[arg(long)]
         key: PathBuf,
     },
+
+    /// Prove that you still have your signing key, for the check-up that the console asks for.
+    ///
+    /// Prints a signature, which goes back into the console. It approves nothing.
+    ProveKey(prove_key::ProveKey),
 
     /// Canonicalize (RFC 8785 JCS) and sign a policy file (TOML or JSON) with a Moderator key.
     SignPolicy {
@@ -509,6 +515,7 @@ fn run(cli: Cli) -> Result<(), String> {
             None => cmd_keygen(out.as_deref(), pub_out.as_deref(), format),
         },
         Commands::KeyText { key } => cmd_key_text(&key),
+        Commands::ProveKey(args) => prove_key::prove_key(&args),
         Commands::SignRelease(args) => release::sign_release(&args),
         Commands::SignKeyHolders(args) => release::sign_key_holders(&args),
         Commands::Cosign(args) => release::cosign(&args),

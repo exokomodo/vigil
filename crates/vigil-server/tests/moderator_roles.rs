@@ -583,6 +583,7 @@ fn reading_calls() -> Vec<Call> {
         format!("mod/users/{SAM}/time-use"),
         format!("mod/users/{SAM}/check-ins"),
         format!("mod/users/{SAM}/held-passcodes"),
+        format!("mod/users/{SAM}/key-checks"),
         format!("mod/devices/{DEVICE}"),
         format!("mod/devices/{DEVICE}/key-holders"),
         format!("mod/mdm/devices/{UDID}"),
@@ -603,6 +604,7 @@ fn remaining_calls() -> Vec<Call> {
         "requests",
         "events",
         "audit",
+        "key-checks",
         "alerts/channels",
     ]
     .into_iter()
@@ -613,6 +615,12 @@ fn remaining_calls() -> Vec<Call> {
         call(Method::GET, format!("mod/requests/{REQUEST}"), Value::Null),
         call(Method::POST, "mod/logout", json!({})),
         call(Method::POST, "mod/logout-all", json!({})),
+        call(Method::POST, "mod/key-checks", json!({})),
+        call(
+            Method::POST,
+            "mod/key-checks/answer",
+            json!({ "signature": "" }),
+        ),
         call(Method::POST, "mod/users", json!({ "display_name": "New" })),
         call(
             Method::POST,
@@ -772,6 +780,8 @@ async fn every_route_that_shows_a_record_records_the_view() {
         "/api/v1/mod/users",
         "/api/v1/mod/alerts/channels",
         "/api/v1/mod/alerts/email",
+        // Says only when the caller proved their own key.
+        "/api/v1/mod/key-checks",
     ];
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {

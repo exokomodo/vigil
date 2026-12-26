@@ -9,10 +9,10 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use vigil_core::{
     CosignedEnvelope, CosignedKind, DeviceKeypair, GrantScope, HealthFlags, HeartbeatPayload,
-    HeartbeatResponse, MIN_RELEASE_THRESHOLD, ModeratorKeypair, PolicyBundle, ProtectionTier,
-    ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, TamperEventKind, TelemetryCounters,
-    TelemetryEvent, TelemetrySeverity, UnlockGrant, sign_device_request, sign_grant,
-    sign_heartbeat, sign_policy, verify_policy, verify_release,
+    HeartbeatResponse, KeyCheckChallenge, MIN_RELEASE_THRESHOLD, ModeratorKeypair, PolicyBundle,
+    ProtectionTier, ReleaseGrant, ReleaseKeyHolders, SignedEnvelope, TamperEventKind,
+    TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant, sign_device_request,
+    sign_grant, sign_heartbeat, sign_policy, verify_policy, verify_release,
 };
 use vigil_server::bootstrap::BOOTSTRAP_TOKEN_HEADER;
 use vigil_server::db::{AccessRequestRecord, UserRecord};
@@ -333,6 +333,16 @@ impl Moderator {
         });
         self.post::<Value>("/api/v1/mod/assignments", &body).await?;
         Ok(cosigner)
+    }
+
+    /// Prove that this moderator has their signing key.
+    pub async fn prove_key(&self) -> Result<()> {
+        let started: Value = self.post("/api/v1/mod/key-checks", &json!({})).await?;
+        let challenge = KeyCheckChallenge::parse(&text(&started, "challenge")?)?;
+        let body = json!({ "signature": challenge.sign(&self.keypair)? });
+        self.post::<Value>("/api/v1/mod/key-checks/answer", &body)
+            .await
+            .map(drop)
     }
 
     /// Sign the release of a device together with `cosigner`.

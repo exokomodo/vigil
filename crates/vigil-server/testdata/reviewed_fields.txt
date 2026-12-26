@@ -75,6 +75,9 @@ column journal_entries.device_id TEXT
 column journal_entries.entry_hash TEXT
 column journal_entries.kind TEXT
 column journal_entries.prev_hash TEXT
+column key_check_challenges.challenge_id TEXT
+column key_check_challenges.moderator_id TEXT
+column key_proofs.moderator_key_id TEXT
 column log_chain.chain_id TEXT
 column log_chain.head_hash TEXT
 column log_checkpoint.payload_jcs TEXT
@@ -206,6 +209,7 @@ field AlertMessage.title: String
 field AlertMessage.user_id: String
 field AnalysisGap.device_id: String
 field AnalysisGap.state: String
+field AnswerKeyCheckReq.signature: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
 field AppDay.categories: Vec<String>
 field AppDay.denied_by: Option<String>
@@ -423,6 +427,14 @@ field JournalEntry.entry_hash: String
 field JournalEntry.signature_ed25519: String
 field JournalEntryBody.device_id: String
 field JournalEntryBody.prev_hash: String
+field KeyCheckChallenge.challenge_id: String
+field KeyCheckChallenge.moderator_id: String
+field KeyCheckChallenge.moderator_key_id: String
+field KeyCheckChallenge.server_pk_b64: String
+field KeyHolder.device_ids: Vec<String>
+field KeyHolder.display_name: Option<String>
+field KeyHolders.unknown_device_ids: Vec<String>
+field KeyProof.key_id: String
 field KeywordList.description: String
 field KeywordList.terms: Vec<String>
 field KeywordListsTomlFile.lists: BTreeMap<String, KeywordList>
@@ -648,6 +660,7 @@ field SmtpConfig.host: String
 field SmtpConfig.password: Option<String>
 field SmtpConfig.to: String
 field SmtpConfig.username: Option<String>
+field StartKeyCheckResp.challenge: String
 field StarterProfileMetadata.denied_categories: Vec<String>
 field StarterProfileMetadata.id: String
 field StarterProfileMetadata.name: String

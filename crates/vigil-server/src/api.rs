@@ -42,6 +42,7 @@ use crate::gaps::{self, GapPage, SilenceSummary};
 use crate::grant_limits::check_grant_limits;
 use crate::held_passcodes;
 use crate::journal;
+use crate::key_checks::{self, KeyHolders, key_holders_of};
 use crate::login::{SIGN_IN_LIMIT, SignInOutcome, check_new_password};
 use crate::mdm;
 use crate::metrics;
@@ -208,6 +209,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/status.js", get(web::status_js))
         .route("/assets/tabs.js", get(web::tabs_js))
         .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
+        .route("/assets/key-checks.js", get(web::key_checks_js))
         .route("/assets/failure-messages.js", get(web::failure_messages_js))
         .route("/assets/answer-request.js", get(web::answer_request_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
@@ -382,6 +384,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(category_lists::routes())
         .merge(crate::policy_compare::routes())
         .merge(held_passcodes::routes())
+        .merge(key_checks::routes())
         .merge(release::routes())
         .merge(crate::request_page::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
@@ -1746,6 +1749,8 @@ struct UserSummaryResp {
     devices: Vec<DeviceRecord>,
     /// Who can release each device that is still enrolled.
     release_keys: Vec<ReleaseKeyStatus>,
+    /// When each key that the user depends on was last proven.
+    key_checks: KeyHolders,
     /// What each device last reported about its browsers.
     browser_coverage: Vec<BrowserCoverage>,
     /// What each device last reported about the denied categories.
@@ -2028,6 +2033,7 @@ async fn user_summary(
         display_name: user.display_name,
         status: user.status,
         release_keys: release_keys_of_enrolled(&state, &devices)?,
+        key_checks: key_holders_of(&state, &user_id, &devices)?,
         browser_coverage: state.db.browser_coverage(&devices)?,
         category_coverage: state.db.category_coverage(&devices)?,
         devices,

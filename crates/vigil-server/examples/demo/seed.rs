@@ -87,6 +87,7 @@ pub async fn seed(api: &Api, bootstrap_token: &str) -> Result<Seeded> {
         .create_user(USER_NAME, "sam@vigil.example")
         .await?;
     let cosigner = moderator.add_cosigner(&user.id).await?;
+    cosigner.prove_key().await?;
     moderator
         .publish_policy(&build_starter_policy(
             StarterProfileKind::Standard,
