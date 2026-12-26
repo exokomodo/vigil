@@ -433,6 +433,86 @@ async fn the_week_names_the_signed_limits_and_says_unknown_for_a_policy_it_canno
 }
 
 #[tokio::test]
+async fn a_day_says_how_much_of_it_was_not_measured() {
+    let h = harness(0).await;
+    let day = |n: u64| WEEK_START + n * DAY;
+    let hours = |device: &str, hours: &[(u64, u64)]| {
+        let hours: Vec<Value> = hours
+            .iter()
+            .map(|(start, unread)| {
+                json!({ "start_unix_ts": start, "utc_offset_min": 0, "unread_seconds": unread })
+            })
+            .collect();
+        let report = serde_json::from_value(json!({ "hours": hours })).expect("report");
+        let stored = h
+            .state
+            .db
+            .in_transaction(|tx| tx.store_usage(device, &report, 0, MONDAY));
+        stored.expect("store");
+    };
+    // Monday was measured, Tuesday in part, on Wednesday only one of two devices says, and on Thursday nothing
+    // could be read.
+    for n in 0..3 {
+        h.store(LAPTOP, day(n), "social", 2);
+    }
+    h.store(PHONE, day(2), "video", 1);
+    hours(LAPTOP, &[(day(0), 0), (day(0) + HOUR, 0)]);
+    hours(
+        LAPTOP,
+        &[(day(1), 0), (day(1) + HOUR, 0), (day(1) + 2 * HOUR, 600)],
+    );
+    hours(LAPTOP, &[(day(1) + 2 * HOUR, 500), (day(1) + 3 * HOUR, 60)]);
+    hours(LAPTOP, &[(day(2), 0), (day(2) + HOUR, 0)]);
+    hours(LAPTOP, &[(day(3), 3_600)]);
+    hours(PHONE, &[(day(3), 1_800)]);
+
+    let week = h.state.db.weekly_time_use(SAM, Some(20_807), MONDAY + HOUR);
+    let week = week.expect("week").expect("user");
+    let found: Vec<_> = week.days[..5]
+        .iter()
+        .map(|d| {
+            (
+                d.categories.is_some(),
+                d.unread_seconds,
+                d.unread_not_stated,
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (true, Some(0), false),
+            (true, Some(660), false),
+            (true, Some(0), true),
+            (false, Some(5_400), false),
+            (false, None, false),
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_user_without_measured_time_has_the_calendar_of_where_they_are() {
+    let h = harness(0).await;
+    // At UTC+10 it is already Tuesday.
+    let now = MONDAY + 15 * HOUR;
+    let hour = json!({ "start_unix_ts": now - HOUR, "utc_offset_min": 600, "unread_seconds": 90 });
+    let report = serde_json::from_value(json!({ "hours": [hour] })).expect("report");
+    let stored = h
+        .state
+        .db
+        .in_transaction(|tx| tx.store_usage(LAPTOP, &report, 0, now));
+    stored.expect("store");
+    let week = h.state.db.weekly_time_use(SAM, None, now);
+    let week = week.expect("week").expect("user");
+    assert_eq!(week.utc_offset_min, 600);
+    let today = week.days.last().expect("today");
+    assert_eq!(
+        (today.weekday.as_str(), today.unread_seconds),
+        ("Tuesday", Some(90))
+    );
+}
+
+#[tokio::test]
 async fn a_day_with_a_gap_is_incomplete() {
     let h = harness(0).await;
     h.seed_usage();

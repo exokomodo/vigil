@@ -404,7 +404,7 @@ This has effects that are not faults:
 
 `usage` reports how long apps were in use: identifiers and durations, never a window title, a URL or any content.
 `crates/vigil-core/src/usage.rs` defines and checks it, and `usage_collect.rs` builds it from samples. Only the
-Linux daemon sends it, and only from an X11 session ([platforms](./platforms.md#linux)). Android, iOS, macOS,
+Linux daemon sends it, with time in apps only from an X11 session ([platforms](./platforms.md#linux)). Android, iOS, macOS,
 Windows and the browser extension do not (#31, #32, #33), and nothing enforces a limit yet. The Linux daemon also sends
 two events about [app limits](#app-limits) and curfews. Both name the app and its category, not the limit:
 
@@ -438,6 +438,13 @@ server sums usage up in the [weekly time-use digest](./server.md#weekly-time-use
       "name": "vigil.limit.reached",
       "attributes": { "vigil.app.category": "social" }
     }
+  ],
+  "hours": [
+    {
+      "start_unix_ts": 1797750000,
+      "utc_offset_min": 60,
+      "unread_seconds": 300
+    }
   ]
 }
 ```
@@ -461,8 +468,12 @@ There is no public suffix list, so a host below a suffix like `co.uk` has no dom
   device that forgets its total within an hour reports too little, never too much.
 - **Only the app with the input focus counts**, so everything in one hour adds up to at most 3,600 seconds. Round
   down. Time on a known website goes in a record with that domain and in no other record.
+- **`hours` says what could not be measured**: for how much of an hour the device ran and could not tell which app was
+  in front, as in a Wayland session. Zero says that it could tell all the time. An hour that is left out says nothing,
+  and time in which the device was off or silent is not in it. The total grows like that of a record. Added in version 2.
 - **An event is recognized by its ID**, which is random and stays the same when it is sent again.
-- **An empty report** says that the device measures usage and has nothing new. No report says nothing at all.
+- **An empty report** says that the device measures usage and has nothing new. A client that could read nothing sends
+  `hours`, or to a server of version 1 no report. No report says nothing at all.
 
 #### The user's day
 
@@ -478,13 +489,14 @@ tamper events are accepted whatever `usage` contains, as long as the signature i
 
 - a field, attribute, category or event name that the server does not know,
 - a time more than 15 minutes ahead of the server, or more than 31 days old, or older than the server keeps usage,
-- zero seconds, more than have passed since the bucket started, or more than its hour has left,
-- everything after the first 500 records and 100 events of one heartbeat, or after 1,000 events of one device in a day.
+- more seconds than have passed since the bucket started, and for a record also zero, or more than its hour has left,
+- everything after the first 500 records, 500 hours and 100 events of one heartbeat, or after 1,000 events of one device in a day.
 
 #### Old and new versions
 
 An older server refuses the whole heartbeat if it has `usage`. A server that reads usage says so with
-`usage_schema_version` in every heartbeat response, currently 1. A client must therefore:
+`usage_schema_version` in every heartbeat response, currently 2. Version 2 added `hours`, and a server of
+version 1 refuses that field. A client must therefore:
 
 1. send `usage` only if the server's last answer had that field, and only what that version knows,
 2. forget what it reported only when the answer to that heartbeat has the field, because the server leaves it out
@@ -561,7 +573,7 @@ A device that cannot reach the server keeps a journal, and sends it once it can.
 | `seq` | Position in the device's journal, from 1, with no number skipped |
 | `ts` | Device wall-clock time, in seconds |
 | `prev_hash` | `entry_hash` of the entry before, or 64 zeros for entry 1 |
-| `record` | An object with `type` and its fields: `heartbeat_tick` with `monotonic_uptime_sec`, `usage_sample` with `usage` (a [usage report](#usage)), or `tamper_event` with `event` (an [event](#events)) |
+| `record` | An object with `type` and its fields: `heartbeat_tick` with `monotonic_uptime_sec`, `usage_sample` with `usage` (a [usage report](#usage) without `hours`, which an older server would refuse), or `tamper_event` with `event` (an [event](#events)) |
 | `entry_hash` | Lowercase hex SHA-256 of the canonical JSON of every other field |
 | `signature_ed25519` | The device's signature over the prefix and that hash |
 

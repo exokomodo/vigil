@@ -163,7 +163,7 @@ impl Harness {
         let (status, answer) = self.send(request).await;
         assert_eq!(status, StatusCode::OK, "{answer}");
         if !records.is_empty() {
-            assert_eq!(answer["usage_schema_version"], 1, "{answer}");
+            assert_eq!(answer["usage_schema_version"], 2, "{answer}");
         }
     }
 

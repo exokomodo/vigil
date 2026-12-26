@@ -155,7 +155,18 @@ pub fn digest_text(week: &WeeklyTimeUse) -> String {
         } else {
             ""
         };
-        let _ = writeln!(text, "{} {}: {totals}{incomplete}", day.weekday, day.date);
+        let unread = match day.unread_seconds.filter(|secs| *secs >= 60) {
+            None => String::new(),
+            Some(secs) => format!(" ({} not measured)", format_duration(secs)),
+        };
+        let _ = writeln!(
+            text,
+            "{} {}: {totals}{unread}{incomplete}",
+            day.weekday, day.date
+        );
+    }
+    if week.days.iter().any(|day| day.unread_not_stated) {
+        text.push_str("On some days a device did not say how much time it could not measure.\n");
     }
     text.push('\n');
     if week.usual.is_none() {
@@ -417,12 +428,15 @@ mod tests {
 
     fn week() -> WeeklyTimeUse {
         use crate::db::TimeUseDay;
-        let entry = |date: &str, weekday: &str, categories: DayTotals, incomplete| TimeUseDay {
-            date: date.to_owned(),
-            weekday: weekday.to_owned(),
-            categories,
-            incomplete,
-        };
+        let entry =
+            |date: &str, weekday: &str, categories: DayTotals, incomplete: bool| TimeUseDay {
+                date: date.to_owned(),
+                weekday: weekday.to_owned(),
+                categories,
+                unread_seconds: incomplete.then_some(3_600),
+                unread_not_stated: !incomplete,
+                incomplete,
+            };
         WeeklyTimeUse {
             user_id: "usr_sam".to_owned(),
             from: "2026-12-14".to_owned(),
@@ -464,7 +478,8 @@ mod tests {
         for expected in [
             "Time use from 2026-12-14 to 2026-12-15, all devices together:",
             "Monday 2026-12-14: social 2h 0m, video 45m",
-            "Tuesday 2026-12-15: unknown, no usage reported (incomplete: a device was silent)",
+            "Tuesday 2026-12-15: unknown, no usage reported (1h 0m not measured) (incomplete: a device was silent)",
+            "On some days a device did not say how much time it could not measure.",
             "Outliers: not enough earlier usage to compare with (3 of 7 days).",
             "Limits reached: unknown. Overrides used: 2.",
             "Gaps: 1 silent periods, 1h 30m silent, 0m while the server was down",

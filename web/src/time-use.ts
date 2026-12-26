@@ -5,6 +5,8 @@ export interface TimeUseDay {
   date: string;
   weekday: string;
   categories: Record<string, number> | null;
+  unread_seconds: number | null;
+  unread_not_stated: boolean;
   incomplete: boolean;
 }
 
@@ -66,8 +68,12 @@ export function timeUseTableHtml(week: WeeklyTimeUse, format: FormatDuration, es
   );
   const head = week.days
     .map((day) => {
-      const mark = day.incomplete ? `<br><span class="muted">incomplete</span>` : "";
-      return `<th scope="col">${escape(day.weekday)}<br>${escape(day.date)}${mark}</th>`;
+      const marks = [
+        ...((day.unread_seconds ?? 0) >= 60 ? [`${format(day.unread_seconds ?? 0)} not measured`] : []),
+        ...(day.incomplete ? ["incomplete"] : []),
+      ];
+      const shown = marks.map((mark) => `<br><span class="muted">${mark}</span>`).join("");
+      return `<th scope="col">${escape(day.weekday)}<br>${escape(day.date)}${shown}</th>`;
     })
     .join("");
   if (categories.length === 0) {
@@ -89,8 +95,11 @@ export function timeUseTableHtml(week: WeeklyTimeUse, format: FormatDuration, es
 // Outliers, limits, gaps and pauses for the same week.
 export function timeUseNotesHtml(week: WeeklyTimeUse, format: FormatDuration, escape: Escape): string {
   const parts: string[] = [
-    `<p class="muted">From ${escape(week.from)} to ${escape(week.to)}, all devices together. A day marked incomplete overlaps a silent period, so a device may have used time it never reported.</p>`,
+    `<p class="muted">From ${escape(week.from)} to ${escape(week.to)}, all devices together. A day marked incomplete overlaps a silent period, so a device may have used time it never reported. Time not measured is when a device was on, but could not tell which app was in front.</p>`,
   ];
+  if (week.days.some((day) => day.unread_not_stated)) {
+    parts.push("<p>On some days a device did not say how much time it could not measure.</p>");
+  }
   if (week.usual === null) {
     parts.push(
       `<p>Not enough earlier usage to compare with yet: ${week.baseline_days} days with usage in the four weeks before.</p>`

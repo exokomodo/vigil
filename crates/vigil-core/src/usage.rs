@@ -11,7 +11,9 @@ use crate::content::RegistrableDomain;
 
 /// Version of the report. It changes when a field, category or event name is added, because a server
 /// refuses the ones that it does not know.
-pub const USAGE_SCHEMA_VERSION: u32 = 1;
+///
+/// Version 2 added [`UsageReport::hours`].
+pub const USAGE_SCHEMA_VERSION: u32 = 2;
 
 /// Length of the time bucket that a record covers.
 pub const USAGE_BUCKET_SECS: u32 = 3_600;
@@ -21,6 +23,9 @@ pub const MAX_USAGE_RECORDS: usize = 500;
 
 /// Most events that are read from one report.
 pub const MAX_USAGE_EVENTS: usize = 100;
+
+/// Most hours that are read from one report.
+pub const MAX_USAGE_HOURS: usize = 500;
 
 /// Oldest usage that is accepted, in days. A device that was offline for longer loses the rest.
 pub const MAX_USAGE_AGE_DAYS: u32 = 31;
@@ -56,9 +61,9 @@ pub enum UsageError {
     /// The bucket does not begin on a full hour of local time.
     #[error("the bucket does not start on a full local hour")]
     BucketStart,
-    /// The time is zero, or longer than the bucket or the part of it that has passed.
-    #[error("impossible number of foreground seconds")]
-    ForegroundSeconds,
+    /// The time is longer than the bucket or the part of it that has passed, or a record has none.
+    #[error("impossible number of seconds")]
+    Seconds,
     /// It has not happened yet.
     #[error("the time is in the future")]
     Future,
@@ -262,6 +267,21 @@ pub struct UsageRecord {
     pub attributes: UsageAttributes,
 }
 
+/// How much of one hour the device ran and could not tell which app had the input focus.
+///
+/// Zero says that it could tell all the time. An hour that a report leaves out says nothing. As in a
+/// [`UsageRecord`], the number is the total for the hour so far, and the receiver keeps the highest.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct UsageHour {
+    /// Unix timestamp (seconds) at which the hour starts, on a full hour of local time.
+    pub start_unix_ts: u64,
+    /// Minutes that local time was ahead of UTC when the hour started.
+    pub utc_offset_min: i32,
+    /// Seconds for which the foreground could not be read.
+    pub unread_seconds: u32,
+}
+
 /// Something that happened to a limit or a block.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum UsageEventName {
@@ -313,9 +333,21 @@ pub struct UsageReport {
     pub records: Vec<UsageRecord>,
     /// What happened to limits and blocks.
     pub events: Vec<UsageEvent>,
+    /// What could not be measured. Only a server that reads version 2 knows this field.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub hours: Vec<UsageHour>,
 }
 
 impl UsageReport {
+    /// This report without what a server that reads `version` would refuse.
+    #[must_use]
+    pub fn readable_by(mut self, version: u32) -> Self {
+        if version < 2 {
+            self.hours.clear();
+        }
+        self
+    }
+
     /// Add `other` to this report, as a receiver would that got both: the highest total of each bucket,
     /// and each event once. Records and events that only `other` has go after this report's own.
     pub fn merge(&mut self, other: Self) {
@@ -336,6 +368,15 @@ impl UsageReport {
         for event in other.events {
             if !self.events.iter().any(|e| e.event_id == event.event_id) {
                 self.events.push(event);
+            }
+        }
+        for hour in other.hours {
+            let same = self.hours.iter_mut().find(|h| {
+                h.start_unix_ts == hour.start_unix_ts && h.utc_offset_min == hour.utc_offset_min
+            });
+            match same {
+                Some(kept) => kept.unread_seconds = kept.unread_seconds.max(hour.unread_seconds),
+                None => self.hours.push(hour),
             }
         }
     }
@@ -368,6 +409,20 @@ impl UsagePeriod {
         }
         if local_day(ts, utc_offset_min) < self.oldest_day {
             return Err(UsageError::TooOld);
+        }
+        Ok(())
+    }
+
+    /// Check the start of a bucket, and that `seconds` of it can have passed.
+    fn check_bucket(self, start: u64, utc_offset_min: i32, seconds: u32) -> Result<(), UsageError> {
+        self.check_time(start, utc_offset_min)?;
+        let bucket = i64::from(USAGE_BUCKET_SECS);
+        if local_time(start, utc_offset_min).rem_euclid(bucket) != 0 {
+            return Err(UsageError::BucketStart);
+        }
+        let passed = self.now.saturating_add(MAX_CLOCK_SKEW_SECS) - start;
+        if u64::from(seconds) > passed.min(u64::from(USAGE_BUCKET_SECS)) {
+            return Err(UsageError::Seconds);
         }
         Ok(())
     }
@@ -406,17 +461,23 @@ impl UsageRecord {
         if self.attributes.app_id.is_none() {
             return Err(UsageError::MissingApp);
         }
-        period.check_time(self.start_unix_ts, self.utc_offset_min)?;
-        let bucket = i64::from(USAGE_BUCKET_SECS);
-        if local_time(self.start_unix_ts, self.utc_offset_min).rem_euclid(bucket) != 0 {
-            return Err(UsageError::BucketStart);
-        }
-        let passed = period.now.saturating_add(MAX_CLOCK_SKEW_SECS) - self.start_unix_ts;
-        let seconds = u64::from(self.foreground_seconds);
-        if seconds == 0 || seconds > passed.min(u64::from(USAGE_BUCKET_SECS)) {
-            return Err(UsageError::ForegroundSeconds);
+        let seconds = self.foreground_seconds;
+        period.check_bucket(self.start_unix_ts, self.utc_offset_min, seconds)?;
+        if seconds == 0 {
+            return Err(UsageError::Seconds);
         }
         Ok(())
+    }
+}
+
+impl UsageHour {
+    /// Check that the hour is possible and falls in `period`.
+    ///
+    /// # Errors
+    ///
+    /// Returns the first [`UsageError`] found.
+    pub fn check(&self, period: UsagePeriod) -> Result<(), UsageError> {
+        period.check_bucket(self.start_unix_ts, self.utc_offset_min, self.unread_seconds)
     }
 }
 
@@ -451,12 +512,16 @@ pub fn read_usage_report(received: Value, period: UsagePeriod) -> (UsageReport, 
         MAX_USAGE_EVENTS,
         |event: &UsageEvent| event.check(period).is_ok(),
     );
+    let (hours, refused_hours) = read_items(
+        fields.remove("hours"),
+        MAX_USAGE_HOURS,
+        |hour: &UsageHour| hour.check(period).is_ok(),
+    );
     report.records = records;
     report.events = events;
-    (
-        report,
-        refused_records + refused_events + count(fields.len()),
-    )
+    report.hours = hours;
+    let refused = refused_records + refused_events + refused_hours;
+    (report, refused + count(fields.len()))
 }
 
 fn read_items<T: serde::de::DeserializeOwned>(
@@ -536,6 +601,46 @@ mod tests {
         let (parent, field) = pointer.rsplit_once('/').expect("pointer");
         item.pointer_mut(parent).expect("parent")[field] = value;
         item
+    }
+
+    fn hour(start: u64, unread: u64) -> Value {
+        json!({ "start_unix_ts": start, "utc_offset_min": 60, "unread_seconds": unread })
+    }
+
+    #[test]
+    fn an_hour_that_is_not_possible_is_refused_and_zero_is_possible() {
+        let received = json!({ "records": [], "events": [], "hours": [
+            hour(T0 - HOUR, 0),
+            hour(T0 - 2 * HOUR, HOUR),
+            hour(T0, 900),
+            hour(T0, 901),
+            hour(T0 - HOUR, HOUR + 1),
+            hour(T0 - 1, 60),
+            hour(T0 + HOUR, 0),
+            with(hour(T0, 0), "/window_title", json!("My diary")),
+        ] });
+        let (report, refused) = read_usage_report(received, period());
+        assert_eq!(refused, 5);
+        let expected = [hour(T0 - HOUR, 0), hour(T0 - 2 * HOUR, HOUR), hour(T0, 900)];
+        assert_eq!(json!(report.hours), json!(expected));
+
+        // A server of version 1 knows no such field.
+        assert_eq!(report.clone().readable_by(2), report);
+        let older = json!(report.readable_by(1));
+        assert_eq!(older, json!({ "records": [], "events": [] }));
+    }
+
+    #[test]
+    fn merging_keeps_the_highest_total_of_each_hour() {
+        let report = |hours: &[Value]| {
+            let (report, refused) = read_usage_report(json!({ "hours": hours }), period());
+            assert_eq!(refused, 0);
+            report
+        };
+        let mut merged = report(&[hour(T0 - HOUR, 60)]);
+        merged.merge(report(&[hour(T0 - HOUR, 30), hour(T0, 5)]));
+        merged.merge(report(&[hour(T0, 9)]));
+        assert_eq!(merged, report(&[hour(T0 - HOUR, 60), hour(T0, 9)]));
     }
 
     fn accepted(records: &[Value], events: &[Value]) -> (usize, usize, u64) {

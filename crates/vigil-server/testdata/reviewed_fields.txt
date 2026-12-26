@@ -157,6 +157,7 @@ column usage_events.device_id TEXT
 column usage_events.domain TEXT
 column usage_events.event_id TEXT
 column usage_events.name TEXT
+column usage_hours.device_id TEXT
 column usage_records.app_category TEXT
 column usage_records.app_id TEXT
 column usage_records.device_id TEXT

@@ -402,7 +402,7 @@ mod tests {
         JournalRecord::UsageSample {
             usage: UsageReport {
                 records,
-                events: Vec::new(),
+                ..UsageReport::default()
             },
         }
     }

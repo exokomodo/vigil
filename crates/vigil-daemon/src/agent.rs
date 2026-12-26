@@ -26,10 +26,9 @@ use vigil_core::{
     HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction, OfflineError,
     OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
     PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
-    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, USAGE_SCHEMA_VERSION,
-    UnlockGrant, UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id,
-    records_use, sign_device_request, sign_heartbeat, verify_grant, verify_policy,
-    verify_server_time,
+    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
+    UsageAggregator, UsageReport, VerifiedGrant, VerifiedPolicy, device_short_id, records_use,
+    sign_device_request, sign_heartbeat, verify_grant, verify_policy, verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment};
@@ -301,12 +300,14 @@ pub struct DaemonAgent {
     /// Whether a sample of the foreground worked since usage was last acknowledged. Without one, no report
     /// is sent, because an empty one would say that nothing happened.
     usage_measured: bool,
+    /// Whether a sample failed since that was last acknowledged.
+    usage_unread: bool,
     /// Whether usage changed since the state was last saved.
     usage_unsaved: bool,
     /// Reading of the monotonic clock at the last sample of the foreground.
     usage_sampled_at: u64,
-    /// Whether the server's last answer said that it reads usage.
-    server_reads_usage: bool,
+    /// The version of the usage report that the server reads, by its last answer, or 0 if it reads none.
+    server_usage_version: u32,
     /// Whether usage changed since it was last written to the journal.
     usage_unjournaled: bool,
     /// The browsers that were last reported as not covered. `None` before the first report.
@@ -681,9 +682,10 @@ impl DaemonAgent {
             usage: UsageAggregator::default(),
             usage_day: UsageDay::default(),
             usage_measured: false,
+            usage_unread: false,
             usage_unsaved: false,
             usage_sampled_at: monotonic_now_secs,
-            server_reads_usage: false,
+            server_usage_version: 0,
             usage_unjournaled: false,
             browsers_reported: None,
             extension_reported: None,
@@ -930,33 +932,47 @@ impl DaemonAgent {
 
     /// Count the time since the last sample, by the monotonic clock at `monotonic_secs`, for what
     /// `sample` found, or nothing if the foreground could not be read. More than twice
-    /// [`USAGE_SAMPLE_INTERVAL`] is not counted, because a longer wait means the device was asleep or the
-    /// daemon stalled.
+    /// [`USAGE_SAMPLE_INTERVAL`] is not counted for it, because after a longer wait nobody knows. A report says
+    /// that this time could not be read.
     pub fn record_usage(
         &mut self,
         sample: Option<&ForegroundSample>,
         monotonic_secs: u64,
         wall_unix_ts: u64,
     ) {
-        self.record_usage_beside(sample, None, monotonic_secs, wall_unix_ts);
+        let utc_offset_min = sample.map(|sample| sample.utc_offset_min);
+        self.record_usage_beside(sample, false, utc_offset_min, monotonic_secs, wall_unix_ts);
     }
 
-    /// As [`Self::record_usage`]. `browser_front` is how many minutes local time is ahead of UTC, if a browser says
-    /// that the user looks at it. Where there is no `sample`, [`Self::usage_today`] then counts the time for
-    /// browsers. Reports and limits leave it out, because a report cannot say that the rest of a day is unknown.
+    /// As [`Self::record_usage`]. `browser_front` is whether a browser says that the user looks at it. Where there
+    /// is no `sample`, [`Self::usage_today`] then counts the time for browsers. Limits leave it out, and a report
+    /// says that the time could not be read. `utc_offset_min` is how many minutes local time is ahead of UTC, if
+    /// that is known.
     pub fn record_usage_beside(
         &mut self,
         sample: Option<&ForegroundSample>,
-        browser_front: Option<i32>,
+        browser_front: bool,
+        utc_offset_min: Option<i32>,
         monotonic_secs: u64,
         wall_unix_ts: u64,
     ) {
-        let elapsed = monotonic_secs
-            .saturating_sub(self.usage_sampled_at)
-            .min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
+        let passed = monotonic_secs.saturating_sub(self.usage_sampled_at);
+        let elapsed = passed.min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
         self.usage_sampled_at = monotonic_secs;
+        if passed > elapsed {
+            // The clock stands still while the computer sleeps, so the daemon was held up.
+            let held_up = u32::try_from(passed - elapsed).unwrap_or(u32::MAX);
+            let until = wall_unix_ts.saturating_sub(elapsed);
+            self.usage.record_unread(until, utc_offset_min, held_up);
+            self.usage_unread = true;
+        }
         let Some(sample) = sample else {
-            match browser_front {
+            let elapsed_secs = u32::try_from(elapsed).unwrap_or(u32::MAX);
+            self.usage
+                .record_unread(wall_unix_ts, utc_offset_min, elapsed_secs);
+            self.usage_unread |= elapsed > 0;
+            self.usage_unsaved = true;
+            match utc_offset_min.filter(|_| browser_front) {
                 Some(offset) => {
                     let browsers = Some(AppCategory::Browsers);
                     self.usage_day.note(browsers, elapsed, wall_unix_ts, offset);
@@ -1117,7 +1133,7 @@ impl DaemonAgent {
     #[must_use]
     pub fn has_unsent_events(&self) -> bool {
         !self.pending_events.is_empty()
-            || (self.server_reads_usage && !self.app_limits.pending_events().is_empty())
+            || (self.server_usage_version > 0 && !self.app_limits.pending_events().is_empty())
     }
 
     /// Enrolled device identifier (`dev_...`).
@@ -1471,7 +1487,7 @@ impl DaemonAgent {
         self.heartbeat_seq = seq;
         self.write_journal(monotonic_secs, wall_unix_ts);
         self.save(false);
-        let records_sent = self.usage_measured;
+        let records_sent = self.has_measurements();
         let usage = self.usage_to_send(wall_unix_ts);
 
         let payload = HeartbeatPayload {
@@ -1496,7 +1512,7 @@ impl DaemonAgent {
             Ok(response) => response,
             Err(failure) => {
                 // The server may have been replaced by one that refuses usage.
-                self.server_reads_usage = false;
+                self.server_usage_version = 0;
                 if !failure.maybe_recorded {
                     self.heartbeat_seq = seq - 1;
                     self.save(false);
@@ -1567,34 +1583,40 @@ impl DaemonAgent {
         self.server_reads_categories = answer.reads_category_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
-        self.server_reads_usage = answer
-            .usage_schema_version
-            .is_some_and(|version| version >= USAGE_SCHEMA_VERSION);
-        if let (Some(sent), true) = (sent, self.server_reads_usage) {
+        self.server_usage_version = answer.usage_schema_version.unwrap_or(0);
+        if let (Some(sent), true) = (sent, self.server_usage_version > 0) {
             if records_sent {
-                self.usage.acknowledge(sent, now);
+                let read = sent.clone().readable_by(self.server_usage_version);
+                self.usage.acknowledge(&read, now);
                 self.usage_measured = false;
+                self.usage_unread &= self.server_usage_version < 2;
             }
             self.app_limits.acknowledge(sent.events.len());
         }
     }
 
-    /// The usage for the next heartbeat, if the server reads it: the foreground time if a sample worked
-    /// since the last report, and the limit events waiting. Nothing when neither is there, because an
-    /// empty report would say that the device measured usage and nothing was used.
+    /// Whether there were samples since the last report that the server can read about. Failed ones count only
+    /// if it reads [`UsageReport::hours`]. To an older one such a report would say that nothing was used.
+    fn has_measurements(&self) -> bool {
+        self.usage_measured || (self.usage_unread && self.server_usage_version >= 2)
+    }
+
+    /// The usage for the next heartbeat, if the server reads it: what was measured since the last report, and
+    /// the limit events waiting. Nothing when neither is there, because an empty report would say that the
+    /// device measured usage and nothing was used.
     fn usage_to_send(&self, now: u64) -> Option<UsageReport> {
         let events = self.app_limits.pending_events();
-        if !self.server_reads_usage || (!self.usage_measured && events.is_empty()) {
+        if self.server_usage_version == 0 || (!self.has_measurements() && events.is_empty()) {
             return None;
         }
-        let records = if self.usage_measured {
-            self.usage.report(now).records
+        let report = if self.has_measurements() {
+            self.usage.report(now)
         } else {
-            Vec::new()
+            UsageReport::default()
         };
         Some(UsageReport {
-            records,
             events: events.to_vec(),
+            ..report.readable_by(self.server_usage_version)
         })
     }
 
@@ -1615,9 +1637,9 @@ impl DaemonAgent {
             })
             .collect();
         if self.usage_unjournaled {
-            records.push(JournalRecord::UsageSample {
-                usage: self.usage.report(wall_unix_ts),
-            });
+            // A server from before `hours` would refuse the entry, and the ones after it.
+            let usage = self.usage.report(wall_unix_ts).readable_by(1);
+            records.push(JournalRecord::UsageSample { usage });
         }
         records.push(JournalRecord::HeartbeatTick {
             monotonic_uptime_sec: monotonic_secs,
