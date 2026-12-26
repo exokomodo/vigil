@@ -1,6 +1,7 @@
 // Publishes rules that a moderator signed with vigilctl, and the compiled list of sites that they name.
 // The devices check the signature and the list again. Nothing here takes a private key.
 
+import { categoryNames } from "./block-choices.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SignedEnvelope, holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
 import { textEl } from "./held-passcodes.js";
@@ -139,15 +140,15 @@ export async function listProblem(rules: Rules, list: Blob | null): Promise<stri
 export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDevice[]): string[] {
   const user = users.find(({ id }) => id === rules.userId)?.display_name ?? rules.userId;
   const device = devices.find(({ id }) => id === rules.deviceId)?.name ?? rules.deviceId;
-  const denied = rules.denied.join(", ");
+  const denied = categoryNames(rules.denied).join(", ");
   return [
     `Version ${rules.version}, for ${device === null ? `every device of ${user}` : `${device}, a device of ${user}`}.`,
     `In force from ${localTime(rules.startsAt)} until ${localTime(rules.expiresAt)}.`,
     rules.denied.length === 0
-      ? "No category is denied."
+      ? "No category of sites is blocked."
       : rules.list === null
-        ? `Denied categories: ${denied}. The rules name no list of sites, so nothing blocks these categories.`
-        : `Denied categories: ${denied}. The rules name a list of sites, which you have to choose below.`,
+        ? `Meant to be blocked: ${denied}. The rules name no list of sites, so nothing blocks these yet.`
+        : `Blocked: ${denied}. The rules name a list of sites, which you have to choose below.`,
     `Sites named in the rules: ${rules.allowedSites} allowed, ${rules.blockedSites} blocked.`,
   ];
 }

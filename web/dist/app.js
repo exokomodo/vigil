@@ -3,6 +3,7 @@
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
+import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
 import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
@@ -174,6 +175,20 @@ async function loadProfiles() {
     }
     catch (err) {
         grid.innerHTML = mutedText(reportFailure("load_profiles", err));
+    }
+}
+async function loadBlockChoices() {
+    let html;
+    try {
+        const choices = await apiFetch("/api/v1/block-choices", {}, null);
+        rememberChoices(choices);
+        html = blockChoicesHtml(choices);
+    }
+    catch (err) {
+        html = mutedText(reportFailure("load_block_choices", err));
+    }
+    for (const view of VIEWS) {
+        byId(`${view}-block-choices`).innerHTML = html;
     }
 }
 async function loadDashboard(notice) {
@@ -410,7 +425,8 @@ function browsersOf(device, coverage, howToFix) {
 function categoriesOf(device, coverage) {
     if (device.deadman_state === "unenrolled")
         return "";
-    return categoryCoverageHtml(coverage.find((c) => c.device_id === device.id), device.active_policy_version);
+    const reported = coverage.find((c) => c.device_id === device.id);
+    return categoryCoverageHtml(reported && inPlainWords(reported), device.active_policy_version);
 }
 function renderDevices(devices, releaseKeys, coverage, categories) {
     const tbody = byId("devices-tbody");
@@ -1100,8 +1116,10 @@ window.addEventListener("DOMContentLoaded", () => {
         }
     }
     void loadProfiles();
+    // The dashboard and the summary use the plain words, so they come after them.
+    const choicesLoaded = loadBlockChoices();
     if (sessionToken) {
-        void loadDashboard();
+        void choicesLoaded.then(() => loadDashboard());
     }
     const params = new URLSearchParams(window.location.search);
     const requestedTab = params.get("tab");
@@ -1109,5 +1127,5 @@ window.addEventListener("DOMContentLoaded", () => {
     if (requestedTab === "user" || requestedUser) {
         activateTab("user");
     }
-    void restoreUserView(requestedUser);
+    void choicesLoaded.then(() => restoreUserView(requestedUser));
 });

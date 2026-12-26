@@ -14,6 +14,7 @@ const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
+const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const GRANT_TEXT_JS: &str = include_str!("../../../web/dist/grant-text.js");
@@ -103,6 +104,11 @@ pub async fn answer_request_js() -> Response {
 /// Serve the module with which a user asks for access and sees their requests.
 pub async fn ask_access_js() -> Response {
     script(ASK_ACCESS_JS)
+}
+
+/// Serve the module with the plain words for what can be blocked.
+pub async fn block_choices_js() -> Response {
+    script(BLOCK_CHOICES_JS)
 }
 
 /// Serve the module that publishes signed rules and the list of sites that they name.

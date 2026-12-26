@@ -14,12 +14,12 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    Challenge, DevicePublicKey, GrantScope, HeartbeatResponse, MAX_HEARTBEAT_GRACE_SECS,
-    MobileConfigOptions, ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia,
-    ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent,
-    TelemetrySeverity, compute_response_code, contains_binary_data, derive_offline_secret,
-    device_short_id, render_mobileconfig, sign_server_time, starter_profile_catalog,
-    verify_device_request, verify_grant, verify_policy,
+    BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope, HeartbeatResponse,
+    ListSources, MAX_HEARTBEAT_GRACE_SECS, MobileConfigOptions, ModeratorPublicKey, OfflineAction,
+    ProtectionTier, RemovedMedia, ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata,
+    TamperEventKind, TelemetryEvent, TelemetrySeverity, compute_response_code,
+    contains_binary_data, derive_offline_secret, device_short_id, render_mobileconfig,
+    sign_server_time, starter_profile_catalog, verify_device_request, verify_grant, verify_policy,
 };
 
 use crate::AppState;
@@ -213,6 +213,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/record-views.js", get(web::record_views_js))
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/ask-access.js", get(web::ask_access_js))
+        .route("/assets/block-choices.js", get(web::block_choices_js))
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
         .route("/assets/session-forms.js", get(web::session_forms_js))
         .route("/assets/styles.css", get(web::styles_css))
@@ -224,6 +225,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/api/v1/health/ready", get(health_ready))
         .route("/api/v1/metrics", get(metrics))
         .route("/api/v1/profiles", get(list_starter_profiles))
+        .route("/api/v1/block-choices", get(list_block_choices))
         // Moderator auth & administration
         .route("/api/v1/mod/register", post(mod_register))
         .route("/api/v1/mod/login", post(mod_login))
@@ -994,6 +996,25 @@ struct DigestQuery {
 
 async fn list_starter_profiles() -> Json<Vec<StarterProfileMetadata>> {
     Json(starter_profile_catalog())
+}
+
+/// What a policy can block, in plain words.
+#[derive(Debug, Serialize)]
+struct BlockChoiceResp {
+    #[serde(flatten)]
+    choice: BlockChoice,
+    /// Whether there is a recommended list of sites for it.
+    has_list: bool,
+}
+
+async fn list_block_choices() -> Result<Json<Vec<BlockChoiceResp>>, ApiError> {
+    let choices = BlockChoices::bundled().map_err(|e| ApiError::Internal(e.to_string()))?;
+    let sources = ListSources::bundled().map_err(|e| ApiError::Internal(e.to_string()))?;
+    let answer = choices.choices.into_iter().map(|choice| BlockChoiceResp {
+        has_list: choice.has_list(&sources),
+        choice,
+    });
+    Ok(Json(answer.collect()))
 }
 
 async fn mod_user_digest(
