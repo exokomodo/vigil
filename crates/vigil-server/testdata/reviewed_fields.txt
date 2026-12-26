@@ -724,6 +724,7 @@ field StarterProfileMetadata.name: String
 field StarterProfileMetadata.safesearch_summary: String
 field StarterProfileMetadata.summary: String
 field StarterProfileMetadata.tagline: String
+field StarterSites.sites: Vec<String>
 field Step.detail: String
 field Step.what: String
 field StoredKeys.master_key: String

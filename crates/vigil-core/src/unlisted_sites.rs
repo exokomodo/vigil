@@ -1,4 +1,5 @@
-//! The section of a policy that blocks every site that is neither known nor approved: its fields and their bounds.
+//! The section of a policy that blocks every site that is neither known nor approved: its fields, their bounds, and
+//! what it decides.
 //!
 //! No client enforces it yet. A policy that has it is signed under
 //! [`POLICY_V2_DOMAIN_PREFIX`](crate::POLICY_V2_DOMAIN_PREFIX), which a client from before the section refuses, so
@@ -8,9 +9,12 @@ use std::collections::BTreeSet;
 
 use serde::{Deserialize, Deserializer, Serialize};
 
+use crate::blocklist::Blocklist;
+use crate::clock::ClockHealth;
 use crate::content::is_host_name;
-use crate::policy::PolicyBundle;
+use crate::policy::{Decision, DecisionReason, PolicyBundle};
 use crate::site_request::exact_site;
+use crate::starter_sites::is_starter_site;
 
 /// Longest time from the `not_before` of a policy to the start of blocking (14 days).
 pub const MAX_LEARNING_SECS: u64 = 14 * 86_400;
@@ -31,6 +35,21 @@ pub enum UnlistedSitesMode {
     /// Only those in `domains.allow`.
     ApprovedOnly,
 }
+
+/// Category in the list of known sites: an ordinary site.
+pub const CATEGORY_KNOWN_SITE: &str = "known-site";
+
+/// Category in the list of known sites: a host that only delivers pictures, scripts and the like.
+pub const CATEGORY_PAGE_PART: &str = "page-part";
+
+/// Category in the list of known sites: a host for sign-in or payment, which opens as a step of another site.
+pub const CATEGORY_PAGE_STEP: &str = "page-step";
+
+/// Category in the list of known sites: what updates and common apps connect to, which is not a site to open.
+pub const CATEGORY_SYSTEM: &str = "system";
+
+/// The categories of hosts that open in both modes, and that nobody should open as a page.
+const HELPER_CATEGORIES: [&str; 3] = [CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM];
 
 /// What happens to a site that no other rule decides. Without this section it is allowed.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -132,6 +151,51 @@ pub(crate) fn check_hosts_are_public(section: &UnlistedSites) -> Result<(), Unli
         Ok(())
     } else {
         Err(UnlistedSitesError::NotPublic)
+    }
+}
+
+/// Why a normalized name opens that no grant, no rule for a name and no denied category decides, or `None` if nothing
+/// opens it. `known_sites` is the list whose digest the section names, or `None` if there is none that can be used.
+///
+/// A name that is a helper host anywhere is one, also if the list has it as a site: a helper may not open as a page, so
+/// that is the stricter answer.
+pub(crate) fn why_open(
+    section: &UnlistedSites,
+    name: &str,
+    known_sites: Option<&Blocklist>,
+) -> Option<DecisionReason> {
+    if is_starter_site(name) {
+        return Some(DecisionReason::StarterSite);
+    }
+    let list = known_sites?.view();
+    let found = list.lookup_mask(name);
+    let mut helpers = section.part_hosts.iter().chain(&section.step_hosts);
+    if found & list.mask_for_categories(HELPER_CATEGORIES) != 0 || helpers.any(|host| host == name)
+    {
+        return Some(DecisionReason::HelperHost);
+    }
+    let is_site = found & list.category_bitmask(CATEGORY_KNOWN_SITE) != 0;
+    (is_site && section.mode == UnlistedSitesMode::KnownSites).then_some(DecisionReason::KnownSite)
+}
+
+/// Decide a name that nothing opens: it is blocked, or allowed as long as the learning week of `section` runs.
+/// `not_before` is that of the policy.
+pub(crate) fn decide_unopened(
+    section: &UnlistedSites,
+    not_before: u64,
+    list_is_missing: bool,
+    clock: ClockHealth,
+) -> Decision {
+    // A time before the policy itself is no sign that the learning week still runs.
+    let is_learning = !clock.is_tampered()
+        && section
+            .starts_at
+            .is_some_and(|start| (not_before..start).contains(&clock.trusted_now()));
+    match (is_learning, list_is_missing) {
+        (true, true) => Decision::Allow(DecisionReason::KnownSitesMissing),
+        (true, false) => Decision::Allow(DecisionReason::LearningWeek),
+        (false, true) => Decision::Deny(DecisionReason::KnownSitesMissing),
+        (false, false) => Decision::Deny(DecisionReason::NotListed),
     }
 }
 
@@ -478,5 +542,500 @@ mod tests {
             let is_mixed_up = ["v1 with the section", "v2 without the section"];
             assert_eq!(mismatch, is_mixed_up.contains(&name.as_str()), "{name}");
         }
+    }
+}
+
+#[cfg(test)]
+mod decision_tests {
+    use std::sync::Arc;
+
+    use super::*;
+    use crate::blocklist::{BlocklistBuilder, BlocklistError};
+    use crate::clock::ClockTamperReason;
+    use crate::dns::SafeSearchMap;
+    use crate::policy::{GrantScope, PolicyEvaluator, SafeSearchLevel, UnlockGrant};
+    use crate::profiles::{StarterProfileKind, build_starter_policy};
+    use DecisionReason as Why;
+
+    const STARTS_AT: u64 = 1_797_600_000;
+    const BEFORE: ClockHealth = ClockHealth::Verified {
+        trusted_now: STARTS_AT - 1,
+    };
+    const AFTER: ClockHealth = ClockHealth::Verified {
+        trusted_now: STARTS_AT,
+    };
+    /// A clock that nobody can trust, which still names a time in the learning week.
+    const UNKNOWN: ClockHealth = ClockHealth::Tampered {
+        reason: ClockTamperReason::TrustedTimeRegression,
+        trusted_now: STARTS_AT - 1,
+        detected_wall_ts: 0,
+    };
+
+    fn list(rules: &[(&str, &str)]) -> Arc<Blocklist> {
+        let mut builder = BlocklistBuilder::new();
+        for (name, category) in rules {
+            builder.add_rule(name, category).expect("rule");
+        }
+        Arc::new(Blocklist::parse(builder.build().expect("build")).expect("parse"))
+    }
+
+    fn known_sites() -> Arc<Blocklist> {
+        list(&[
+            ("*.known.test", CATEGORY_KNOWN_SITE),
+            ("denied.test", CATEGORY_KNOWN_SITE),
+            ("bets.test", CATEGORY_KNOWN_SITE),
+            ("part.test", CATEGORY_PAGE_PART),
+            ("step.test", CATEGORY_PAGE_STEP),
+            ("updates.test", CATEGORY_SYSTEM),
+            ("img.known.test", CATEGORY_PAGE_PART),
+            ("other.test", "something-else"),
+        ])
+    }
+
+    fn category_list() -> Arc<Blocklist> {
+        list(&[("*.bets.test", "gambling"), ("bets-part.test", "gambling")])
+    }
+
+    /// A policy with a rule for each place in the order, and both of its lists.
+    fn policy(mode: UnlistedSitesMode, starts_at: Option<u64>) -> PolicyBundle {
+        let kind = StarterProfileKind::Standard;
+        let mut policy = build_starter_policy(kind, "pol", "usr", None, STARTS_AT - 86_400, 30);
+        let names = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+        policy.categories.deny = names(&["gambling"]);
+        policy.categories.list_bundle_sha256 = Some(category_list().view().payload_sha256_hex());
+        policy.domains.allow = names(&["approved.test", "allowed.bets.test"]);
+        policy.domains.deny = names(&["denied.test", "denied-part.test", "time.google.com"]);
+        policy.unlisted_sites = Some(UnlistedSites {
+            mode,
+            list_sha256: known_sites().view().payload_sha256_hex(),
+            starts_at,
+            part_hosts: names(&["my-part.test", "denied-part.test", "bets-part.test"]),
+            step_hosts: names(&["my-step.test"]),
+        });
+        policy
+    }
+
+    fn evaluator(policy: PolicyBundle, known: Option<Arc<Blocklist>>) -> PolicyEvaluator {
+        let mut evaluator = PolicyEvaluator::new(policy);
+        evaluator.set_known_sites(known).expect("the named list");
+        evaluator
+    }
+
+    fn decide(evaluator: &PolicyEvaluator, name: &str, clock: ClockHealth) -> Decision {
+        let list = category_list();
+        evaluator.evaluate_domain_requiring_blocklist(name, &[], Some(&list.view()), clock)
+    }
+
+    fn gambling() -> Decision {
+        Decision::Deny(Why::CategoryDeny {
+            category: "gambling".to_owned(),
+        })
+    }
+
+    #[test]
+    fn each_place_in_the_order_decides_before_the_next() {
+        use Decision::{Allow, Deny};
+        for mode in [
+            UnlistedSitesMode::KnownSites,
+            UnlistedSitesMode::ApprovedOnly,
+        ] {
+            let known_site = match mode {
+                UnlistedSitesMode::KnownSites => Allow(Why::KnownSite),
+                UnlistedSitesMode::ApprovedOnly => Deny(Why::NotListed),
+            };
+            let evaluator = evaluator(policy(mode, None), Some(known_sites()));
+            for (name, expected) in [
+                // A denial by name wins over the starter set, the list and the helper hosts.
+                ("time.google.com", Deny(Why::ExplicitDeny)),
+                ("denied.test", Deny(Why::ExplicitDeny)),
+                ("denied-part.test", Deny(Why::ExplicitDeny)),
+                // An approval wins over a denied category.
+                ("approved.test", Allow(Why::ExplicitAllow)),
+                ("allowed.bets.test", Allow(Why::ExplicitAllow)),
+                // A denied category wins over the list and the helper hosts.
+                ("bets.test", gambling()),
+                ("bets-part.test", gambling()),
+                ("deb.debian.org", Allow(Why::StarterSite)),
+                ("988lifeline.org", Allow(Why::StarterSite)),
+                ("known.test", known_site.clone()),
+                ("WWW.Known.test.", known_site),
+                ("part.test", Allow(Why::HelperHost)),
+                ("step.test", Allow(Why::HelperHost)),
+                ("updates.test", Allow(Why::HelperHost)),
+                // A host below a known site that only delivers parts is still a helper.
+                ("img.known.test", Allow(Why::HelperHost)),
+                ("my-part.test", Allow(Why::HelperHost)),
+                ("My-Step.test.", Allow(Why::HelperHost)),
+                ("www.my-step.test", Deny(Why::NotListed)),
+                ("other.test", Deny(Why::NotListed)),
+                ("undecided.test", Deny(Why::NotListed)),
+                ("", Deny(Why::NotListed)),
+            ] {
+                assert_eq!(decide(&evaluator, name, AFTER), expected, "{mode:?} {name}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_grant_comes_first() {
+        let policy = policy(UnlistedSitesMode::ApprovedOnly, None);
+        let grant = UnlockGrant {
+            grant_id: "grt".to_owned(),
+            device_id: "dev".to_owned(),
+            issued_by_moderator_id: "mod".to_owned(),
+            scope: GrantScope::AllowDomain("undecided.test".to_owned()),
+            reason: String::new(),
+            not_before: STARTS_AT,
+            expires_at: STARTS_AT + 60,
+            single_use: false,
+        };
+        let evaluator = evaluator(policy, None).with_grants(vec![grant]);
+        let granted = Decision::Allow(Why::ActiveGrant {
+            grant_id: "grt".to_owned(),
+        });
+        assert_eq!(decide(&evaluator, "undecided.test", AFTER), granted);
+        assert!(decide(&evaluator, "another.test", AFTER).is_denied());
+        assert!(decide(&evaluator, "undecided.test", UNKNOWN).is_denied());
+    }
+
+    #[test]
+    fn blocking_starts_on_time_and_at_once_when_the_clock_is_unknown() {
+        let policy = policy(UnlistedSitesMode::KnownSites, Some(STARTS_AT));
+        let too_early = ClockHealth::Verified {
+            trusted_now: policy.not_before - 1,
+        };
+        let mut trusting = policy.clone();
+        trusting.enforcement.fail_closed_on_clock_tamper = false;
+        for known in [Some(known_sites()), None] {
+            // A missing list is reported in the learning week too.
+            let (learning, blocked) = match known {
+                Some(_) => (Why::LearningWeek, Why::NotListed),
+                None => (Why::KnownSitesMissing, Why::KnownSitesMissing),
+            };
+            let (learning, blocked) = (Decision::Allow(learning), Decision::Deny(blocked));
+            let evaluator = evaluator(policy.clone(), known.clone());
+            let name = "undecided.test";
+            assert_eq!(decide(&evaluator, name, BEFORE), learning);
+            for clock in [AFTER, UNKNOWN, too_early] {
+                assert_eq!(decide(&evaluator, name, clock), blocked, "{clock:?}");
+            }
+            // The switch that lets grants work with a wrong clock does not bring the learning week back.
+            let mut trusting = PolicyEvaluator::new(trusting.clone());
+            trusting.set_known_sites(known).expect("the named list");
+            assert_eq!(decide(&trusting, name, UNKNOWN), blocked);
+
+            // What is blocked by name or category stays blocked in the learning week.
+            for name in ["denied.test", "bets.test", "bets-part.test"] {
+                assert!(decide(&evaluator, name, BEFORE).is_denied(), "{name}");
+            }
+        }
+        // A name that will stay open is not one to go through after the week.
+        let evaluator = evaluator(policy, Some(known_sites()));
+        for name in ["known.test", "my-part.test", "deb.debian.org"] {
+            let before = decide(&evaluator, name, BEFORE);
+            assert_eq!(before, decide(&evaluator, name, AFTER), "{name}");
+        }
+    }
+
+    #[test]
+    fn without_the_list_of_known_sites_only_rules_for_names_and_the_starter_set_open_anything() {
+        let missing = Decision::Deny(Why::KnownSitesMissing);
+        assert_eq!(
+            Why::KnownSitesMissing.tamper_signal(),
+            Why::BlocklistMissing.tamper_signal()
+        );
+        for mode in [
+            UnlistedSitesMode::KnownSites,
+            UnlistedSitesMode::ApprovedOnly,
+        ] {
+            let policy = policy(mode, None);
+            let mut other_list = PolicyEvaluator::new(policy.clone());
+            other_list.set_known_sites(Some(known_sites())).expect("ok");
+            assert!(matches!(
+                other_list.set_known_sites(Some(category_list())),
+                Err(BlocklistError::BundleDigestMismatch { .. })
+            ));
+            for evaluator in [PolicyEvaluator::new(policy), other_list] {
+                for name in ["known.test", "part.test", "my-part.test", "undecided.test"] {
+                    assert_eq!(decide(&evaluator, name, AFTER), missing, "{name}");
+                }
+                for name in ["approved.test", "988lifeline.org", "deb.debian.org"] {
+                    assert!(decide(&evaluator, name, AFTER).is_allowed(), "{name}");
+                }
+                assert_eq!(decide(&evaluator, "bets.test", AFTER), gambling());
+            }
+        }
+    }
+
+    #[test]
+    fn without_the_category_list_only_rules_for_names_and_places_to_get_help_open_anything() {
+        let evaluator = evaluator(
+            policy(UnlistedSitesMode::KnownSites, Some(STARTS_AT)),
+            Some(known_sites()),
+        );
+        let missing = Why::BlocklistMissing;
+        for clock in [BEFORE, AFTER, UNKNOWN] {
+            for (name, expected) in [
+                ("988lifeline.org", Decision::Allow(missing.clone())),
+                ("approved.test", Decision::Allow(Why::ExplicitAllow)),
+                ("denied.test", Decision::Deny(Why::ExplicitDeny)),
+                ("known.test", Decision::Deny(missing.clone())),
+                ("my-part.test", Decision::Deny(missing.clone())),
+                ("deb.debian.org", Decision::Deny(missing.clone())),
+                ("undecided.test", Decision::Deny(missing.clone())),
+            ] {
+                // Also through the ways to call the evaluator that let a missing list pass in other policies.
+                for decision in [
+                    evaluator.evaluate_domain(name, &[], clock),
+                    evaluator.evaluate_domain_with_blocklist(name, &[], None, clock),
+                    evaluator.evaluate_domain_requiring_blocklist(name, &[], None, clock),
+                    evaluator.evaluate_alias_requiring_blocklist(name, name, &[], None, clock),
+                    evaluator
+                        .evaluate_domain_with_blocklist_bytes(name, name, &[], None, clock)
+                        .expect("no list to parse"),
+                ] {
+                    assert_eq!(decision, expected, "{name} {clock:?}");
+                }
+            }
+            let damaged = |name| {
+                evaluator.evaluate_domain_with_blocklist_bytes(name, name, &[], Some(b"x"), clock)
+            };
+            assert_eq!(
+                damaged("988lifeline.org").ok(),
+                Some(Decision::Allow(missing.clone()))
+            );
+            assert!(damaged("known.test").is_err());
+        }
+    }
+
+    #[test]
+    fn an_unlisted_name_is_blocked_through_every_way_to_call_the_evaluator() {
+        let list = category_list();
+        let view = list.view();
+        for mode in [
+            UnlistedSitesMode::KnownSites,
+            UnlistedSitesMode::ApprovedOnly,
+        ] {
+            for known in [Some(known_sites()), None] {
+                let mut policy = policy(mode, None);
+                // With no list to wait for, only `unlisted_sites` can block the name.
+                policy.categories.deny.clear();
+                let evaluator = evaluator(policy, known);
+                let name = "undecided.test";
+                for list in [Some(&view), None] {
+                    for decision in [
+                        evaluator.evaluate_domain(name, &[], AFTER),
+                        evaluator.evaluate_domain_with_blocklist(name, &[], list, AFTER),
+                        evaluator.evaluate_domain_requiring_blocklist(name, &[], list, AFTER),
+                        evaluator.evaluate_alias_requiring_blocklist(name, name, &[], list, AFTER),
+                    ] {
+                        assert!(decision.is_denied(), "{decision:?}");
+                    }
+                }
+                let bytes =
+                    evaluator.evaluate_domain_with_blocklist_bytes(name, name, &[], None, AFTER);
+                assert!(bytes.expect("no list to parse").is_denied());
+            }
+        }
+    }
+
+    /// The decision about `answer` in both modes, with `safesearch` strict for Google, off for Bing and moderate for
+    /// `YouTube`, after `edit`. `sites` are known sites.
+    fn answer(name: &str, sites: &[&str], edit: impl Fn(&mut PolicyBundle)) -> [Decision; 2] {
+        let rules: Vec<_> = sites.iter().map(|&s| (s, CATEGORY_KNOWN_SITE)).collect();
+        let known = list(&rules);
+        [
+            UnlistedSitesMode::KnownSites,
+            UnlistedSitesMode::ApprovedOnly,
+        ]
+        .map(|mode| {
+            let mut policy = policy(mode, None);
+            policy.safesearch.google = SafeSearchLevel::Strict;
+            policy.safesearch.bing = SafeSearchLevel::Off;
+            policy.safesearch.duckduckgo = SafeSearchLevel::Off;
+            policy.safesearch.youtube = SafeSearchLevel::Moderate;
+            let section = policy.unlisted_sites.as_mut().expect("section");
+            section.list_sha256 = known.view().payload_sha256_hex();
+            edit(&mut policy);
+            decide(&evaluator(policy, Some(known.clone())), name, AFTER)
+        })
+    }
+
+    #[test]
+    fn a_safesearch_answer_opens_only_with_an_open_domain_that_gets_it() {
+        const GOOGLE: &str = "forcesafesearch.google.com";
+        let (open, closed) = (
+            Decision::Allow(Why::HelperHost),
+            Decision::Deny(Why::NotListed),
+        );
+        let both = |decision: &Decision| [decision.clone(), decision.clone()];
+        let approve = |site: &'static str| {
+            move |policy: &mut PolicyBundle| policy.domains.allow.push(site.to_owned())
+        };
+
+        // Nobody opened the search engine.
+        assert_eq!(answer(GOOGLE, &["other.test"], |_| {}), both(&closed));
+        // A known site counts in the mode that opens known sites, and an approval in both.
+        assert_eq!(
+            answer(GOOGLE, &["www.google.com"], |_| {}),
+            [open.clone(), closed.clone()]
+        );
+        assert_eq!(
+            answer(GOOGLE, &["other.test"], approve("google.de")),
+            both(&open)
+        );
+
+        // The level has to be the one that gives the name.
+        let youtube = approve("www.youtube.com");
+        for (name, expected) in [
+            ("restrictmoderate.youtube.com", &open),
+            ("restrict.youtube.com", &closed),
+        ] {
+            assert_eq!(
+                answer(name, &["other.test"], youtube),
+                both(expected),
+                "{name}"
+            );
+        }
+        assert_eq!(
+            answer("strict.bing.com", &["other.test"], approve("bing.com")),
+            both(&closed)
+        );
+        // Pixabay has no level of its own and follows the search engines.
+        let pixabay = "safesearch.pixabay.com";
+        assert_eq!(
+            answer(pixabay, &["other.test"], approve("pixabay.com")),
+            both(&open)
+        );
+        let all_off = |policy: &mut PolicyBundle| {
+            policy.domains.allow.push("pixabay.com".to_owned());
+            policy.safesearch.google = SafeSearchLevel::Off;
+        };
+        assert_eq!(answer(pixabay, &["other.test"], all_off), both(&closed));
+
+        // A denial of the domain closes the name, also if the list covers both.
+        let deny = |policy: &mut PolicyBundle| {
+            policy
+                .domains
+                .deny
+                .extend(["bing.com", "www.bing.com"].map(str::to_owned));
+            policy.safesearch.bing = SafeSearchLevel::Strict;
+        };
+        assert_eq!(
+            answer("strict.bing.com", &["*.bing.com"], deny),
+            both(&closed)
+        );
+        // One that names it wins, and so does an approval that names it.
+        let named = |policy: &mut PolicyBundle| {
+            approve("google.com")(policy);
+            policy.domains.deny.push(GOOGLE.to_owned());
+        };
+        assert_eq!(
+            answer(GOOGLE, &["other.test"], named),
+            both(&Decision::Deny(Why::ExplicitDeny))
+        );
+        assert_eq!(
+            answer(GOOGLE, &["other.test"], approve(GOOGLE)),
+            both(&Decision::Allow(Why::ExplicitAllow))
+        );
+    }
+
+    #[test]
+    fn a_safesearch_answer_follows_grants_categories_and_missing_lists() {
+        const GOOGLE: &str = "forcesafesearch.google.com";
+        let mut policy = policy(UnlistedSitesMode::ApprovedOnly, None);
+        policy.safesearch.google = SafeSearchLevel::Strict;
+        let grant = UnlockGrant {
+            grant_id: "grt".to_owned(),
+            device_id: "dev".to_owned(),
+            issued_by_moderator_id: "mod".to_owned(),
+            scope: GrantScope::AllowDomain("www.google.com".to_owned()),
+            reason: String::new(),
+            not_before: STARTS_AT,
+            expires_at: STARTS_AT + 60,
+            single_use: false,
+        };
+        // Neither a grant nor an approval needs the list of known sites.
+        for known in [Some(known_sites()), None] {
+            let granted = evaluator(policy.clone(), known.clone()).with_grants(vec![grant.clone()]);
+            assert_eq!(
+                decide(&granted, GOOGLE, AFTER),
+                Decision::Allow(Why::HelperHost)
+            );
+            assert!(decide(&granted, GOOGLE, UNKNOWN).is_denied());
+            assert!(decide(&evaluator(policy.clone(), known), GOOGLE, AFTER).is_denied());
+        }
+
+        // A category that blocks every domain of the search engine closes the name too.
+        let engines: Vec<_> = SafeSearchMap::bundled().providers()["google"]
+            .domains
+            .iter()
+            .map(|domain| (domain.clone(), "gambling"))
+            .collect();
+        let rules: Vec<_> = engines
+            .iter()
+            .map(|(name, cat)| (name.as_str(), *cat))
+            .collect();
+        let denied = list(&rules);
+        let known = list(&[("*.google.com", CATEGORY_KNOWN_SITE)]);
+        let section = policy.unlisted_sites.as_mut().expect("section");
+        section.mode = UnlistedSitesMode::KnownSites;
+        section.list_sha256 = known.view().payload_sha256_hex();
+        let evaluator = evaluator(policy, Some(known));
+        let with = |list: &Blocklist| {
+            evaluator.evaluate_domain_requiring_blocklist(GOOGLE, &[], Some(&list.view()), AFTER)
+        };
+        assert_eq!(with(&denied), Decision::Deny(Why::NotListed));
+        assert_eq!(with(&category_list()), Decision::Allow(Why::HelperHost));
+    }
+
+    #[test]
+    fn an_alias_is_blocked_by_name_and_category_but_not_for_being_unlisted() {
+        let list = category_list();
+        let view = list.view();
+        for known in [Some(known_sites()), None] {
+            let evaluator = evaluator(policy(UnlistedSitesMode::ApprovedOnly, None), known);
+            let alias = |asked, target, list| {
+                evaluator.evaluate_alias_requiring_blocklist(asked, target, &[], list, AFTER)
+            };
+            let (site, edge) = ("approved.test", "edge.delivery.test");
+            assert!(alias(site, edge, Some(&view)).is_allowed());
+            assert_eq!(
+                alias(site, "denied.test", Some(&view)),
+                Decision::Deny(Why::ExplicitDeny)
+            );
+            assert_eq!(alias(site, "www.bets.test", Some(&view)), gambling());
+            assert_eq!(
+                alias(site, edge, None),
+                Decision::Deny(Why::BlocklistMissing)
+            );
+            assert_eq!(
+                alias("988lifeline.org", edge, None),
+                Decision::Allow(Why::BlocklistMissing)
+            );
+            // The same name in another spelling, or no name at all, does not make it an alias.
+            for asked in ["Edge.Delivery.test.", ""] {
+                assert!(alias(asked, edge, Some(&view)).is_denied(), "{asked}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_policy_without_the_section_allows_what_nothing_decides() {
+        let mut policy = policy(UnlistedSitesMode::KnownSites, None);
+        policy.unlisted_sites = None;
+        let evaluator = evaluator(policy, Some(known_sites()));
+        for name in ["undecided.test", "known.test", "deb.debian.org"] {
+            for clock in [AFTER, UNKNOWN] {
+                assert_eq!(
+                    decide(&evaluator, name, clock),
+                    Decision::Allow(Why::DefaultAllow)
+                );
+            }
+        }
+        assert_eq!(
+            evaluator.evaluate_domain("undecided.test", &[], AFTER),
+            Decision::Allow(Why::DefaultAllow)
+        );
     }
 }

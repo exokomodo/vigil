@@ -83,7 +83,10 @@ Domain decisions are evaluated in this order by `PolicyEvaluator`:
 2. An explicit deny blocks.
 3. An explicit allow permits.
 4. A denied category blocks.
-5. Everything else is allowed.
+5. Everything else is allowed, unless the policy has [`unlisted_sites`](#order-with-unlisted-sites).
+
+A caller that says so also blocks what steps 1 to 4 leave open while a category list that the policy relies on cannot be
+used. Places to get help stay open then.
 
 ### Image and video search
 
@@ -146,7 +149,7 @@ what feeds it.
 ### Unlisted sites
 
 `unlisted_sites` is an optional section that blocks every site that is neither known nor approved (#281). **Only the
-format exists.** No device, server route, C function or browser extension accepts a policy with it. Each refuses it and
+format and the order of decisions exist.** No device, server route, C function or browser extension accepts a policy with it. Each refuses it and
 keeps the rules it has. `vigilctl compare-policies` reads it, and `vigilctl sign-policy` does not sign it.
 
 | Field | Meaning | Bounds |
@@ -163,6 +166,31 @@ these bounds. Unlike those of app limits, they are part of verifying the policy,
 depend on nothing that a release changes, and must never get stricter, so that a signed policy stays valid. Whoever signs
 or publishes has to keep to one more rule, in `check_policy_limits`: a helper host is a name that a public website can
 have, and not one such as `printer.lan` or `co.uk`.
+
+#### Order with unlisted sites
+
+No client gets this far yet, because each refuses the policy. With the section, `PolicyEvaluator` goes on after step 4
+like this:
+
+1. If the policy relies on a category list that cannot be used, everything is blocked except places to get help.
+2. A name that SafeSearch answers with, such as `forcesafesearch.google.com`, is allowed (`HelperHost`) if the policy
+   makes SafeSearch give that answer for a domain that is itself open, by a grant, an approval or the list of known
+   sites. Otherwise it goes on to 4 or 7, whatever the list says about it.
+3. A name in the built-in starter set is allowed (`crates/vigil-core/src/starter_sites.rs`): time, certificate checks,
+   system updates and places to get help.
+4. If the list that `list_sha256` names cannot be used, the rest is blocked (`KnownSitesMissing`).
+5. A host that the list has as `page-part`, `page-step` or `system`, or that `part_hosts` or `step_hosts` names, is
+   allowed (`HelperHost`). It is not meant to open as a page. That holds also if the list has the name as a site too.
+6. With `known_sites`, a name that the list has as `known-site` is allowed (`KnownSite`).
+7. Everything else is blocked (`NotListed`).
+
+Until `starts_at`, what 7 would block is allowed as `LearningWeek`, and what 4 would block is allowed with the same
+reason, `KnownSitesMissing`, so that the missing list is still reported. A clock that is not trusted, or a time before
+`not_before`, counts as after `starts_at`. An alias (CNAME) that an allowed name leads to is checked by the grants, the
+denials, the denied categories and 1, but never blocked by 4 or 7. A caller hands over the list of known sites with
+`PolicyEvaluator::set_known_sites`, which refuses one with another digest. A caller that hands over none gets "blocked".
+
+#### Signing it
 
 A client from before the section would accept a signature under `v1` and ignore the section, and so allow every site.
 Therefore:
