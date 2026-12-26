@@ -269,8 +269,9 @@ check/spelling: node_modules/.package-lock.json ## Check spelling in Markdown an
 	npm run --silent check:spelling
 
 .PHONY: check/markdown
-check/markdown: node_modules/.package-lock.json ## Lint the Markdown files
+check/markdown: node_modules/.package-lock.json ## Lint the Markdown files and check that feature IDs are unique
 	npm run --silent check:markdown
+	scripts/check-feature-ids.bash
 
 .PHONY: fix/markdown
 fix/markdown: node_modules/.package-lock.json ## Apply safe Markdown lint fixes

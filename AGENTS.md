@@ -79,7 +79,7 @@ these matter day to day.
 | `make check/fast` | rustfmt on staged Rust files, and type checks when TypeScript is staged. The pre-commit hook runs it |
 | `make fix` | Safe clippy fixes, then `cargo fmt` |
 | `make check/spelling` | Spelling in Markdown and the TypeScript sources |
-| `make check/markdown` | Markdown lint (`make fix/markdown` applies the safe fixes) |
+| `make check/markdown` | Markdown lint, and unique feature IDs (`make fix/markdown` applies the safe fixes) |
 | `make test` | Unit, documentation, web console, browser extension and integration tests, without the Swift ones |
 | `make test/unit/rust` | Workspace unit and documentation tests |
 | `make test/integration` | The `tests/` directories of the crates |

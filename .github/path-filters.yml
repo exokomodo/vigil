@@ -47,6 +47,7 @@ text:
   - cspell.json
   - .markdownlint.yaml
   - .markdownlint-cli2.yaml
+  - scripts/check-feature-ids.bash
   - "**/*.md"
   - web/src/**
   - browser-ext/src/**
