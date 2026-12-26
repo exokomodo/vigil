@@ -117,6 +117,7 @@ private class VigilAndroidFacts(private val context: Context) : VigilDeviceFacts
         tunnelRunning = VigilVpnService.isTunnelRunning(),
         lockedDown = measured { VigilVpnService.isLockedDown() },
         deviceOwnerLocks = measured { VigilDeviceAdminReceiver.areTier2LocksInPlace(context) },
+        dnsAnswers = VigilVpnService.dnsHealth.answers(),
     )
 
     /** `null` when Android does not say. */

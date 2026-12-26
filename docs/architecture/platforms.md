@@ -9,7 +9,7 @@ guide describes more than this page, this page reflects what the code does today
 | Linux | Working client: DNS proxy, `nftables`, heartbeats |
 | macOS | Network extension shims, posture checks and profile generators. No complete client |
 | Windows | Rule compiler and policy templates. No native enforcement backend |
-| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, policy sync and grants. No traffic forwarding. Tried in an emulator, never on a phone |
+| Android | Device Owner, VPN and accessibility shims, enrollment, heartbeats, policy sync, grants and answers to allowed DNS queries. No forwarding of other traffic, so no internet. Tried in an emulator, never on a phone |
 | iOS and iPadOS | Screen Time and packet tunnel shims, plus MDM on the server. No enrollment, heartbeat or policy sync |
 | Browser extension | Working URL and search filter, configured by managed browser policy |
 
@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, policy sync, grants, the decisions, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, policy sync, grants, the decisions, DNS lookups against servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -78,7 +78,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | --- | --- |
 | `vigil_ffi_verify_policy` | Check a signed policy, its version, and the user and device it names |
 | `vigil_ffi_validate_moderator_key` | Check a moderator public key before it is pinned |
-| `vigil_ffi_evaluate_dns_packet` | Decide on a DNS query or response |
+| `vigil_ffi_evaluate_dns_packet` | Decide on a DNS query or response. For an allowed query, say what to send to a DNS server. With the query, check what came back and build the answer |
 | `vigil_ffi_evaluate_sni` | Decide on a TLS or QUIC connection |
 | `vigil_ffi_evaluate_url` | Decide on a URL |
 | `vigil_ffi_evaluate_blocklist` | Look up a domain in a compiled blocklist |
@@ -586,7 +586,7 @@ cargo build --release -p vigil-daemon
 
 - `VigilDeviceAdminReceiver.kt` applies Device Owner locks: always-on VPN with lockdown, uninstall block,
   and restrictions on safe boot, debugging, private DNS, VPN settings, clock changes and new users.
-- `VigilVpnService.kt` reads packets and asks Rust about DNS and connections.
+- `VigilVpnService.kt` reads packets and asks Rust about DNS and connections. `VigilDnsForwarder.kt` gets the answers to allowed DNS queries.
 - `VigilAccessibilityGuard.kt` watches for visits to sensitive settings screens. It does not read
   on-screen content (#57).
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
@@ -613,7 +613,7 @@ the [gap ledger](./server.md#gap-ledger) records that. One below a minute never 
 | Health flag | What the app reports |
 | --- | --- |
 | `network_filter_active` | True if the VPN service reads from its tunnel, has a verified policy, and Android says that the VPN is always on and blocks what goes around it |
-| `dns_proxy_active` | False if there is no tunnel or no policy. Otherwise left out, because nothing measures whether a DNS query gets an answer. The server therefore shows the device as `unknown` at best |
+| `dns_proxy_active` | False if there is no tunnel or no policy, or if the last three DNS queries or more got no answer. True if an app got an answer in the last 10 minutes, also "this name is blocked". Left out if no app asked in that time, so the server then shows the device as `unknown` |
 | `device_owner_or_mdm_active` | True if the app is Device Owner and Android has each of the locks |
 | `clock_verified` | Decided by Rust, as on Linux |
 
@@ -645,6 +645,23 @@ on disk before the grant opens anything. If it cannot be saved, or the saved use
 Grants are not saved. After a restart they apply again from the first heartbeat on, except those that are used up. A pause
 opens sites. Heartbeats, events and counters go on during it, and ways around the filter stay blocked.
 
+**DNS.** Lookups of the apps go to Vigil's own address in the tunnel, over IPv4 or IPv6. A lookup that an app sends to another DNS
+server over UDP is answered the same way, and never reaches that server.
+
+1. Rust decides on the query. A blocked name is answered at once. An allowed one goes to the DNS servers of the network that the
+   phone uses, whatever address they have. Only a standard query with one question is sent.
+2. Only a packet from the server that was asked, with the same ID and the same question, counts as the answer. Others are ignored.
+   An answer that was cut is fetched again over TCP.
+3. Rust decides on the query once more, with the rules of that moment, and checks the answer as on Linux: names that it leads to,
+   and the key for a hidden site name (ECH). A SafeSearch name gets the addresses of the safe version, because Android does not
+   look those up itself.
+4. An answer that cannot be checked is dropped. The app gets none.
+
+A server has 2 seconds, and a lookup 5 in all. Then the next server is asked, over the network that the phone uses by then. 64
+lookups can be under way, and more are dropped. Failures go to the system log only, at most one line a minute, without the name
+of the site. The DNS server can be a public one that the policy blocks for apps, such as when a home router names it. Vigil
+still checks each query and each answer, and the block for the apps stays. The lookups are not encrypted, as on Linux.
+
 **Known limits today.**
 
 - Rust verifies the stored policy again at each start. Without a policy the VPN service drops all packets and reports it.
@@ -657,7 +674,9 @@ opens sites. Heartbeats, events and counters go on during it, and ways around th
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
 - Device Owner locks are applied only when a moderator key is pinned. Without one the app applies none and reports
   it. Only QR provisioning delivers a key, so a device set up with `adb` alone gets no locks.
-- The VPN service answers blocked DNS queries but has no code to forward allowed traffic.
+- **A phone with the app still has no internet.** Names are found, but the connection that follows is dropped, because nothing
+  forwards traffic other than DNS yet (#269).
+- DNS over TCP to the tunnel is not answered. An answer longer than 4,096 bytes is dropped.
 - Tamper events wait in a local preferences file for the next heartbeat, also severe ones. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
   repeat within the same second, are written asynchronously. What Rust flags with a decision, such as names that are blocked because a list is missing, goes out at once the first

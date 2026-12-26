@@ -64,7 +64,7 @@ the crate named in the section heading.
 | F-043 | macOS network filtering | Partial | `shims/apple/Sources/VigilAppleShims/`. Never receives a policy, and blocks all traffic without one |
 | F-044 | Windows filtering | Partial | `crates/vigil-daemon/src/windows.rs`. Native backend is a placeholder |
 | F-045 | Android Device Owner locks | Partial | `VigilDeviceAdminReceiver.kt`. Needs a pinned moderator key, which Rust checks first, and a key in the Android Keystore. No release |
-| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy, and [fetches newer ones, their category lists and grants](platforms.md#android). The decisions are in `VigilDecisions.kt`. No traffic forwarding |
+| F-046 | Android VPN filtering | Partial | `VigilVpnService.kt`. Accepts only a signed policy, and [fetches newer ones, their category lists and grants](platforms.md#android). The decisions are in `VigilDecisions.kt`. `VigilDnsForwarder.kt` [answers allowed DNS queries](platforms.md#android). Nothing forwards other traffic, so the phone has no internet |
 | F-149 | Android enrollment and heartbeats | Partial | `VigilDeviceClient.kt`, `VigilHeartbeatReceiver.kt`, `VigilLists.kt`. [Enrolls with the QR code, sends signed heartbeats](platforms.md#android) with measured health and queued events, and fetches newer policies and grants. Tested on a computer against the real `vigil-ffi`. Tried by hand in an emulator, never on a phone |
 | F-047 | iOS Screen Time shields | Partial | `VigilFamilyControlsBridge.swift`. Only adds shields. No curfews, no release and no app around it |
 | F-048 | iOS packet tunnel filtering | Partial | `VigilPacketTunnelProvider.swift`. No policy sync or traffic forwarding |

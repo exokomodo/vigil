@@ -402,7 +402,9 @@ field EvaluateDnsRequest.domain_categories: Vec<String>
 field EvaluateDnsRequest.lists_blk_b64: Option<String>
 field EvaluateDnsRequest.lists_blk_path: Option<PathBuf>
 field EvaluateDnsRequest.packet_b64: String
+field EvaluateDnsRequest.query_b64: Option<String>
 field EvaluateDnsResponse.action: String
+field EvaluateDnsResponse.forward_packet_b64: Option<String>
 field EvaluateDnsResponse.queried_domain: Option<String>
 field EvaluateDnsResponse.reason: String
 field EvaluateDnsResponse.response_packet_b64: Option<String>

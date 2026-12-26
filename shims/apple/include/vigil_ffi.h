@@ -50,7 +50,12 @@ char *vigil_ffi_validate_moderator_key(const char *request_json);
  * same reason and tamper_kind.
  * lists_blk_path can name a file with the list instead. A list is too large to pass along each time. The last file that
  * was read stays in memory, up to 64 MiB, and is used again only for the digest that it was checked against.
- * Request JSON: { policy, grants?, grant_uses?, packet_b64, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
+ * An allowed or rewritten query that may go to a DNS server has forward_packet_b64: send exactly that, and nothing when it
+ * is null. Then pass the original query as query_b64 along with each packet that comes back. The action is then:
+ * "allow", "strip_ech" or "block", and response_packet_b64 is the whole answer to give; "ignore" for a packet that does
+ * not answer the query, so keep waiting; "retry_tcp" for an answer that was cut, so ask the same server over TCP. The
+ * query is decided on again, so a policy that changed meanwhile counts.
+ * Request JSON: { policy, grants?, grant_uses?, packet_b64, query_b64?, domain_categories?, lists_blk_b64?, lists_blk_path?, trusted_now, clock_tampered? }
  */
 char *vigil_ffi_evaluate_dns_packet(const char *request_json);
 

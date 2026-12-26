@@ -3,19 +3,30 @@
 // Razor-thin Android Always-On Lockdown `VpnService`.
 // Reads raw IPv4/IPv6 TUN packets, extracts L4 UDP/TCP payload + endpoint metadata,
 // delegates 100% of DNS, SNI, QUIC, `lists.blk`, and anti-bypass decisions to Rust
-// (`VigilNative`), writes synthetic NXDOMAIN / SafeSearch DNS answers back to TUN,
+// (`VigilNative`), writes DNS answers back to TUN (`VigilDnsForwarder`),
 // and reports tamper/bypass telemetry without duplicating policy logic in Kotlin.
 
 package com.exokomodo.vigil
 
 import android.content.Context
 import android.content.Intent
+import android.net.ConnectivityManager
+import android.net.LinkProperties
+import android.net.Network
+import android.net.NetworkCapabilities
+import android.net.NetworkRequest
 import android.net.VpnService
+import android.os.Handler
+import android.os.Looper
 import android.os.ParcelFileDescriptor
-import android.util.Base64
+import android.os.SystemClock
+import android.util.Log
+import java.io.Closeable
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.net.DatagramSocket
 import java.net.InetAddress
+import java.net.Socket
 import java.util.concurrent.Executors
 import java.util.concurrent.TimeUnit
 import java.util.concurrent.atomic.AtomicBoolean
@@ -143,6 +154,56 @@ internal object VigilUnparsedPacketReporter {
     }
 }
 
+/**
+ * Notes in the system log that DNS queries got no answer. Rate-bounded by [VigilReportLimiter].
+ *
+ * It is no event. No `TamperEventKind` means "the DNS server does not answer", and each network outage causes this.
+ * `dns_proxy_active` tells the server.
+ */
+internal object VigilUpstreamFailureReporter {
+    private val limiter = VigilReportLimiter<Unit, Unit> { _, _, queries, reason ->
+        Log.w("VigilDns", "no answer: $reason (queries since the last report: $queries)")
+    }
+
+    fun report(reason: String) = limiter.report(Unit, Unit, reason)
+}
+
+/** Follows the network that carries the tunnel: the best one with internet that is not a VPN. */
+private class VigilUnderlyingNetwork(context: Context) : ConnectivityManager.NetworkCallback(), Closeable {
+    private class Path(val network: Network, override val dnsServers: List<InetAddress>) : VigilNetworkPath {
+        override fun bind(socket: DatagramSocket) = network.bindSocket(socket)
+        override fun bind(socket: Socket) = network.bindSocket(socket)
+    }
+
+    private val connectivity = context.getSystemService(ConnectivityManager::class.java)
+
+    @Volatile
+    private var current: Path? = null
+
+    val path: VigilNetworkPath? get() = current
+
+    init {
+        val request = NetworkRequest.Builder()
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+            .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
+            .build()
+        connectivity.registerBestMatchingNetworkCallback(request, this, Handler(Looper.getMainLooper()))
+    }
+
+    override fun onLinkPropertiesChanged(network: Network, properties: LinkProperties) {
+        current = Path(network, properties.dnsServers)
+    }
+
+    override fun onLost(network: Network) {
+        if (current?.network == network) current = null
+    }
+
+    override fun close() {
+        connectivity.unregisterNetworkCallback(this)
+        current = null
+    }
+}
+
 class VigilVpnService : VpnService() {
     private val running = AtomicBoolean(false)
     private val missingPolicyReported = AtomicBoolean(false)
@@ -151,6 +212,12 @@ class VigilVpnService : VpnService() {
         onError = { operation, message -> VigilFfiErrorReporter.report(this, operation, message) },
         onFinding = { VigilFindingReporter.report(this, it) },
     )
+
+    @Volatile
+    private var underlying: VigilUnderlyingNetwork? = null
+
+    @Volatile
+    private var dns: VigilDnsForwarder? = null
 
     @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
@@ -205,6 +272,7 @@ class VigilVpnService : VpnService() {
             .addAddress("fd00:7669:6769:6c::2", 128)
             .addRoute("::", 0)
             .addDnsServer("198.18.0.1")
+            .addDnsServer("fd00:7669:6769:6c::1")
             .setBlocking(true)
 
         // Exclude Vigil's own control-plane sockets from looping back into the TUN.
@@ -222,6 +290,9 @@ class VigilVpnService : VpnService() {
         }
         tunInterface = pfd
         missingPolicyReported.set(false)
+        dnsHealth.reset()
+        val network = VigilUnderlyingNetwork(this).also { underlying = it }
+        dns = VigilDnsForwarder(decisions, ::snapshot, network::path, dnsHealth, VigilUpstreamFailureReporter::report)
 
         readerThread = Thread({ pumpTunPackets(pfd) }, "vigil-tun-reader").apply {
             isDaemon = true
@@ -233,6 +304,10 @@ class VigilVpnService : VpnService() {
         running.set(false)
         runCatching { tunInterface?.close() }
         tunInterface = null
+        dns?.close()
+        dns = null
+        underlying?.close()
+        underlying = null
         readerThread?.interrupt()
         readerThread = null
     }
@@ -255,43 +330,37 @@ class VigilVpnService : VpnService() {
         }
     }
 
-    private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
+    /** What a decision goes by now, or `null` when the packet has to be dropped. Reports why. */
+    private fun snapshot(): VigilRuntimeState.Snapshot? {
         val snap = runCatching { VigilRuntimeState.snapshot() }.getOrElse {
             VigilFfiErrorReporter.report(this, VigilFfiOperation.CLOCK, it.javaClass.simpleName)
-            return
-        } ?: run {
-            if (missingPolicyReported.compareAndSet(false, true)) {
-                // The nearest kind that `TamperEventKind` knows: the filter's rules are not in place.
-                VigilTelemetryBridge.emit(
-                    context = this,
-                    kind = "FIREWALL_RULE_TAMPER",
-                    severity = "HIGH_TAMPER",
-                    detail = "VigilVpnService has no verified policy and is dropping traffic",
-                )
-            }
-            return
+            return null
         }
+        if (snap == null && missingPolicyReported.compareAndSet(false, true)) {
+            // The nearest kind that `TamperEventKind` knows: the filter's rules are not in place.
+            VigilTelemetryBridge.emit(
+                context = this,
+                kind = "FIREWALL_RULE_TAMPER",
+                severity = "HIGH_TAMPER",
+                detail = "VigilVpnService has no verified policy and is dropping traffic",
+            )
+        }
+        return snap
+    }
+
+    private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
+        val snap = snapshot() ?: return
         val parsed = parseIpTransport(packet) ?: run {
             // Dropped, fail closed.
             VigilUnparsedPacketReporter.report(this, packet)
             return
         }
 
-        // 1. UDP/53 DNS -> delegate 100% to `VigilNative.evaluateDnsPacket` (+ `lists.blk`).
+        // 1. UDP/53 DNS -> Rust decides, and what it allows gets an answer from the network's DNS server.
         if (parsed.isUdp && parsed.dstPort == 53 && parsed.payload.isNotEmpty()) {
-            val data = decisions.dns(snap, parsed.payload) ?: return
-            val action = data.optString("action", "block")
-            if (action == "block" || action == "rewrite_safesearch") {
-                val replyB64 = data.stringOrNull("response_packet_b64")
-                if (!replyB64.isNullOrEmpty()) {
-                    // An undecodable reply must not end the reader thread, and the tunnel with it.
-                    val dnsReply = runCatching { Base64.decode(replyB64, Base64.DEFAULT) }.getOrNull()
-                        ?: return
-                    val ipReply = buildIpv4UdpReply(parsed, dnsReply)
-                    if (ipReply != null) {
-                        runCatching { tunOut.write(ipReply) }
-                    }
-                }
+            dns?.answer(snap, parsed.payload) { answer ->
+                val reply = buildUdpReply(parsed, answer)
+                reply != null && runCatching { tunOut.write(reply) }.isSuccess
             }
             return
         }
@@ -306,6 +375,8 @@ class VigilVpnService : VpnService() {
         @Volatile
         private var live: VigilVpnService? = null
 
+        val dnsHealth = VigilDnsHealth { SystemClock.elapsedRealtime() }
+
         /** Whether there is a tunnel and a thread that reads from it. */
         fun isTunnelRunning(): Boolean =
             live?.let { it.running.get() && it.tunInterface != null && it.readerThread?.isAlive == true } == true
@@ -313,132 +384,4 @@ class VigilVpnService : VpnService() {
         /** Whether Android keeps this VPN on and blocks what goes around it. */
         fun isLockedDown(): Boolean = live?.let { it.isAlwaysOn && it.isLockdownEnabled } == true
     }
-
-    private data class ParsedIpPacket(
-        val version: Int,
-        val srcIpBytes: ByteArray,
-        val dstIpBytes: ByteArray,
-        val dstIp: String,
-        val srcPort: Int,
-        val dstPort: Int,
-        val isUdp: Boolean,
-        val payload: ByteArray,
-    )
-
-    private fun parseIpTransport(packet: ByteArray): ParsedIpPacket? {
-        if (packet.isEmpty()) return null
-        val version = (packet[0].toInt() ushr 4) and 0x0F
-
-        val proto: Int
-        val l4Offset: Int
-        val srcBytes: ByteArray
-        val dstBytes: ByteArray
-
-        when (version) {
-            4 -> {
-                if (packet.size < 20) return null
-                val ihl = (packet[0].toInt() and 0x0F) * 4
-                if (ihl < 20 || packet.size < ihl + 8) return null
-                proto = packet[9].toInt() and 0xFF
-                srcBytes = packet.copyOfRange(12, 16)
-                dstBytes = packet.copyOfRange(16, 20)
-                l4Offset = ihl
-            }
-            6 -> {
-                if (packet.size < 48) return null
-                proto = packet[6].toInt() and 0xFF
-                srcBytes = packet.copyOfRange(8, 24)
-                dstBytes = packet.copyOfRange(24, 40)
-                l4Offset = 40
-            }
-            else -> return null
-        }
-
-        val dstIp = runCatching { InetAddress.getByAddress(dstBytes).hostAddress }.getOrNull()
-            ?: return null
-
-        return when (proto) {
-            17 -> {
-                if (packet.size < l4Offset + 8) return null
-                val srcPort = readU16BE(packet, l4Offset)
-                val dstPort = readU16BE(packet, l4Offset + 2)
-                ParsedIpPacket(
-                    version = version,
-                    srcIpBytes = srcBytes,
-                    dstIpBytes = dstBytes,
-                    dstIp = dstIp,
-                    srcPort = srcPort,
-                    dstPort = dstPort,
-                    isUdp = true,
-                    payload = packet.copyOfRange(l4Offset + 8, packet.size),
-                )
-            }
-            6 -> {
-                if (packet.size < l4Offset + 20) return null
-                val srcPort = readU16BE(packet, l4Offset)
-                val dstPort = readU16BE(packet, l4Offset + 2)
-                val dataOffset = ((packet[l4Offset + 12].toInt() ushr 4) and 0x0F) * 4
-                if (dataOffset < 20 || packet.size < l4Offset + dataOffset) return null
-                ParsedIpPacket(
-                    version = version,
-                    srcIpBytes = srcBytes,
-                    dstIpBytes = dstBytes,
-                    dstIp = dstIp,
-                    srcPort = srcPort,
-                    dstPort = dstPort,
-                    isUdp = false,
-                    payload = packet.copyOfRange(l4Offset + dataOffset, packet.size),
-                )
-            }
-            else -> null
-        }
-    }
-
-    private fun buildIpv4UdpReply(query: ParsedIpPacket, udpPayload: ByteArray): ByteArray? {
-        if (query.version != 4 || query.srcIpBytes.size != 4 || query.dstIpBytes.size != 4) {
-            return null
-        }
-        val udpLen = 8 + udpPayload.size
-        val totalLen = 20 + udpLen
-        if (totalLen > 65_535) return null
-
-        val out = ByteArray(totalLen)
-        out[0] = 0x45
-        out[2] = ((totalLen ushr 8) and 0xFF).toByte()
-        out[3] = (totalLen and 0xFF).toByte()
-        out[8] = 64
-        out[9] = 17
-        System.arraycopy(query.dstIpBytes, 0, out, 12, 4)
-        System.arraycopy(query.srcIpBytes, 0, out, 16, 4)
-
-        val csum = ipv4Checksum(out, 20)
-        out[10] = ((csum ushr 8) and 0xFF).toByte()
-        out[11] = (csum and 0xFF).toByte()
-
-        out[20] = ((query.dstPort ushr 8) and 0xFF).toByte()
-        out[21] = (query.dstPort and 0xFF).toByte()
-        out[22] = ((query.srcPort ushr 8) and 0xFF).toByte()
-        out[23] = (query.srcPort and 0xFF).toByte()
-        out[24] = ((udpLen ushr 8) and 0xFF).toByte()
-        out[25] = (udpLen and 0xFF).toByte()
-        System.arraycopy(udpPayload, 0, out, 28, udpPayload.size)
-        return out
-    }
-
-    private fun ipv4Checksum(buf: ByteArray, headerLen: Int): Int {
-        var sum = 0
-        var i = 0
-        while (i < headerLen) {
-            val word = ((buf[i].toInt() and 0xFF) shl 8) or (buf[i + 1].toInt() and 0xFF)
-            sum += word
-            i += 2
-        }
-        while ((sum ushr 16) != 0) {
-            sum = (sum and 0xFFFF) + (sum ushr 16)
-        }
-        return sum.inv() and 0xFFFF
-    }
-
-    private fun readU16BE(buf: ByteArray, offset: Int): Int =
-        ((buf[offset].toInt() and 0xFF) shl 8) or (buf[offset + 1].toInt() and 0xFF)
 }

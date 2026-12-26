@@ -94,12 +94,17 @@ object VigilNative {
         return invokeJson(req.toString()) { lib.vigil_ffi_validate_moderator_key(it) }
     }
 
-    /** Evaluate a raw DNS wire-format query or response packet against policy + optional `lists.blk`. */
+    /**
+     * Evaluate a raw DNS wire-format query or response packet against policy + optional `lists.blk`.
+     *
+     * With [query], [packet] is what a DNS server sent back for it, and Rust checks that too.
+     */
     fun evaluateDnsPacket(
         policyJson: String,
         grantsJson: String = "[]",
         grantUsesJson: String? = null,
         packet: ByteArray,
+        query: ByteArray? = null,
         listPath: String? = null,
         trustedNow: Long,
         clockTampered: Boolean = false,
@@ -110,6 +115,7 @@ object VigilNative {
             .put("packet_b64", Base64.getEncoder().encodeToString(packet))
             .put("trusted_now", trustedNow)
             .put("clock_tampered", clockTampered)
+        req.putOpt("query_b64", query?.let(Base64.getEncoder()::encodeToString))
         req.putOpt("lists_blk_path", listPath)
         req.putOpt("grant_uses", grantUsesJson?.let(::JSONObject))
         return invokeJson(req.toString()) { lib.vigil_ffi_evaluate_dns_packet(it) }
