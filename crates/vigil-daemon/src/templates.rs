@@ -11,7 +11,7 @@ pub const SYSTEMD_UNIT_TEMPLATE: &str = include_str!("../templates/vigil-daemon.
 pub const POLKIT_RULE_TEMPLATE: &str = include_str!("../templates/50-vigil-lockdown.rules");
 
 /// The managed policy that every Chromium browser starts from: built-in DNS and `DoH` off, `SafeSearch`
-/// on, and no private or guest windows, where the extension does not run.
+/// on, no proxy, and no private or guest windows, where the extension does not run.
 const CHROMIUM_BASE_POLICY: &str = include_str!("../templates/chromium-doh-policy.json");
 
 /// A search engine that the address bar of a managed browser can be set to. Vigil forces the `SafeSearch` of
@@ -72,7 +72,8 @@ pub const CHROMIUM_BROWSERS: [ChromiumBrowser; 7] = [
         path: "/etc/brave/policies/managed/vigil.json",
         differences: r#"{ "TorDisabled": true, "BraveVPNDisabled": true }"#,
     },
-    // Edge has its own name for private windows.
+    // Edge has its own name for private windows. It has no policy for its VPN, which Microsoft does not offer
+    // on a managed device.
     ChromiumBrowser {
         kind: "edge",
         path: "/etc/opt/edge/policies/managed/vigil.json",
@@ -124,8 +125,8 @@ impl ChromiumBrowser {
     }
 }
 
-/// The managed policy of Firefox and of every browser built on it: `DoH` and the built-in VPN locked off,
-/// and no private windows.
+/// The managed policy of Firefox and of every browser built on it: `DoH`, proxies and the built-in VPN
+/// locked off, and no private windows.
 pub const FIREFOX_POLICY_TEMPLATE: &str = include_str!("../templates/firefox-policies.json");
 
 /// [`FIREFOX_POLICY_TEMPLATE`], with `search_engine` as the default one if there is one. Firefox lets the user
@@ -192,13 +193,25 @@ mod tests {
 
     #[test]
     fn every_chromium_browser_gets_the_whole_base_policy() {
+        let base: Map<String, Value> = serde_json::from_str(CHROMIUM_BASE_POLICY).expect("json");
         for browser in &CHROMIUM_BROWSERS {
             let policy = policy_of(browser.kind);
+            for (name, value) in &base {
+                let name = match (browser.kind, name.as_str()) {
+                    ("edge", "IncognitoModeAvailability") => "InPrivateModeAvailability",
+                    (_, name) => name,
+                };
+                assert_eq!(policy.get(name), Some(value), "{name} of {browser:?}");
+            }
             assert_eq!(policy["DnsOverHttpsMode"], "off", "{browser:?}");
             assert_eq!(policy["BuiltInDnsClientEnabled"], false, "{browser:?}");
             assert_eq!(policy["ForceGoogleSafeSearch"], true, "{browser:?}");
             assert_eq!(policy["ForceYouTubeRestrict"], 1, "{browser:?}");
             assert_eq!(policy["BrowserGuestModeEnabled"], false, "{browser:?}");
+            assert_eq!(
+                policy["ProxySettings"]["ProxyMode"], "direct",
+                "{browser:?}"
+            );
             let private_windows = match browser.kind {
                 "edge" => "InPrivateModeAvailability",
                 _ => "IncognitoModeAvailability",
@@ -219,11 +232,12 @@ mod tests {
     }
 
     #[test]
-    fn firefox_browsers_lose_encrypted_dns_the_vpn_and_private_windows() {
+    fn firefox_browsers_lose_encrypted_dns_proxies_the_vpn_and_private_windows() {
         let policy: Value = serde_json::from_str(FIREFOX_POLICY_TEMPLATE).expect("json");
         let policies = &policy["policies"];
         assert_eq!(policies["DNSOverHTTPS"]["Enabled"], false);
         assert_eq!(policies["DNSOverHTTPS"]["Locked"], true);
+        assert_eq!(policies["Proxy"], json!({ "Mode": "none", "Locked": true }));
         assert_eq!(policies["IPProtectionAvailable"], false);
         assert_eq!(policies["DisablePrivateBrowsing"], true);
     }

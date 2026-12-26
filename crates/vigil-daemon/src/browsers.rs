@@ -507,6 +507,8 @@ mod tests {
         device.write(path, &text(&policy));
         device.write(&other, r#"{ "TorDisabled": false }"#);
         assert_eq!(device.problem("Brave"), Some(SettingsChanged));
+        device.write(&other, r#"{ "ProxySettings": { "ProxyMode": "system" } }"#);
+        assert_eq!(device.problem("Brave"), Some(SettingsChanged));
         device.write(&other, r#"{ "HomepageLocation": "http://fine.test" }"#);
         assert_eq!(device.problem("Brave"), None);
         device.write(&other, "not json");
@@ -534,9 +536,16 @@ mod tests {
         policy["policies"]["ExtensionSettings"] = serde_json::json!({ "*": {} });
         device.write(path, &policy.to_string());
         assert_eq!(device.problem("Firefox"), None);
-        policy["policies"]["DNSOverHTTPS"]["Locked"] = false.into();
-        device.write(path, &policy.to_string());
-        assert_eq!(device.problem("Firefox"), Some(SettingsChanged));
+        for setting in ["DNSOverHTTPS", "Proxy"] {
+            let mut weaker = policy.clone();
+            weaker["policies"][setting]["Locked"] = false.into();
+            device.write(path, &weaker.to_string());
+            assert_eq!(
+                device.problem("Firefox"),
+                Some(SettingsChanged),
+                "{setting}"
+            );
+        }
         device.write(path, "{");
         assert_eq!(device.problem("Firefox"), Some(Unknown));
     }

@@ -721,7 +721,7 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
 
 `vigil-daemon print-templates` prints a policy for each browser. The Chromium browsers share one base in
 `crates/vigil-daemon/templates/`, and `CHROMIUM_BROWSERS` in `templates.rs` holds what differs. The base turns off
-DNS over HTTPS, the built-in DNS client, and private and guest windows, and turns on SafeSearch for Google and the
+DNS over HTTPS, the built-in DNS client, proxies, and private and guest windows, and turns on SafeSearch for Google and the
 restricted mode of YouTube. The Debian
 package installs the files. They do not install the extension (#202).
 
@@ -730,7 +730,7 @@ The files say nothing about the search engine of the address bar unless `--searc
 started with it, and lets the user choose another. The option was not tried with the other browsers.
 
 Firefox and the browsers built on it share one policy too, and `FIREFOX_BROWSERS` holds where each reads it. It turns
-off DNS over HTTPS, the built-in VPN and private windows. It replaces a policy file that came with the browser. In
+off DNS over HTTPS, proxies, the built-in VPN and private windows. It replaces a policy file that came with the browser. In
 LibreWolf that one also installs an ad blocker.
 
 These Chromium browsers were tried by hand, headless, with their packages for Linux. Each read only the directory
@@ -740,13 +740,28 @@ worker, except where the table says otherwise.
 | Browser | Version tried | Directory | Added to the base | Not covered |
 | --- | --- | --- | --- | --- |
 | Brave | 1.101.68 | `/etc/brave/policies/managed` | Tor windows and VPN off | |
-| Edge | 159.0.4402.72 | `/etc/opt/edge/policies/managed` | SafeSearch for Bing | No policy for its built-in VPN was found |
+| Edge | 159.0.4402.72 | `/etc/opt/edge/policies/managed` | SafeSearch for Bing | No policy for its built-in VPN was found. Microsoft says that managed devices do not have it, and Edge calls itself managed with these settings. The VPN was not tried |
 | Vivaldi | 8.3.4191.64 | `/etc/vivaldi/policies/managed` | VPN off | |
-| Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | No policy for its built-in VPN was found. It has no page that lists policies. Of the policies, only DNS over HTTPS was seen to apply |
+| Opera | 142.0.6098.63 | `/etc/opt/opera/policies/managed` | | No policy for its built-in VPN was found. It has no page that lists policies. Of the policies, only DNS over HTTPS and the one against proxies were seen to apply |
 | Whale | 5.41.429.7 | `/etc/opt/whale/policies/managed` | | A stopped service worker was not checked, because the test could not stop it. The check of a frame that changes its address ran with `--site-per-process`, because the test cannot reach the frame without it |
 | Helium | 0.23.4.1 | `/etc/chromium/policies/managed` | | |
 | Thorium | 138.0.7204.303 | `/etc/chromium/policies/managed` | | |
 | Ungoogled Chromium | 159.0.8154.112 | `/etc/chromium/policies/managed` | | |
+
+The setting against proxies was tried on its own, with the versions above of Brave, Edge, Vivaldi and Opera, with
+Chromium 159 and with Firefox 162. With it, each opened a page directly although a proxy was
+set. It was not tried in Whale, Helium, Thorium, Ungoogled Chromium and the browsers built on Firefox.
+
+What the vendors' own documentation says about Linux, as of 2026-12-26:
+
+| Browser | Directory | Policies |
+| --- | --- | --- |
+| Brave | [`/etc/brave/policies/managed/`](https://support.brave.app/hc/en-us/articles/360039248271-Group-Policy) | Every policy of Chromium, and `TorDisabled` and `BraveVPNDisabled` |
+| Edge | Unknown. [The list of policies](https://learn.microsoft.com/en-us/deployedge/microsoft-edge-policies) names Windows, macOS and Android only | The same list has those in the file, not for Linux. [The VPN](https://support.microsoft.com/en-us/edge/use-the-microsoft-edge-secure-network-to-protect-your-browsing) is not available on managed devices |
+| Vivaldi | Unknown. [Its page](https://help.vivaldi.com/developers/enterprise/vivaldi-enterprise/) names a template for Linux, but no directory | Most policies of Chromium, and [`VivaldiVPNEnabled`](https://vivaldi.com/blog/desktop/desktop-snapshots/summer-fixes-vivaldi-browser-snapshot-4106-4/) |
+| Opera | Unknown. No page about policies was found | Unknown |
+
+Where that says unknown, the directory is known only from trying it, and a new version of the browser may change it.
 
 Firefox 162.0.2, LibreWolf 162.0.1, Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6 were tried the same way, without the
 extension. Each read only `/etc/<name>/policies/policies.json`, locked DNS over HTTPS and its VPN off, and had no private

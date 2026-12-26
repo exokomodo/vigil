@@ -240,7 +240,7 @@ The maintainers of the HaGeZi and OISD lists change them every day or nearly so.
 
 ### Managed Browser Policies
 
-The package installs these. By hand, install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi and Firefox:
+The package installs these. By hand, install the bundled managed policies so that a browser cannot bypass the local DNS resolver with its own DNS-over-HTTPS or a proxy, open private or guest windows, or turn SafeSearch off. They also turn off the Tor windows and VPN of Brave and the VPN of Vivaldi and Firefox:
 
 ```sh
 # Browsers built on Chromium. Each reads its own directory only. Ungoogled Chromium, Helium and
@@ -270,13 +270,17 @@ done
 
 **A search engine for the address bar.** If the policy denies `search-engines`, a browser whose own search engine is on that list can no longer search from its address bar. To set one, add `--search-engine duckduckgo` or `--search-engine google` to both `print-templates` commands above and run them again, also when the package installed the files. An upgrade of the package leaves them alone. If the packaged policies have changed as well, dpkg asks which to keep for the Chromium browsers, and it is best to run the commands once more. In the Chromium browsers the user cannot change it, and the address bar shows no suggestions from the search engine. In Firefox it is only the default: the user can choose another, and `search-engines` still blocks those on the list. Firefox needs version 139, or an ESR version.
 
+**A network that needs a proxy.** These browsers do not use one, so on such a network they cannot open pages. Vigil could not filter what goes through a proxy.
+
+**Files from an earlier version.** Print the files again after an update of `vigil-daemon`, because a later version can have more settings. Until then the user and the ally are told that settings are missing. The Debian package replaces files that nobody changed for the Chromium browsers. It leaves every existing file of the Firefox browsers and says so. Merge the new settings into it, as [the table of the package](#with-the-debian-package) says.
+
 Tor Browser and Mullvad Browser ignore managed policies, and Yandex Browser ignores the one that turns DNS-over-HTTPS off. [platforms.md](./architecture/platforms.md#managed-policies-on-linux) lists what was tried with each browser. `vigil-daemon` reports a known browser without these settings to the user and the ally, who both see it in the console.
 
 Verify inside browsers:
 
-- Chromium, Chrome, Brave, Vivaldi, Edge, Whale, Helium and Thorium: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off`.
+- Chromium, Chrome, Brave, Vivaldi, Edge, Whale, Helium and Thorium: navigate to `chrome://policy` and confirm that every policy has the status `OK`, with `DnsOverHttpsMode = off` and `ProxySettings = {"ProxyMode":"direct"}`.
 - Opera has no such page. Confirm in its settings that DNS-over-HTTPS is off and cannot be changed.
-- Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
+- Firefox and the browsers built on it: navigate to `about:policies` and confirm `DNSOverHTTPS.Enabled = false` (`Locked: true`), `Proxy.Mode = none` (`Locked: true`), `IPProtectionAvailable = false` and `DisablePrivateBrowsing = true`.
 
 ### Exceptions in the Browser Extension
 
