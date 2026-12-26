@@ -219,6 +219,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/record-views.js", get(web::record_views_js))
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/ask-access.js", get(web::ask_access_js))
+        .route("/assets/add-device.js", get(web::add_device_js))
         .route("/assets/alert-channels.js", get(web::alert_channels_js))
         .route("/assets/block-choices.js", get(web::block_choices_js))
         .route("/assets/publish-rules.js", get(web::publish_rules_js))
@@ -668,6 +669,9 @@ fn record_refused_login(
     });
 }
 
+/// Longest name of a protected person, in characters.
+const MAX_USER_NAME_CHARS: usize = 100;
+
 #[derive(Debug, Deserialize)]
 struct CreateUserReq {
     display_name: String,
@@ -680,11 +684,17 @@ async fn mod_create_user(
     Json(req): Json<CreateUserReq>,
 ) -> Result<(StatusCode, Json<UserRecord>), ApiError> {
     let moderator = authenticate_moderator(&state, &headers)?;
+    let display_name = req.display_name.trim();
+    if display_name.is_empty() || display_name.chars().count() > MAX_USER_NAME_CHARS {
+        return Err(ApiError::BadRequest(format!(
+            "display_name must have 1 to {MAX_USER_NAME_CHARS} characters"
+        )));
+    }
     let now = state.clock.now_unix_ts();
     let user_id = format!("usr_{}", Uuid::new_v4().simple());
     let user = state.db.create_user_with_primary(
         &user_id,
-        &req.display_name,
+        display_name,
         req.email.as_deref(),
         &moderator.id,
         now,

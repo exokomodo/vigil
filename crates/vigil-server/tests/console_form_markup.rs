@@ -36,6 +36,8 @@ fn every_input_says_what_it_holds() {
             ["offline-device-id", "device_id", "text", "off"],
             ["offline-challenge", "challenge", "text", "off"],
             ["alerts-server", "ntfy_server", "url", "off"],
+            ["person-name", "person_name", "text", "off"],
+            ["device-own-key", "public_key", "text", "off"],
             ["rules-file", "rules", "file", "off"],
             ["rules-list-file", "list", "file", "off"],
             ["user-login-code", "login_code", "text", "one-time-code"],
@@ -58,7 +60,7 @@ fn sign_in_accepts_passwords_from_before_the_length_rule() {
 #[test]
 fn no_form_can_put_its_values_in_the_url() {
     let forms = opening_tags("form");
-    assert_eq!(forms.len(), 10);
+    assert_eq!(forms.len(), 12);
     for form in forms {
         assert_eq!(attribute(form, "method"), "post", "<form {form}>");
     }

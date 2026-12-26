@@ -152,6 +152,36 @@
       </div>
 
       <div class="card">
+        <h2>Add a Person or a Device</h2>
+        <h3>Someone to Protect</h3>
+        <p class="muted">Add a person only after they agreed to it. With a sign-in code from Daily Ally Check-In, they can see their rules, devices, silent periods, time use and check-ins, and on which days you looked.</p>
+        <form id="person-form" method="post" class="form-stack">
+          <label>Their name
+            <input id="person-name" name="person_name" type="text" autocomplete="off" maxlength="100" required>
+          </label>
+          <button id="person-submit-btn" type="submit" class="btn btn-primary" disabled>Add Person</button>
+        </form>
+        <h3>A Linux Computer</h3>
+        <p class="muted">This writes the settings with which the computer joins Vigil. It then trusts rules signed with your key and no other. The guide for Linux says how to install Vigil.</p>
+        <form id="device-form" method="post" class="form-stack">
+          <label>Whose computer
+            <select id="device-person" required>
+              <option value="">Sign in to load users…</option>
+            </select>
+          </label>
+          <label>Your public key, copied from where you keep it
+            <input id="device-own-key" name="public_key" type="text" autocomplete="off" spellcheck="false" required>
+          </label>
+          <label>Public keys of others who can help to release this computer, one on each line
+            <textarea id="device-other-keys" rows="3" autocomplete="off" spellcheck="false"></textarea>
+          </label>
+          <p class="muted field-note">A release takes two people. Name at least two others, so that a lost key does not make it impossible.</p>
+          <button id="device-submit-btn" type="submit" class="btn btn-primary" disabled>Make the Settings</button>
+        </form>
+        <div id="device-settings" class="held-flow" hidden></div>
+      </div>
+
+      <div class="card">
         <h2>Publish Signed Rules</h2>
         <p class="muted">Rules are signed on your own computer with <code>vigilctl sign-policy</code>, and published here. If they deny categories such as gambling, choose the list of sites that belongs to them too.</p>
         <form id="rules-form" method="post" class="form-stack">

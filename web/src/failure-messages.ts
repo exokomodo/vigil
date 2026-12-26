@@ -154,6 +154,19 @@ const WORDINGS = {
       409: "The rules were not published. Their version has to be higher than the last one, their ID has to be new, and the devices have to take rules from your key. Change them and sign them again.",
     },
   },
+  add_person: {
+    failed: "This person was not added.",
+    view: "mod",
+    unsure: "this person was added",
+    byStatus: { 400: "This person was not added. Enter a name of at most 100 characters." },
+  },
+  add_device: {
+    failed: "No settings for a device were made.",
+    view: "mod",
+    unsure: "settings were made. They cannot be shown again, but you can make new ones",
+    secret: true,
+    byStatus: { 404: "No settings were made. Vigil does not know this person." },
+  },
   load_alerts: {
     failed: "Could not load where your alerts go, so it is not known whether they reach you.",
     view: "mod",

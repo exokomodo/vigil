@@ -1,0 +1,250 @@
+// Adds a person to protect, and writes the settings with which a computer of theirs joins Vigil.
+
+import { reportFailure } from "./failure-messages.js";
+import { type KnownUser } from "./publish-rules.js";
+import { canModeratorAct, escapeHtml, timeHtml } from "./readable.js";
+
+export interface AddConsole {
+  request: <T>(path: string, init?: RequestInit) => Promise<T>;
+  setStatus: (message: string, isError?: boolean) => void;
+  // Loads the dashboard and shows the notice once it is loaded, so the result stays visible.
+  reload: (notice: string) => Promise<void>;
+}
+
+interface EnrollmentToken {
+  enrollment_token: string;
+  moderator_pk_b64: string;
+  expires_at: number;
+}
+
+/** What goes into the settings file of a device. The token in it is a secret. */
+export interface DeviceSettings {
+  text: string;
+  expiresAt: number;
+  hasOtherHolders: boolean;
+}
+
+const LONGEST_NAME = 100;
+
+const NO_NAME = "Enter a name of at most 100 characters.";
+const NO_PERSON = "Choose who the device belongs to first.";
+const NOT_A_KEY =
+  "Your public key has 43 letters, digits, hyphens or underscores. Copy it from where you keep it.";
+const NOT_OTHER_KEYS =
+  "Each key of another person has 43 letters, digits, hyphens or underscores. Put every key on a line of its own.";
+const SAME_KEY = "One of the other keys is your own, or is there twice. Each has to belong to a different person.";
+const OTHER_KEY =
+  "That is not the public key that this server has for your account, so no settings are shown. Check that you copied the public key and not the private one. If you did, do not set up a device, and ask the person who runs the server.";
+
+const NOT_ENCRYPTED =
+  "You opened this page without https, so the computer would send its reports unencrypted. Open the console at its https address, then try again.";
+const BAD_TOKEN = "The server's answer was not a token for a device, so no settings are shown. Tell the person who runs the server.";
+
+/** Whether a device may be given this address. Plain http is only for trying Vigil out on one computer. */
+export function usableOrigin(origin: string): boolean {
+  const { protocol, hostname } = new URL(origin);
+  return protocol === "https:" || ["127.0.0.1", "localhost", "[::1]"].includes(hostname);
+}
+
+/** The keys in `text`, one for each line or separated by commas. */
+export function readKeys(text: string): string[] | null {
+  const keys = text.split(/[\s,]+/).filter((key) => key !== "");
+  return keys.every((key) => /^[A-Za-z0-9_-]{43}$/.test(key)) ? keys : null;
+}
+
+export async function addPerson(name: string, page: AddConsole): Promise<boolean> {
+  const displayName = name.trim();
+  if (displayName === "" || [...displayName].length > LONGEST_NAME) {
+    page.setStatus(NO_NAME, true);
+    return false;
+  }
+  try {
+    await page.request("/api/v1/mod/users", {
+      method: "POST",
+      body: JSON.stringify({ display_name: displayName }),
+    });
+  } catch (err) {
+    page.setStatus(reportFailure("add_person", err), true);
+    return false;
+  }
+  await page.reload(`Added ${displayName}. You are responsible for them now. Next, publish rules and add a device`);
+  return true;
+}
+
+/**
+ * Gets a token for a new device, and writes its settings with the key that the moderator entered. The key
+ * that the server names is only compared with it: a device has to learn the key from the moderator.
+ */
+export async function prepareDevice(
+  userId: string,
+  ownKeyText: string,
+  otherKeysText: string,
+  origin: string,
+  page: AddConsole
+): Promise<DeviceSettings | null> {
+  const [ownKey, ...more] = readKeys(ownKeyText) ?? [];
+  const others = readKeys(otherKeysText);
+  let problem: string | null = null;
+  if (!usableOrigin(origin)) problem = NOT_ENCRYPTED;
+  else if (!userId) problem = NO_PERSON;
+  else if (ownKey === undefined || more.length > 0) problem = NOT_A_KEY;
+  else if (others === null) problem = NOT_OTHER_KEYS;
+  else if (new Set([ownKey, ...others]).size !== others.length + 1) problem = SAME_KEY;
+  if (problem !== null || ownKey === undefined || others === null) {
+    page.setStatus(problem ?? NOT_A_KEY, true);
+    return null;
+  }
+  let token: EnrollmentToken;
+  try {
+    token = await page.request<EnrollmentToken>("/api/v1/mod/enrollment-tokens", {
+      method: "POST",
+      body: JSON.stringify({ user_id: userId }),
+    });
+  } catch (err) {
+    page.setStatus(reportFailure("add_device", err), true);
+    return null;
+  }
+  if (token.moderator_pk_b64 !== ownKey) {
+    page.setStatus(OTHER_KEY, true);
+    return null;
+  }
+  // Anything else could add lines to the file, for example with another key.
+  if (!/^enr_[A-Za-z0-9_-]+$/.test(token.enrollment_token)) {
+    page.setStatus(BAD_TOKEN, true);
+    return null;
+  }
+  page.setStatus("The settings for the device are ready. They work once, and only for a short time");
+  return {
+    text: [
+      `VIGIL_SERVER_URL=${origin}`,
+      `VIGIL_MODERATOR_PK=${ownKey}`,
+      `VIGIL_RELEASE_HOLDERS=${others.join(",")}`,
+      `VIGIL_ENROLLMENT_TOKEN=${token.enrollment_token}`,
+    ].join("\n"),
+    expiresAt: token.expires_at,
+    hasOtherHolders: others.length > 0,
+  };
+}
+
+export function settingsHtml(settings: DeviceSettings): string {
+  return `
+      <h4>Now set up the computer</h4>
+      <ol>
+        <li>On the computer, install Vigil as the Linux guide says.</li>
+        <li>Run <code>sudoedit /etc/vigil/daemon.env</code>, and replace everything in the file with this:
+          <pre class="key-text">${escapeHtml(settings.text)}</pre></li>
+        <li><strong>Compare every key in the file</strong> with the copies that you and the others saved yourselves. The computer trusts the keys in this file, and this page comes from the server.</li>
+        <li>Run <code>sudo systemctl enable --now vigil-daemon.service</code>.</li>
+        <li>Press Refresh Dashboard. The computer is in the table of devices once it has joined.</li>
+        <li>Take the line with the token out of the file again.</li>
+        <li>Go on with "System Resolver" in the Linux guide. Until then, websites are not filtered.</li>
+      </ol>
+      ${settings.hasOtherHolders ? "" : `<p><strong>Nobody else can help to release this device.</strong> It takes two people, so with only your key it cannot be released until another one is added.</p>`}
+      <p>The token works for one device, until ${timeHtml(settings.expiresAt)}. Until then, whoever has it can add a device to this person's record, so do not send it through a chat. Signing out does not cancel it.</p>
+      <button type="button" class="btn" data-settings-done>Done, Hide the Settings</button>`;
+}
+
+function find<T extends HTMLElement>(id: string): T {
+  const el = document.getElementById(id);
+  if (!el) throw new Error(`Missing required element #${id}`);
+  return el as T;
+}
+
+export function setupAddDevice(page: AddConsole) {
+  const personForm = find<HTMLFormElement>("person-form");
+  const personName = find<HTMLInputElement>("person-name");
+  const personButton = find<HTMLButtonElement>("person-submit-btn");
+  const deviceForm = find<HTMLFormElement>("device-form");
+  const person = find<HTMLSelectElement>("device-person");
+  const ownKey = find<HTMLInputElement>("device-own-key");
+  const otherKeys = find<HTMLTextAreaElement>("device-other-keys");
+  const deviceButton = find<HTMLButtonElement>("device-submit-btn");
+  const settings = find<HTMLDivElement>("device-settings");
+  let moderatorId: string | null = null;
+  // Changes with the session, so that an answer to the last one shows nothing in the next.
+  let session = 0;
+  let hideTimer: ReturnType<typeof setTimeout> | undefined;
+
+  function hideSettings(): void {
+    clearTimeout(hideTimer);
+    settings.replaceChildren();
+    settings.hidden = true;
+  }
+
+  function clear(): void {
+    session++;
+    moderatorId = null;
+    personForm.reset();
+    deviceForm.reset();
+    hideSettings();
+  }
+
+  function setPeople(users: KnownUser[], whenNone: string): void {
+    const previous = person.value;
+    const own = users.filter(({ role }) => canModeratorAct(role));
+    const options = own.map(({ id, display_name }) => new Option(display_name, id));
+    person.replaceChildren(...(options.length > 0 ? options : [new Option(whenNone, "")]));
+    if (own.some(({ id }) => id === previous)) person.value = previous;
+    deviceButton.disabled = own.length === 0;
+  }
+
+  /** Takes over who the moderator may add a device for. Another one does not see the last one's settings. */
+  function show(signedInId: string, users: KnownUser[]): void {
+    if (moderatorId !== null && moderatorId !== signedInId) clear();
+    moderatorId = signedInId;
+    personButton.disabled = false;
+    setPeople(users, "Add a person first");
+  }
+
+  function showUnavailable(): void {
+    personButton.disabled = true;
+    setPeople([], "Not loaded");
+  }
+
+  /** The page for one action, which says and loads nothing in a later session. */
+  function thisSession(): AddConsole {
+    const startedIn = session;
+    return {
+      request: page.request,
+      setStatus: (message, isError) => {
+        if (startedIn === session) page.setStatus(message, isError);
+      },
+      reload: async (notice) => {
+        if (startedIn === session) await page.reload(notice);
+      },
+    };
+  }
+
+  async function submitPerson(): Promise<void> {
+    const startedIn = session;
+    personButton.disabled = true;
+    const added = await addPerson(personName.value, thisSession());
+    if (startedIn !== session) return;
+    personButton.disabled = false;
+    if (added) personForm.reset();
+  }
+
+  async function submitDevice(): Promise<void> {
+    const startedIn = session;
+    hideSettings();
+    deviceButton.disabled = true;
+    const ready = await prepareDevice(
+      person.value,
+      ownKey.value,
+      otherKeys.value,
+      window.location.origin,
+      thisSession()
+    );
+    if (startedIn !== session) return;
+    deviceButton.disabled = false;
+    if (!ready) return;
+    settings.innerHTML = settingsHtml(ready);
+    settings.hidden = false;
+    hideTimer = setTimeout(hideSettings, Math.max(0, ready.expiresAt * 1000 - Date.now()));
+  }
+
+  settings.addEventListener("click", (event) => {
+    if (event.target instanceof HTMLElement && event.target.closest("[data-settings-done]")) hideSettings();
+  });
+  return { personForm, deviceForm, show, showUnavailable, clear, submitPerson, submitDevice };
+}

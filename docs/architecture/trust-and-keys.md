@@ -266,7 +266,10 @@ random token of the required length cannot be found by guessing.
    [24 hours at most](./server.md#lifetimes-a-moderator-can-choose).
 2. The moderator passes the token, their public key and the public keys of the other
    [release key holders](#who-can-release-a-device) to the device by some other route, such as a command line.
-   A QR code for Android carries only the moderator's own key.
+   A QR code for Android carries only the moderator's own key. The console writes the settings of a Linux computer. The
+   moderator types in their own public key there, and the page refuses if the server has another one for them. The page
+   itself comes from the server, so a changed server could still write other keys. The moderator therefore compares every
+   key in the file with a copy saved elsewhere, or fills in the file by hand.
 3. The device generates its key and posts the token and its public key to `/api/v1/enroll`.
 4. The server consumes the token, creates the device and returns the moderator's public key, its own
    public key, the offline secret, the latest user-wide policy and a signed time.
