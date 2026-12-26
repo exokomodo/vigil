@@ -1,0 +1,205 @@
+//! What the browser extension gets from the daemon, through the helper that a browser starts.
+#![cfg(unix)]
+
+#[expect(dead_code, reason = "the other tests use the rest")]
+mod common;
+
+use std::path::Path;
+use std::process::Stdio;
+use std::time::Duration;
+
+use common::{T0, UPTIME, World};
+use serde_json::Value;
+use tokio::io::AsyncReadExt as _;
+use tokio::process::{Child, ChildStdout, Command};
+use tokio::time::timeout;
+use vigil_core::{
+    GrantScope, ModeratorPublicKey, SignedEnvelope, UnlockGrant, sign_grant, verify_grant,
+    verify_server_time,
+};
+use vigil_daemon::{DaemonAgent, browser_link};
+
+const PATIENCE: Duration = Duration::from_secs(10);
+
+fn start_helper(socket: &Path) -> (Child, ChildStdout) {
+    let mut helper = Command::new(env!("CARGO_BIN_EXE_vigil-browser-helper"))
+        // Browsers pass the caller. It changes nothing.
+        .arg("chrome-extension://abcdefghijklmnopabcdefghijklmnop/")
+        .env("VIGIL_BROWSER_SOCKET", socket)
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .kill_on_drop(true)
+        .spawn()
+        .expect("start the helper");
+    let messages = helper.stdout.take().expect("standard output");
+    (helper, messages)
+}
+
+async fn next_message(messages: &mut ChildStdout) -> Value {
+    let read = async {
+        let mut length = [0; 4];
+        messages.read_exact(&mut length).await.expect("length");
+        let mut json = vec![0; u32::from_ne_bytes(length) as usize];
+        messages.read_exact(&mut json).await.expect("message");
+        serde_json::from_slice(&json).expect("json")
+    };
+    timeout(PATIENCE, read).await.expect("a message in time")
+}
+
+/// Reads messages until one satisfies `is_wanted`. The time and the grants of one heartbeat may come apart.
+async fn message_where(messages: &mut ChildStdout, is_wanted: impl Fn(&Value) -> bool) -> Value {
+    loop {
+        let message = next_message(messages).await;
+        if is_wanted(&message) {
+            return message;
+        }
+    }
+}
+
+fn grant_ids(message: &Value, ally: &ModeratorPublicKey) -> Vec<String> {
+    let envelopes: Vec<SignedEnvelope> =
+        serde_json::from_value(message["grants"].clone()).expect("grants");
+    let mut ids: Vec<String> = envelopes
+        .iter()
+        .map(|envelope| {
+            let verified = verify_grant(envelope, ally).expect("signed by the ally");
+            verified.grant.grant_id
+        })
+        .collect();
+    ids.sort();
+    ids
+}
+
+async fn beat(world: &World, agent: &mut DaemonAgent, uptime: u64, now: u64) {
+    world.clock.set(now);
+    agent.send_heartbeat(uptime, now).await.expect("heartbeat");
+}
+
+#[tokio::test]
+async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(&tmp.path().join("state")).await;
+    let socket = tmp.path().join("browser.sock");
+    let listener = browser_link::listen(&socket).expect("listen");
+    let link = tokio::spawn(browser_link::serve(listener, agent.browser_state()));
+
+    let (mut helper, mut messages) = start_helper(&socket);
+    let first = next_message(&mut messages).await;
+    assert_eq!(first, serde_json::json!({ "time": null, "grants": [] }));
+
+    let store = |id: &str, scope: GrantScope, single_use: bool| {
+        let grant = UnlockGrant {
+            single_use,
+            ..World::unsigned_grant(agent.device_id(), id, scope)
+        };
+        let envelope = sign_grant(&grant, &world.moderator).expect("sign");
+        world.store_grant(grant, envelope);
+    };
+    let site = || GrantScope::AllowDomain("docs.example.test".to_owned());
+    store("grt_site", site(), false);
+    store("grt_pause", GrantScope::PauseFiltering, false);
+    store("grt_once", site(), true);
+    store(
+        "grt_app",
+        GrantScope::AllowApp("org.example".to_owned()),
+        false,
+    );
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+
+    let message = message_where(&mut messages, |message| {
+        message["grants"] != first["grants"]
+    })
+    .await;
+    assert_eq!(
+        grant_ids(&message, world.moderator.public_key()),
+        ["grt_pause", "grt_site"]
+    );
+    let time = &message["time"];
+    assert_eq!(time["server_unix_ts"], T0 + 10);
+    let signature = time["server_time_sig_ed25519"].as_str().expect("signature");
+    let version = time["latest_policy_version"].as_u64().expect("version");
+    let server = world.state.server_keypair.public_key();
+    verify_server_time(server, agent.device_id(), T0 + 10, version, signature)
+        .expect("signed by the server");
+
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    let later = |message: &Value| message["time"]["server_unix_ts"] == T0 + 70;
+    let latest = message_where(&mut messages, later).await;
+
+    // A browser that starts later gets everything at once.
+    let (mut second, mut second_messages) = start_helper(&socket);
+    assert_eq!(
+        next_message(&mut second_messages).await["time"],
+        latest["time"]
+    );
+    // The browser hangs up by closing standard input.
+    drop(second.stdin.take());
+    let status = timeout(PATIENCE, second.wait()).await.expect("ends");
+    assert!(status.expect("status").success());
+
+    link.abort();
+    let status = timeout(PATIENCE, helper.wait()).await.expect("ends");
+    assert!(status.expect("status").success(), "the daemon hung up");
+}
+
+#[tokio::test]
+async fn one_account_cannot_take_every_connection_and_nobody_can_talk() {
+    use tokio::io::AsyncWriteExt as _;
+    use tokio::net::UnixStream;
+
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let agent = world.enroll(&tmp.path().join("state")).await;
+    let socket = tmp.path().join("browser.sock");
+    let listener = browser_link::listen(&socket).expect("listen");
+    let link = tokio::spawn(browser_link::serve(listener, agent.browser_state()));
+
+    let connect = async || {
+        let mut stream = UnixStream::connect(&socket).await.expect("connect");
+        let first = timeout(PATIENCE, stream.read_u8()).await.expect("in time");
+        first.is_ok().then_some(stream)
+    };
+    let mut open = Vec::new();
+    while let Some(stream) = connect().await {
+        open.push(stream);
+        assert!(open.len() <= 16);
+    }
+    assert_eq!(open.len(), 16);
+
+    let mut talker = open.pop().expect("a connection");
+    talker.write_all(b"hello").await.expect("write");
+    let mut rest = Vec::new();
+    let ended = timeout(PATIENCE, talker.read_to_end(&mut rest)).await;
+    // Closing with unread bytes resets the connection.
+    drop(ended.expect("hangs up"));
+    assert!(connect().await.is_some(), "its place is free again");
+    link.abort();
+}
+
+#[tokio::test]
+async fn the_socket_replaces_only_one_that_was_left_behind() {
+    use std::os::unix::fs::PermissionsExt as _;
+
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let socket = tmp.path().join("browser.sock");
+    let (mut helper, _) = start_helper(&socket);
+    let status = timeout(PATIENCE, helper.wait()).await.expect("ends");
+    assert!(!status.expect("status").success(), "no daemon");
+
+    drop(browser_link::listen(&socket).expect("listen"));
+    assert!(socket.exists());
+    let _listener = browser_link::listen(&socket).expect("listen again");
+    browser_link::listen(&socket).expect_err("another daemon uses it");
+    let mode = std::fs::metadata(&socket)
+        .expect("socket")
+        .permissions()
+        .mode();
+    assert_eq!(mode & 0o777, 0o666);
+
+    let file = tmp.path().join("notes.txt");
+    std::fs::write(&file, "keep").expect("write");
+    browser_link::listen(&file).expect_err("not a socket");
+    assert_eq!(std::fs::read(&file).expect("read"), b"keep");
+}

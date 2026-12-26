@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 use reqwest::{Client, StatusCode};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 use uuid::Uuid;
 use vigil_core::usage_collect::identify_app;
 use vigil_core::{
@@ -31,6 +32,7 @@ use vigil_core::{
 
 use crate::app_limits::{AppLimitTracker, Moment};
 use crate::app_sessions;
+use crate::browser_link::{BrowserState, is_for_browsers};
 use crate::browsers::{BrowserSurvey, browser_report, wait_for_second_failure};
 use crate::category_list::CategoryListFile;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -264,6 +266,8 @@ pub struct DaemonAgent {
     active_policy_sha256: String,
     policy_envelope: Option<SignedEnvelope>,
     active_grants: Vec<UnlockGrant>,
+    /// What the browser extension gets to see.
+    browser_state: watch::Sender<BrowserState>,
     /// Hashes of the grants last seen that were reported as unreadable.
     unreadable_grants: BTreeSet<String>,
     /// Hashes of the releases and key holder changes last seen that were refused.
@@ -645,6 +649,7 @@ impl DaemonAgent {
             active_policy_sha256: String::new(),
             policy_envelope: None,
             active_grants: Vec::new(),
+            browser_state: watch::Sender::default(),
             unreadable_grants: BTreeSet::new(),
             refused_releases: BTreeSet::new(),
             refused_policy: None,
@@ -1043,6 +1048,12 @@ impl DaemonAgent {
     #[must_use]
     pub fn active_grants(&self) -> &[UnlockGrant] {
         &self.active_grants
+    }
+
+    /// What the browser extension gets to see, now and whenever it changes.
+    #[must_use]
+    pub fn browser_state(&self) -> watch::Receiver<BrowserState> {
+        self.browser_state.subscribe()
     }
 
     /// Returns `true` if clean unenrollment has completed.
@@ -1649,6 +1660,8 @@ impl DaemonAgent {
             &hb_resp.server_time_sig_ed25519,
         )
         .map_err(DaemonError::from)?;
+        self.browser_state
+            .send_modify(|state| state.set_time(&hb_resp));
         Ok(hb_resp)
     }
 
@@ -1770,15 +1783,17 @@ impl DaemonAgent {
             .map_err(|e| DaemonError::Http(e.to_string()))?;
 
         let mut verified_grants = Vec::new();
+        let mut browser_grants = Vec::new();
         let mut unreadable = BTreeSet::new();
         for entry in payload.grants {
             let verified = match serde_json::from_value::<SignedEnvelope>(entry.clone()) {
                 Ok(envelope) => verify_grant(&envelope, &self.pinned_moderator_pk)
                     .map_err(|err| (err.to_string(), signed_grant_id(&envelope, &err)))
-                    .and_then(refuse_single_signature_release),
+                    .and_then(refuse_single_signature_release)
+                    .map(|verified| (verified, envelope)),
                 Err(err) => Err((err.to_string(), None)),
             };
-            let verified = match verified {
+            let (verified, envelope) = match verified {
                 Ok(verified) => verified,
                 Err((error, grant_id)) => {
                     let fingerprint = sha256_hex(entry.to_string().as_bytes());
@@ -1792,6 +1807,9 @@ impl DaemonAgent {
             if verified.grant.device_id != self.device_id {
                 continue;
             }
+            if is_for_browsers(&verified.grant) {
+                browser_grants.push(envelope);
+            }
             verified_grants.push(verified.grant);
         }
 
@@ -1802,6 +1820,8 @@ impl DaemonAgent {
 
         self.active_grants.clone_from(&verified_grants);
         self.dns_proxy.update_grants(verified_grants);
+        self.browser_state
+            .send_modify(|state| state.set_grants(browser_grants));
 
         Ok(())
     }

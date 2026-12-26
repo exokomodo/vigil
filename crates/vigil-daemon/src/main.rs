@@ -9,10 +9,13 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
+use tokio::task::JoinSet;
 use vigil_core::{
     MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
     render_mobileconfig,
 };
+#[cfg(unix)]
+use vigil_daemon::browser_link;
 use vigil_daemon::browsers::survey_browsers;
 use vigil_daemon::category_list::DEFAULT_CATEGORY_LIST_PATH;
 use vigil_daemon::macos::protection_tier_label;
@@ -74,6 +77,7 @@ fn default_device_name() -> String {
 }
 
 #[derive(Debug, Subcommand)]
+#[allow(clippy::large_enum_variant)] // There is one, and it is read once.
 enum Commands {
     /// Print Linux hardening templates (systemd unit, Polkit rule, managed browser policies).
     PrintTemplates {
@@ -157,6 +161,11 @@ enum Commands {
         /// Optional accountability portal URL recorded in status JSON snapshots.
         #[arg(long)]
         portal_url: Option<String>,
+
+        /// Socket for the browser extension, which gets the grants and the time that were signed for this
+        /// device there. Any account of this computer can connect. Without it, no grant reaches the extension.
+        #[arg(long)]
+        browser_socket: Option<PathBuf>,
 
         /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
@@ -321,6 +330,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             category_list,
             status_file,
             portal_url,
+            browser_socket,
             heartbeat_secs,
         } => {
             let pinned_mod_pk = ModeratorPublicKey::from_base64url(&moderator_pk)
@@ -354,6 +364,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 state_dir,
                 status_file,
                 portal_url,
+                browser_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
             .await
@@ -426,6 +437,7 @@ struct RunOptions {
     state_dir: PathBuf,
     status_file: Option<PathBuf>,
     portal_url: Option<String>,
+    browser_socket: Option<PathBuf>,
     heartbeat_interval: Duration,
 }
 
@@ -464,6 +476,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         dns = %bound_dns,
         "vigil-daemon active"
     );
+    let browser_link = serve_browsers(options.browser_socket.as_deref(), &agent);
     let write_status = |agent: &DaemonAgent| {
         if let Some(path) = &options.status_file
             && let Err(err) = persist_status_snapshot(path, options.portal_url.as_deref(), agent)
@@ -523,6 +536,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
         };
         if agent.is_released() {
             dns_task.abort();
+            drop(browser_link);
             return report_release(&mut agent, options.heartbeat_interval, stop.as_mut()).await;
         }
         next_heartbeat = tokio::time::Instant::now() + delay;
@@ -530,6 +544,32 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+/// Open the socket for the browser extension, until the returned set is dropped. Everything else goes on without
+/// it.
+#[cfg(unix)]
+fn serve_browsers(path: Option<&Path>, agent: &DaemonAgent) -> JoinSet<()> {
+    let mut tasks = JoinSet::new();
+    match path.map(browser_link::listen) {
+        None => {}
+        Some(Ok(listener)) => {
+            tasks.spawn(browser_link::serve(listener, agent.browser_state()));
+        }
+        Some(Err(err)) => tracing::warn!(
+            error = %err,
+            "no socket for the browser extension; grants do not reach it"
+        ),
+    }
+    tasks
+}
+
+#[cfg(not(unix))]
+fn serve_browsers(path: Option<&Path>, _: &DaemonAgent) -> JoinSet<()> {
+    if path.is_some() {
+        tracing::warn!("--browser-socket is not available on this system");
+    }
+    JoinSet::new()
 }
 
 /// Sample the foreground, look for browsers that are not covered, then save what happened since the last heartbeat.

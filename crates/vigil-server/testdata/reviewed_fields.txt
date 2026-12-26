@@ -245,8 +245,11 @@ field BlockChoices.license: String
 field BrowserCoverage.device_id: String
 field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
 field BrowserCoverage.resolved: BTreeMap<String, BrowserResolution>
+field BrowserMessage.grants: &'a [SignedEnvelope]
+field BrowserMessage.time: Option<BrowserTime<'a>>
 field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
 field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
+field BrowserTime.server_time_sig_ed25519: &'a str
 field BypassFinding.reason: String
 field BypassFinding.target: String
 field CategoriesConfig.deny: Vec<String>

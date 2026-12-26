@@ -140,6 +140,11 @@ do not notice that the wall clock was changed.
   neither sent nor routed by the host, so the table does not filter them. The
   [Linux guide](../linux-hardening.md) has the details and the reason there is no `bridge` table.
 - A heartbeat loop (`agent.rs`), which also syncs policy and grants.
+- With `--browser-socket`, a local socket for the browser extension (`browser_link.rs`). It sends the last time that
+  the server signed, and the signed `allow_domain` and `pause_filtering` grants, whenever they change. Single-use
+  grants and offline codes are not sent. A browser would start `vigil-browser-helper` as the user, and that only
+  copies between the browser and the socket. Any local account can connect and read the grants, with their reasons.
+  The extension does not use it yet, so neither the unit file nor the package turns it on (#260).
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
   `seat0`, and for an X11 session asks `xprop` for the process and the class of the focused window and reads the
   name of the process from `/proc`. It never reads a window title. `identify_app` in `vigil-core` goes by the class
