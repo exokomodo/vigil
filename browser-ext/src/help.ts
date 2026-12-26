@@ -1,7 +1,7 @@
 // Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
 //
 // Places to get help that `blocked.html` shows. Each is one of `help_sites` in
-// data/list-sources.toml, and `usage.ts` must not name it.
+// data/list-sources.toml, which `usage.ts` never names.
 
 export interface HelpPlace {
   name: string;

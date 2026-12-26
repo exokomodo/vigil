@@ -2,7 +2,8 @@
 //
 // Adds up the time that the active tab of a focused window had the user's attention, per registrable domain
 // and local hour, in the record shape of `crates/vigil-core/src/usage.rs`. Never keeps a title, a path, a
-// query or a full address. Banking, health and password manager sites are kept by category only.
+// query or a full address. Banking, health and password manager sites, and
+// places to get help, are kept by category only.
 /** The app named in every record. The extension cannot tell which browser it runs in. */
 export const BROWSER_APP_ID = "web-browser";
 /** A gap between two checkpoints longer than this was not watched, and counts for nothing. */
@@ -31,14 +32,9 @@ const SENSITIVE_DOMAINS = {
     "vanguard.com": "finance",
     "venmo.com": "finance",
     "wellsfargo.com": "finance",
-    "findahelpline.com": "health",
-    "gamblersanonymous.org": "health",
-    "gamblingtherapy.org": "health",
     "goodrx.com": "health",
     "healthline.com": "health",
     "mayoclinic.org": "health",
-    "ncpgambling.org": "health",
-    "saa-recovery.org": "health",
     "teladoc.com": "health",
     "webmd.com": "health",
     // A password manager has no category of its own. Its name is withheld all the same.
@@ -48,6 +44,56 @@ const SENSITIVE_DOMAINS = {
     "keepersecurity.com": "productivity",
     "lastpass.com": "productivity",
 };
+/** `help_sites` in data/list-sources.toml: crisis lines, recovery groups, health and sex education. */
+const HELP_SITES = new Set([
+    "1800gambler.net",
+    "988lifeline.org",
+    "aa.org",
+    "al-anon.org",
+    "amaze.org",
+    "bedsider.org",
+    "betblocker.org",
+    "brook.org.uk",
+    "celebraterecovery.com",
+    "childline.org.uk",
+    "covenanteyes.com",
+    "crisistextline.org",
+    "fightthenewdrug.org",
+    "findahelpline.com",
+    "gamban.com",
+    "gambleaware.org",
+    "gamblersanonymous.org",
+    "gamblingtherapy.org",
+    "gamcare.org.uk",
+    "gamstop.co.uk",
+    "itgetsbetter.org",
+    "kidshealth.org",
+    "loveisrespect.org",
+    "missingkids.org",
+    "na.org",
+    "ncpgambling.org",
+    "nhs.uk",
+    "nofap.com",
+    "ourbodiesourselves.org",
+    "plannedparenthood.org",
+    "pornaddictsanonymous.org",
+    "puredesire.org",
+    "rainn.org",
+    "s-anon.org",
+    "sa.org",
+    "saa-recovery.org",
+    "samaritans.org",
+    "samhsa.gov",
+    "scarleteen.com",
+    "sexetc.org",
+    "slaafws.org",
+    "smartrecovery.org",
+    "stopitnow.org",
+    "thehotline.org",
+    "thetrevorproject.org",
+    "xxxchurch.com",
+    "yourbrainonporn.com",
+]);
 // cspell:enable
 /** `RegistrableDomain::from_host` in vigil-core: the last two labels, or null where they could name too much. */
 export function registrableDomain(host) {
@@ -75,11 +121,13 @@ export function subjectOf(url) {
     if (!domain) {
         return browser;
     }
-    const sensitive = SENSITIVE_DOMAINS[domain];
-    if (sensitive) {
-        return { ...browser, "vigil.app.category": sensitive };
-    }
-    return { ...browser, "url.registered_domain": domain };
+    return withoutSensitiveName({ ...browser, "url.registered_domain": domain });
+}
+/** `attributes`, with only a category in place of a site whose name says too much. */
+function withoutSensitiveName(attributes) {
+    const domain = attributes["url.registered_domain"];
+    const sensitive = domain && (HELP_SITES.has(domain) ? "health" : SENSITIVE_DOMAINS[domain]);
+    return sensitive ? { "vigil.app.id": attributes["vigil.app.id"], "vigil.app.category": sensitive } : attributes;
 }
 export function emptyUsageState() {
     return { active: null, records: [] };
@@ -96,18 +144,16 @@ export function switchTo(state, subject, now, offsetAt = localOffset) {
     const records = state.records.filter((record) => record.start_ms > now - MAX_AGE_MS).map((r) => ({ ...r }));
     const active = state.active;
     if (active && now > active.since && now - active.since <= MAX_UNWATCHED_MS) {
-        const key = JSON.stringify(active.attributes);
         for (let from = active.since; from < now;) {
             const offset = offsetAt(from);
             const startMs = Math.floor((from + offset * 60_000) / BUCKET_MS) * BUCKET_MS - offset * 60_000;
             const to = Math.min(now, startMs + BUCKET_MS);
-            const record = records.find((r) => r.start_ms === startMs && r.utc_offset_min === offset && JSON.stringify(r.attributes) === key);
-            if (record) {
-                record.foreground_ms += to - from;
-            }
-            else {
-                records.push({ start_ms: startMs, utc_offset_min: offset, foreground_ms: to - from, attributes: active.attributes });
-            }
+            addTo(records, {
+                start_ms: startMs,
+                utc_offset_min: offset,
+                foreground_ms: to - from,
+                attributes: active.attributes,
+            });
             from = to;
         }
     }
@@ -134,12 +180,34 @@ export function readUsageState(stored) {
         return emptyUsageState();
     }
     if (active === null) {
-        return { active, records };
+        return { active, records: withoutSensitiveNames(records) };
     }
     if (!isObject(active) || !isNumber(active.since) || !isAttributes(active.attributes)) {
         return emptyUsageState();
     }
-    return { active: { attributes: active.attributes, since: active.since }, records };
+    return {
+        active: { attributes: withoutSensitiveName(active.attributes), since: active.since },
+        records: withoutSensitiveNames(records),
+    };
+}
+/** `records`, some of which an earlier version may have stored with a name that is now left out. */
+function withoutSensitiveNames(records) {
+    const kept = [];
+    for (const record of records) {
+        addTo(kept, { ...record, attributes: withoutSensitiveName(record.attributes) });
+    }
+    return kept;
+}
+/** Add the time of `added` to the record for the same hour and subject. There must never be two of them. */
+function addTo(records, added) {
+    const key = JSON.stringify(added.attributes);
+    const record = records.find((r) => r.start_ms === added.start_ms && r.utc_offset_min === added.utc_offset_min && JSON.stringify(r.attributes) === key);
+    if (record) {
+        record.foreground_ms += added.foreground_ms;
+    }
+    else {
+        records.push(added);
+    }
 }
 function isObject(value) {
     return typeof value === "object" && value !== null;
