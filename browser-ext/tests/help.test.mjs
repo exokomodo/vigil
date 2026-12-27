@@ -23,10 +23,11 @@ for (const [label, mod] of [
 ]) {
   const names = (reason, detail) => mod.helpFor(reason, detail).map(({ name }) => name);
 
-  test(`[${label}] a blocked search for a bet or for pornography comes with places to get help`, () => {
+  test(`[${label}] a blocked search for a bet, pornography or alcohol comes with places to get help`, () => {
     for (const [list, search, place] of [
       ["cc0-gambling-terms-v1", "online casino addiction", "Gamblers Anonymous"],
       ["cc0-explicit-terms-v1", "porn addiction", "Sex Addicts Anonymous"],
+      ["cc0-alcohol-terms-v1", "vodka delivery", "Alcoholics Anonymous"],
     ]) {
       const { reason, detail } = evaluateUrl(
         `https://www.google.com/search?q=${encodeURIComponent(search)}`,

@@ -187,8 +187,8 @@ mod tests {
     }
 
     #[test]
-    fn dating_social_networks_and_trading_are_offered_and_in_no_starter_profile() {
-        for category in ["dating", "social-networks", "high-risk-trading"] {
+    fn dating_social_networks_trading_and_alcohol_are_offered_and_in_no_starter_profile() {
+        for category in ["dating", "social-networks", "high-risk-trading", "alcohol"] {
             assert!(choices().choice(category).is_some(), "{category}");
             for profile in starter_profile_catalog() {
                 assert!(!profile.denied_categories.iter().any(|c| c == category));
@@ -197,7 +197,7 @@ mod tests {
     }
 
     #[test]
-    fn blocking_social_networks_or_trading_asks_first() {
+    fn blocking_social_networks_trading_or_alcohol_asks_first() {
         let choices = choices();
         let asked = |categories: &[&str]| {
             let mut policy =
@@ -218,6 +218,10 @@ mod tests {
         assert_eq!(trading.len(), 1);
         assert_eq!(trading[0].0, "high-risk-trading");
         assert!(trading[0].1.contains("Take the money out first"));
+        let alcohol = asked(&["alcohol"]);
+        assert_eq!(alcohol.len(), 1);
+        assert_eq!(alcohol[0].0, "alcohol");
+        assert!(alcohol[0].1.contains("work with alcohol"));
     }
 
     #[test]
@@ -278,7 +282,8 @@ mod tests {
                 "ai-assistants",
                 "dating",
                 "social-networks",
-                "high-risk-trading"
+                "high-risk-trading",
+                "alcohol"
             ]
         );
     }

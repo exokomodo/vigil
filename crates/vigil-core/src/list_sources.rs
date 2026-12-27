@@ -532,6 +532,7 @@ mod tests {
             "ai-assistants",
             "social-networks",
             "high-risk-trading",
+            "alcohol",
         ] {
             let wanted = BTreeSet::from([category.to_owned()]);
             assert_eq!(bundled.for_categories(&wanted).len(), 1, "{category}");
@@ -740,17 +741,89 @@ mod tests {
         }
     }
 
+    const ALCOHOL: &str = include_str!("../../../data/alcohol.txt");
+
     #[test]
-    fn every_trading_site_says_what_it_offers_and_which_page_was_read_when() {
+    fn the_list_of_alcohol_sites_leaves_help_health_and_groceries_open() {
+        let bundled = ListSources::bundled().expect("valid");
+        let alcohol = source(&bundled, "vigil-alcohol");
+        assert!(alcohol.url.ends_with("/main/data/alcohol.txt"));
+        let (bytes, summaries) = bundled
+            .compile(&[(alcohol, ALCOHOL.to_owned())])
+            .expect("compile");
+        assert_eq!(summaries[0].unreadable_lines, 0);
+        assert_eq!(summaries[0].help_sites_kept_open, Vec::<String>::new());
+
+        let list = BlocklistRef::parse(&bytes).expect("parse");
+        assert_eq!(list.categories(), ["alcohol"]);
+        for blocked in ["www.totalwine.com", "shop.brewdog.com", "www.saucey.com"] {
+            assert_ne!(list.lookup_mask(blocked), 0, "{blocked}");
+        }
+        for open in [
+            // Groups, helplines and treatment
+            "www.aa.org",
+            "meetings.smartrecovery.org",
+            "al-anon.org",
+            "adultchildren.org",
+            "alcoholchange.org.uk",
+            "findtreatment.gov",
+            "hellosundaymorning.org.au",
+            "lifering.org",
+            "womenforsobriety.org",
+            "www.alcoholics-anonymous.org.uk",
+            "www.alcoholrehabguide.org",
+            "www.anonyme-alkoholiker.de",
+            "www.drinkaware.co.uk",
+            "www.samhsa.gov",
+            "www.talktofrank.com",
+            // Health, and what to know about withdrawal
+            "medlineplus.gov",
+            "rethinkingdrinking.niaaa.nih.gov",
+            "www.cdc.gov",
+            "www.mayoclinic.org",
+            "www.niaaa.nih.gov",
+            "www.nhs.uk",
+            "www.webmd.com",
+            // Groceries, general delivery and restaurants
+            "www.aldi.us",
+            "www.costco.com",
+            "www.doordash.com",
+            "www.gopuff.com",
+            "www.instacart.com",
+            "www.kroger.com",
+            "www.milkrun.com",
+            "www.opentable.com",
+            "www.tesco.com",
+            "www.ubereats.com",
+            "www.walmart.com",
+            "www.yelp.com",
+            // Drinks without alcohol, cooking and news
+            "athleticbrewing.com",
+            "www.allrecipes.com",
+            "www.coca-cola.com",
+            "www.nytimes.com",
+        ] {
+            assert_eq!(list.lookup_mask(open), 0, "{open}");
+        }
+    }
+
+    #[test]
+    fn every_site_of_a_list_with_notes_says_what_it_offers_and_which_page_was_read_when() {
+        for text in [TRADING, ALCOHOL] {
+            check_notes(text);
+        }
+    }
+
+    fn check_notes(text: &str) {
         let mut names = BTreeSet::new();
-        for line in TRADING.lines().filter(|line| line.starts_with("*.")) {
+        for line in text.lines().filter(|line| line.starts_with("*.")) {
             let (name, note) = line.split_once(" # ").expect(line);
             assert!(names.insert(name), "{name} is there twice");
             let (offer, page) = note.split_once(": https://").expect(line);
             assert!(!offer.is_empty(), "{line}");
             assert!(page.contains(" (read 20") && page.ends_with(')'), "{line}");
         }
-        let entries = TRADING
+        let entries = text
             .lines()
             .filter(|l| !l.is_empty() && !l.starts_with('#'));
         assert_eq!(names.len(), entries.count());

@@ -55,6 +55,32 @@ export const HELP_BY_LIST: ReadonlyMap<string, readonly HelpPlace[]> = new Map([
       ANY_COUNTRY,
     ],
   ],
+  [
+    "cc0-alcohol-terms-v1",
+    [
+      {
+        name: "Alcoholics Anonymous",
+        about: "Many countries. Meetings in person, online and by phone.",
+        url: "https://www.aa.org/",
+      },
+      {
+        name: "SMART Recovery",
+        about: "Many countries. Meetings in person and online, without a religious side.",
+        url: "https://smartrecovery.org/",
+      },
+      {
+        name: "SAMHSA",
+        about: "United States. Helpline by phone at any hour, also about treatment.",
+        url: "https://www.samhsa.gov/find-help",
+      },
+      {
+        name: "FRANK",
+        about: "Great Britain. Helpline, chat and information about alcohol and drugs.",
+        url: "https://www.talktofrank.com/",
+      },
+      ANY_COUNTRY,
+    ],
+  ],
 ]);
 
 /** Where to get help with what a block was about, from the reason and detail that `evaluateUrl` gave. */

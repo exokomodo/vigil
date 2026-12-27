@@ -933,6 +933,35 @@ and for each name which page was read and when.
 - **Apps** are not closed (#262, and #319 for phones). One whose servers are on the list may stop working, which nobody
   has measured.
 
+### What blocking alcohol covers
+
+Denying `alcohol` blocks the 176 names in Vigil's own list, [`data/alcohol.txt`](../../data/alcohol.txt). The list says what
+decides whether a site belongs on it, and for each name which page was read and when. No public list for alcohol with a
+licence that allows its use was found, in two searches in December 2026.
+
+| Kind | Closes | Stays open |
+| --- | --- | --- |
+| Shops, delivery and clubs | Shops for wine, beer and spirits such as Total Wine, Wine.com and Majestic, state shops such as the LCBO and Systembolaget, delivery services such as Saucey, and clubs such as Firstleaf and Beer52 | Groceries such as Tesco and Walmart, and general delivery services such as Instacart, DoorDash, Uber Eats and Gopuff. They sell alcohol too |
+| Brands, breweries and wineries | About 110 well-known ones, such as Budweiser, Jack Daniel's and Moët | Company websites such as `diageo.com`, and drinks without alcohol from other makers |
+| Bars, cocktails and ratings | Guides, magazines and ratings such as Difford's Guide, Untappd and Wine Spectator | The websites of single bars, restaurants, maps, and cooking |
+| Help and health | | Alcoholics Anonymous, SMART Recovery and other groups, helplines, treatment, and medical information. Stopping suddenly can be dangerous, so information about withdrawal has to stay open |
+
+- **The list is short and not complete.** It has well-known names, chosen by hand and mostly in English. Most breweries,
+  wineries and local shops are missing, and nobody has counted how many there are. Some known shops, such as Master of
+  Malt and K&L, are missing because no page could be read that confirms what they offer.
+- **An ally can add or open a site by name**, in `domains.deny` and `domains.allow`. `vigilctl sign-policy` and the console
+  ask first whether the user works with alcohol or shops for groceries on one of these sites.
+- **Searches** stay open, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
+  `cc0-alcohol-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#275). The terms are phrases
+  of somebody about to buy alcohol or go out for it, in English, Spanish, Portuguese, French, German and Italian. Searches
+  about health, stopping, cleaning, chemistry and drinks without alcohol stay open, and so does "beer delivery", because
+  people also look for beer without alcohol that way. The block page names places to get help.
+- **Apps** are not part of this choice. An ally can name a delivery app in `apps.deny`. What that does on each platform is in
+  [the feature inventory](features.md), F-008. An app whose servers are on the list may stop working, which nobody has
+  measured.
+- **Advertising for alcohol on other websites, and pictures of it,** are not covered. Neither are videos and posts on
+  social networks.
+
 ### Firewall checks and DNS routing
 
 Before each heartbeat, `FirewallWatchdog` compares the live table with the expected one. `nft` rewrites rules
@@ -1551,8 +1580,8 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   least 5 videos that are on other websites, which are half of its videos or more. One website may have them all. A
   picture counts as a video if a running time such as 3:05 is on it, and it is elsewhere if its link or its caption says
   so. Then `pictures.css` hides the pictures and the video players in frames, and the page itself stays.
-- `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling or the explicit
-  list. They are among the `help_sites` in `data/list-sources.toml`.
+- `help.ts` holds the places to get help that `blocked.html` shows when a search matched the gambling, the alcohol or
+  the explicit list. They are among the `help_sites` in `data/list-sources.toml`.
 - `content.ts` looks for the label with which a page says that it is for adults: `<meta name="rating">` with `adult` or
   with the RTA label, the two forms that
   [Google reads](https://developers.google.com/search/docs/specialty/explicit/guidelines). It looks in the head only,
@@ -1655,7 +1684,7 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
 
 ### Asking the ally from the block page
 
-The block page for searches on the explicit and gambling lists has the button "Ask my ally to get in touch", where the
+The block page for searches on the explicit, gambling and alcohol lists has the button "Ask my ally to get in touch", where the
 extension is connected to a Linux daemon that [can send that](./protocol.md#asking-an-ally-to-get-in-touch). `ask-ally.ts`
 holds its words. Without such a daemon there is no button, and the message to copy stays.
 

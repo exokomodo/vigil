@@ -300,6 +300,7 @@ sudo install -m 0640 -o root -g _vigil lists.blk /etc/vigil/lists.blk
 | `dating`, together with the one above | [Vigil's own list](../data/dating.txt) | about 90 | CC0-1.0 |
 | `social-networks` | [HaGeZi Social Networks](https://github.com/hagezi/dns-blocklists#social) | about 8,300 | GPL-3.0 |
 | `high-risk-trading` | [Vigil's own list](../data/high-risk-trading.txt) | about 160 | CC0-1.0 |
+| `alcohol` | [Vigil's own list](../data/alcohol.txt) | about 175 | CC0-1.0 |
 
 The maintainers of the HaGeZi and OISD lists change them every day or nearly so. A new site is blocked only after the Moderator has fetched, signed and published a new list, so do that regularly, for example once a month. The console shows the ally and the user when the list in use was uploaded, and marks it as old after 60 days. `lists.blk.sources.json`, written beside the list, says what is in it and how old it is.
 
@@ -312,6 +313,7 @@ The maintainers of the HaGeZi and OISD lists change them every day or nearly so.
 - **`dating` is one category for dating and hook-ups**, because no list tells them apart. No starter profile denies it. To keep one site, name it in `domains.allow`, with the other names that it uses, for example `*.tinder.com` and `*.gotinder.com`.
 - **`social-networks` closes more than feeds**, support groups on Reddit, Facebook and Mastodon included. Read [what it covers](./architecture/platforms.md#what-blocking-social-networks-covers) and ask the user first. No starter profile denies it.
 - **`high-risk-trading` closes crypto exchanges completely**, and sites for forex, contracts for difference, binary options, meme coins and paid trading challenges. Money on such a site cannot be reached while it is blocked, so take it out first or agree on how to reach it. Banks, pensions and ordinary brokers stay open. Read [what it covers](./architecture/platforms.md#what-blocking-high-risk-trading-covers). No starter profile denies it.
+- **`alcohol` closes well-known shops, delivery services, clubs and brands** for beer, wine and spirits, and sites about cocktails and bars. Groceries, restaurants and places to get help stay open. The list is short. Read [what it covers](./architecture/platforms.md#what-blocking-alcohol-covers). No starter profile denies it.
 - **Other sources**: copy `data/list-sources.toml`, change it, and pass it with `--sources`. Only `https` addresses are fetched, except on the same machine.
 - Vigil contains only its own lists, and does not relicense the others. If you pass a compiled list on to others, the licence of each list in it applies.
 

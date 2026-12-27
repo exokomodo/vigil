@@ -321,3 +321,21 @@ must_have = [
     "pump.fun",
 ]
 blocks_ordinary_sites = ["coinbase.com"]
+
+# Vigil's own list, data/alcohol.txt.
+[[sources]]
+id = "vigil-alcohol"
+categories = ["alcohol"]
+url = "https://raw.githubusercontent.com/exokomodo/vigil/main/data/alcohol.txt"
+homepage = "https://github.com/exokomodo/vigil"
+licence = "CC0-1.0"
+covers_subdomains = false
+min_entries = 130
+must_have = [
+    "budweiser.com",
+    "jackdaniels.com",
+    "saucey.com",
+    "totalwine.com",
+    "vivino.com",
+    "wine.com",
+]

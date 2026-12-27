@@ -211,7 +211,7 @@ enum Commands {
     /// Canonicalize (RFC 8785 JCS) and sign a policy file (TOML or JSON) with a Moderator key.
     ///
     /// `interrupts` may set the prompts on a blocked page: `steps`, `window_minutes` and `delay_seconds`. Only
-    /// the browser extension follows it, for searches on the explicit and gambling lists.
+    /// the browser extension follows it, for searches on the explicit, gambling and alcohol lists.
     SignPolicy {
         /// Path to the input policy file (`.toml` or `.json`).
         #[arg(long)]
@@ -991,7 +991,7 @@ fn cmd_sign_policy(
     if policy.interrupts.is_some() {
         eprintln!(
             "warning: only the browser extension follows interrupts, where it is connected to Vigil on Linux, and only \
-             for searches on the explicit and gambling lists. Everywhere else it changes nothing. What is blocked \
+             for searches on the explicit, gambling and alcohol lists. Everywhere else it changes nothing. What is blocked \
              stays blocked"
         );
     }

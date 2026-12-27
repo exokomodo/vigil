@@ -168,7 +168,7 @@ const CLOSING: &str = "denied apps on computers (only the Linux client does that
 /// Said with every change to `interrupts`, so that nobody expects an effect elsewhere. Change the brackets when another
 /// client or page starts to follow the section.
 const PROMPTS: &str = "the prompts on a blocked page (only the browser extension follows them, for searches on the \
-                       explicit and gambling lists)";
+                       explicit, gambling and alcohol lists)";
 
 struct Changes(Vec<PolicyChange>);
 
@@ -1691,7 +1691,7 @@ mod tests {
                 |p| section(p).steps.truncate(1),
                 Loosens,
                 "Makes the prompts on a blocked page (only the browser extension follows them, for searches on the \
-                 explicit and gambling lists) gentler: pause, was pause, then delay, then reach your ally, then block",
+                 explicit, gambling and alcohol lists) gentler: pause, was pause, then delay, then reach your ally, then block",
             ),
             (
                 |p| {
@@ -1699,20 +1699,20 @@ mod tests {
                 },
                 Tightens,
                 "Makes the prompts on a blocked page (only the browser extension follows them, for searches on the \
-                 explicit and gambling lists) firmer: delay, then reach your ally, then block, was pause, then delay, \
+                 explicit, gambling and alcohol lists) firmer: delay, then reach your ally, then block, was pause, then delay, \
                  then reach your ally, then block",
             ),
             (
                 |p| section(p).window_minutes = 5,
                 Loosens,
                 "Quiet time before the first prompt comes again, of the prompts on a blocked page (only the \
-                 browser extension follows them, for searches on the explicit and gambling lists): 5 minutes, was 30 minutes",
+                 browser extension follows them, for searches on the explicit, gambling and alcohol lists): 5 minutes, was 30 minutes",
             ),
             (
                 |p| section(p).delay_seconds = 90,
                 Tightens,
                 "Wait at a delay, of the prompts on a blocked page (only the browser extension follows \
-                 them, for searches on the explicit and gambling lists): 90 seconds, was 1 minute",
+                 them, for searches on the explicit, gambling and alcohol lists): 90 seconds, was 1 minute",
             ),
         ]);
         let mut same = policy();

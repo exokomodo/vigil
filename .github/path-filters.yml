@@ -54,6 +54,7 @@ browser_ext: &browser_ext
   - data/page-exclusions.toml
   - data/safesearch.toml
   - data/site-categories.toml
+  - crates/vigil-core/testdata/alcohol_searches.json
   - crates/vigil-core/testdata/explicit_searches.json
   - crates/vigil-core/testdata/gambling_searches.json
   - crates/vigil-core/testdata/search_addresses.json

@@ -1489,7 +1489,7 @@ fn cli_signs_the_prompts_on_a_blocked_page_and_says_what_follows_them() {
     let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
     let loosened = changes.split("loosens:").nth(1).expect("loosens");
     assert!(
-        loosened.contains("gambling lists) gentler: pause, then delay, was"),
+        loosened.contains("alcohol lists) gentler: pause, then delay, was"),
         "{changes}"
     );
 
@@ -1943,6 +1943,8 @@ fn cli_sign_policy_warns_about_denied_categories_that_nothing_blocks() {
     assert!(asked.contains("support group"), "{asked}");
     let asked = sign(serde_json::json!(["high-risk-trading"]), Value::Null, &[]);
     assert!(asked.contains("money or open trades"), "{asked}");
+    let asked = sign(serde_json::json!(["alcohol"]), Value::Null, &[]);
+    assert!(asked.contains("work with alcohol"), "{asked}");
 
     let args = ["sign-policy", "--policy", &policy_path, "--key", &key];
     assert_refused(
@@ -2080,6 +2082,10 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
     assert_eq!(deny[4], "high-risk-trading");
     assert!(asked.contains("money or open trades"), "{asked}");
 
+    let (deny, asked) = policy(&["alcohol"]);
+    assert_eq!(deny[4], "alcohol");
+    assert!(asked.contains("work with alcohol"), "{asked}");
+
     let (deny, warnings) = policy(&["gamblng"]);
     assert_eq!(deny[4], "gamblng");
     assert!(warnings.contains("has no 'gamblng'"), "{warnings}");
@@ -2112,7 +2118,7 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
         text.contains("gambling: Gambling and sports betting"),
         "{text}"
     );
-    assert_eq!(text.matches("Ask first: ").count(), 3, "{text}");
+    assert_eq!(text.matches("Ask first: ").count(), 4, "{text}");
 }
 
 #[test]

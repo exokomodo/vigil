@@ -2,7 +2,7 @@
 //! `interrupts` of a policy.
 //!
 //! A prompt adds to blocking and never replaces it, so nothing in the section opens a page. Only the browser
-//! extension follows it, for searches on the explicit and gambling lists. `browser-ext/src/interrupts.ts` reads the
+//! extension follows it, for searches on the explicit, gambling and alcohol lists. `browser-ext/src/interrupts.ts` reads the
 //! section in the same way, and both are tested with `testdata/interrupts_kat.json`.
 
 use serde::{Deserialize, Serialize};
