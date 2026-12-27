@@ -53,6 +53,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_count_unnamed_connections(requestJson: String): Pointer?
     fun vigil_ffi_verify_grant(requestJson: String): Pointer?
     fun vigil_ffi_begin_grant_use(requestJson: String): Pointer?
+    fun vigil_ffi_report_grant_uses(requestJson: String): Pointer?
     fun vigil_ffi_relay_start(requestJson: String): Pointer?
     fun vigil_ffi_relay_next_question(requestJson: String): Pointer?
     fun vigil_ffi_relay_decide(requestJson: String): Pointer?
@@ -335,6 +336,10 @@ object VigilNative {
     /** Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now. */
     fun beginGrantUse(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_begin_grant_use(it) }
+
+    /** Say what a heartbeat reports about the grants for one use: whether each was used, and when its use ends. */
+    fun reportGrantUses(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_report_grant_uses(it) }
 
     /**
      * Start a relay for a tunnel with this [mtu], and get its number. [tunnelAddresses] exist only in the tunnel, such as

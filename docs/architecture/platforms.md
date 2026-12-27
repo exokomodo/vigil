@@ -121,6 +121,7 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_count_unnamed_connections` | Add up the [connections to addresses that no DNS answer named](#connections-without-a-site-name), and say once a day what to report |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
+| `vigil_ffi_report_grant_uses` | Say what a heartbeat reports about the [uses of grants](./protocol.md#uses-of-grants) |
 | `vigil_ffi_relay_start`, `vigil_ffi_relay_stop` | Start and end a [relay](#carrying-connections) |
 | `vigil_ffi_relay_packet_from_app`, `vigil_ffi_relay_next_packet` | Hand over a packet of an app, and wait for one for the apps. These two take bytes and not JSON |
 | `vigil_ffi_relay_next_question` | Wait for a connection that needs a decision |
@@ -1131,6 +1132,17 @@ grant](./protocol.md#single-use-grants) begins with the first DNS query or conne
 on disk before the grant opens anything. If it cannot be saved, or the saved uses cannot be read, the grant opens nothing.
 Grants are not saved. After a restart they apply again from the first heartbeat on, except those that are used up. A pause
 opens sites. Heartbeats, events and counters go on during it, and ways around the filter stay blocked.
+
+**Whether a grant for one use was used.** The heartbeats [say so](./protocol.md#uses-of-grants) if the server reads it. After a
+start, the app asks first, so the first heartbeat does not. What the app does not know, it leaves out, which the server shows as
+unknown and never as not used:
+
+- **A use that could not be saved** opened nothing. The grant is left out until a use of it is saved.
+- **If the saved uses or the list of what to report cannot be read**, no grant is named. The list is begun anew, and the grants
+  that began before that are named only once a use of them is saved. Unreadable uses are never replaced.
+- **After an update from a version that did not report this**, the same holds for the grants that began before.
+
+The first two are reported once, as `FIREWALL_RULE_TAMPER`, without the site or the ID of the grant.
 
 **Key holders and releases.** The app pins the
 [release key holders](./trust-and-keys.md#who-can-release-a-device) and the threshold of the QR code. Rust checks them before the

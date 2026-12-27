@@ -299,6 +299,9 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     /** The usage reports that it reads. An older one says nothing about them. */
     var usageVersion: Int? = null
 
+    /** Whether it reads whether grants for one use were used. An older one refuses a heartbeat that says so. */
+    var readsGrantUses = false
+
     /** Whether it signs its whole answer to a heartbeat. An older one does not. */
     var signsAnswers = false
     private var lastBody = ByteArray(0)
@@ -328,7 +331,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
                 (handedOut ?: policy)?.let { VigilReply.Answer(200, it.toString()) } ?: VigilReply.Answer(404, "")
             "/api/v1/grants/active" ->
                 VigilReply.Answer(200, JSONObject().put("grants", JSONArray(grants)).toString())
-            else -> heartbeatAnswer()
+            else -> if (request.body.has("one_use_grants") && !readsGrantUses) VigilReply.Answer(422, "") else heartbeatAnswer()
         }
     }
 
@@ -377,6 +380,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             .put("pending_grant_ids", JSONArray(grants.indices.map { "grt_$it" }))
             .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
             .putOpt("usage_schema_version", usageVersion)
+            .apply { if (readsGrantUses) put("reads_grant_uses", true) }
             .apply { if (signsAnswers) put("answer_sig_ed25519", signedBy.signAnswer(this, requestBody)) }
             .apply(change)
             .toString(),

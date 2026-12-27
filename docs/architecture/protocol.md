@@ -409,7 +409,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
 | `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
-| `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon sends it |
+| `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). The Linux daemon and the Android app send it |
 
 ### Events
 
@@ -539,13 +539,16 @@ as not used. A grant that is left out is unknown. The server reads at most 100, 
 device and for which `records_use` holds. An end outside the grant's times counts as the nearest time inside.
 
 An older server refuses a heartbeat with this field. A device therefore sends it only if the server's last answer had
-`"reads_grant_uses": true`.
+`"reads_grant_uses": true`, and not after a heartbeat that failed.
 
-The Linux daemon names a grant from the heartbeat after the one with which it fetched it, until the server has acknowledged a
-report made after the grant expired. It keeps that list across restarts. Uses that the browser extension began count too, once
-the extension has told the daemon. A grant that may have been used without a record is left out until its use is known. That
-is so if the use could not be saved, and for a grant from before an upgrade from a version that did not keep this. [The server
-page](./server.md#approvals-for-one-use) says who sees what.
+The Linux daemon and the [Android app](./platforms.md#android) name a grant from the heartbeat after the one with which they
+fetched it, until the server has acknowledged a report made after the grant expired. They keep that list across restarts. The
+rules are in `crates/vigil-core/src/use_reports.rs`, and the app gets them through `vigil_ffi_report_grant_uses`. On Linux,
+uses that the browser extension began count too, once the extension has told the daemon.
+
+A grant that may have been used without a record is left out until its use is known. That is so if the use could not be saved,
+for a grant from before an upgrade from a version that did not keep this, and on Android also if the app could not read its list.
+[The server page](./server.md#approvals-for-one-use) says who sees what.
 
 ### Other users and profiles
 

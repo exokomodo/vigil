@@ -546,7 +546,7 @@ or an app, because one use of anything else lasts until the grant ends. The serv
 time, and it is `null`, shown as unknown, if that cannot be read.
 
 The console also says whether it was used, from what the device [reports](./protocol.md#uses-of-grants) with its
-heartbeats. Only the Linux daemon sends that, so for other devices it is unknown.
+heartbeats. Only the Linux daemon and the Android app send that, so for other devices it is unknown.
 
 | Shown | When |
 | --- | --- |

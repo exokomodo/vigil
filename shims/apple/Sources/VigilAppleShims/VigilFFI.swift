@@ -417,6 +417,11 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_begin_grant_use)
     }
 
+    /// Say what a heartbeat reports about the grants for one use: whether each was used, and when its use ends.
+    public func reportGrantUses(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_report_grant_uses)
+    }
+
     // The relay of a VPN tunnel. No Apple shim uses it yet. `vigil_ffi.h` says how.
 
     /// Start a relay.
