@@ -52,7 +52,7 @@ Before any screen frame is captured or passed to a `VisionClassifier`, `Sensitiv
 
 ### 2.1 Web pages that are never looked at
 
-One rule says whether a page may be analysed at all, before anything of it is read. **Nothing calls it yet**, because no client analyses pages. It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
+One rule says whether a page may be analysed at all, before anything of it is read. **No client uses it yet**, because none analyses pages. It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
 
 | Left out | How it is recognised |
 | --- | --- |
@@ -66,6 +66,8 @@ One rule says whether a page may be analysed at all, before anything of it is re
 - A field counts unless it is known to be hidden. An address, a list of fields or a list of sites that is not known makes the answer no.
 - The reason for leaving out a page says something about the person, so it must not leave the device.
 - Whoever calls the rule has to ask again when the page changes its address or its fields.
+- **The extension has one way to the text of a page**, `readIfAllowed` in `browser-ext/src/page-reader.ts`. It describes the fields and frames without the text and without what is typed in them, and asks `mayRead` in `page-gate.ts`, which is for the background script. Only a yes lets it read, and only if the page is still the same. The gate judges the address in the page, the one that the browser knows and the one of the tab, and says no without rules that an ally signed. Tests run each shared example through both and fail if a page that is left out is read.
+- **What a frame of another site holds is not seen**, only its address. A login field in such a frame does not count for the page around it.
 - [Reports about time](./architecture/protocol.md#usage) keep a short list of their own. This one does not change them.
 
 ---

@@ -152,6 +152,33 @@ const CHECKS = {
     }
   },
 
+  // Nothing in the extension calls this module yet, so the test runs it in the page.
+  async "the fields and frames of a page are found, and whether they are on the screen"(browser) {
+    const module = await readFile(new URL("../../browser-ext/dist/page-reader.js", import.meta.url), "utf8");
+    const code = module.replaceAll(/^export /gm, "");
+    const tab = await browser.open("http://page.test/with-fields");
+    await tab.assertShown("http://page.test/with-fields");
+    const described = await until("the page is described", () =>
+      tab.eval(`(() => { ${code}\nreturn JSON.stringify(describePage(document)); })()`));
+    const field = (kind, name, shown, autocomplete = "") => ({ kind, autocomplete, name, shown });
+    const { url, fields, frames } = JSON.parse(described);
+    assert.equal(url, "http://page.test/with-fields");
+    assert.deepEqual(fields, [
+      field("password", "seen", true),
+      field("password", "left-out", false),
+      field("text", "invisible", true),
+      field("hidden", "token", false),
+      field("text", "code", true, "one-time-code"),
+      field("password", "in-left-out-frame", false),
+      field("password", "in-shadow", true),
+    ]);
+    assert.deepEqual(frames, [
+      { url: "about:srcdoc", shown: true },
+      { url: "about:srcdoc", shown: false },
+      { url: "http://fine.test/", shown: true },
+    ]);
+  },
+
   async "the source view and the reader view of a page are judged like the page"(browser) {
     const views = [(url) => `view-source:${url}`];
     // Only Firefox has an address for its reader view.
@@ -445,6 +472,15 @@ const CONTENTS = new Map([
   [
     "/with-search-form",
     '<form method="post" action="/found"><input name="q"><button name="go" value="1">Go</button></form>',
+  ],
+  [
+    "/with-fields",
+    `<input type="password" id="seen"><div style="display:none"><input type="password" name="left-out"></div>
+     <input name="invisible" style="visibility:hidden"><input type="hidden" name="token">
+     <iframe srcdoc="<input name=code autocomplete=one-time-code>"></iframe>
+     <iframe style="display:none" srcdoc="<input type=password name=in-left-out-frame>"></iframe>
+     <iframe src="http://fine.test/"></iframe><div id="box"></div>
+     <script>box.attachShadow({ mode: "open" }).innerHTML = '<input type="password" name="in-shadow">';</script>`,
   ],
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
   ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
