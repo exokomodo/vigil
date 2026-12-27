@@ -22,7 +22,8 @@ use uuid::Uuid;
 use vigil_core::{
     DeviceKeypair, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HeartbeatPayload, OfflineSecret,
     ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
-    TelemetrySeverity, canonicalize_value, sign_device_request, sign_heartbeat,
+    TelemetrySeverity, canonicalize_value, contains_signing_key, sign_device_request,
+    sign_heartbeat,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::{Database, NewDevice, TamperEventRecord};
@@ -450,6 +451,23 @@ async fn a_heartbeat_is_accepted_without_the_image_in_its_health_flags() {
     assert_eq!(device.last_heartbeat_seq, 1);
     assert_eq!(h.audited()[0]["source"], "health_flags");
     h.assert_nothing_holds(&picture);
+}
+
+#[tokio::test]
+async fn an_image_with_a_part_that_looks_like_a_signing_key_is_refused_as_an_image() {
+    let h = harness();
+    // As long as a bare seed in base64, between two characters that end a word.
+    let looks_like_a_key = format!("{}A", "Aa".repeat(21));
+    let reason = format!(
+        "{}/{looks_like_a_key}/{}",
+        STANDARD.encode(&picture()[..18]),
+        "Aa7".repeat(9)
+    );
+    assert!(contains_signing_key(&reason));
+    let body = json!({ "requested_scope": "domain:a.example", "requested_ttl_s": 60, "user_reason": reason });
+    let (status, answer) = h.post_as_device("/api/v1/access-requests", &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(answer.contains("image"), "{answer}");
 }
 
 #[tokio::test]

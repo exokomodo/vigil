@@ -56,6 +56,8 @@ pub(crate) struct CreateAccessRequestReq {
 
 impl CreateAccessRequestReq {
     fn check(self) -> Result<Self, ApiError> {
+        // Before the look for a signing key, because a part of an image can have the form of one.
+        refuse_binary_data("user_reason", &self.user_reason)?;
         let user_reason =
             check_reason(&self.user_reason).map_err(|e| ApiError::BadRequest(e.to_string()))?;
         if self.requested_scope.chars().count() > MAX_SCOPE_CHARS {
@@ -72,7 +74,6 @@ impl CreateAccessRequestReq {
             return Err(SiteRequestError::SharedDomain.into());
         }
         refuse_binary_data("requested_scope", &self.requested_scope)?;
-        refuse_binary_data("user_reason", &user_reason)?;
         Ok(Self {
             user_reason,
             ..self
