@@ -6,7 +6,8 @@ text form, are in [trust-and-keys.md](./architecture/trust-and-keys.md#moderator
 
 ## How it works
 
-`sign-policy`, `sign-grant`, `sign-release`, `sign-key-holders` and `cosign` take either `--key <file>` or `--key-cmd "<command>"`:
+`sign-policy`, `sign-grant`, `sign-release`, `sign-key-holders`, `cosign` and `prove-key` take either `--key <file>` or
+`--key-cmd "<command>"`:
 
 ```sh
 vigilctl sign-policy --policy policy.toml --key-cmd 'pass show vigil/signing-key' --out policy.signed.json
@@ -54,7 +55,7 @@ Set `store` and `load` as shown, then use the two commands above.
 | --- | --- |
 | `pass` | Yes, version 1.7.4 on Linux |
 | Linux keyring | Yes, `secret-tool` with GNOME Keyring |
-| macOS Keychain | **No.** Checked against Apple's manual page and source |
+| macOS Keychain | Yes, on macOS 26.6, in a keychain made for the test. CI repeats it on macOS 15 |
 | 1Password | **No.** Follows the command reference on developer.1password.com |
 | Bitwarden | **Only up to `bw encode`**, version 2026.11.2. Saving and reading were checked against the source |
 | Windows | **Not on Windows.** The scripts ran in PowerShell 7.4 on Linux, where Windows encryption does not exist |
