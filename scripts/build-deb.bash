@@ -95,6 +95,11 @@ widget=$(sed -n 's/^ *"Id": "\(.*\)",$/\1/p' "${plasma}/metadata.json")
 [[ -n ${widget} ]] || fail "the Plasma widget has no ID."
 install -D -m 0644 -t "${root}/usr/share/plasma/plasmoids/${widget}" "${plasma}/metadata.json"
 install -D -m 0644 -t "${root}/usr/share/plasma/plasmoids/${widget}/contents/ui" "${plasma}/contents/ui/"*
+# The same for Cinnamon.
+cinnamon=crates/vigil-daemon/desktop/cinnamon
+applet=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${cinnamon}/metadata.json")
+[[ -n ${applet} ]] || fail "the Cinnamon applet has no ID."
+install -D -m 0644 -t "${root}/usr/share/cinnamon/applets/${applet}" "${cinnamon}/"*
 install -D -m 0644 LICENSE "${root}/usr/share/doc/vigil-daemon/copyright"
 # A release builds the server in the same command.
 node scripts/third-party-licenses.mjs --output "${root}/usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt" \
