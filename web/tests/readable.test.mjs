@@ -18,6 +18,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     eventFieldsHtml,
     eventKindHtml,
     formatDuration,
+    appBlocksHtml,
     limitEnforcementHtml,
     deviceLabels,
     deviceStateHtml,
@@ -324,6 +325,37 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const named = html({ ...enforced, limit_id: "<img src=x>", problem: "<b>new" });
     assert.match(named, /Only measured<.*&lt;b&gt;new.*Limit: <strong>&lt;img/);
     assert.doesNotMatch(named, /<img|<b>/);
+  });
+
+  test(`${name}: apps are blocked only if a current report says so`, () => {
+    const device = { active_policy_version: 2, deadman_state: "healthy" };
+    const html = (report, changes) =>
+      appBlocksHtml({ device_id: "dev_1", reported_at: TS, report }, { ...device, ...changes }, LONDON);
+    const fine = { policy_version: 2, blocked: ["gambling", "named"], not_blocked: [] };
+    assert.match(html(fine), /badge-ok">Blocked<.*Vigil's list and apps that the policy names.*not covered.*23 Dec 2026/);
+
+    const unknown = [
+      [appBlocksHtml(undefined, device), /has not reported.*websites does not block apps/],
+      [html(null), /could not be read/],
+      [html(fine, { active_policy_version: 3 }), /version 2 of the policy/],
+      [html(fine, { deadman_state: "missing" }), /silent/],
+      [html({ policy_version: 2 }), /could not find out/],
+      [html({ policy_version: 2, not_blocked: [] }), /could not find out/],
+      [html({ policy_version: 2, blocked: ["named"] }), /could not find out/],
+    ];
+    for (const [shown, why] of unknown) {
+      assert.match(shown, />Unknown</);
+      assert.match(shown, why);
+      assert.doesNotMatch(shown, /badge-ok|>Blocked<|>None found</);
+    }
+
+    const none = html({ ...fine, blocked: [] });
+    assert.match(none, /badge-info">None found<.*is not covered/);
+    assert.doesNotMatch(none, /badge-ok/);
+
+    const open = html({ ...fine, blocked: ["named"], not_blocked: ["<img src=x>"] });
+    assert.match(open, /badge-bad">Not blocked<.*&lt;img.*Blocked: apps that the policy names/);
+    assert.doesNotMatch(open, /<img|badge-ok/);
   });
 
   test(`${name}: a report about browsers never looks better than it is`, () => {

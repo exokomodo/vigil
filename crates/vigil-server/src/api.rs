@@ -31,12 +31,12 @@ use crate::category_lists;
 use crate::closed_setups;
 use crate::content_reports;
 use crate::db::{
-    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AssignedUserRecord,
-    AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage, CheckInRecord, Database,
-    DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord, LimitEnforcement,
-    ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord,
-    RecordKind, RefusedGrant, TamperEventRecord, TriageItem, UnlockGrantRecord, UserRecord,
-    WindowSummary, WriteTransaction, is_acting_role,
+    AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AppBlockStatus,
+    AssignedUserRecord, AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage,
+    CheckInRecord, Database, DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord,
+    LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice,
+    NewHeartbeat, PolicyRecord, RecordKind, RefusedGrant, TamperEventRecord, TriageItem,
+    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -1065,6 +1065,8 @@ struct DashboardResp {
     limit_enforcement: Vec<LimitEnforcement>,
     /// Who enrolled each device.
     device_enrollers: Vec<DeviceEnroller>,
+    /// What each device last reported about apps that the policy blocks.
+    app_blocks: Vec<AppBlockStatus>,
 }
 
 async fn mod_dashboard(
@@ -1097,6 +1099,7 @@ async fn mod_dashboard(
     let category_coverage = state.db.category_coverage(&devices)?;
     let limit_enforcement = state.db.limit_enforcement(&devices)?;
     let device_enrollers = state.db.device_enrollers(&devices)?;
+    let app_blocks = state.db.app_blocks(&devices)?;
 
     record_view(&state, &moderator.id, None, RecordKind::Overview)?;
     Ok(Json(DashboardResp {
@@ -1115,6 +1118,7 @@ async fn mod_dashboard(
         category_coverage,
         limit_enforcement,
         device_enrollers,
+        app_blocks,
     }))
 }
 
@@ -1849,6 +1853,8 @@ struct UserSummaryResp {
     limit_enforcement: Vec<LimitEnforcement>,
     /// Who enrolled each device.
     device_enrollers: Vec<DeviceEnroller>,
+    /// What each device last reported about apps that the policy blocks.
+    app_blocks: Vec<AppBlockStatus>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<OwnRequestItem>,
@@ -2154,6 +2160,7 @@ async fn user_summary(
         category_coverage: state.db.category_coverage(&devices)?,
         limit_enforcement: state.db.limit_enforcement(&devices)?,
         device_enrollers: state.db.device_enrollers(&devices)?,
+        app_blocks: state.db.app_blocks(&devices)?,
         devices,
         active_policy_version,
         active_policy_summary,

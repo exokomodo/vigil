@@ -350,6 +350,10 @@ pub enum TamperEventKind {
     AppLimitNotEnforced,
     /// The device can enforce the strict limits and curfews of the policy.
     AppLimitsEnforced,
+    /// The phone blocks every installed app that it checks for the policy, or none is installed.
+    AppsBlocked,
+    /// An installed app that the policy blocks can still be opened, or the phone could not find out.
+    AppNotBlocked,
     /// The device cannot measure the time spent in apps.
     UsageNotMeasured,
     /// The phone has a user or profile besides the one that Vigil covers, or the device could not find out.
@@ -395,6 +399,8 @@ impl TamperEventKind {
             Self::CategoriesChecked => "CATEGORIES_CHECKED",
             Self::AppLimitNotEnforced => "APP_LIMIT_NOT_ENFORCED",
             Self::AppLimitsEnforced => "APP_LIMITS_ENFORCED",
+            Self::AppsBlocked => "APPS_BLOCKED",
+            Self::AppNotBlocked => "APP_NOT_BLOCKED",
             Self::UsageNotMeasured => "USAGE_NOT_MEASURED",
             Self::OtherProfileFound => "OTHER_PROFILE_FOUND",
             Self::OfflineUnlockUsed => "OFFLINE_UNLOCK_USED",
@@ -416,6 +422,7 @@ impl TamperEventKind {
             | Self::BrowsersCovered
             | Self::CategoriesChecked
             | Self::AppLimitsEnforced
+            | Self::AppsBlocked
             | Self::CleanUnenroll => (true, TelemetrySeverity::Info),
             // `BypassDohAttempt` covers iCloud Private Relay lookups, which Apple devices make
             // without anyone asking.
@@ -424,6 +431,7 @@ impl TamperEventKind {
             | Self::BrowserNotCovered
             | Self::CategoryNotBlocked
             | Self::AppLimitNotEnforced
+            | Self::AppNotBlocked
             | Self::UsageNotMeasured
             | Self::OfflineUnlockUsed
             | Self::LocalAiFlagged => (true, TelemetrySeverity::Warn),

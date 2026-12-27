@@ -51,7 +51,10 @@ class VigilDeviceClientTest {
         // Downloads run at once here, and in the app on a thread of their own.
         val lists = VigilLists(folder.root, server, { it() }) { arrivals += 1 }
         val usage = VigilUsage(VigilStateStore(File(folder.root, "usage.json")), phone, events) { }
-        client = VigilDeviceClient({ settings }, VigilStateStore(file), key, server, facts, events, lists, usage) { }
+        val appBlocks = noAppBlocks(folder.root, events)
+        client = VigilDeviceClient(
+            { settings }, VigilStateStore(file), key, server, facts, events, lists, usage, appBlocks,
+        ) { }
     }
 
     private fun state() = JSONObject(file.readText())

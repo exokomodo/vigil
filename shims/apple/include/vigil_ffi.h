@@ -272,6 +272,28 @@ char *vigil_ffi_settle_android_usage(const char *request_json);
 char *vigil_ffi_check_other_profiles(const char *request_json);
 
 /**
+ * Name the apps that an Android phone has to look at for vigil_ffi_check_apps.
+ * Request JSON: { policy, state? }
+ * Response data: { names }
+ */
+char *vigil_ffi_list_apps_to_check(const char *request_json);
+
+/**
+ * Say which apps an Android phone has to suspend and which to open again, and what to report.
+ * apps has an entry { name, state, system? } for each listed name. state is "absent", "open", "suspended" or "unknown".
+ * Without a saved state, leave out state and add an entry for each suspended app.
+ * roles is { phone?, messages?, launcher?, keyboards?, settings?, accessibility? }, each a list of names. Leave out what
+ * Android does not say, because nothing new is suspended then.
+ * 1. If data.grant_to_begin is not null, begin that use, save it, drop this answer and ask again.
+ * 2. Queue the event, save data.state, and only then suspend data.suspend and open data.open.
+ * 3. If there was something to do, look at the apps again and call this with that state and acted = true.
+ * Check again after data.check_again_in_secs, because a grant has ended then.
+ * Request JSON: { policy, grants?, grant_uses?, trusted_now, clock_tampered?, state?, apps, roles, acted? }
+ * Response data: { state, suspend, open, grant_to_begin, check_again_in_secs, tamper_kind, tamper_severity, tamper_metadata }
+ */
+char *vigil_ffi_check_apps(const char *request_json);
+
+/**
  * Check that the pinned server signed the answer for this device, and take over its time.
  * Forget the events and counters that were sent only if data.acknowledged is true. Treat an error like a failed
  * heartbeat, with its status.

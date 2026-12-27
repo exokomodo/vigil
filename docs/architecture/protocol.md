@@ -103,8 +103,8 @@ fields ignores them. Only the browser extension applies them, and it checks the 
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy
 without limits is written, hashed and signed exactly as before the field existed. A client older than the
-field ignores it. The Linux daemon measures and reports limits, and no client enforces them yet
-([platforms.md](./platforms.md#policy-sections-by-client)).
+field ignores it. The Linux daemon measures and reports limits and enforces none. The Android app enforces only a strict limit
+whose `blocked_schedules` leave no minute of the week open ([platforms.md](./platforms.md#blocked-apps-on-android)).
 
 | Field | Content |
 | --- | --- |
@@ -396,8 +396,8 @@ applies `TamperEventKind::report_rule` to what it receives:
 
 | Lowest severity | Kinds |
 | --- | --- |
-| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `CLEAN_UNENROLL` |
-| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
+| `INFO` | `BYPASS_QUIC_ATTEMPT`, `BROWSERS_COVERED`, `CATEGORIES_CHECKED`, `APP_LIMITS_ENFORCED`, `APPS_BLOCKED`, `CLEAN_UNENROLL` |
+| `WARN` | `BYPASS_DOH_ATTEMPT`, `UNAUTHORIZED_BROWSER_LAUNCHED`, `BROWSER_NOT_COVERED`, `CATEGORY_NOT_BLOCKED`, `APP_LIMIT_NOT_ENFORCED`, `APP_NOT_BLOCKED`, `USAGE_NOT_MEASURED`, `OFFLINE_UNLOCK_USED`, `LOCAL_AI_FLAGGED` |
 | `HIGH_TAMPER` | `UNINSTALL_ATTEMPT`, `MDM_PROFILE_REMOVED`, `VPN_LOCKDOWN_REVOKED`, `OTHER_PROFILE_FOUND`, `ACCESSIBILITY_REVOKED`, `FIREWALL_RULE_TAMPER`, `DAEMON_KILLED_RESTARTED`, `SAFE_MODE_BOOT`, `CLOCK_TAMPER`, `POLICY_ROLLBACK_ATTEMPT`, `BYPASS_VPN_ATTEMPT`, `BYPASS_DNS_ATTEMPT` |
 | Not accepted from a device | `CRITICAL_DEADMAN`, `GATEWAY_WITNESS_MISSING`, `JOURNAL_CHAIN_BROKEN`, `CLOSED_SETUP_REPORTED` |
 
@@ -463,6 +463,29 @@ none closes apps (#262). The metadata of both is an `AppLimitReport` (`crates/vi
 A report that does not fit its kind counts as unreadable. The server says that it reads these reports with
 `reads_limit_reports` in every heartbeat response. A client must send none before that, for the reason given under
 [Browsers](#browsers).
+
+### Blocked apps
+
+The Android app reports whether it blocks [the apps that the policy blocks at every hour](./platforms.md#blocked-apps-on-android):
+`APP_NOT_BLOCKED` if at least one that is installed can be opened, or if it could not find out, and `APPS_BLOCKED` otherwise. The
+metadata of both is an `AppBlockReport` (`crates/vigil-core/src/app_blocks.rs`). It has no field for an app:
+
+| Field | Values |
+| --- | --- |
+| `policy_version` | The version of the policy that the report is about |
+| `blocked` | The kinds of rule for which an installed app is blocked: `gambling` for Vigil's list of gambling apps, `named` for apps that the policy names |
+| `not_blocked` | The same for installed apps that can be opened, although the policy blocks them and no grant opens them |
+
+- **Both lists are left out if the phone could not find out**, which is not the same as empty.
+- `APPS_BLOCKED` with two empty lists says that no such app is installed, or that a grant opens it.
+- The app sends a report when the policy has a new version or the answer changes, and not with each heartbeat. If somebody
+  else opened an app that Vigil had blocked, it sends one report about that and one after it blocked the app again. It sends
+  none while the policy blocks no app.
+- A report that does not fit its kind counts as unreadable.
+
+Upgrade the server before the app. The app does not ask whether the server knows these kinds. An older one stores both as an
+[unknown kind](#events) and alerts, also about `APPS_BLOCKED`, and keeps the heartbeat and the other events. The release 0.2.0
+is older than that rule and refuses the whole heartbeat.
 
 ### Usage that is not measured
 

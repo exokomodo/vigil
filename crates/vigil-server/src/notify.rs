@@ -95,6 +95,35 @@ pub enum NoticeKind {
     ChannelTest,
 }
 
+impl NoticeKind {
+    /// The title of its alert, in plain words.
+    const fn headline(self) -> &'static str {
+        match self {
+            Self::AccessRequestSubmitted => "Access request waiting",
+            Self::UserCheckInCreated => "Check-in needs attention",
+            Self::UnknownEventKind => {
+                "Device reported something this server is too old to understand"
+            }
+            Self::HeldPasscodeCheckDue => "Held passcode is due for a check",
+            Self::ReleaseRequested => "Somebody asked to release a device. Others have to sign it",
+            Self::ReleaseSigned => "Enough people signed the release of a device",
+            Self::KeyHolderChangeRequested => {
+                "Somebody asked to change the keys that can release a device"
+            }
+            Self::ReleaseKeysChanged => "The keys that can release a device changed",
+            Self::UnfinishedSetupClosed => "An ally closed a setup that never finished",
+            Self::EnrolledDevicesToCheck => "The role of a moderator who enrolled devices changed",
+            Self::RulesLoosened => "New rules loosen something",
+            Self::RulesMayBeLoosened => {
+                "New rules, and it is unknown whether they loosen something"
+            }
+            Self::WeeklyTimeUseDigest => "Weekly time-use digest",
+            Self::MoreAlerts => "More alerts than were sent one by one",
+            Self::ChannelTest => "Test: Vigil alerts reach you here",
+        }
+    }
+}
+
 impl AlertKind {
     /// Canonical uppercase identifier, the same as the serialized form.
     #[must_use]
@@ -134,6 +163,9 @@ impl AlertKind {
             }
             Self::Event(TamperEventKind::AppLimitNotEnforced) => {
                 "A strict app limit was not enforced"
+            }
+            Self::Event(TamperEventKind::AppNotBlocked) => {
+                "An app that the policy blocks can, or may, still be opened"
             }
             Self::Event(TamperEventKind::UsageNotMeasured) => "Time in apps is not being measured",
             Self::Event(TamperEventKind::OtherProfileFound) => {
@@ -179,6 +211,9 @@ impl AlertKind {
                 "Browsers are covered again, or fewer have a problem"
             }
             Self::Event(TamperEventKind::CategoriesChecked) => "The denied categories were checked",
+            Self::Event(TamperEventKind::AppsBlocked) => {
+                "The apps that the policy blocks were checked"
+            }
             Self::Event(TamperEventKind::AppLimitsEnforced) => "Strict app limits can be enforced",
             Self::Event(TamperEventKind::OfflineUnlockUsed) => "An offline code was used",
             Self::Event(TamperEventKind::CleanUnenroll) => {
@@ -188,37 +223,7 @@ impl AlertKind {
             Self::Event(TamperEventKind::JournalChainBroken) => {
                 "The offline journal of a device did not verify"
             }
-            Self::Notice(NoticeKind::AccessRequestSubmitted) => "Access request waiting",
-            Self::Notice(NoticeKind::UserCheckInCreated) => "Check-in needs attention",
-            Self::Notice(NoticeKind::UnknownEventKind) => {
-                "Device reported something this server is too old to understand"
-            }
-            Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "Held passcode is due for a check",
-            Self::Notice(NoticeKind::ReleaseRequested) => {
-                "Somebody asked to release a device. Others have to sign it"
-            }
-            Self::Notice(NoticeKind::ReleaseSigned) => {
-                "Enough people signed the release of a device"
-            }
-            Self::Notice(NoticeKind::KeyHolderChangeRequested) => {
-                "Somebody asked to change the keys that can release a device"
-            }
-            Self::Notice(NoticeKind::ReleaseKeysChanged) => {
-                "The keys that can release a device changed"
-            }
-            Self::Notice(NoticeKind::UnfinishedSetupClosed) => {
-                "An ally closed a setup that never finished"
-            }
-            Self::Notice(NoticeKind::EnrolledDevicesToCheck) => {
-                "The role of a moderator who enrolled devices changed"
-            }
-            Self::Notice(NoticeKind::RulesLoosened) => "New rules loosen something",
-            Self::Notice(NoticeKind::RulesMayBeLoosened) => {
-                "New rules, and it is unknown whether they loosen something"
-            }
-            Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "Weekly time-use digest",
-            Self::Notice(NoticeKind::MoreAlerts) => "More alerts than were sent one by one",
-            Self::Notice(NoticeKind::ChannelTest) => "Test: Vigil alerts reach you here",
+            Self::Notice(kind) => kind.headline(),
         }
     }
 }

@@ -238,6 +238,11 @@ field AndroidEvent.package: String
 field AnswerKeyCheckReq.signature: String
 field AnswerSuggestionReq::Declined.reason: String
 field AntiBypassConfig.allowed_vpn_endpoints: Vec<String>
+field AppBlockStatus.device_id: String
+field AppBlockSteps.grant_to_begin: Option<String>
+field AppBlockSteps.open: Vec<String>
+field AppBlockSteps.suspend: Vec<String>
+field AppBlocks.ours: BTreeSet<String>
 field AppDay.categories: Vec<String>
 field AppDay.denied_by: Option<String>
 field AppDay.overridden: BTreeSet<String>
@@ -307,6 +312,9 @@ field ChainStart.chain_id: String
 field CheckAntiBypassRequest.dst_host: Option<String>
 field CheckAntiBypassRequest.dst_ip: Option<String>
 field CheckAntiBypassResponse.finding: Option<vigil_core::BypassFinding>
+field CheckAppsResponse.grant_to_begin: Option<String>
+field CheckAppsResponse.open: Vec<String>
+field CheckAppsResponse.suspend: Vec<String>
 field CheckInRecord.author_id: String
 field CheckInRecord.author_role: String
 field CheckInRecord.id: String
@@ -523,6 +531,7 @@ field KeywordsConfig.url_path_deny: Vec<String>
 field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
+field ListAppsToCheckResponse.names: BTreeSet<String>
 field ListSource.blocks_ordinary_sites: Vec<String>
 field ListSource.categories: Vec<String>
 field ListSource.homepage: String
@@ -655,6 +664,13 @@ field ParsedUrl.raw_query: String
 field ParsedUrl.scheme: Option<String>
 field PartnerView.display_name: String
 field PartnerView.moderator_id: String
+field PhoneApp.name: String
+field PhoneRoles.accessibility: Option<Vec<String>>
+field PhoneRoles.keyboards: Option<Vec<String>>
+field PhoneRoles.launcher: Option<Vec<String>>
+field PhoneRoles.messages: Option<Vec<String>>
+field PhoneRoles.phone: Option<Vec<String>>
+field PhoneRoles.settings: Option<Vec<String>>
 field PlanAndroidUsageResponse.event_types: [i32; 7]
 field PolicyBundle.device_id: Option<String>
 field PolicyBundle.policy_id: String

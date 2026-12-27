@@ -1,0 +1,91 @@
+# Android apps for betting, for the app category `gambling`.
+# Dedicated to the public domain by ExoKomodo (2026) under CC0-1.0 (see data/LICENSE).
+#
+# An app belongs here if people bet, play or buy a ticket for money in it: bookmakers, casinos, poker, bingo, lotteries,
+# fantasy sports with a stake, and prediction markets.
+#
+# These do not belong here:
+#   - games that look like a casino and pay nothing out, tips, odds, scores and results
+#   - trading and crypto apps, banks, and help with gambling
+#   - apps that copy the name of a well-known company but come from somebody else
+#
+# This is a short list of well-known names and not a complete one. An app that is not here is not covered. An ally who
+# wants another one blocked names it in `apps.deny`. A wrong name here blocks an app that nobody agreed to block, so
+# leave out whatever cannot be confirmed.
+#
+# Each package name has a note: what the page in Google Play calls the app, its developer, that page, and when somebody
+# read it. A store shows an app only in some countries, which `gl` in the address selects. The names were chosen by hand.
+# Do not copy names from a list with another licence. Look at all of them again every three months. Last time: 2026-12-26.
+#
+# `crates/vigil-core/src/app_blocks.rs` reads this file.
+
+au.com.betfair.rnapp # Betfair - Online Betting App, by Betfair Pty Limited: https://play.google.com/store/apps/details?id=au.com.betfair.rnapp&gl=AU (read 2026-12-26)
+au.com.betright # Bet Right - Sports Betting App, by Bet Right: https://play.google.com/store/apps/details?id=au.com.betright&gl=AU (read 2026-12-26)
+au.com.bluebet # betr, Sports Betting App, by betr Entertainment Aus Pty Ltd: https://play.google.com/store/apps/details?id=au.com.bluebet&gl=AU (read 2026-12-26)
+au.com.tabcorp.sportsbet # TAB - Racing & Sports Betting, by Tabcorp Holdings Ltd.: https://play.google.com/store/apps/details?id=au.com.tabcorp.sportsbet&gl=AU (read 2026-12-26)
+com.bet365.bet365CasinoApp.play.NewJersey # bet365 Casino - Real Money, by Hillside Technology Limited: https://play.google.com/store/apps/details?id=com.bet365.bet365CasinoApp.play.NewJersey&gl=GB (read 2026-12-26)
+com.bet365.bet365GamesApp.play # bet365 Casino Games & Slots, by Hillside Technology Limited: https://play.google.com/store/apps/details?id=com.bet365.bet365GamesApp.play&gl=GB (read 2026-12-26)
+com.bet365SportsNJ.Bet365_ApplicationNJ # bet365 - Sportsbook & Casino, by Hillside Technology Limited: https://play.google.com/store/apps/details?id=com.bet365SportsNJ.Bet365_ApplicationNJ&gl=GB (read 2026-12-26)
+com.bet365Wrapper.Bet365_Application # bet365 - Sports Betting, by Hillside Technology Limited: https://play.google.com/store/apps/details?id=com.bet365Wrapper.Bet365_Application&gl=GB (read 2026-12-26)
+com.betfair.casino.app # Betfair Casino & Slots, by Betfair LTD: https://play.google.com/store/apps/details?id=com.betfair.casino.app&gl=GB (read 2026-12-26)
+com.betfair.exchange # Betfair Exchange Betting, by Betfair LTD: https://play.google.com/store/apps/details?id=com.betfair.exchange&gl=GB (read 2026-12-26)
+com.betfair.livecasino # Betfair Live Casino & Roulette, by Betfair LTD: https://play.google.com/store/apps/details?id=com.betfair.livecasino&gl=GB (read 2026-12-26)
+com.betfair.poker # PokerStars on Betfair, by Betfair LTD: https://play.google.com/store/apps/details?id=com.betfair.poker&gl=GB (read 2026-12-26)
+com.betfair.sportsbook # Betfair Sports Betting, by Betfair LTD: https://play.google.com/store/apps/details?id=com.betfair.sportsbook&gl=GB (read 2026-12-26)
+com.betfanatics.casino # Fanatics Casino - Real Money, by Fanatics Betting and Gaming: https://play.google.com/store/apps/details?id=com.betfanatics.casino&gl=US (read 2026-12-26)
+com.betfanatics.sportsbook.android # Fanatics Sports & Casino, by Fanatics Betting and Gaming: https://play.google.com/store/apps/details?id=com.betfanatics.sportsbook.android&gl=US (read 2026-12-26)
+com.betfred.mobilecontainer # Betfred Sports, Casino & Games, by Betfred Technology Ltd: https://play.google.com/store/apps/details?id=com.betfred.mobilecontainer&gl=GB (read 2026-12-26)
+com.betmgm # BetMGM Online Casino & Sports, by LeoVegas Gaming PLC: https://play.google.com/store/apps/details?id=com.betmgm&gl=GB (read 2026-12-26)
+com.betuk # BetUK Live Sports Betting App, by LeoVegas Gaming PLC: https://play.google.com/store/apps/details?id=com.betuk&gl=GB (read 2026-12-26)
+com.betvictor.bettingapp.uk # BetVictor Sports Bets & Casino, by BV Gaming: https://play.google.com/store/apps/details?id=com.betvictor.bettingapp.uk&gl=GB (read 2026-12-26)
+com.betway.casino # Betway Casino Slots & Games, by Betway Group: https://play.google.com/store/apps/details?id=com.betway.casino&gl=GB (read 2026-12-26)
+com.betway.sports # Betway – Sports Betting, by Betway Group: https://play.google.com/store/apps/details?id=com.betway.sports&gl=GB (read 2026-12-26)
+com.bwin.casino # bwin Casino - Real Money Games, by ElectraWorks Limited: https://play.google.com/store/apps/details?id=com.bwin.casino&gl=GB (read 2026-12-26)
+com.bwinlabs.betdroid # bwin - Sports Betting App, by ElectraWorks Limited: https://play.google.com/store/apps/details?id=com.bwinlabs.betdroid&gl=GB (read 2026-12-26)
+com.caesarsdigital.igaming.caesarspalaceonline # Caesars Palace Online Casino, by Caesars Digital: https://play.google.com/store/apps/details?id=com.caesarsdigital.igaming.caesarspalaceonline&gl=US (read 2026-12-26)
+com.dabblesports.uk.betting # Dabble:Sports Betting & Casino, by Dabble: https://play.google.com/store/apps/details?id=com.dabblesports.uk.betting&gl=GB (read 2026-12-26)
+com.draftkings.casino # DraftKings Casino - Real Money, by DraftKings, Inc.: https://play.google.com/store/apps/details?id=com.draftkings.casino&gl=US (read 2026-12-26)
+com.draftkings.dknativermgGP # DraftKings Fantasy Sports, by DraftKings, Inc.: https://play.google.com/store/apps/details?id=com.draftkings.dknativermgGP&gl=GB (read 2026-12-26)
+com.draftkings.sportsbook # DraftKings: Sports & Casino, by DraftKings, Inc.: https://play.google.com/store/apps/details?id=com.draftkings.sportsbook&gl=US (read 2026-12-26)
+com.espn.bet # theScore Bet Sportsbook Casino, by Score Media and Gaming Inc.: https://play.google.com/store/apps/details?id=com.espn.bet&gl=US (read 2026-12-26)
+com.fanduel.android.self # FanDuel Fantasy, by FanDuel: https://play.google.com/store/apps/details?id=com.fanduel.android.self&gl=US (read 2026-12-26)
+com.fanduel.casino # FanDuel Casino - Real Money, by FanDuel: https://play.google.com/store/apps/details?id=com.fanduel.casino&gl=US (read 2026-12-26)
+com.fanduel.poker # PokerStars On FanDuel, by FanDuel: https://play.google.com/store/apps/details?id=com.fanduel.poker&gl=US (read 2026-12-26)
+com.fanduel.racing # FanDuel Racing - Bet on Horses, by FanDuel: https://play.google.com/store/apps/details?id=com.fanduel.racing&gl=GB (read 2026-12-26)
+com.fanduel.sportsbook # FanDuel Sportsbook & Casino, by FanDuel: https://play.google.com/store/apps/details?id=com.fanduel.sportsbook&gl=US (read 2026-12-26)
+com.galacoral.android # Coral Football Sports Betting, by LC International Limited: https://play.google.com/store/apps/details?id=com.galacoral.android&gl=GB (read 2026-12-26)
+com.gamesys.ballycasino # Bally Bet Sportsbook & Casino, by Bally's Interactive: https://play.google.com/store/apps/details?id=com.gamesys.ballycasino&gl=US (read 2026-12-26)
+com.gamesys.ballycasinouk # Bally Bet - Sports Betting, by Gamesys Limited: https://play.google.com/store/apps/details?id=com.gamesys.ballycasinouk&gl=GB (read 2026-12-26)
+com.goldennugget.casino # Golden Nugget Online Casino, by DraftKings, Inc.: https://play.google.com/store/apps/details?id=com.goldennugget.casino&gl=US (read 2026-12-26)
+com.hardrockdigital.client.casino # Hard Rock Bet Casino, by Seminole Hard Rock Digital, LLC: https://play.google.com/store/apps/details?id=com.hardrockdigital.client.casino&gl=US (read 2026-12-26)
+com.kalshi.mobile # Kalshi: Trade Sports & Events, by KalshiEX LLC: https://play.google.com/store/apps/details?id=com.kalshi.mobile&gl=GB (read 2026-12-26)
+com.ladbrokes.android.betting.australia # Ladbrokes - Sports Betting App, by Entain Group Pty Ltd: https://play.google.com/store/apps/details?id=com.ladbrokes.android.betting.australia&gl=AU (read 2026-12-26)
+com.ladbrokes.android.mcasino # Ladbrokes Casino Slots & Games, by Ladbrokes Mobile Development: https://play.google.com/store/apps/details?id=com.ladbrokes.android.mcasino&gl=GB (read 2026-12-26)
+com.ladbrokes.poker # Ladbrokes Poker - Real Money, by Ladbrokes Mobile Development: https://play.google.com/store/apps/details?id=com.ladbrokes.poker&gl=GB (read 2026-12-26)
+com.livescore.lsbetuk # LiveScore Bet: Sports & Casino, by LiveScore Betting & Gaming: https://play.google.com/store/apps/details?id=com.livescore.lsbetuk&gl=GB (read 2026-12-26)
+com.mobenga.ladbrokes # Ladbrokes Sports Betting App, by Ladbrokes Mobile Development: https://play.google.com/store/apps/details?id=com.mobenga.ladbrokes&gl=GB (read 2026-12-26)
+com.myprizepicks.myprizepicks # PrizePicks: Sports and Packs, by PrizePicks: https://play.google.com/store/apps/details?id=com.myprizepicks.myprizepicks&gl=US (read 2026-12-26)
+com.paddypower.sportsbook.u.inhouse # Paddy Power Sports Betting, by PaddyPower PLC: https://play.google.com/store/apps/details?id=com.paddypower.sportsbook.u.inhouse&gl=GB (read 2026-12-26)
+com.palmerbet.mobile.android # Palmerbet, Sports Betting App, by Palmerbet: https://play.google.com/store/apps/details?id=com.palmerbet.mobile.android&gl=AU (read 2026-12-26)
+com.partypoker.poker # partypoker: Real Money Poker, by ElectraWorks Limited: https://play.google.com/store/apps/details?id=com.partypoker.poker&gl=GB (read 2026-12-26)
+com.picklebet # Picklebet: Sports Betting App, by Picklebet: https://play.google.com/store/apps/details?id=com.picklebet&gl=AU (read 2026-12-26)
+com.poker888.GP # 888 Poker Real Money Games, by 888 Holdings PLC- Casino, Poker, Sports and Bingo: https://play.google.com/store/apps/details?id=com.poker888.GP&gl=GB (read 2026-12-26)
+com.polymarket.android # Polymarket, by Polymarket: https://play.google.com/store/apps/details?id=com.polymarket.android&gl=GB (read 2026-12-26)
+com.quinnbet.fsb # QuinnBet: Sports Bets & Casino, by QuinnBet Limited: https://play.google.com/store/apps/details?id=com.quinnbet.fsb&gl=GB (read 2026-12-26)
+com.rwwa.android.tabtouch # TABtouch - Racing & Sports Bet, by Racing and Wagering Western Australia: https://play.google.com/store/apps/details?id=com.rwwa.android.tabtouch&gl=AU (read 2026-12-26)
+com.skybet.app.skybet # Sky Bet: Sports Betting App, by Sky Betting and Gaming Apps: https://play.google.com/store/apps/details?id=com.skybet.app.skybet&gl=GB (read 2026-12-26)
+com.skybet.app.skybingo # Sky Bingo - Real Money Bingo, by Sky Betting and Gaming Apps: https://play.google.com/store/apps/details?id=com.skybet.app.skybingo&gl=GB (read 2026-12-26)
+com.skybet.app.skycasino # Sky Casino Blackjack, Roulette, by Sky Betting and Gaming Apps: https://play.google.com/store/apps/details?id=com.skybet.app.skycasino&gl=GB (read 2026-12-26)
+com.skybet.app.skypoker # Sky Poker, by Sky Betting and Gaming Apps: https://play.google.com/store/apps/details?id=com.skybet.app.skypoker&gl=GB (read 2026-12-26)
+com.skybet.app.skyvegas # Sky Vegas: Casino & Slot Games, by Sky Betting and Gaming Apps: https://play.google.com/store/apps/details?id=com.skybet.app.skyvegas&gl=GB (read 2026-12-26)
+com.sportingbet.sportsbook.uk # Sportingbet - Online Betting, by ElectraWorks Limited: https://play.google.com/store/apps/details?id=com.sportingbet.sportsbook.uk&gl=GB (read 2026-12-26)
+com.sportsbet.sportsbetweb # Sportsbet - Sports Betting App, by Sportsbet Pty Ltd: https://play.google.com/store/apps/details?id=com.sportsbet.sportsbetweb&gl=AU (read 2026-12-26)
+com.talksportbet.bettingapp # talkSPORT BET: Sports & Casino, by BV Gaming: https://play.google.com/store/apps/details?id=com.talksportbet.bettingapp&gl=GB (read 2026-12-26)
+com.underdogsports.fantasy # Underdog: Sports, Games & Rips, by Underdog Sports Wagering, LLC: https://play.google.com/store/apps/details?id=com.underdogsports.fantasy&gl=US (read 2026-12-26)
+com.unibet.casino # Unibet Casino - Slots & Games, by Kindred (London) Limited: https://play.google.com/store/apps/details?id=com.unibet.casino&gl=GB (read 2026-12-26)
+com.unibet.unibetpro # Unibet - Sports Betting & Odds, by Kindred (London) Limited: https://play.google.com/store/apps/details?id=com.unibet.unibetpro&gl=GB (read 2026-12-26)
+com.virginbet.virginbetuk # Virgin Bet: Sports & Casino, by Virgin Bet Ltd: https://play.google.com/store/apps/details?id=com.virginbet.virginbetuk&gl=GB (read 2026-12-26)
+org.bwin.android.poker # bwin Poker: Texas Holdem Game, by ElectraWorks Limited: https://play.google.com/store/apps/details?id=org.bwin.android.poker&gl=GB (read 2026-12-26)
+uk.co.betano.bettingapp # Betano Sports Betting & Casino, by BV Gaming: https://play.google.com/store/apps/details?id=uk.co.betano.bettingapp&gl=GB (read 2026-12-26)
+uk.co.betano.casinoapp # Betano Casino Games & Slots, by BV Gaming: https://play.google.com/store/apps/details?id=uk.co.betano.casinoapp&gl=GB (read 2026-12-26)
+uk.co.theofficialnationallotteryapp.android.play # The National Lottery: Official, by Allwyn Entertainment Ltd: https://play.google.com/store/apps/details?id=uk.co.theofficialnationallotteryapp.android.play&gl=GB (read 2026-12-26)

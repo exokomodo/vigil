@@ -39,7 +39,7 @@ All can sign out in the console. **Sign Out Everywhere** also ends their session
 | Traded-in phone | `android` | `unenrolled` | Checked a release that both moderators signed |
 | Spare laptop | `linux` | `unknown` | Enrolled, and never sent a heartbeat |
 | Travel tablet | `ios` | `travel` | Has a signed three-day travel window |
-| Pocket phone | `android` | `missing` | Has a signed policy with a one-second grace window, and went silent |
+| Pocket phone | `android` | `missing` | Has a signed policy with a one-second grace window, and went silent. It had blocked a gambling app before, which the console shows as unknown now |
 
 The second key holder has proven their key in a [key check-up](./architecture/trust-and-keys.md#key-check-ups), and the moderator never has.
 

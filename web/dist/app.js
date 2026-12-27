@@ -20,7 +20,7 @@ import { recordViewText } from "./record-views.js";
 import { enrollerHtml } from "./device-enroller.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
-import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, eventKindHtml, formatDuration, appBlocksHtml, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
@@ -200,7 +200,7 @@ async function loadDashboard(notice) {
         renderTriage(byId("triage-list"), data.triage, data.devices);
         populateModeratorUsers(users, data.digests ?? []);
         syncOfflineRoleControls(users);
-        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.device_enrollers ?? []);
+        renderDevices(data.devices, userRoles(users), data.release_keys ?? [], data.browser_coverage ?? [], data.category_coverage ?? [], data.limit_enforcement ?? [], data.device_enrollers ?? [], data.app_blocks ?? []);
         renderRequests(data.pending_requests, distinct, users, data.moderator_id);
         byId("approvals-list").innerHTML = runningApprovalsHtml(data.running_approvals, distinct, Date.now() / 1000);
         renderEvents(data);
@@ -485,7 +485,18 @@ function limitsOf(device, limits) {
         return "";
     return limitEnforcementHtml(limits.find((l) => l.device_id === device.id), device);
 }
-function renderDevices(devices, roles, releaseKeys, coverage, categories, limits, enrollers) {
+function appBlocksOf(device, blocks) {
+    // Only the Android app blocks apps. On an iPhone, Vigil has nothing that could.
+    if (device.deadman_state === "unenrolled")
+        return "";
+    if (device.platform === "ios") {
+        return `<div class="muted">Blocked apps: Vigil blocks no apps on an iPhone or iPad</div>`;
+    }
+    if (device.platform !== "android")
+        return "";
+    return appBlocksHtml(blocks.find((b) => b.device_id === device.id), device);
+}
+function renderDevices(devices, roles, releaseKeys, coverage, categories, limits, enrollers, appBlocks) {
     const tbody = byId("devices-tbody");
     if (devices.length === 0) {
         tbody.innerHTML = `<tr><td colspan="7" class="muted">No enrolled devices yet.</td></tr>`;
@@ -494,7 +505,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
     tbody.innerHTML = devices
         .map((d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -844,6 +855,7 @@ function renderUserSummary(summary) {
             ${categoriesOf(d, summary.category_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
+            ${appBlocksOf(d, summary.app_blocks ?? [])}
             ${supportCodesHtml([d.id])}
           </div>
           <div class="actions">

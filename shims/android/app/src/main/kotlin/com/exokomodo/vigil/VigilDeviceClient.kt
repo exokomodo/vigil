@@ -102,6 +102,7 @@ internal class VigilDeviceClient(
     private val events: VigilEventQueue,
     private val lists: VigilLists,
     private val usage: VigilUsage,
+    private val appBlocks: VigilAppBlocks,
     private val log: (String) -> Unit,
 ) {
     /**
@@ -361,7 +362,8 @@ internal class VigilDeviceClient(
         enforceStoredPolicy()
 
         val policy = VigilRuntimeState.policy()
-        // First, because it can have something to report.
+        // These two first, because they can have something to report.
+        var grantEndsInSecs = appBlocks.check()
         val timeInApps = usage.collect(reading.getLong("trusted_now"))
         val batch = events.nextBatch()
         val gone = countersGone ?: VigilCounts()
@@ -428,12 +430,17 @@ internal class VigilDeviceClient(
         val policyChanged = answered.getBoolean("fetch_policy") && fetchPolicy(answered.getLong("trusted_now"))
         fetchMissingList()
         // Also when there is no newer policy, and each time, because the server hands out only those that run.
-        if (answered.getBoolean("fetch_grants")) fetchGrants(answered.getLong("trusted_now"))
+        if (answered.getBoolean("fetch_grants")) {
+            fetchGrants(answered.getLong("trusted_now"))
+            // Now, so that a grant opens an app at once. A report about it goes out with another heartbeat.
+            grantEndsInSecs = appBlocks.check()
+        }
 
         val clockWasSettled = !reading.getBoolean("clock_verified") && answered.getBoolean("clock_verified")
         val more = if (acknowledged) clockWasSettled || policyChanged || !events.isEmpty() else batch.moreAfterRefusal
         if (more) return null
-        return answered.getLong("next_heartbeat_sec").coerceAtLeast(SHORTEST_WAIT_SECS)
+        val wait = answered.getLong("next_heartbeat_sec")
+        return minOf(wait, grantEndsInSecs ?: wait).coerceAtLeast(SHORTEST_WAIT_SECS)
     }
 
     /**
