@@ -14,6 +14,7 @@ use uuid::Uuid;
 use vigil_core::{AppId, CloseOrder};
 
 use crate::held_process::FrontProcess;
+use crate::usage::FrontWindow;
 
 /// How long an app may go on after its notice.
 pub const NOTICE_TIME: Duration = Duration::from_secs(60);
@@ -24,6 +25,9 @@ const LENGTH: u64 = NOTICE_TIME.as_secs() * SECOND;
 /// After the notice an app needs this long at most to be closed, if nothing goes wrong. Until then its use does not go
 /// past the limit.
 const TIME_TO_END: u64 = 30 * SECOND;
+
+/// How many processes that were in front are remembered.
+const MOST_SEEN: usize = 32;
 
 /// Where the daemon listens unless it is told otherwise.
 pub const DEFAULT_NOTICE_SOCKET: &str = "/run/vigil/notices.sock";
@@ -137,7 +141,7 @@ impl Given {
     }
 }
 
-/// A process that had a notice, as one app.
+/// A process, as one app, that had a notice or is to get one.
 #[derive(Debug, Clone)]
 pub struct Noticed {
     /// The process.
@@ -150,6 +154,14 @@ pub struct Noticed {
     tried_at: u64,
 }
 
+/// A process that was in front as an app which some strict limit or curfew covers.
+#[derive(Debug, Clone)]
+struct Seen {
+    process: FrontProcess,
+    order: CloseOrder,
+    app: AppId,
+}
+
 /// The notices of all processes that still run.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct Notices {
@@ -157,6 +169,12 @@ pub struct Notices {
     /// The account whose session was last seen in front.
     #[serde(skip)]
     in_front: Option<u32>,
+    /// The processes that may get a notice while they are not in front. The one seen last comes last.
+    #[serde(skip)]
+    seen: Vec<Seen>,
+    /// Whether something changed since the last save that is saved.
+    #[serde(skip)]
+    is_unsaved: bool,
 }
 
 impl Notices {
@@ -188,14 +206,11 @@ impl Notices {
         only_window: bool,
         now: u64,
     ) {
-        let account = front
-            .window
-            .as_ref()
-            .map(crate::usage::FrontWindow::account);
+        let account = front.window.as_ref().map(FrontWindow::account);
         self.push(front, order, app, limit_id, only_window, account, now);
     }
 
-    /// As [`Self::give`], for a process that is not in front and had a notice for something else.
+    /// As [`Self::give`], for a process that is not in front.
     pub fn give_behind(&mut self, noticed: &Noticed, limit_id: &str, now: u64) {
         let Noticed {
             process,
@@ -218,6 +233,7 @@ impl Notices {
         account: Option<u32>,
         now: u64,
     ) {
+        self.is_unsaved = true;
         self.given.push(Given {
             id: Uuid::new_v4().simple().to_string(),
             order,
@@ -246,18 +262,68 @@ impl Notices {
                 }
             }
         }
+        let before = self.given.len();
         // One from later than now is from before the computer started.
         self.given
             .retain_mut(|given| given.began <= now && given.still_runs());
+        self.is_unsaved |= self.given.len() != before;
+        self.seen.retain(|seen| !seen.process.has_ended());
     }
 
-    /// The apps that had a notice.
+    /// Whether the notices have to be saved. They count as saved from here on.
+    pub const fn take_unsaved(&mut self) -> bool {
+        std::mem::replace(&mut self.is_unsaved, false)
+    }
+
+    /// Remember the process that is in front as `app`, if it `may_get_notice` while it is not. Otherwise forget it: what
+    /// it was in front as before may not be there any more.
+    pub fn remember(&mut self, front: &FrontProcess, app: &AppId, may_get_notice: bool) {
+        let Some(order) = &front.order else {
+            return;
+        };
+        self.seen
+            .retain(|seen| !is_same_process(&seen.order, order));
+        if may_get_notice {
+            self.seen.push(Seen {
+                process: front.clone(),
+                order: order.clone(),
+                app: app.clone(),
+            });
+        }
+        if self.seen.len() > MOST_SEEN {
+            self.seen.remove(0);
+        }
+    }
+
+    /// The remembered processes that are not `front` and had no notice yet, if they are in the session that was last in
+    /// front.
+    #[must_use]
+    pub fn without_notice(&self, front: Option<&FrontProcess>) -> Vec<Noticed> {
+        let front = front.and_then(|front| front.order.as_ref());
+        let account = |seen: &Seen| seen.process.window.as_ref().map(FrontWindow::account);
+        let seen = self.seen.iter().filter(|seen| {
+            front.is_none_or(|front| !is_same_process(front, &seen.order))
+                && account(seen).is_some_and(|account| self.in_front == Some(account))
+                && !self.given.iter().any(|g| g.is_for(&seen.order, &seen.app))
+        });
+        seen.map(|seen| Noticed {
+            process: seen.process.clone(),
+            order: seen.order.clone(),
+            app: seen.app.clone(),
+            account: account(seen),
+            tried_at: 0,
+        })
+        .collect()
+    }
+
+    /// The apps that had a notice or may get one while they are not in front.
     #[must_use]
     pub fn apps(&self) -> Vec<AppId> {
         let mut apps: Vec<AppId> = Vec::new();
-        for given in &self.given {
-            if !apps.contains(&given.app) {
-                apps.push(given.app.clone());
+        let given = self.given.iter().map(|given| &given.app);
+        for app in given.chain(self.seen.iter().map(|seen| &seen.app)) {
+            if !apps.contains(app) {
+                apps.push(app.clone());
             }
         }
         apps
@@ -361,7 +427,6 @@ mod tests {
     use std::process::{Child, Command};
 
     use super::*;
-    use crate::usage::FrontWindow;
 
     /// A process of this test, which ends with it.
     struct Program(Child);
@@ -462,6 +527,61 @@ mod tests {
             other.look(None, 700);
             assert_eq!(other.apps(), []);
         }
+    }
+
+    #[test]
+    fn only_a_change_of_a_notice_has_to_be_saved() {
+        let mut notices = Notices::default();
+        let mut game = Program::start();
+        let front = game.front(1_000);
+        notices.remember(&front, &app("game"), true);
+        notices.look(Some((&front, &app("game"))), 400);
+        assert!(!notices.take_unsaved(), "there is no notice");
+        give(&mut notices, &front, "games", 500);
+        assert!(notices.take_unsaved());
+        notices.look(None, 600);
+        notices.note_denied(|_| None);
+        assert!(!notices.take_unsaved(), "nothing changed");
+        game.0.kill().expect("our own process");
+        game.0.wait().expect("it ends");
+        notices.look(None, 700);
+        assert!(notices.take_unsaved(), "it is gone");
+    }
+
+    #[test]
+    fn a_fixed_number_of_processes_is_remembered_and_the_one_seen_longest_ago_goes_first() {
+        let mut notices = Notices::default();
+        let programs: Vec<Program> = (0..=MOST_SEEN).map(|_| Program::start()).collect();
+        let fronts: Vec<FrontProcess> = programs.iter().map(|p| p.front(1_000)).collect();
+        let (game, editor) = (app("game"), app("editor"));
+        for front in &fronts[..MOST_SEEN] {
+            notices.remember(front, &game, true);
+        }
+        // The first one is back, so the second one was seen longest ago.
+        notices.remember(&fronts[0], &game, true);
+        notices.remember(&fronts[MOST_SEEN], &game, true);
+        notices.look(Some((&fronts[MOST_SEEN], &game)), 500);
+        let orders = |notices: &Notices, front| {
+            let seen = notices.without_notice(front).into_iter();
+            seen.map(|seen| Some(seen.order)).collect::<Vec<_>>()
+        };
+        let all = orders(&notices, None);
+        assert_eq!(all.len(), MOST_SEEN);
+        assert!(all.contains(&fronts[0].order) && !all.contains(&fronts[1].order));
+        let behind = orders(&notices, Some(&fronts[0]));
+        assert_eq!(behind.len(), MOST_SEEN - 1, "not the one in front");
+
+        notices.remember(&fronts[0], &editor, false);
+        assert!(
+            !orders(&notices, None).contains(&fronts[0].order),
+            "it is something else now"
+        );
+        give(&mut notices, &fronts[2], "games", 600);
+        assert!(!orders(&notices, None).contains(&fronts[2].order));
+        let other = Program::start();
+        notices.look(Some((&other.front(1_001), &editor)), 700);
+        assert!(orders(&notices, None).is_empty(), "another session");
+        assert_eq!(notices.apps(), [game]);
     }
 
     #[test]

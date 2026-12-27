@@ -17,7 +17,7 @@ use std::time::{Duration, Instant};
 
 use vigil_core::{
     AppCategory, AppId, AppLimit, AppsConfig, CloseOrder, CloserAnswer, Decision, DecisionReason,
-    LimitKind, LimitMode, LimitProblemReason,
+    LimitKind, LimitMode, LimitProblemReason, categorize_app,
 };
 
 use crate::held_process::FrontProcess;
@@ -370,8 +370,22 @@ impl AppClosing {
         Some(Verdict::HasNotice)
     }
 
+    /// Remember the process in front as `app`, if a strict rule covers that. So it can get its notice also when it is
+    /// denied behind another window.
+    pub fn remember(&mut self, front: &FrontProcess, app: &AppId, by_name: bool, is_covered: bool) {
+        let can_be_closed = !front.is_above_reader && !vigil_core::is_never_closed(&front.name);
+        self.notices
+            .remember(front, app, by_name && is_covered && can_be_closed);
+    }
+
+    /// Whether the notices have to be saved. They count as saved from here on.
+    pub const fn take_unsaved(&mut self) -> bool {
+        self.notices.take_unsaved()
+    }
+
     /// Go on with the notices, once [`Self::judge`] is done with the process and app in `front`. `denied_by` gets each app
-    /// that had one and says which limit or curfew denies it while it runs.
+    /// of [`Notices::apps`] and says which limit or curfew denies it while it runs. `is_in_use` is whether the user is
+    /// there: a first notice waits for them if the app is not in front.
     ///
     /// A process that is not in front any more is closed too when its notice is over. If only the window belongs to the
     /// app, that waits until it is back, because nobody can see whether it is still there.
@@ -379,6 +393,7 @@ impl AppClosing {
         &mut self,
         front: Option<(&FrontProcess, &AppId)>,
         can_close: bool,
+        is_in_use: bool,
         denied_by: impl Fn(&AppId) -> Option<String>,
     ) {
         let Some(now) = self.looked_at else {
@@ -409,6 +424,20 @@ impl AppClosing {
                     });
                 }
                 _ => {}
+            }
+        }
+        let is_warned = can_close && is_in_use;
+        let without = is_warned.then(|| self.notices.without_notice(front.map(|(front, _)| front)));
+        for noticed in without.into_iter().flatten() {
+            // One that started later was judged when it was in front.
+            let ran_before = self
+                .denied_since(&noticed.app, categorize_app(&noticed.app).0)
+                .is_none_or(|since| noticed.order.start_time <= since);
+            if let Some(limit_id) = denied_by(&noticed.app)
+                && ran_before
+                && noticed.process.has_same_name()
+            {
+                self.notices.give_behind(&noticed, &limit_id, now);
             }
         }
         self.notices.note_denied(denied_by);

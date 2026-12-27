@@ -138,6 +138,16 @@ fn curfew() -> AppSchedule {
     }
 }
 
+/// As [`curfew`], but it begins a minute or two after `T0` and lasts six hours.
+fn curfew_that_begins() -> AppSchedule {
+    let minute = (T0 / 60 + 2) % (24 * 60);
+    AppSchedule {
+        block_start_local: format!("{:02}:{:02}", minute / 60, minute % 60),
+        block_end_local: format!("{:02}:{:02}", (minute / 60 + 6) % 24, minute % 60),
+        ..curfew()
+    }
+}
+
 impl Device {
     async fn new(limits: Vec<AppLimit>, curfews: Vec<AppSchedule>) -> Self {
         log_every_test();
@@ -221,6 +231,24 @@ impl Device {
         let (uptime, now) = (UPTIME + self.now, T0 + self.now);
         self.agent
             .record_usage_beside(None, None, Some(0), uptime, now);
+        self.agent.checkpoint();
+    }
+
+    /// A look, 15 seconds after the last one, at a session that nobody uses.
+    fn look_at_idle(&mut self) {
+        self.now += 15;
+        self.agent.begin_look(Look {
+            uptime: START + self.now * 100,
+            front: None,
+        });
+        let sample = ForegroundSample {
+            app: None,
+            window_class: None,
+            idle: true,
+            utc_offset_min: 0,
+        };
+        self.agent
+            .record_usage(Some(&sample), UPTIME + self.now, T0 + self.now);
         self.agent.checkpoint();
     }
 
@@ -454,6 +482,132 @@ async fn a_notice_ends_when_the_app_may_run_and_there_is_no_second_one() {
         "one for each program and limit"
     );
     device.close(&mut game);
+}
+
+#[tokio::test]
+async fn a_curfew_that_begins_gives_a_notice_to_an_app_behind_another_window() {
+    for is_used in [true, false] {
+        let mut game = Program::start(GAME, 5);
+        let mut device = Device::with_notices(Vec::new(), vec![curfew_that_begins()]).await;
+        device.look(Some(&game));
+        device.look(None);
+        assert_eq!(device.notices(), NO_NOTICE, "it may run");
+        if !is_used {
+            for _ in 0..12 {
+                device.look_at_idle();
+                assert_eq!(device.notices(), NO_NOTICE, "nobody would see it");
+                assert!(!device.has_job());
+            }
+            device.look_at_nothing();
+            assert_eq!(device.notices(), NO_NOTICE);
+        }
+        while device.notices().is_empty() {
+            assert!(device.now < 300, "no notice");
+            device.look(None);
+        }
+        assert_eq!(device.notices(), [60]);
+        device.looks(3, None);
+        assert_eq!(device.notices(), [15]);
+        assert!(!device.has_job());
+        device.look(None);
+        device.close(&mut game);
+        device.look(None);
+        assert!(!device.has_job());
+        assert_eq!(device.shown().await, Some((None, None)));
+    }
+}
+
+#[tokio::test]
+async fn each_process_of_an_app_gets_its_notice_when_the_budget_is_used_up() {
+    let mut first = Program::start(GAME, 5);
+    let mut second = Program::start(GAME, 6);
+    let mut device = Device::with_notices(vec![budget()], Vec::new()).await;
+    device.look(Some(&first));
+    device.looks(2, Some(&second));
+    assert_eq!(device.notices(), NO_NOTICE);
+    device.look(Some(&second));
+    assert_eq!(device.notices(), [60, 60]);
+    device.looks(4, Some(&second));
+    device.close(&mut second);
+    device.look(None);
+    device.close(&mut first);
+    device.look(None);
+    assert!(!device.has_job());
+}
+
+#[tokio::test]
+async fn an_app_behind_another_window_gets_no_notice_unless_a_strict_rule_denies_that_it_runs() {
+    let soft = AppLimit {
+        mode: LimitMode::Soft,
+        ..budget()
+    };
+    let for_another = AppSchedule {
+        apps: vec!["org.example.other".to_owned()],
+        ..curfew_that_begins()
+    };
+    let one_open = AppLimit {
+        max_opens_per_day: Some(1),
+        ..cool_down()
+    };
+    for (what, limit, curfews) in [
+        ("another app", soft, vec![for_another]),
+        ("the opens and the cool-down", one_open, Vec::new()),
+    ] {
+        let game = Program::start(GAME, 5);
+        let mut device = Device::with_notices(vec![limit], curfews).await;
+        device.looks(6, Some(&game));
+        for _ in 0..12 {
+            device.look(None);
+            assert_eq!(device.notices(), NO_NOTICE, "{what}");
+            assert!(!device.has_job(), "{what}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_behind_another_window_gets_no_notice_if_it_would_not_be_closed_in_front() {
+    for case in ["window", "desktop", "helper", "something else"] {
+        let game = Program::start(GAME, 5);
+        let runtime = Program::start("python3", 5);
+        let mut device = Device::with_notices(Vec::new(), vec![curfew_that_begins()]).await;
+        match case {
+            "window" => device.look_with_class(Some(&runtime), Some(GAME)),
+            "desktop" => {
+                device.now += 15;
+                let mut front = game.front();
+                front.is_above_reader = true;
+                device.look_at(front, GAME, None);
+            }
+            "helper" => {
+                device.look(Some(&game));
+                let missing = Err(LimitProblemReason::HelperMissing);
+                device.agent.note_closer_test(missing);
+            }
+            _ => {
+                device.look(Some(&game));
+                device.now += 15;
+                device.look_at(game.front(), "org.example.other", None);
+            }
+        }
+        for _ in 0..16 {
+            device.look(None);
+            assert_eq!(device.notices(), NO_NOTICE, "{case}");
+            assert!(!device.has_job(), "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn an_app_that_was_opened_while_denied_gets_no_notice_when_it_goes_behind() {
+    let mut device = Device::with_notices(Vec::new(), vec![curfew()]).await;
+    device.look(None);
+    let game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    assert!(device.has_job(), "it closes at once");
+    device.looks(2, None);
+    assert_eq!(device.notices(), NO_NOTICE);
+    device.look(Some(&game));
+    assert!(device.has_job());
 }
 
 #[tokio::test]

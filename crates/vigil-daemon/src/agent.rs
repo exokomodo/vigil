@@ -1360,7 +1360,7 @@ impl DaemonAgent {
                 let (evaluator, single_use) = self.app_evaluators();
                 let at = self.moment_of_look(utc_offset_min, monotonic_secs, wall_unix_ts);
                 self.note_denials(&evaluator, &single_use, at);
-                self.follow_notices(&evaluator, &single_use, None, at);
+                self.follow_notices(&evaluator, &single_use, None, false, at);
             } else {
                 // Without the local time nobody knows whether an app was allowed meanwhile.
                 self.closing.forget_denials();
@@ -1574,7 +1574,7 @@ impl DaemonAgent {
         }
         self.limit_watch
             .note_denied(ran_on.iter().map(String::as_str));
-        self.follow_notices(&evaluator, &single_use, in_front, at);
+        self.follow_notices(&evaluator, &single_use, in_front, !sample.idle, at);
 
         let Some((app, front)) = in_front else {
             return;
@@ -1590,16 +1590,24 @@ impl DaemonAgent {
         self.closing.note_front(front.0, app, categorize_app(app).0);
     }
 
-    /// Go on with the notices for the apps that ran before they were denied.
+    /// Go on with the notices for the apps that ran before they were denied. `is_in_use` is whether the user is there.
     fn follow_notices(
         &mut self,
         evaluator: &PolicyEvaluator,
         single_use: &PolicyEvaluator,
         in_front: Option<(&AppId, (&FrontProcess, bool))>,
+        is_in_use: bool,
         at: Moment,
     ) {
         if !self.gives_notice || self.released || self.unenrolled {
             return;
+        }
+        if let Some((app, (front, by_name))) = in_front {
+            let category = categorize_app(app).0.as_str();
+            let is_covered = evaluator
+                .strict_rule_for(app.as_str(), &[category])
+                .is_some();
+            self.closing.remember(front, app, by_name, is_covered);
         }
         let apps = self.closing.notices().apps();
         let denied: Vec<(AppId, String)> = apps
@@ -1615,9 +1623,10 @@ impl DaemonAgent {
         };
         let front = in_front.map(|(app, (front, _))| (front, app));
         let can_close = self.limit_watch.helper_works();
-        self.closing.follow_notices(front, can_close, denied_by);
+        self.closing
+            .follow_notices(front, can_close, is_in_use, denied_by);
         // A notice that was given has to outlive the daemon.
-        self.usage_unsaved = true;
+        self.usage_unsaved |= self.closing.take_unsaved();
     }
 
     /// Why `app` may not go on, if it runs already, and the limit or curfew that says so. A grant whose use has not begun

@@ -906,6 +906,7 @@ field NextJournalUploadResponse.journal: String
 field NotedName.allow: String
 field NotedName.name: String
 field Notice.id: String
+field Notices.seen: Vec<Seen>
 field OfflineCodeReq.action: String
 field OfflineCodeReq.challenge: String
 field OfflineCodeResp.action: String

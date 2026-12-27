@@ -492,8 +492,12 @@ option, so that no app closes without a word on a computer where nobody set up a
 - **Then it is closed** as described above: its window is asked, and 10 seconds later the order follows. That is so too if another
   window is in front by then, or if nobody can tell what is. A session on Wayland can ask only the window in front, so there
   another one is not asked. If only the window belongs to the app, it is asked when it is in front again.
-- **The notice begins when the app is seen in front** after it was denied. One that stays in the background is not in use and
-  gets none.
+- **It covers what is in front and what was.** The daemon remembers the last 32 processes that were in front as an app which a
+  strict limit or a curfew covers. When such an app is denied, each of them gets its notice, also behind another window. That
+  list is not saved, reported or logged. An app that was not in front since the daemon started, or since the rule covers it,
+  gets its notice when it is next in front. So does one of which only the window belongs to the app.
+- **A first notice behind another window waits for the user.** While the session is idle or locked, while another account
+  uses the screen, or while nobody can tell what is in front, it does not begin.
 - **No notice is given** if the app would not be closed: a program that Vigil never closes, or while the helper does not work.
 - **Use during the notice** counts as time and is not reported as going past the limit.
 
