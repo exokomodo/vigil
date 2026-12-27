@@ -1,0 +1,604 @@
+//! Closing an app because of a strict limit or a curfew: which process gets an order, what the attempt counts as, and
+//! what the ally is told. The helper is played by the tests, and every process that ends is their own.
+#![cfg(target_os = "linux")]
+
+#[expect(dead_code, reason = "the other tests use the rest")]
+mod common;
+
+use std::cell::RefCell;
+use std::io;
+use std::path::Path;
+use std::process::{Child, Command};
+use std::sync::Once;
+
+use common::{T0, UPTIME, World};
+use vigil_core::{
+    AppId, AppLimit, AppSchedule, CloseOrder, CloserAnswer, CloserRefusal, GrantScope, LimitMode,
+    LimitProblemReason, StarterProfileKind, Weekday, build_starter_policy, sign_grant,
+};
+use vigil_daemon::DaemonAgent;
+use vigil_daemon::app_closing::{CloseJob, Look};
+use vigil_daemon::held_process::FrontProcess;
+use vigil_daemon::usage::ForegroundSample;
+use vigil_server::clock::ServerClock as _;
+use vigil_server::db::UsageQuery;
+
+const GAME: &str = "supertux";
+
+/// The look at `T0`, in hundredths of a second since the computer started.
+const START: u64 = 100_000;
+
+/// A process of the test that stands for the program in front. It ends with the test.
+struct Program {
+    child: Child,
+    name: &'static str,
+    /// Seconds after `T0`.
+    started: u64,
+}
+
+impl Program {
+    fn start(name: &'static str, started: u64) -> Self {
+        let child = Command::new("sleep").arg("600").spawn().expect("sleep");
+        Self {
+            child,
+            name,
+            started,
+        }
+    }
+
+    fn front(&self) -> FrontProcess {
+        let mut front = FrontProcess::open(self.child.id()).expect("it runs");
+        front.order = Some(CloseOrder {
+            pid: self.child.id(),
+            start_time: START + self.started * 100,
+            uid: 1000,
+            comm_b64: "c3VwZXJ0dXg=".to_owned(),
+        });
+        front
+    }
+
+    fn end(&mut self) {
+        self.child.kill().expect("our own process");
+        self.child.wait().expect("it ends");
+    }
+}
+
+impl Drop for Program {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+struct Device {
+    world: World,
+    agent: DaemonAgent,
+    /// Seconds after `T0`.
+    now: u64,
+    _state: tempfile::TempDir,
+}
+
+fn limit() -> AppLimit {
+    AppLimit {
+        id: "games".to_owned(),
+        apps: vec![GAME.to_owned()],
+        daily_budget_minutes: None,
+        blocked_schedules: Vec::new(),
+        max_opens_per_day: None,
+        cool_down_minutes: None,
+        include_websites: false,
+        mode: LimitMode::Strict,
+    }
+}
+
+fn budget() -> AppLimit {
+    AppLimit {
+        daily_budget_minutes: Some(1),
+        ..limit()
+    }
+}
+
+fn cool_down() -> AppLimit {
+    AppLimit {
+        cool_down_minutes: Some(10),
+        ..limit()
+    }
+}
+
+impl Device {
+    async fn new(limits: Vec<AppLimit>, curfews: Vec<AppSchedule>) -> Self {
+        log_every_test();
+        let world = World::new().await;
+        let state = tempfile::tempdir().expect("tempdir");
+        let agent = enroll(&world, state.path(), limits, curfews).await;
+        let mut device = Self {
+            world,
+            agent,
+            now: 0,
+            _state: state,
+        };
+        device.agent.note_closer_test(Ok(()));
+        device.beat().await;
+        device
+    }
+
+    async fn beat(&mut self) {
+        self.now += 1;
+        let now = T0 + self.now;
+        self.world.clock.set(now);
+        self.agent.checkpoint();
+        let sent = self.agent.send_heartbeat(UPTIME + self.now, now).await;
+        sent.expect("heartbeat");
+    }
+
+    /// A look, 15 seconds after the last one, that finds `program` in front, or another app.
+    fn look(&mut self, program: Option<&Program>) {
+        self.look_with_class(program, None);
+    }
+
+    fn look_with_class(&mut self, program: Option<&Program>, class: Option<&str>) {
+        self.now += 15;
+        let id = |name: &str| AppId::try_from(name.to_owned()).expect("app id");
+        let other = Program::start("editor", 0);
+        let program = program.unwrap_or(&other);
+        self.agent.begin_look(Look {
+            uptime: START + self.now * 100,
+            front: Some(program.front()),
+        });
+        let sample = ForegroundSample {
+            app: Some(id(program.name)),
+            window_class: class.map(id),
+            idle: false,
+            utc_offset_min: 0,
+        };
+        self.agent
+            .record_usage(Some(&sample), UPTIME + self.now, T0 + self.now);
+        self.agent.checkpoint();
+    }
+
+    fn looks(&mut self, count: u32, program: Option<&Program>) {
+        for _ in 0..count {
+            self.look(program);
+        }
+    }
+
+    /// Whether the last look found something to close.
+    fn has_job(&mut self) -> bool {
+        self.agent.take_close_job().is_some()
+    }
+
+    /// The order of the last look, which the helper follows for `program`.
+    fn close(&mut self, program: &mut Program) {
+        let job = self.agent.take_close_job().expect("something to close");
+        assert_eq!(job.order.pid, program.child.id());
+        program.end();
+        assert!(self.answer(&job, CloserAnswer::Closed), "look again soon");
+    }
+
+    fn answer(&mut self, job: &CloseJob, answer: CloserAnswer) -> bool {
+        let uptime = START + self.now * 100 + 50;
+        self.agent.note_close(job, Ok(answer), uptime)
+    }
+
+    /// What the console shows: the limit and the problem, or no problem if limits are enforced.
+    async fn shown(&mut self) -> Option<Shown> {
+        self.beat().await;
+        let device = self.world.device(self.agent.device_id());
+        let shown = self.world.state.db.limit_enforcement(&[device]);
+        let report = shown.expect("shown").into_iter().next()?.report;
+        let report = report.expect("readable");
+        Some((report.limit_id, report.problem))
+    }
+
+    /// The names of the usage events and the seconds in the game that the server has.
+    async fn usage(&mut self) -> (Vec<String>, u64) {
+        self.beat().await;
+        let now = self.world.clock.now_unix_ts();
+        let usage = &self.world.state.db;
+        let usage = usage.read_usage("usr_sam", &UsageQuery::default(), now);
+        let usage = usage.expect("usage").expect("user");
+        let events = usage.events.into_iter().map(|event| event.name);
+        let games = usage.apps.iter().filter(|app| app.app_id == GAME);
+        (
+            events.collect(),
+            games.map(|app| app.foreground_seconds).sum(),
+        )
+    }
+}
+
+async fn enroll(
+    world: &World,
+    dir: &Path,
+    limits: Vec<AppLimit>,
+    curfews: Vec<AppSchedule>,
+) -> DaemonAgent {
+    let kind = StarterProfileKind::Standard;
+    let mut policy = build_starter_policy(kind, "pol", "usr_sam", None, T0, 10);
+    policy.policy_version = 1;
+    policy.apps.schedules = curfews;
+    policy.apps.limits = limits;
+    world.store_policy(&policy, &world.moderator);
+    world.enroll(dir).await
+}
+
+type Shown = (Option<String>, Option<LimitProblemReason>);
+
+fn failed(problem: LimitProblemReason) -> Shown {
+    (Some("games".to_owned()), Some(problem))
+}
+
+#[tokio::test]
+async fn an_app_past_its_budget_stays_open_and_closes_when_it_is_opened_again() {
+    let mut device = Device::new(vec![budget()], Vec::new()).await;
+    let mut first = Program::start(GAME, 5);
+    for _ in 0..8 {
+        device.look(Some(&first));
+        assert!(!device.has_job(), "nothing could warn the user yet");
+    }
+    let ran_on = Some(failed(LimitProblemReason::StillRunning));
+    assert_eq!(device.shown().await, ran_on);
+    // Another window in between changes nothing about it.
+    device.look(None);
+    device.look(Some(&first));
+    assert!(!device.has_job());
+    first.end();
+    device.look(None);
+
+    let mut second = Program::start(GAME, device.now + 1);
+    device.look(Some(&second));
+    device.close(&mut second);
+    device.look(None);
+    assert_eq!(
+        device.shown().await,
+        ran_on,
+        "never enforced while a running app stays open past its budget"
+    );
+}
+
+#[tokio::test]
+async fn a_curfew_closes_an_app_that_was_opened_in_it_and_a_soft_limit_closes_nothing() {
+    let day = [
+        Weekday::Mon,
+        Weekday::Tue,
+        Weekday::Wed,
+        Weekday::Thu,
+        Weekday::Fri,
+        Weekday::Sat,
+        Weekday::Sun,
+    ];
+    let curfew = AppSchedule {
+        id: "night".to_owned(),
+        apps: vec![GAME.to_owned()],
+        days: day.to_vec(),
+        block_start_local: "00:00".to_owned(),
+        block_end_local: "23:59".to_owned(),
+        timezone: "UTC".to_owned(),
+    };
+    let soft = AppLimit {
+        mode: LimitMode::Soft,
+        max_opens_per_day: Some(1),
+        ..budget()
+    };
+    for (limits, curfews, closes) in [
+        (Vec::new(), vec![curfew], true),
+        (vec![soft], Vec::new(), false),
+    ] {
+        let mut device = Device::new(limits, curfews).await;
+        device.look(None);
+        for _ in 0..3 {
+            let mut game = Program::start(GAME, device.now + 1);
+            device.look(Some(&game));
+            if closes {
+                device.close(&mut game);
+            } else {
+                device.looks(6, Some(&game));
+                assert!(!device.has_job());
+            }
+            device.look(None);
+        }
+    }
+}
+
+#[tokio::test]
+async fn coming_back_in_the_cool_down_closes_nothing_and_an_attempt_does_not_prolong_it() {
+    let rule = AppLimit {
+        max_opens_per_day: Some(3),
+        ..cool_down()
+    };
+    let mut device = Device::new(vec![rule], Vec::new()).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.looks(2, Some(&game));
+    device.look(None);
+    device.looks(2, Some(&game));
+    assert!(!device.has_job(), "it was open all the time");
+    game.end();
+    device.look(None);
+
+    // Three attempts, one of them just before the cool-down ends.
+    for looks in [1, 10, 20] {
+        device.looks(looks, None);
+        let mut again = Program::start(GAME, device.now + 1);
+        device.look(Some(&again));
+        device.close(&mut again);
+    }
+    device.looks(7, None);
+    let game = Program::start(GAME, device.now + 1);
+    device.looks(4, Some(&game));
+    assert!(!device.has_job(), "ten minutes after the last real use");
+    let (events, seconds) = device.usage().await;
+    assert_eq!(seconds, 15 * (2 + 2 + 3 + 4), "all time in front counts");
+    let reached = events.iter().filter(|e| *e == "vigil.limit.reached");
+    assert_eq!(reached.count(), 1, "the cool-down and not the opens");
+}
+
+#[tokio::test]
+async fn limits_are_enforced_only_while_everything_works() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    assert_eq!(device.shown().await, None, "nothing was seen in front yet");
+    device.look(None);
+    let enforced = Some((None, None));
+    assert_eq!(device.shown().await, enforced);
+
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    game.end();
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    let job = device.agent.take_close_job().expect("something to close");
+    let refused = CloserAnswer::Refused(CloserRefusal::OutsideSession);
+    assert!(!device.answer(&job, refused));
+    let refused = Some(failed(LimitProblemReason::Refused));
+    assert_eq!(device.shown().await, refused);
+    device.agent.note_closer_test(Ok(()));
+    device.looks(3, Some(&game));
+    assert_eq!(
+        device.shown().await,
+        refused,
+        "a test proves nothing about it"
+    );
+    game.end();
+    device.look(None);
+
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    device.close(&mut game);
+    assert_eq!(device.shown().await, enforced, "this very limit worked");
+
+    let missing = LimitProblemReason::HelperMissing;
+    device.agent.note_closer_test(Err(missing));
+    assert_eq!(device.shown().await, Some((None, Some(missing))));
+}
+
+#[tokio::test]
+async fn a_window_whose_process_is_not_certain_is_no_ground_for_closing_or_for_enforced() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    for _ in 0..22 {
+        device.now += 15;
+        device.agent.begin_look(Look {
+            uptime: START + device.now * 100,
+            front: None,
+        });
+        let sample = ForegroundSample {
+            app: Some(AppId::try_from(GAME.to_owned()).expect("app id")),
+            window_class: None,
+            idle: false,
+            utc_offset_min: 0,
+        };
+        let (uptime, now) = (UPTIME + device.now, T0 + device.now);
+        device.agent.record_usage(Some(&sample), uptime, now);
+        assert!(!device.has_job());
+    }
+    let unknown = LimitProblemReason::ForegroundUnknown;
+    assert_eq!(device.shown().await, Some((None, Some(unknown))));
+}
+
+#[tokio::test]
+async fn a_grant_for_the_app_keeps_it_open_and_one_for_another_app_does_not() {
+    for (scope, closes) in [
+        (GrantScope::AllowApp(GAME.to_owned()), false),
+        (GrantScope::PauseFiltering, false),
+        (GrantScope::AllowApp("chess".to_owned()), true),
+    ] {
+        let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+        device.look(None);
+        let mut game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        game.end();
+        device.look(None);
+        device
+            .world
+            .grant(device.agent.device_id(), "grt_game", scope.clone());
+        device.beat().await;
+        let game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        assert_eq!(device.has_job(), closes, "{scope:?}");
+    }
+}
+
+#[tokio::test]
+async fn a_process_that_is_in_front_as_the_app_for_the_first_time_stays_and_is_reported() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device.look(None);
+    let first = Program::start(GAME, device.now + 1);
+    let second = Program::start(GAME, device.now + 2);
+    device.look(Some(&first));
+    device.look(None);
+    device.look(Some(&first));
+    assert!(!device.has_job());
+    let enforced = Some((None, None));
+    assert_eq!(device.shown().await, enforced, "it was there already");
+    device.look(None);
+
+    device.look(Some(&second));
+    assert!(!device.has_job(), "it ran before the cool-down began");
+    let still_running = Some(failed(LimitProblemReason::StillRunning));
+    assert_eq!(device.shown().await, still_running);
+}
+
+#[tokio::test]
+async fn what_opened_while_the_local_time_was_unknown_stays() {
+    for (offset, closes) in [(Some(0), true), (None, false)] {
+        let mut device = Device::new(vec![budget()], Vec::new()).await;
+        let mut game = Program::start(GAME, 5);
+        device.looks(6, Some(&game));
+        game.end();
+        device.look(None);
+        device.now += 15;
+        let (uptime, now) = (UPTIME + device.now, T0 + device.now);
+        device.agent.begin_look(Look {
+            uptime: START + device.now * 100,
+            front: None,
+        });
+        device
+            .agent
+            .record_usage_beside(None, None, offset, uptime, now);
+        let game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        assert_eq!(device.has_job(), closes);
+    }
+}
+
+#[tokio::test]
+async fn a_grant_for_one_use_begins_when_the_app_is_opened_and_not_when_vigil_looks() {
+    let once = AppLimit {
+        max_opens_per_day: Some(1),
+        ..limit()
+    };
+    let mut device = Device::new(vec![once], Vec::new()).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    game.end();
+    let id = device.agent.device_id().to_owned();
+    let mut grant = World::unsigned_grant(&id, "grt_once", GrantScope::AllowApp(GAME.to_owned()));
+    grant.single_use = true;
+    let envelope = sign_grant(&grant, &device.world.moderator).expect("sign");
+    device.world.store_grant(grant, envelope);
+    device.beat().await;
+
+    let longer_than_a_use = 3_600 / 15 + 2;
+    device.looks(longer_than_a_use, None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    assert!(!device.has_job(), "the use begins only now");
+    game.end();
+    device.looks(longer_than_a_use, None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    device.close(&mut game);
+}
+
+#[tokio::test]
+async fn a_program_that_only_has_the_window_of_the_app_stays_and_that_is_reported() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device.look(None);
+    let mut runtime = Program::start("python3", device.now + 1);
+    device.look_with_class(Some(&runtime), Some(GAME));
+    runtime.end();
+    device.look(None);
+    let runtime = Program::start("python3", device.now + 1);
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(!device.has_job(), "it may serve other windows too");
+    let refused = Some(failed(LimitProblemReason::Refused));
+    assert_eq!(device.shown().await, refused);
+}
+
+#[tokio::test]
+async fn an_app_that_is_always_back_is_reported_and_its_time_counts() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    game.end();
+    device.look(None);
+    for time in 1..=6 {
+        let mut game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        device.close(&mut game);
+        let expected = if time <= 3 {
+            Some((None, None))
+        } else {
+            Some(failed(LimitProblemReason::StillRunning))
+        };
+        assert_eq!(device.shown().await, expected, "closed {time} times");
+        device.look(None);
+    }
+    let (events, seconds) = device.usage().await;
+    assert_eq!(seconds, 15 * (1 + 6));
+    let past = events.iter().filter(|e| *e == "vigil.limit.overridden");
+    assert_eq!(past.count(), 1);
+}
+
+#[tokio::test]
+async fn a_released_device_closes_nothing() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    game.end();
+    device.look(None);
+    let game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    // The release arrives between the look and the order.
+    device.world.release(device.agent.device_id());
+    device.beat().await;
+    assert!(device.agent.is_released());
+    assert!(!device.has_job());
+    device.look(Some(&game));
+    assert!(!device.has_job());
+}
+
+thread_local! {
+    static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
+
+/// Writes each line to the log of the thread that it comes from.
+struct ThreadLog;
+
+impl io::Write for ThreadLog {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        LOG.with_borrow_mut(|log| log.extend_from_slice(bytes));
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Log every test of this file, each apart from the others. `tracing` remembers for the whole process whether anybody
+/// reads a line. With a subscriber for one thread only, that thread loses the lines that another test reaches first.
+fn log_every_test() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(|| ThreadLog)
+            .init();
+    });
+}
+
+#[tokio::test]
+async fn the_log_has_the_limit_and_never_the_app() {
+    let private = "keepassxc";
+    let rule = AppLimit {
+        apps: vec![private.to_owned()],
+        ..cool_down()
+    };
+    let mut device = Device::new(vec![rule], Vec::new()).await;
+    LOG.take();
+    device.look(None);
+    let mut program = Program::start(private, device.now + 1);
+    device.look(Some(&program));
+    program.end();
+    device.look(None);
+    let program = Program::start(private, device.now + 1);
+    device.look(Some(&program));
+    let job = device.agent.take_close_job().expect("something to close");
+    device.answer(&job, CloserAnswer::Refused(CloserRefusal::OutsideSession));
+    let log = String::from_utf8(LOG.take()).expect("text");
+    assert!(log.contains("OutsideSession") && log.contains("games"));
+    assert!(!log.contains(private));
+}

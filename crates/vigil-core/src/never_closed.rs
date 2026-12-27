@@ -1,7 +1,7 @@
 //! Programs that Vigil must never close, whatever a limit names.
 //!
 //! Without them a person loses their whole session and everything open in it, cannot sign in or unlock the screen, or
-//! cannot use the computer at all because their screen reader is gone. So a wrong name in a limit must not reach them. Nothing closes apps yet (#262).
+//! cannot use the computer at all because their screen reader is gone. So a wrong name in a limit must not reach them.
 
 use crate::sensitive_apps::BASELINE_LOCK_SCREEN_APPS;
 

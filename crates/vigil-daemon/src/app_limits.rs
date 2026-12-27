@@ -47,6 +47,12 @@ struct AppDay {
     /// What denied the open session when it was last checked, as [`rule_that_denied`] names it.
     #[serde(default)]
     denied_by: Option<String>,
+    /// Whether the open session was denied when it began.
+    #[serde(default)]
+    began_denied: bool,
+    /// What `last_ended_at` was before the open session.
+    #[serde(default)]
+    ended_before: Option<u64>,
 }
 
 impl AppDay {
@@ -180,9 +186,9 @@ impl AppLimitTracker {
             grant = single_use_grant();
             grant.clone()
         };
-        let decision = self
-            .today
-            .decide(evaluator, ask, app, categories, at, Check::Launch);
+        let decision =
+            self.today
+                .decide(evaluator, ask, app.as_str(), categories, at, Check::Launch);
         if decision.is_allowed() {
             self.today.start(&decision, app, categories, at);
         }
@@ -190,7 +196,14 @@ impl AppLimitTracker {
         for since in &mut self.since {
             let counters = &mut since.counters;
             let grant = || grant.clone();
-            let own = counters.decide(evaluator, grant, app, categories, at, Check::Launch);
+            let own = counters.decide(
+                evaluator,
+                grant,
+                app.as_str(),
+                categories,
+                at,
+                Check::Launch,
+            );
             if decision.is_allowed() {
                 counters.start(&own, app, categories, at);
             }
@@ -222,6 +235,59 @@ impl AppLimitTracker {
     #[must_use]
     pub fn open_apps(&self) -> Vec<AppId> {
         self.today.open_apps()
+    }
+
+    /// Decide again whether `app`, whose session was denied when it opened, might have opened now. Unlike
+    /// [`Self::recheck`] this looks at the opens and the cool-down too. The session itself counts as an open.
+    #[must_use]
+    pub fn recheck_open(
+        &self,
+        evaluator: &PolicyEvaluator,
+        single_use_grant: impl FnOnce() -> Option<String>,
+        app: &AppId,
+        categories: &[&str],
+        at: Moment,
+    ) -> Decision {
+        let app = app.as_str();
+        self.today.decide(
+            evaluator,
+            single_use_grant,
+            app,
+            categories,
+            at,
+            Check::Launch,
+        )
+    }
+
+    /// Whether `evaluator` would let an app run that is open already. `app` may be empty, for any app of `categories`.
+    /// This changes nothing.
+    #[must_use]
+    pub fn may_run(
+        &self,
+        evaluator: &PolicyEvaluator,
+        app: &str,
+        categories: &[&str],
+        at: Moment,
+    ) -> bool {
+        self.today
+            .decide(evaluator, || None, app, categories, at, Check::Running)
+            .is_allowed()
+    }
+
+    /// `app` was closed. If it was denied when it opened, that was only an attempt: it counts as no open and starts no
+    /// cool-down. The time that it was in front stays counted.
+    pub fn closed(&mut self, app: &AppId) {
+        for counters in self.all() {
+            counters.closed(app);
+        }
+    }
+
+    /// `app` was in use past what denied it, although it was closed each time.
+    pub fn went_past(&mut self, app: &AppId, categories: &[&str], at: Moment) {
+        let attributes = attributes_of(app, categories);
+        for counters in self.all() {
+            counters.push(UsageEventName::LimitOverridden, attributes.clone(), at);
+        }
     }
 
     /// Count `secs` of foreground time for the open session of `app`, up to now. The rest of the time
@@ -454,8 +520,25 @@ impl DayCounters {
     /// Start the session of `app`, which opens because `decision` allows it, or although it denies it.
     fn start(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
         let day = self.apps.entry(app.as_str().to_owned()).or_default();
+        if day.open_since.is_none() {
+            day.began_denied = decision.is_denied();
+            day.ended_before = day.last_ended_at;
+        }
         day.begin(categories, at.now());
         day.denied_by = rule_that_denied(decision);
+    }
+
+    fn closed(&mut self, app: &AppId) {
+        let Some(day) = self.apps.get_mut(app.as_str()) else {
+            return;
+        };
+        if std::mem::take(&mut day.began_denied) {
+            day.opens = day.opens.saturating_sub(1);
+            day.last_ended_at = day.ended_before;
+            day.open_since = None;
+        } else {
+            self.end_where_counted(app);
+        }
     }
 
     fn open_apps(&self) -> Vec<AppId> {
@@ -564,13 +647,15 @@ impl DayCounters {
     fn set_back(&mut self, secs: u64, now: u64) {
         for day in self.apps.values_mut() {
             day.open_since = day.open_since.map(|at| at.saturating_sub(secs));
-            day.last_ended_at = day.last_ended_at.map(|at| {
-                if at > now {
-                    at.saturating_sub(secs)
-                } else {
-                    at
-                }
-            });
+            for ended in [&mut day.last_ended_at, &mut day.ended_before] {
+                *ended = ended.map(|at| {
+                    if at > now {
+                        at.saturating_sub(secs)
+                    } else {
+                        at
+                    }
+                });
+            }
         }
         // The server does not store an event from the future.
         for event in &mut self.pending {
@@ -619,7 +704,7 @@ impl DayCounters {
             let decision = self.decide(
                 evaluator,
                 || single_use_grant(&app),
-                &app,
+                app.as_str(),
                 &categories,
                 at,
                 Check::Running,
@@ -649,13 +734,13 @@ impl DayCounters {
         &self,
         evaluator: &PolicyEvaluator,
         single_use_grant: impl FnOnce() -> Option<String>,
-        app: &AppId,
+        app: &str,
         categories: &[&str],
         at: Moment,
         check: Check,
     ) -> Decision {
         let decision = evaluator.evaluate_app_with_usage(
-            app.as_str(),
+            app,
             categories,
             at.clock,
             at.local_time(),
@@ -848,6 +933,7 @@ impl DayCounters {
                 opens: 1,
                 open_since: app.open_since.map(|since| since.max(from)),
                 overridden: app.overridden.clone(),
+                began_denied: app.began_denied,
                 ..AppDay::default()
             };
             (id.clone(), app)

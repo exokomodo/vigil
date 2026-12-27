@@ -10,7 +10,7 @@ use std::time::{Duration, Instant};
 use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::process::{Pid, PidfdFlags, pidfd_open};
-use vigil_core::ObservedProcess;
+use vigil_core::{CloseOrder, ObservedProcess};
 
 /// A process that the kernel holds. It needs no rights over the process.
 #[derive(Debug)]
@@ -64,7 +64,50 @@ pub fn observe(proc_dir: &Path, pid: u32) -> Option<ObservedProcess> {
     )
 }
 
-/// The process of the window in front. Its account and name were read once, while it was held.
+/// Hundredths of a second since the computer started, with the time that it was asleep. Linux gives the start of a
+/// process in the same unit and by the same clock, on every processor that Vigil is built for.
+#[must_use]
+pub fn uptime_ticks() -> Option<u64> {
+    ticks(&fs::read_to_string("/proc/uptime").ok()?)
+}
+
+/// The first number in `12345.67 45678.90`.
+fn ticks(uptime: &str) -> Option<u64> {
+    let (secs, hundredths) = uptime.split_whitespace().next()?.split_once('.')?;
+    if hundredths.len() != 2 {
+        return None;
+    }
+    let secs: u64 = secs.parse().ok()?;
+    secs.checked_mul(100)?.checked_add(hundredths.parse().ok()?)
+}
+
+/// Whether the process `pid` started the process `child`, itself or through others. If that cannot be read, it may
+/// have.
+#[must_use]
+pub fn may_have_started(pid: u32, child: u32) -> bool {
+    /// Far more than there are between a desktop and a program in it.
+    const MAX_PARENTS: usize = 64;
+    let mut at = child;
+    for _ in 0..MAX_PARENTS {
+        match parent(at) {
+            Some(parent) if parent == pid => return true,
+            Some(0) => return false,
+            Some(parent) => at = parent,
+            None => return true,
+        }
+    }
+    true
+}
+
+/// The name stands in brackets and can hold brackets itself, so the fields are counted from the last one.
+fn parent(pid: u32) -> Option<u32> {
+    let stat = fs::read(format!("/proc/{pid}/stat")).ok()?;
+    let end_of_name = stat.iter().rposition(|byte| *byte == b')')?;
+    let fields = std::str::from_utf8(&stat[end_of_name + 1..]).ok()?;
+    fields.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// The process of the window in front. What is known about it was read once, while it was held.
 #[derive(Debug, Clone)]
 pub struct FrontProcess {
     hold: Arc<HeldProcess>,
@@ -72,6 +115,11 @@ pub struct FrontProcess {
     pub account: u32,
     /// Its name. A byte that is not text is replaced.
     pub name: String,
+    /// The order that would end this process and no other. `None` if the kernel did not say enough for one.
+    pub order: Option<CloseOrder>,
+    /// Whether Vigil's own reader of the foreground may have been started by it. A desktop starts that, so ending this
+    /// process could end the whole session.
+    pub is_above_reader: bool,
 }
 
 impl FrontProcess {
@@ -82,11 +130,18 @@ impl FrontProcess {
         let hold = HeldProcess::open(pid).ok()?;
         let dir = Path::new("/proc").join(pid.to_string());
         let account = fs::metadata(&dir).ok()?.uid();
-        let name = fs::read(dir.join("comm")).ok()?;
+        let observed = observe(Path::new("/proc"), pid);
+        // One name for the decision and the order.
+        let name = match &observed {
+            Some(observed) => observed.comm.clone(),
+            None => fs::read(dir.join("comm")).ok()?,
+        };
         let process = Self {
             hold: Arc::new(hold),
             account,
             name: String::from_utf8_lossy(&name).into_owned(),
+            order: observed.map(|observed| CloseOrder::new(pid, &observed)),
+            is_above_reader: false,
         };
         // Asked last: if it ended, what was read can belong to another process.
         (!process.has_ended()).then_some(process)
@@ -121,5 +176,34 @@ mod tests {
         assert!(FrontProcess::open(pid).is_none());
         assert!(FrontProcess::open(0).is_none());
         assert!(FrontProcess::open(u32::MAX).is_none());
+    }
+
+    #[test]
+    fn the_start_of_a_process_is_on_the_clock_of_the_computer() {
+        let before = uptime_ticks().expect("uptime");
+        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let process = FrontProcess::open(child.id());
+        child.kill().expect("our own process");
+        child.wait().expect("it ends");
+        let after = uptime_ticks().expect("uptime");
+        if let Some(order) = process.expect("it runs").order {
+            assert!((before..=after).contains(&order.start_time));
+        }
+        assert_eq!(ticks("350735.47 234388.90\n"), Some(35_073_547));
+        for wrong in ["", "1", "1.5 2.0", "x.00", "-1.00"] {
+            assert_eq!(ticks(wrong), None, "{wrong}");
+        }
+    }
+
+    #[test]
+    fn whatever_started_a_program_is_known_as_its_parent() {
+        let own = std::process::id();
+        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        assert!(may_have_started(own, child.id()));
+        assert!(!may_have_started(child.id(), own));
+        let pid = child.id();
+        child.kill().expect("our own process");
+        child.wait().expect("it ends");
+        assert!(may_have_started(own, pid), "nobody can tell any more");
     }
 }
