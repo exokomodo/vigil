@@ -557,9 +557,16 @@ impl DaemonAgent {
         }
         let health = agent.clock.check(monotonic_now_secs, wall_now_unix_ts);
         agent.dns_proxy.set_clock_health(health);
-        agent.pending_events.push(TelemetryEvent {
+        agent.report_restart(health.trusted_now(), stopped_cleanly, saved_at);
+        agent.save(false);
+        Ok(agent)
+    }
+
+    /// Report that the daemon started again at `now`, after it last saved its state at `saved_at`.
+    fn report_restart(&mut self, now: u64, stopped_cleanly: bool, saved_at: u64) {
+        self.pending_events.push(TelemetryEvent {
             event_id: format!("evt_{}", Uuid::new_v4().simple()),
-            ts: health.trusted_now(),
+            ts: now,
             severity: TelemetrySeverity::HighTamper,
             kind: TamperEventKind::DaemonKilledRestarted,
             metadata: serde_json::json!({
@@ -567,8 +574,6 @@ impl DaemonAgent {
                 "last_saved_at": saved_at,
             }),
         });
-        agent.save(false);
-        Ok(agent)
     }
 
     /// Put the saved policy in force after a restart.
