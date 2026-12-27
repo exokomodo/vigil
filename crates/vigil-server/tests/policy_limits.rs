@@ -155,6 +155,17 @@ async fn limits_outside_the_bounds_are_refused() {
     assert_eq!(status, StatusCode::BAD_REQUEST);
     assert!(body.to_string().contains("excluded_sites"), "{body}");
     let mut policy = starter(StarterProfileKind::Strict, 1);
+    // A device would show `block` for a name that it does not know, but the one who publishes is told.
+    for (name, expected) in [("dealy", "does not know prompt 2"), ("pause", "steps")] {
+        policy.interrupts = Some(vigil_core::Interrupts {
+            steps: ["delay", name].map(|name| name.to_owned().into()).into(),
+            ..Default::default()
+        });
+        let (status, body) = h.publish(&policy).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{expected}");
+        assert!(body.to_string().contains(expected), "{expected}");
+    }
+    policy.interrupts = None;
     policy.categories.list_bundle_sha256 = Some("newest".to_owned());
     let (status, body) = h.publish(&policy).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

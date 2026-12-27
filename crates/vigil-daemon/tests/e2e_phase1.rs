@@ -110,6 +110,7 @@ fn build_policy_v1(user_id: &str, issued_at: u64) -> PolicyBundle {
         keywords: KeywordsConfig::default(),
         local_ai: LocalAiConfig::default(),
         unlisted_sites: None,
+        interrupts: None,
     }
 }
 

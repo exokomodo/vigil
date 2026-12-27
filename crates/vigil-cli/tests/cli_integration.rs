@@ -1338,6 +1338,53 @@ enabled = true
 }
 
 #[test]
+fn cli_signs_the_prompts_on_a_blocked_page_and_says_that_nothing_follows_them_yet() {
+    let dir = unique_temp_dir("interrupts");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let [key, plain, adding] = ["key.json", "plain.toml", "adding.toml"].map(path);
+    run_ok(&["keygen", "--out", &key]);
+    let base = "policy_id = \"pol\"\npolicy_version = 1\nuser_id = \"usr\"\nissued_at = 1\nnot_before = 1\n\
+                expires_at = 2\n";
+    let write = |section: &str| {
+        fs::write(&adding, format!("{base}[interrupts]\n{section}\n")).expect("write policy");
+    };
+    fs::write(&plain, base).expect("write policy");
+    let sign = |policy: &str| run_shown(&["sign-policy", "--policy", policy, "--key", &key]);
+    let notice = "no Vigil client follows interrupts yet";
+    let (signed, shown) = sign(&plain);
+    assert!(!signed.contains("interrupts") && !shown.contains(notice));
+
+    write("steps = [\"pause\", \"delay\"]");
+    let (signed, shown) = sign(&adding);
+    let envelope: SignedEnvelope = serde_json::from_str(&signed).expect("envelope");
+    let section =
+        r#""interrupts":{"delay_seconds":60,"steps":["pause","delay"],"window_minutes":30}"#;
+    assert!(envelope.payload_jcs.contains(section), "{signed}");
+    assert!(shown.contains(notice), "{shown}");
+    let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
+    let loosened = changes.split("loosens:").nth(1).expect("loosens");
+    assert!(
+        loosened.contains("(which no Vigil client follows yet) gentler: pause, then delay, was"),
+        "{changes}"
+    );
+
+    for (section, expected) in [
+        ("steps = [\"pause\", \"dealy\"]", "does not know prompt 2"),
+        ("steps = [\"block\", \"pause\"]", "at least as firm"),
+        ("steps = []", "1 to 4 prompts"),
+        ("window_minutes = 4", "window_minutes must be 5 to 1440"),
+        ("delay_seconds = 301", "delay_seconds must be 10 to 300"),
+    ] {
+        write(section);
+        assert_refused(
+            &["sign-policy", "--policy", &adding, "--key", &key],
+            expected,
+        );
+    }
+    let _ = fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn cli_says_what_a_new_policy_loosens_before_it_is_signed() {
     let dir = unique_temp_dir("policy-changes");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();

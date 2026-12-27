@@ -16,6 +16,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
+use crate::interrupts::{InterruptsError, check_interrupts};
 use crate::jcs::{JcsError, canonicalize_json_str, to_canonical_string};
 use crate::policy::{PolicyBundle, UnlockGrant};
 use crate::unlisted_sites::{UnlistedSitesError, check_unlisted_sites};
@@ -122,6 +123,10 @@ pub enum CryptoError {
     /// The section `unlisted_sites` of a policy is outside its bounds.
     #[error("unlisted_sites: {0}")]
     UnlistedSites(#[from] UnlistedSitesError),
+
+    /// The section `interrupts` of a policy is outside its bounds.
+    #[error("interrupts: {0}")]
+    Interrupts(#[from] InterruptsError),
 }
 
 /// The user and device that a policy has to be for.
@@ -348,7 +353,8 @@ pub fn sign_policy(
 /// # Errors
 ///
 /// Returns [`CryptoError`] if the key ID mismatches, the payload is non-canonical or invalid JSON,
-/// the Ed25519 signature fails verification, or the policy has `unlisted_sites`, however it is signed.
+/// the Ed25519 signature fails verification, `interrupts` is outside its bounds, or the policy has `unlisted_sites`,
+/// however it is signed.
 pub fn verify_policy(
     envelope: &SignedEnvelope,
     public_key: &ModeratorPublicKey,
@@ -393,12 +399,13 @@ pub const fn check_policy_validity(
 /// Verify a signed policy envelope like [`verify_policy`], for a caller that enforces `unlisted_sites`.
 ///
 /// A policy with the section has to be signed under [`POLICY_V2_DOMAIN_PREFIX`] and one without it under
-/// [`POLICY_DOMAIN_PREFIX`], so that nobody can pass one off as the other. The bounds of the section are checked too.
+/// [`POLICY_DOMAIN_PREFIX`], so that nobody can pass one off as the other. The bounds of the section are checked too, and
+/// those of `interrupts`.
 ///
 /// # Errors
 ///
 /// Returns [`CryptoError`] as [`verify_policy`] does, [`CryptoError::PolicyFormatMismatch`] if the prefix does not fit
-/// the content, and [`CryptoError::UnlistedSites`] if the section is outside its bounds.
+/// the content, and [`CryptoError::UnlistedSites`] or [`CryptoError::Interrupts`] if that section is outside its bounds.
 pub fn verify_policy_with_unlisted_sites(
     envelope: &SignedEnvelope,
     public_key: &ModeratorPublicKey,
@@ -417,6 +424,10 @@ pub fn verify_policy_with_unlisted_sites(
         return Err(CryptoError::PolicyFormatMismatch);
     }
     check_unlisted_sites(&policy, envelope.payload_jcs.len())?;
+    policy
+        .interrupts
+        .as_ref()
+        .map_or(Ok(()), check_interrupts)?;
     Ok(VerifiedPolicy {
         policy,
         payload_sha256_hex: hex_encode(&digest),
@@ -691,6 +702,7 @@ mod tests {
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
+            interrupts: None,
         }
     }
 
@@ -1123,6 +1135,84 @@ mod tests {
         assert_eq!(verified.policy, policy);
     }
 
+    #[test]
+    fn the_prompts_on_a_blocked_page_are_signed_and_a_device_from_before_them_keeps_every_other_rule()
+     {
+        // `KAT_POLICY_JCS` with the section, as every later version has to write and sign it.
+        const SECTION: &str = r#""interrupts":{"delay_seconds":90,"steps":["pause","ally_prompt"],"window_minutes":60},"#;
+        const SIGNATURE: &str = "bmBAJGs1wG6zn2U-iXn6wZn5Za_qeXkGYibwK_eBtjesDEyAV3RbyCiMHj6aWxHwzSLvr1F1sMMASdzGcMLDCw";
+        // The same with a prompt that no version knows yet.
+        const LATER: &str =
+            r#""interrupts":{"delay_seconds":90,"steps":["pause","breathe"],"window_minutes":60},"#;
+        const LATER_SIGNATURE: &str = "q9X_2oDpgk4M6D4SjpuhKGG3-HsVsiz8_Y5DCOKzpQ_bEC6Fnaev0BpnlOfxXb3gl50dH-_oswT7YpNrAz3zAw";
+
+        let keypair = ModeratorKeypair::from_secret_bytes(&KAT_SEED);
+        let old: PolicyBundle = serde_json::from_str(KAT_POLICY_JCS).expect("old policy");
+        assert_eq!(old.interrupts, None);
+        assert_eq!(
+            to_canonical_string(&old).expect("canonical"),
+            KAT_POLICY_JCS
+        );
+
+        for (section, second, signature) in [
+            (SECTION, "ally_prompt", SIGNATURE),
+            (LATER, "breathe", LATER_SIGNATURE),
+        ] {
+            let mut policy = old.clone();
+            policy.interrupts = Some(crate::Interrupts {
+                steps: ["pause", second].map(|name| name.to_owned().into()).into(),
+                window_minutes: 60,
+                delay_seconds: 90,
+            });
+            let signed = sign_policy(&policy, &keypair).expect("sign");
+            let after = r#""issued_at""#;
+            let expected = KAT_POLICY_JCS.replacen(after, &format!("{section}{after}"), 1);
+            assert_eq!(signed, kat_envelope(&expected, signature));
+            // The section changes no other rule here, and a prompt from a later version is no reason to refuse it.
+            let verified = verify_policy(&signed, keypair.public_key())
+                .expect("verify")
+                .policy;
+            assert_eq!(verified, policy);
+            let without = PolicyBundle {
+                interrupts: None,
+                ..verified
+            };
+            assert_eq!(without, old);
+
+            // An old device checks the same bytes under the same prefix, and then ignores the section.
+            verify_envelope_signature(&signed, POLICY_DOMAIN_PREFIX, keypair.public_key())
+                .expect("an old device accepts the signature");
+            let mut as_before: serde_json::Value =
+                serde_json::from_str(&signed.payload_jcs).expect("json");
+            as_before
+                .as_object_mut()
+                .expect("object")
+                .remove("interrupts");
+            assert_eq!(
+                to_canonical_string(&as_before).expect("canonical"),
+                KAT_POLICY_JCS
+            );
+
+            for changed in [
+                signed.payload_jcs.replace(section, ""),
+                signed.payload_jcs.replace(second, "pause"),
+                signed
+                    .payload_jcs
+                    .replace(r#""window_minutes":60"#, r#""window_minutes":5"#),
+            ] {
+                assert_ne!(changed, signed.payload_jcs);
+                let tampered = SignedEnvelope {
+                    payload_jcs: changed,
+                    ..signed.clone()
+                };
+                assert!(matches!(
+                    verify_policy(&tampered, keypair.public_key()),
+                    Err(CryptoError::InvalidSignature)
+                ));
+            }
+        }
+    }
+
     // `browser-ext/src/grants.ts` checks grants, policies and the server's time itself, and is tested with the same
     // file.
     // To write it again after adding a case, take what this test prints when it fails.
@@ -1229,7 +1319,16 @@ mod tests {
                 json!({ "enabled": true, "excluded_sites": sites }),
             )
         };
+        let interrupting =
+            |section: Value| signed_policy(&replace(policy(json!({})), "interrupts", section));
         let policy_accepted = json!({
+            "prompts on a blocked page": interrupting(json!({
+                "steps": ["pause", "ally_prompt"], "window_minutes": 1_440, "delay_seconds": 10,
+            })),
+            "prompts of which one is from a later version":
+                interrupting(json!({ "steps": ["pause", "breathe", "delay"] })),
+            "prompts with nothing set": interrupting(json!({})),
+            "prompts that are null, which is the same as none": interrupting(json!(null)),
             "sites that content analysis leaves out":
                 signed_policy(&excluding(json!(["forum.example.com", "example.org"]))),
             "no word on sites that content analysis leaves out":
@@ -1242,6 +1341,18 @@ mod tests {
                 signed_policy(&replace(switched_on(), "device_id", json!("dev_02TEST"))),
         });
         let policy_refused = json!({
+            "prompts that are a list": interrupting(json!(["pause"])),
+            "no prompt": interrupting(json!({ "steps": [] })),
+            "too many prompts":
+                interrupting(json!({ "steps": ["pause", "pause", "pause", "pause", "pause"] })),
+            "a gentler prompt after a firmer one, with an unknown one between":
+                interrupting(json!({ "steps": ["delay", "breathe", "pause"] })),
+            "a prompt that is not text": interrupting(json!({ "steps": ["pause", 1] })),
+            "prompts with too short a window": interrupting(json!({ "window_minutes": 4 })),
+            "prompts with too long a window": interrupting(json!({ "window_minutes": 1_441 })),
+            "prompts with too short a wait": interrupting(json!({ "delay_seconds": 9 })),
+            "prompts with too long a wait": interrupting(json!({ "delay_seconds": 301 })),
+            "prompts with a wait that is null": interrupting(json!({ "delay_seconds": null })),
             "signed by a stranger": envelope(&policy_text, POLICY_DOMAIN_PREFIX, &stranger),
             "signed as a grant": envelope(&policy_text, GRANT_DOMAIN_PREFIX, &ally),
             "changed after signing":

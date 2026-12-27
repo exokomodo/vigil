@@ -1041,6 +1041,7 @@ mod tests {
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
+            interrupts: None,
         }
     }
 
