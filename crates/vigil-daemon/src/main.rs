@@ -236,14 +236,20 @@ enum Commands {
         #[arg(long)]
         foreground_socket: Option<PathBuf>,
 
-        /// The account of this computer that may read today's screen time with `vigil-daemon usage-today`, and the
-        /// list of a learning week with `vigil-daemon learning-week`. When omitted, `VIGIL_USAGE_ACCOUNT` is read from the environment. Without either, nobody can.
+        /// The account of this computer that may read today's screen time with `vigil-daemon usage-today`. When
+        /// omitted, `VIGIL_USAGE_ACCOUNT` is read from the environment. Without either, nobody can.
         #[arg(long)]
         usage_account: Option<String>,
 
         /// Socket for `vigil-daemon usage-today`.
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
         usage_socket: PathBuf,
+
+        /// The account that may read the list of a learning week with `vigil-daemon learning-week`, which names
+        /// websites. When omitted, `VIGIL_LEARNING_ACCOUNT` is read from the environment. Without either, it is the
+        /// account for the screen time.
+        #[arg(long)]
+        learning_account: Option<String>,
 
         /// Socket for `vigil-daemon learning-week`.
         #[arg(long, default_value = DEFAULT_LEARNING_SOCKET)]
@@ -300,18 +306,20 @@ enum Commands {
     },
 
     /// Print the sites that will be blocked after the learning week, to go through with your ally. The list stays on
-    /// this device. The daemon answers only the account that its `--usage-account` names, and root.
+    /// this device. The daemon answers only the account that its `--learning-account` names, or else `--usage-account`,
+    /// and root.
     LearningWeek {
         /// Print JSON.
         #[arg(long)]
         json: bool,
 
-        /// Also name the sites about health, money, passwords and getting help, which are only counted otherwise.
-        #[arg(long)]
-        private: bool,
+        /// Also name the sites about health, money, messages, passwords and getting help, which are only counted
+        /// otherwise.
+        #[arg(long, alias = "private")]
+        show_private: bool,
 
         /// Print the part of a policy file that opens this site of the list, for your ally to sign. Can be repeated.
-        #[arg(long, value_name = "SITE", conflicts_with_all = ["json", "private"])]
+        #[arg(long, value_name = "SITE", conflicts_with_all = ["json", "show_private"])]
         allow: Vec<String>,
 
         /// Socket of the running daemon.
@@ -520,10 +528,14 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             foreground_socket,
             usage_account,
             usage_socket,
+            learning_account,
             learning_socket,
             closer_socket,
             heartbeat_secs,
         } => {
+            let usage_account = account_or_env(usage_account, "VIGIL_USAGE_ACCOUNT");
+            let learning_account = account_or_env(learning_account, "VIGIL_LEARNING_ACCOUNT")
+                .or_else(|| usage_account.clone());
             let pinned_mod_pk = ModeratorPublicKey::from_base64url(&moderator_pk)
                 .map_err(|e| format!("invalid --moderator-pk: {e}"))?;
             let enrollment_token = resolve_enrollment_token(
@@ -564,10 +576,8 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                 browser_socket: browser_socket.or_else(|| path_from_env("VIGIL_BROWSER_SOCKET")),
                 foreground_socket: foreground_socket
                     .or_else(|| path_from_env("VIGIL_FOREGROUND_SOCKET")),
-                usage_account: usage_account
-                    .or_else(|| std::env::var("VIGIL_USAGE_ACCOUNT").ok())
-                    .filter(|name| !name.is_empty()),
-                usage_sockets: [usage_socket, learning_socket],
+                usage: usage_account.zip(Some(usage_socket)),
+                learning: learning_account.zip(Some(learning_socket)),
                 closer_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
@@ -588,10 +598,10 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             .map(|()| ExitCode::SUCCESS),
         Commands::LearningWeek {
             json,
-            private,
+            show_private,
             allow,
             socket,
-        } => print_learning_week(json, private, &allow, &socket)
+        } => print_learning_week(json, show_private, &allow, &socket)
             .await
             .map(|()| ExitCode::SUCCESS),
         Commands::Status {
@@ -683,9 +693,10 @@ struct RunOptions {
     portal_url: Option<String>,
     browser_socket: Option<PathBuf>,
     foreground_socket: Option<PathBuf>,
-    usage_account: Option<String>,
-    /// For `usage-today` and for `learning-week`.
-    usage_sockets: [PathBuf; 2],
+    /// The account that may ask with `usage-today`, and the socket for it.
+    usage: Option<(String, PathBuf)>,
+    /// The same for `learning-week`.
+    learning: Option<(String, PathBuf)>,
     closer_socket: PathBuf,
     heartbeat_interval: Duration,
 }
@@ -732,7 +743,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let links = options.browser_socket.as_ref().map(|_| links);
     let sessions = SessionReports::default();
     let session_link = receive_foreground(options.foreground_socket.as_deref(), &sessions);
-    let usage_link = link_usage(options.usage_account, options.usage_sockets, &agent);
+    let usage_link = link_usage(options.usage, options.learning, &agent);
     let (status_file, portal_url) = (options.status_file, options.portal_url);
     let write_status = |agent: &DaemonAgent| {
         write_status(status_file.as_deref(), portal_url.as_deref(), agent);
@@ -1016,7 +1027,7 @@ async fn checkpoint(
     agent.record_usage_beside(sample.as_ref(), front, utc_offset_min, uptime, unix_now());
     if cfg!(target_os = "linux") {
         let look = links.map(|links| ExtensionLook::take(Path::new("/proc"), links));
-        agent.follow_learning_week(computer_up_secs(), look.as_ref());
+        agent.follow_learning_week(computer_up_secs(), look.as_ref(), uptime, unix_now());
         agent.report_browsers(survey_browsers(Path::new("/")), look.as_ref());
     }
     agent.checkpoint();
@@ -1032,26 +1043,40 @@ fn computer_up_secs() -> Option<u64> {
 /// Where to put what one account can read about today, and the task that answers it.
 type UsageLink = (watch::Sender<Option<UsageToday>>, JoinSet<()>);
 
-/// Offer today's usage at the first of `sockets` to `account`, if one is named, and the notes of the learning week at the
-/// second, until the returned link is dropped. Everything else goes on without it.
+/// The account that an option names, or else the variable `name`.
+fn account_or_env(option: Option<String>, name: &str) -> Option<String> {
+    option
+        .or_else(|| std::env::var(name).ok())
+        .filter(|account| !account.is_empty())
+}
+
+/// Offer today's usage and the notes of the learning week, each to its account at its socket if one is named, until the
+/// returned link is dropped. Everything else goes on without it.
 #[cfg(unix)]
 fn link_usage(
-    account: Option<String>,
-    [usage, learning]: [PathBuf; 2],
+    usage: Option<(String, PathBuf)>,
+    learning: Option<(String, PathBuf)>,
     agent: &DaemonAgent,
 ) -> Option<UsageLink> {
-    let account = account?;
     let (sender, today) = watch::channel(None);
     let mut tasks = JoinSet::new();
-    tasks.spawn(offer_usage(usage, account.clone(), today));
-    tasks.spawn(offer_learning(learning, account, agent.dns_proxy()));
-    Some((sender, tasks))
+    if let Some((account, socket)) = usage {
+        tasks.spawn(offer_usage(socket, account, today));
+    }
+    if let Some((account, socket)) = learning {
+        tasks.spawn(offer_learning(socket, account, agent.dns_proxy()));
+    }
+    (!tasks.is_empty()).then_some((sender, tasks))
 }
 
 #[cfg(not(unix))]
-fn link_usage(account: Option<String>, _: [PathBuf; 2], _: &DaemonAgent) -> Option<UsageLink> {
-    if account.is_some() {
-        tracing::warn!("--usage-account is not available on this system");
+fn link_usage(
+    usage: Option<(String, PathBuf)>,
+    learning: Option<(String, PathBuf)>,
+    _: &DaemonAgent,
+) -> Option<UsageLink> {
+    if usage.or(learning).is_some() {
+        tracing::warn!("--usage-account and --learning-account are not available on this system");
     }
     None
 }
@@ -1096,14 +1121,14 @@ async fn print_usage_today(_: bool, _: Option<PictureKind>, _: &Path) -> Result<
 #[cfg(unix)]
 async fn print_learning_week(
     json: bool,
-    private: bool,
+    show_private: bool,
     allow: &[String],
     socket: &Path,
 ) -> Result<(), String> {
     let answer = ask_learning(socket).await.map_err(|e| {
         format!(
-            "no answer from the daemon at {}: {e}. Ask an administrator whether it runs with --usage-account and your \
-             account, or VIGIL_USAGE_ACCOUNT",
+            "no answer from the daemon at {}: {e}. Ask an administrator whether it runs with --learning-account and \
+             your account, or VIGIL_LEARNING_ACCOUNT",
             socket.display()
         )
     })?;
@@ -1112,7 +1137,7 @@ async fn print_learning_week(
         print!("{}", allow_snippet(&week, allow)?);
         return Ok(());
     }
-    let list = LearningList::new(&week, private);
+    let list = LearningList::new(&week, show_private);
     if json {
         let json = serde_json::to_string(&list).map_err(|e| e.to_string())?;
         println!("{json}");

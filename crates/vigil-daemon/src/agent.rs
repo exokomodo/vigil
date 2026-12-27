@@ -50,6 +50,7 @@ use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
 use crate::held_process::FrontProcess;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
+use crate::learning_week::Gap;
 use crate::limit_watch::{ForegroundRead, LimitWatch, has_strict_rules, limit_that_denied};
 use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
@@ -862,7 +863,7 @@ impl DaemonAgent {
         self.dns_proxy
             .learning()
             .follow_policy(&verified.policy, now);
-        self.save_learning_week(false);
+        self.save_learning_week(now, false);
         self.dns_proxy
             .update_policy(verified.policy.clone(), self.active_grants.clone(), lists);
         self.active_policy_sha256 = verified.payload_sha256_hex;
@@ -879,27 +880,49 @@ impl DaemonAgent {
     }
 
     /// Bring the notes of the learning week up to date on the disk, or remove them there. Whatever fails is tried again.
-    fn save_learning_week(&self, is_last: bool) {
-        let now = self.clock.high_water_unix_ts();
+    fn save_learning_week(&self, now: u64, is_last: bool) {
         let learning = self.dns_proxy.learning();
         if let Err(err) = learning.save(self.store.as_deref(), now, is_last) {
             tracing::warn!(error = %err, "could not save the notes of the learning week");
         }
     }
 
-    /// Look for reasons why the notes of the learning week can lack something, before each [`Self::checkpoint`].
+    /// End the learning week if it is time, look for reasons why its notes can lack something, and save them. Called with
+    /// each [`Self::checkpoint`], and not with the heartbeat, which can come a quarter of an hour later.
     /// `computer_up_secs` is how long the computer has been on, if that is known. `look` is `None` if the daemon has no
     /// socket for the browser extension.
     pub fn follow_learning_week(
-        &self,
+        &mut self,
         computer_up_secs: Option<u64>,
         look: Option<&ExtensionLook>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
     ) {
+        // The next heartbeat finds and reports whatever is wrong with the clock.
+        let health = self.clock.peek(monotonic_secs, wall_unix_ts);
+        let now = health.trusted_now();
+        let section = self
+            .active_policy
+            .as_ref()
+            .and_then(|policy| policy.unlisted_sites.as_ref());
+        if section.is_some_and(|section| section.starts_at.is_some()) {
+            self.dns_proxy.set_clock_health(health);
+        }
+        // What a grant for one use opens is noted as ever.
+        let pauses = |grant: &UnlockGrant| {
+            matches!(
+                grant.scope,
+                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass
+            ) && !records_use(grant)
+                && (grant.not_before..grant.expires_at).contains(&now)
+        };
+        let learning = self.dns_proxy.learning();
+        if self.active_grants.iter().any(pauses) {
+            learning.miss(Gap::Paused, now);
+        }
         let lacks_extension = look.is_none_or(ExtensionLook::lacks_extension);
-        let now = self.clock.high_water_unix_ts();
-        self.dns_proxy
-            .learning()
-            .follow(computer_up_secs, lacks_extension, now);
+        learning.follow(computer_up_secs, lacks_extension, now);
+        self.save_learning_week(now, false);
     }
 
     /// Remove the delivered lists that `policy` does not use, once all of its own are here.
@@ -1222,7 +1245,6 @@ impl DaemonAgent {
             self.usage_unsaved = false;
             self.save(false);
         }
-        self.save_learning_week(false);
     }
 
     /// Count the time since the last sample, by the monotonic clock at `monotonic_secs`, for what
@@ -1651,7 +1673,7 @@ impl DaemonAgent {
     pub fn stop(&mut self) {
         self.collect_telemetry();
         self.save(true);
-        self.save_learning_week(true);
+        self.save_learning_week(self.clock.high_water_unix_ts(), true);
     }
 
     /// Whether a verified release ended enforcement, now or before a restart.
@@ -2664,7 +2686,7 @@ impl DaemonAgent {
         self.firewall.clean_teardown()?;
         self.dns_proxy.stop_filtering();
         self.dns_proxy.learning().forget();
-        self.save_learning_week(true);
+        self.save_learning_week(self.clock.high_water_unix_ts(), true);
         self.unenrolled = true;
         Ok(())
     }

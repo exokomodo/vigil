@@ -9,8 +9,10 @@
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
+use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Write};
+use std::os::unix::fs::PermissionsExt as _;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -18,12 +20,12 @@ use std::time::Duration;
 use common::{ALLY, Link, T0, UPTIME, USER, World};
 use serde_json::{Value, json};
 use vigil_core::{
-    Blocklist, BlocklistBuilder, CATEGORY_KNOWN_SITE, CryptoError, ModeratorKeypair, PolicyBundle,
-    StarterProfileKind, TYPE_A, UnlistedSites, UnlistedSitesMode, build_query,
-    build_starter_policy, sign_policy, verify_policy,
+    Blocklist, BlocklistBuilder, CATEGORY_KNOWN_SITE, CryptoError, GrantScope, ModeratorKeypair,
+    PageHost, PolicyBundle, StarterProfileKind, TYPE_A, UnlistedSites, UnlistedSitesMode,
+    build_query, build_starter_policy, sign_policy, verify_policy,
 };
 use vigil_daemon::extension_watch::ExtensionLook;
-use vigil_daemon::learning_week::LearningList;
+use vigil_daemon::learning_week::{Gap, LearningList};
 use vigil_daemon::status::saved_policy_version;
 use vigil_daemon::{DaemonAgent, StateStore};
 
@@ -437,20 +439,43 @@ impl Write for Log {
     }
 }
 
-/// The files directly in `dir` that contain one of `names`.
+/// The files in `dir` and below it that contain one of `names`.
 fn files_with(dir: &Path, names: &[&str]) -> Vec<String> {
-    let files = fs::read_dir(dir)
-        .expect("directory")
-        .map(|file| file.expect("file"));
-    let holds = |file: &fs::DirEntry| {
+    let mut found = Vec::new();
+    for file in fs::read_dir(dir).expect("directory") {
+        let file = file.expect("file");
+        if file.file_type().expect("type").is_dir() {
+            found.extend(files_with(&file.path(), names));
+            continue;
+        }
         let bytes = fs::read(file.path()).expect("read");
         let text = String::from_utf8_lossy(&bytes);
-        names.iter().any(|name| text.contains(name))
+        if names.iter().any(|name| text.contains(name)) {
+            found.push(file.file_name().into_string().expect("name"));
+        }
+    }
+    found
+}
+
+/// A policy whose learning week ends a day after `T0`.
+fn learning_policy(known: &List) -> PolicyBundle {
+    let mut policy = policy(1, None, Some(known));
+    policy.unlisted_sites.as_mut().expect("section").starts_at = Some(T0 + 86_400);
+    policy
+}
+
+/// A look of the daemon `secs` after the start, when no browser runs.
+fn look_at(agent: &mut DaemonAgent, secs: u64) {
+    let look = ExtensionLook {
+        running: Some(BTreeMap::new()),
+        ..ExtensionLook::default()
     };
-    let files = files.filter(holds);
-    files
-        .map(|file| file.file_name().into_string().expect("name"))
-        .collect()
+    agent.follow_learning_week(None, Some(&look), UPTIME + secs, T0 + secs);
+}
+
+fn learned(agent: &DaemonAgent) -> LearningList {
+    let week = agent.dns_proxy().learning().week().expect("week");
+    LearningList::new(&week, false)
 }
 
 #[tokio::test]
@@ -471,17 +496,15 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     let world = World::on_disk(&server.path().join("vigil.db"), &server.path().join("keys")).await;
     let sites = known("known.test");
     upload(&world, &sites);
-    let mut learning = policy(1, None, Some(&sites));
-    learning.unlisted_sites.as_mut().expect("section").starts_at = Some(T0 + 86_400);
-    world.store_policy(&learning, &world.moderator);
+    world.store_policy(&learning_policy(&sites), &world.moderator);
 
     let mut agent = world.enroll(state.path()).await;
     for uptime in [60, 120] {
-        agent.follow_learning_week(None, Some(&ExtensionLook::default()));
         assert!(opens(&agent, "looked-up-name.test").await);
         assert!(!opens(&agent, "denied.test").await);
         let _ = agent.dns_proxy().page_host("opened-site.test");
         agent.checkpoint();
+        look_at(&mut agent, uptime - 30);
         heartbeat(&world, &mut agent, UPTIME + uptime).await;
     }
     agent.stop();
@@ -493,10 +516,33 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
         .restart(state.path(), T0 + 180)
         .await
         .expect("restart");
-    let week = agent.dns_proxy().learning().week().expect("week");
-    let list = LearningList::new(&week, false);
+    let list = learned(&agent);
     assert_eq!(list.sites[0].name, "opened-site.test");
     assert_eq!(list.lookups[0].name, "looked-up-name.test");
+    heartbeat(&world, &mut agent, 60).await;
+    agent.stop();
+    drop(agent);
+
+    // A parser would quote a name that stands where a number belongs.
+    let file = state.path().join("learning-week.json");
+    let notes = fs::read_to_string(&file).expect("notes");
+    let damaged = notes.replacen(
+        "\"starts_at\":",
+        "\"starts_at\":\"opened-site.test\",\"x\":",
+        1,
+    );
+    assert_ne!(damaged, notes);
+    fs::write(&file, damaged).expect("write");
+    let mut agent = world
+        .restart(state.path(), T0 + 240)
+        .await
+        .expect("restart");
+    let list = learned(&agent);
+    assert!(list.sites.is_empty() && list.gaps.contains(&Gap::NotesLost));
+    let mode = |path: &Path| fs::metadata(path).expect("metadata").permissions().mode() & 0o777;
+    assert_eq!((mode(&file), mode(state.path())), (0o600, 0o700));
+    assert_eq!(files_with(state.path(), &NAMES), [""; 0]);
+    let _ = agent.dns_proxy().page_host("opened-site.test");
     heartbeat(&world, &mut agent, 60).await;
 
     publish(&world, 2, None, None);
@@ -508,7 +554,8 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
     assert_eq!(files_with(server.path(), &NAMES), [""; 0]);
     let log = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
     assert!(
-        log.contains("vigil") && !NAMES.iter().any(|name| log.contains(name)),
+        log.contains("notes of the learning week cannot be read")
+            && !NAMES.iter().any(|name| log.contains(name)),
         "{log}"
     );
 }
@@ -517,9 +564,7 @@ async fn the_names_of_a_learning_week_stay_in_a_file_of_their_own_and_end_with_t
 async fn a_release_deletes_the_notes_of_the_learning_week() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let world = World::new().await;
-    let mut learning = policy(1, None, Some(&known("known.test")));
-    learning.unlisted_sites.as_mut().expect("section").starts_at = Some(T0 + 86_400);
-    world.store_policy(&learning, &world.moderator);
+    world.store_policy(&learning_policy(&known("known.test")), &world.moderator);
     let mut agent = world.enroll(tmp.path()).await;
     let file = tmp.path().join("learning-week.json");
     assert!(file.exists());
@@ -527,4 +572,63 @@ async fn a_release_deletes_the_notes_of_the_learning_week() {
     heartbeat(&world, &mut agent, UPTIME + 60).await;
     assert!(agent.is_released());
     assert!(agent.dns_proxy().learning().week().is_none() && !file.exists());
+}
+
+#[tokio::test]
+async fn the_learning_week_ends_on_time_without_a_heartbeat() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let sites = known("known.test");
+    upload(&world, &sites);
+    world.store_policy(&learning_policy(&sites), &world.moderator);
+    let mut agent = world.enroll(tmp.path()).await;
+    look_at(&mut agent, 86_370);
+    assert!(opens(&agent, "used.test").await);
+    look_at(&mut agent, 86_430);
+    assert!(!opens(&agent, "used.test").await);
+    let page = agent.dns_proxy().page_host("used.test");
+    assert_eq!(page, Some(PageHost::NotListed));
+    let list = learned(&agent);
+    assert_eq!(list.lookups[0].name, "used.test", "it is needed now");
+    assert!(list.complete, "{:?}", list.gaps);
+
+    // The time of the last look counts after a restart, and not that of the last heartbeat.
+    agent.stop();
+    drop(agent);
+    let agent = world.restart(tmp.path(), T0 + 86_460).await;
+    assert!(!opens(&agent.expect("restart"), "used.test").await);
+
+    // A clock that jumps ahead ends the week too, and that is a gap.
+    let other = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(other.path()).await;
+    assert!(opens(&agent, "used.test").await);
+    agent.follow_learning_week(None, None, UPTIME + 60, T0 + 43_200);
+    assert!(!opens(&agent, "used.test").await);
+    assert!(learned(&agent).gaps.contains(&Gap::ClockNotTrusted));
+}
+
+#[tokio::test]
+async fn a_pause_is_a_gap_in_the_learning_week() {
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let world = World::new().await;
+    let sites = known("known.test");
+    upload(&world, &sites);
+    world.store_policy(&learning_policy(&sites), &world.moderator);
+    let mut agent = world.enroll(tmp.path()).await;
+    let id = agent.device_id().to_owned();
+    world.grant(
+        &id,
+        "grt_site",
+        GrantScope::AllowDomain("a.test".to_owned()),
+    );
+    heartbeat(&world, &mut agent, UPTIME + 60).await;
+    look_at(&mut agent, 60);
+    assert!(learned(&agent).complete, "one site is no pause");
+    world.grant(&id, "grt_pause", GrantScope::PauseFiltering);
+    heartbeat(&world, &mut agent, UPTIME + 120).await;
+    look_at(&mut agent, 120);
+    assert_eq!(learned(&agent).gaps, [Gap::Paused].into());
+    // What is opened under an approval that ends before the week does is noted.
+    let _ = agent.dns_proxy().page_host("a.test");
+    assert_eq!(learned(&agent).sites[0].name, "a.test");
 }
