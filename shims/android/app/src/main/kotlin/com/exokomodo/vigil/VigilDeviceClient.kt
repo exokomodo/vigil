@@ -172,7 +172,7 @@ internal class VigilDeviceClient(
      * Enroll if that has not happened yet, then send a heartbeat.
      *
      * Returns the seconds until the next call, or `null` when there is nothing to do because the app
-     * was never provisioned, or because Vigil has ended here and the server knows.
+     * was never provisioned, or because Vigil has ended here and the server answered the report of that.
      */
     @Synchronized
     fun run(): Long? =
@@ -294,6 +294,9 @@ internal class VigilDeviceClient(
 
     /** Whether the server knows that it has. */
     fun isEndReported(): Boolean = hasEnded() && saved?.optBoolean("end_reported") == true
+
+    /** Whether the server answered that the report of the release does not count. Vigil has ended all the same. */
+    fun isEndNotCounted(): Boolean = hasEnded() && saved?.optBoolean("end_not_counted") == true
 
     /**
      * Begin the use of the single-use grant with this ID, because it would open what was just blocked. For the
@@ -635,7 +638,9 @@ internal class VigilDeviceClient(
      */
     private fun finishRelease(): Long? {
         if (!state().optBoolean("ended") && !end()) return SHORTEST_WAIT_SECS
-        if (!state().optBoolean("end_reported") && !sendFinalReport()) return DEFAULT_INTERVAL_SECS
+        if (!sendFinalReport()) return DEFAULT_INTERVAL_SECS
+        // The key and the state stay, and nothing more is sent: each report would alert the ally once more.
+        if (state().optBoolean("end_not_counted")) return null
         // Also after a restart, in case the app was ended during this. What stays is only the proof that Vigil has
         // ended here, for the start screen.
         change { state -> KEPT_AFTER_THE_END.fold(JSONObject()) { kept, name -> kept.putOpt(name, state.opt(name)) } }
@@ -669,12 +674,15 @@ internal class VigilDeviceClient(
     }
 
     /**
-     * Send what still waits, and last that the device was released. Returns whether the server has it.
+     * Send what still waits, and last that the device was released. Returns whether the server answered that, now or
+     * before.
      *
-     * The server takes nothing more after that, so it says "unenrolled" if only its answer was lost.
+     * It takes nothing more after a release that it counts, so it says "unenrolled" if only its answer was lost. It
+     * says so too if it does not count the release. An earlier server does not, and its answer means that it does.
      */
     private fun sendFinalReport(): Boolean {
-        if (state().optBoolean("end_reported")) return true
+        if (state().optBoolean("end_reported") || state().optBoolean("end_not_counted")) return true
+        var counted = true
         try {
             do {
                 val batch = events.nextBatch()
@@ -686,13 +694,16 @@ internal class VigilDeviceClient(
                 if (reply.status !in 200..299 && !hasReleased) {
                     throw VigilNotYet("the server answered with status ${reply.status}")
                 }
+                val answer = runCatching { JSONObject(reply.body) }.getOrNull()
+                if (isLast && !hasReleased) counted = answer?.opt("release_counted") != false
                 events.forget(batch)
             } while (!isLast && !hasReleased)
         } catch (problem: Exception) {
             log("the server does not know of the release yet: ${problem.javaClass.simpleName}: ${problem.message}")
             return false
         }
-        change { it.with("end_reported", true) }
+        change { it.with(if (counted) "end_reported" else "end_not_counted", true) }
+        if (!counted) log("the server did not count the release; the ally has to be told")
         return true
     }
 

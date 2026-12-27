@@ -588,7 +588,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
 
 /// Why the daemon ended without an error.
 enum Ended {
-    /// A moderator released the device, and the server knows.
+    /// Enough key holders released the device, and the server answered the report.
     Released,
     /// The process was asked to stop.
     Stopped,
@@ -1028,7 +1028,7 @@ async fn report_release(
             () = tokio::time::sleep(delay) => {}
         }
     }
-    tracing::info!("clean unenrollment verified; exiting");
+    tracing::info!("the release was verified and reported; exiting");
     Ok(Ended::Released)
 }
 

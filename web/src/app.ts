@@ -36,6 +36,7 @@ import {
   deviceStateHtml,
   escapeHtml,
   eventFieldsHtml,
+  lateReleaseHtml,
   eventKindHtml,
   formatDuration,
   appBlocksHtml,
@@ -102,6 +103,7 @@ interface EventSummary {
   device_id: string;
   severity: string;
   kind: string;
+  event_ts: number;
   received_at: number;
   metadata_json: string;
 }
@@ -967,7 +969,7 @@ function renderEvents(data: DashboardResponse): void {
         <td>${severityBadgeHtml(ev.severity)}</td>
         <td class="cell-wrap">${eventKindHtml(ev.kind)}</td>
         <td class="cell-wrap">${namedHtml(names.get(ev.device_id), ev.device_id)}</td>
-        <td class="cell-wrap">${eventFieldsHtml(ev.metadata_json)}</td>
+        <td class="cell-wrap">${lateReleaseHtml(ev)}${eventFieldsHtml(ev.metadata_json)}</td>
       </tr>`
     )
     .join("");

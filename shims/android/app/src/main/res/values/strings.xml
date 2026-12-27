@@ -15,6 +15,7 @@
     <string name="ended">The people who hold the keys released this phone. The filter is off, and the apps that Vigil blocked open again. Vigil no longer locks any setting, and it no longer counts or reports anything.</string>
     <string name="ended_remove">You can remove the app now.</string>
     <string name="ended_unreported">Please keep the app for now. It still has to tell your Vigil server that it has ended, and tries again every 15 minutes. If you remove it before that, your ally is told that this phone went silent.</string>
+    <string name="ended_not_counted">Your Vigil server did not count the release, so your ally sees this phone as tampered with. Please tell your ally before you remove the app.</string>
     <string name="ended_open_settings">Remove Vigil</string>
     <string name="usage_title">Time in apps</string>
     <string name="usage_on">On. Vigil measures your time in apps.</string>

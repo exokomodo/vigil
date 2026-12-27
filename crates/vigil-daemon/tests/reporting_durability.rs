@@ -673,6 +673,125 @@ async fn a_release_whose_answer_was_lost_is_not_reported_forever() {
     assert_eq!(world.event_kinds(), ["CLEAN_UNENROLL"]);
 }
 
+/// Release the device while its reports do not arrive, and let the release expire.
+async fn released_without_a_report(world: &mut World, dir: &std::path::Path) -> (String, u64) {
+    world.publish_policy(1);
+    let mut agent = world.enroll(dir).await;
+    let device_id = agent.device_id().to_owned();
+    world.release(&device_id);
+    world.set_link(Link::LosesEvents).await;
+    let now = world.clock.advance(60);
+    let report = agent.send_heartbeat(UPTIME + 60, now).await;
+    assert!(report.expect("heartbeat").unenrolled);
+    drop(agent);
+    world.set_link(Link::Up).await;
+    (device_id, world.clock.advance(30 * 86_400))
+}
+
+#[tokio::test]
+async fn a_release_that_is_reported_after_it_expired_counts() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (device_id, now) = released_without_a_report(&mut world, tmp.path()).await;
+    let mut agent = world.restart(tmp.path(), now).await.expect("restart");
+    agent.finish_release(now).await.expect("reported");
+    assert_eq!(world.device(&device_id).deadman_state, "unenrolled");
+    let (kind, metadata) = world.events().remove(0);
+    assert_eq!(kind, "CLEAN_UNENROLL");
+    assert_eq!(metadata["reported_late"], true);
+    assert_eq!(
+        std::fs::read_dir(tmp.path())
+            .expect("dir")
+            .filter(|entry| {
+                entry
+                    .as_ref()
+                    .expect("entry")
+                    .file_name()
+                    .to_string_lossy()
+                    .starts_with("state")
+            })
+            .count(),
+        0
+    );
+}
+
+#[tokio::test]
+async fn a_release_that_the_server_does_not_count_is_reported_once_and_the_key_is_kept() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (device_id, now) = released_without_a_report(&mut world, tmp.path()).await;
+    // As with a server that was updated only after it had handed over the release.
+    world
+        .state
+        .db
+        .in_transaction(|tx| tx.record_release_handover(&device_id, None, now))
+        .expect("forget");
+    let mut agent = world.restart(tmp.path(), now).await.expect("restart");
+    for _ in 0..2 {
+        agent.finish_release(now).await.expect("answered");
+        agent.stop();
+    }
+    assert_eq!(world.event_kinds(), ["UNINSTALL_ATTEMPT"]);
+    assert_eq!(world.device(&device_id).deadman_state, "tamper_suspected");
+    assert!(agent.is_unenrolled());
+    assert_eq!(world.firewall.active_ruleset(), None);
+    drop(agent);
+
+    let kept = std::fs::read(tmp.path().join("state.json.release-not-counted")).expect("kept");
+    let kept: serde_json::Value = serde_json::from_slice(&kept).expect("json");
+    assert_eq!(kept["device_id"], device_id);
+    assert!(kept["device_key_b64"].is_string());
+    // Nothing is left that would be continued or reported, so root can restore the system.
+    assert!(!vigil_daemon::state::holds_device(tmp.path()));
+    let result = world.restart(tmp.path(), now).await;
+    assert!(matches!(result, Err(DaemonError::InvalidState(_))));
+    assert_eq!(world.event_kinds(), ["UNINSTALL_ATTEMPT"]);
+}
+
+#[tokio::test]
+async fn a_daemon_that_was_ended_after_the_server_refused_the_release_does_not_report_it_again() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_, now) = released_without_a_report(&mut world, tmp.path()).await;
+    // What it saved once the answer was there.
+    let path = tmp.path().join("state.json");
+    let saved = std::fs::read(&path).expect("read");
+    let mut saved: serde_json::Value = serde_json::from_slice(&saved).expect("json");
+    saved["outbox"]["events"] = serde_json::json!([]);
+    saved["release_not_counted"] = true.into();
+    std::fs::write(&path, saved.to_string()).expect("write");
+
+    let mut agent = world.restart(tmp.path(), now).await.expect("restart");
+    assert!(agent.is_released());
+    agent.finish_release(now).await.expect("nothing to send");
+    assert!(world.event_kinds().is_empty());
+    assert!(tmp.path().join("state.json.release-not-counted").exists());
+}
+
+#[tokio::test]
+async fn an_earlier_server_says_nothing_about_a_release_and_the_device_is_forgotten() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let (_, now) = released_without_a_report(&mut world, tmp.path()).await;
+    let app = axum::Router::new().route(
+        "/api/v1/events",
+        axum::routing::post(|| async {
+            axum::Json(serde_json::json!({ "ingested": 1, "server_unix_ts": T0 }))
+        }),
+    );
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await;
+    let listener = listener.expect("listener");
+    let mut options = world.options(String::new());
+    options.server_url = format!("http://{}", listener.local_addr().expect("address"));
+    let server = tokio::spawn(async move { axum::serve(listener, app).await.expect("serve") });
+    let agent = world.start_with(tmp.path(), options, 0, now).await;
+    let mut agent = agent.expect("restart");
+    agent.finish_release(now).await.expect("reported");
+    server.abort();
+    assert!(!tmp.path().join("state.json").exists());
+    assert!(!tmp.path().join("state.json.release-not-counted").exists());
+}
+
 #[tokio::test]
 async fn the_last_acknowledged_heartbeat_and_firewall_check_are_known_only_once_measured() {
     let mut world = World::new().await;

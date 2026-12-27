@@ -405,6 +405,55 @@ impl WriteTransaction<'_> {
         Ok(before.map(|reported| reported.holders))
     }
 
+    /// Note which release `device_id` was just handed, in place of the one before. `None` ends the hand-over.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    pub fn record_release_handover(
+        &self,
+        device_id: &str,
+        release_id: Option<&str>,
+        now_ts: u64,
+    ) -> Result<(), DbError> {
+        match release_id {
+            Some(release_id) => self.0.execute(
+                "INSERT INTO device_release_handovers (device_id, release_id, handed_over_at)
+                 VALUES (?1, ?2, ?3)
+                 ON CONFLICT(device_id) DO UPDATE SET release_id = ?2, handed_over_at = ?3",
+                params![device_id, release_id, to_i64(now_ts)],
+            )?,
+            None => self.0.execute(
+                "DELETE FROM device_release_handovers WHERE device_id = ?1",
+                params![device_id],
+            )?,
+        };
+        Ok(())
+    }
+
+    /// When `device_id` was handed the release `release_id`, which was valid then. `None` unless it is the last
+    /// one it was handed, with no heartbeat since.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError`] on failure.
+    pub fn release_handed_over_at(
+        &self,
+        device_id: &str,
+        release_id: &str,
+    ) -> Result<Option<u64>, DbError> {
+        let handed_over_at: Option<i64> = self
+            .0
+            .query_row(
+                "SELECT handed_over_at FROM device_release_handovers
+                 WHERE device_id = ?1 AND release_id = ?2",
+                params![device_id, release_id],
+                |r| r.get(0),
+            )
+            .optional()?;
+        Ok(handed_over_at.map(from_i64))
+    }
+
     /// See [`Database::create_quorum_request`].
     ///
     /// # Errors

@@ -10,7 +10,7 @@ use vigil_core::{
     ProtectionTier, ServerKeypair, TamperEventKind, TelemetryCounters, TelemetryEvent,
     TelemetrySeverity, sign_device_request, sign_heartbeat,
 };
-use vigil_server::clock::ManualServerClock;
+use vigil_server::clock::{ManualServerClock, ServerClock as _};
 use vigil_server::db::{Database, NewDevice, UnlockGrantRecord};
 use vigil_server::deadman::sweep_deadman_switch;
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
@@ -120,22 +120,30 @@ fn clean_unenroll(metadata: serde_json::Value) -> TelemetryEvent {
     }
 }
 
-async fn post_signed(h: &Harness, path: &str, body: Vec<u8>) -> StatusCode {
-    let signature = sign_device_request(&h.keypair, "POST", path, T0, &body);
+async fn post_for_answer(h: &Harness, path: &str, body: Vec<u8>) -> reqwest::Response {
+    let now = h.clock.now_unix_ts();
+    let signature = sign_device_request(&h.keypair, "POST", path, now, &body);
     Client::new()
         .post(format!("{}{path}", h.base_url))
         .header("Content-Type", "application/json")
         .header("X-Device-Id", DEVICE)
-        .header("X-Device-Timestamp", T0.to_string())
+        .header("X-Device-Timestamp", now.to_string())
         .header("X-Device-Signature", signature)
         .body(body)
         .send()
         .await
         .expect("post")
-        .status()
+}
+
+async fn post_signed(h: &Harness, path: &str, body: Vec<u8>) -> StatusCode {
+    post_for_answer(h, path, body).await.status()
 }
 
 async fn send_heartbeat(h: &Harness, event: TelemetryEvent) {
+    send_heartbeat_with(h, vec![event]).await;
+}
+
+async fn send_heartbeat_with(h: &Harness, events: Vec<TelemetryEvent>) {
     let payload = HeartbeatPayload {
         device_id: DEVICE.to_owned(),
         seq: 1,
@@ -149,7 +157,7 @@ async fn send_heartbeat(h: &Harness, event: TelemetryEvent) {
         protection_tier: ProtectionTier::Tier2Hardened,
         health_flags: HealthFlags::healthy(),
         counters_since_last: TelemetryCounters::default(),
-        events: vec![event],
+        events,
         usage: None,
     };
     let body =
@@ -314,4 +322,246 @@ async fn an_approved_release_is_accepted_on_both_routes() {
     cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
     report_release(&h, &release.release_id).await;
     assert_released(&h).await;
+}
+
+/// The device asks for a release. Returns the one that it was handed.
+async fn sync(h: &Harness) -> serde_json::Value {
+    let reported = h.state.db.reported_key_holders(DEVICE).expect("db");
+    let body = serde_json::to_vec(&reported.expect("holders").holders).expect("serialize");
+    let answer = post_for_answer(h, "/api/v1/release/sync", body).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let mut answer: serde_json::Value = answer.json().await.expect("json");
+    answer["release"].take()
+}
+
+/// Send `events` and return what the answer says about a release.
+async fn release_counted(h: &Harness, events: &[TelemetryEvent]) -> Option<bool> {
+    let body = serde_json::to_vec(&serde_json::json!({ "events": events })).expect("serialize");
+    let answer = post_for_answer(h, "/api/v1/events", body).await;
+    assert_eq!(answer.status(), StatusCode::OK);
+    let answer: serde_json::Value = answer.json().await.expect("json");
+    answer.get("release_counted").map(|counted| {
+        counted
+            .as_bool()
+            .expect("a boolean, or no such field at all")
+    })
+}
+
+fn claim(release_id: &str) -> TelemetryEvent {
+    clean_unenroll(serde_json::json!({ "release_id": release_id }))
+}
+
+/// A release that is valid for 600 seconds and approved by two new moderators.
+fn approved(h: &Harness) -> vigil_core::ReleaseGrant {
+    let release = cosigned::release(DEVICE, (T0, T0 + 600));
+    cosigned::approve_release(&h.state.db, "usr_1", &release, T0);
+    release
+}
+
+#[tokio::test]
+async fn a_late_report_counts_if_the_release_was_handed_over_in_time() {
+    let h = harness().await;
+    let release = approved(&h);
+    h.clock.advance(60);
+    assert!(sync(&h).await.is_object());
+    h.clock.advance(100_000);
+    let now = h.clock.now_unix_ts();
+    assert_eq!(
+        release_counted(&h, &[claim(&release.release_id)]).await,
+        Some(true)
+    );
+
+    let device = h.state.db.get_device(DEVICE).expect("db").expect("device");
+    assert_eq!(device.deadman_state, "unenrolled");
+    assert_eq!(device.unenrolled_at, Some(now));
+    let events = h.state.db.list_tamper_events("mod_1", 10).expect("events");
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].kind, "CLEAN_UNENROLL");
+    assert_eq!((events[0].event_ts, events[0].received_at), (T0, now));
+    let expected = serde_json::json!({
+        "release_id": release.release_id,
+        "reported_late": true,
+        "handed_over_at": T0 + 60,
+    });
+    let stored: serde_json::Value =
+        serde_json::from_str(&events[0].metadata_json).expect("metadata");
+    assert_eq!(stored, expected);
+    let audit = h.state.db.list_audit_log(50).expect("audit");
+    let entry = audit.iter().find(|entry| entry.action == "CLEAN_UNENROLL");
+    let logged: serde_json::Value =
+        serde_json::from_str(&entry.expect("audited").details_json).expect("payload");
+    assert_eq!(logged, expected);
+    let alerts = h.notifier.snapshot();
+    assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].kind, TamperEventKind::CleanUnenroll);
+}
+
+#[tokio::test]
+async fn a_release_whose_signer_left_after_the_hand_over_counts_as_a_late_one() {
+    let h = harness().await;
+    let release = approved(&h);
+    sync(&h).await;
+    h.state
+        .db
+        .assign_moderator(cosigned::SIGNERS[1], "usr_1", "viewer", T0)
+        .expect("assign");
+    assert_eq!(
+        release_counted(&h, &[claim(&release.release_id)]).await,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn a_late_report_of_a_release_that_was_not_handed_over_in_time_is_rejected() {
+    // Never asked for, asked for only after it expired, and another one than was handed over.
+    for case in 0..3 {
+        let h = harness().await;
+        let release = approved(&h);
+        let mut named = release.release_id;
+        if case == 2 {
+            sync(&h).await;
+            named = "rel_other".to_owned();
+        }
+        h.clock.advance(601);
+        if case == 1 {
+            assert!(sync(&h).await.is_null());
+        }
+        assert_eq!(release_counted(&h, &[claim(&named)]).await, Some(false));
+        assert_rejected(&h).await;
+    }
+}
+
+#[tokio::test]
+async fn a_hand_over_counts_for_no_other_device_and_no_release_without_enough_signatures() {
+    let h = harness().await;
+    let theirs = cosigned::release(OTHER_DEVICE, (T0, T0 + 600));
+    let [a, b] = cosigned::add_signers(&h.state.db, "usr_1", DEVICE, T0);
+    let [first, second] = cosigned::SIGNERS;
+    let signers = [(first, &a), (second, &b)];
+    cosigned::report_holders(
+        &h.state.db,
+        OTHER_DEVICE,
+        &cosigned::holders(&[&a, &b], 2),
+        T0,
+    );
+    cosigned::store_release(&h.state.db, "usr_1", &theirs, &signers, "approved", T0);
+    h.state
+        .db
+        .in_transaction(|tx| tx.record_release_handover(OTHER_DEVICE, Some(&theirs.release_id), T0))
+        .expect("hand-over");
+    assert!(sync(&h).await.is_null());
+    h.clock.advance(601);
+    assert_eq!(
+        release_counted(&h, &[claim(&theirs.release_id)]).await,
+        Some(false)
+    );
+    assert_rejected(&h).await;
+
+    let h = harness().await;
+    let release = cosigned::release(DEVICE, (T0, T0 + 600));
+    let [a, _] = cosigned::add_signers(&h.state.db, "usr_1", DEVICE, T0);
+    cosigned::store_release(
+        &h.state.db,
+        "usr_1",
+        &release,
+        &[(first, &a)],
+        "approved",
+        T0,
+    );
+    assert!(sync(&h).await.is_null());
+    h.clock.advance(601);
+    assert_eq!(
+        release_counted(&h, &[claim(&release.release_id)]).await,
+        Some(false)
+    );
+    assert_rejected(&h).await;
+}
+
+#[tokio::test]
+async fn a_newer_hand_over_replaces_the_one_before() {
+    let h = harness().await;
+    let [a, b] = cosigned::add_signers(&h.state.db, "usr_1", DEVICE, T0);
+    let [first, second] = cosigned::SIGNERS;
+    let signers = [(first, &a), (second, &b)];
+    let old = cosigned::release(DEVICE, (T0, T0 + 600));
+    let new = cosigned::release(DEVICE, (T0, T0 + 600));
+    cosigned::store_release(&h.state.db, "usr_1", &old, &signers, "approved", T0);
+    assert!(sync(&h).await.is_object());
+    cosigned::store_release(&h.state.db, "usr_1", &new, &signers, "approved", T0 + 1);
+    let handed = sync(&h).await;
+    let payload = handed["payload_jcs"].as_str().expect("payload");
+    assert!(payload.contains(&new.release_id));
+    h.clock.advance(601);
+    assert_eq!(
+        release_counted(&h, &[claim(&old.release_id)]).await,
+        Some(false)
+    );
+    assert_eq!(
+        release_counted(&h, &[claim(&new.release_id)]).await,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn a_heartbeat_ends_the_hand_over_until_the_device_asks_again() {
+    let h = harness().await;
+    let release = approved(&h);
+    sync(&h).await;
+    send_heartbeat_with(&h, Vec::new()).await;
+    h.clock.advance(601);
+    assert_eq!(
+        release_counted(&h, &[claim(&release.release_id)]).await,
+        Some(false)
+    );
+    assert_rejected(&h).await;
+
+    // In a heartbeat, too, because a device that accepted the release sends none.
+    let h = harness().await;
+    let release = approved(&h);
+    sync(&h).await;
+    h.clock.advance(601);
+    send_heartbeat(&h, claim(&release.release_id)).await;
+    assert_rejected(&h).await;
+
+    let h = harness().await;
+    let release = approved(&h);
+    sync(&h).await;
+    send_heartbeat_with(&h, Vec::new()).await;
+    assert!(sync(&h).await.is_object());
+    h.clock.advance(601);
+    assert_eq!(
+        release_counted(&h, &[claim(&release.release_id)]).await,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+async fn the_answer_mentions_a_release_only_if_the_report_does() {
+    let h = harness().await;
+    let mut other = claim("rel");
+    other.event_id = "evt_other".to_owned();
+    other.kind = TamperEventKind::BypassDohAttempt;
+    assert_eq!(release_counted(&h, &[other]).await, None);
+}
+
+#[tokio::test]
+async fn only_the_server_says_that_a_report_was_late() {
+    let h = harness().await;
+    let release = approved(&h);
+    let metadata = serde_json::json!({
+        "release_id": release.release_id,
+        "reported_late": true,
+        "handed_over_at": 1,
+    });
+    assert_eq!(
+        release_counted(&h, &[clean_unenroll(metadata)]).await,
+        Some(true)
+    );
+    let events = h.state.db.list_tamper_events("mod_1", 10).expect("events");
+    let stored: serde_json::Value =
+        serde_json::from_str(&events[0].metadata_json).expect("metadata");
+    assert_eq!(
+        stored,
+        serde_json::json!({ "release_id": release.release_id })
+    );
 }

@@ -30,6 +30,10 @@ const FORMAT_WITH_ONE_KEY: u32 = 1;
 const STATE_FILE: &str = "state.json";
 const TEMPORARY_FILE: &str = "state.json.tmp";
 
+/// Added to the names of [`STATE_FILE`] and [`JOURNAL_FILE`] when the server did not count the release. Vigil has
+/// ended then, so they hold no device any more.
+const NOT_COUNTED_SUFFIX: &str = ".release-not-counted";
+
 /// Start of the name of a category list that the server delivered.
 const LIST_FILE_PREFIX: &str = "category-list-";
 
@@ -180,6 +184,9 @@ pub struct DaemonState {
     pub limit_watch: LimitWatch,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
+    /// Whether the server answered that the report of that release does not count.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub release_not_counted: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
     pub stopped_cleanly: bool,
     /// When this was saved, by the device's wall clock.
@@ -226,6 +233,7 @@ impl DaemonState {
             categories_reported: None,
             limit_watch: LimitWatch::default(),
             released: false,
+            release_not_counted: false,
             stopped_cleanly: false,
             saved_at: 0,
         }
@@ -424,6 +432,25 @@ impl StateStore {
         }
         self.remove_category_lists_except(&[])?;
         sync_dir(&self.dir).map_err(|e| io_error(&self.dir, e))
+    }
+
+    /// Keep the key and the state of a device whose release the server did not count, under other names. The
+    /// directory holds no device any more then. Returns where the state is.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`StateError::Io`] if a file cannot be renamed.
+    pub fn set_aside(&self) -> Result<PathBuf, StateError> {
+        // The state goes last, so that a daemon that was interrupted does this again.
+        for name in [JOURNAL_FILE, STATE_FILE] {
+            let path = self.dir.join(name);
+            match fs::rename(&path, self.dir.join(format!("{name}{NOT_COUNTED_SUFFIX}"))) {
+                Err(e) if e.kind() != io::ErrorKind::NotFound => return Err(io_error(&path, e)),
+                _ => {}
+            }
+        }
+        self.clear()?;
+        Ok(self.dir.join(format!("{STATE_FILE}{NOT_COUNTED_SUFFIX}")))
     }
 }
 

@@ -614,6 +614,8 @@ async fn device_release_sync(
         };
         let change = tx.approved_key_holder_change(&device.id, &holders, now)?;
         let release = tx.approved_release(&device.id, None, now)?;
+        let release_id = release.as_ref().map(|(_, grant)| grant.release_id.as_str());
+        tx.record_release_handover(&device.id, release_id, now)?;
         let resp = ReleaseSyncResp {
             key_holder_change: change.map(|(envelope, _)| envelope),
             release: release.map(|(envelope, _)| envelope),

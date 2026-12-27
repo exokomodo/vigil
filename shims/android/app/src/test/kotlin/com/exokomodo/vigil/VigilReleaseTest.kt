@@ -412,6 +412,55 @@ class VigilReleaseTest {
         assertEnded()
     }
 
+    @Test
+    fun `a report that the server does not count is not sent again, and the key and the state stay`() {
+        enroll()
+        offerRelease()
+        server.reportAnswer = { VigilReply.Answer(500, "{\"release_counted\":false}") }
+        assertNotNull(client.run())
+        assertFalse(client.isEndNotCounted())
+
+        var asked = 0
+        server.reportAnswer = {
+            asked += 1
+            VigilReply.Answer(200, "{\"release_counted\":false}")
+        }
+        repeat(2) {
+            assertNull(client.run())
+            assertTrue(client.hasEnded())
+            assertTrue(client.isEndNotCounted())
+            assertFalse(client.isEndReported())
+            assertFalse(phone.deviceOwner)
+            assertEquals(listOf("locks", "vpn"), phone.done)
+            assertTrue(state().has("server_url"))
+            restart()
+        }
+        assertEquals(1, asked)
+        assertEquals(1, logged.count { it == "the server did not count the release; the ally has to be told" })
+    }
+
+    @Test
+    fun `a report counts if the server says so, or says nothing about it`() {
+        for (answer in listOf("{\"release_counted\":true}", "{\"ingested\":1}", "no JSON")) {
+            file.delete()
+            phone.done.clear()
+            phone.deviceOwner = true
+            server.releaseAnswer = { server.releaseOffer() }
+            facts.wall = Kat.now
+            restart()
+            enroll()
+            offerRelease()
+            server.reportAnswer = { VigilReply.Answer(200, answer) }
+            repeat(2) {
+                assertNull(answer, client.run())
+                assertTrue(answer, client.isEndReported())
+                assertFalse(answer, client.isEndNotCounted())
+                assertEquals("forget", phone.done.last())
+                restart()
+            }
+        }
+    }
+
     /** The final report as the phone sends it. */
     private fun lastReport(): ByteArray {
         val release = state().getJSONObject("release")

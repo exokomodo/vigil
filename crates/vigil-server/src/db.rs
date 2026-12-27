@@ -914,6 +914,8 @@ impl WriteTransaction<'_> {
     /// Record a verified heartbeat and update the device's live state, unless its sequence number does
     /// not exceed the last accepted one or the device was released. Returns whether it was recorded.
     ///
+    /// It ends the hand-over of a release: a device that accepted one sends no heartbeat any more.
+    ///
     /// # Errors
     ///
     /// Returns [`DbError::Sqlite`] on failure.
@@ -940,6 +942,7 @@ impl WriteTransaction<'_> {
         if updated == 0 {
             return Ok(false);
         }
+        self.record_release_handover(hb.device_id, None, hb.received_at)?;
         self.0.execute(
             "INSERT INTO heartbeats (
                 device_id, seq, device_unix_ts, received_at, monotonic_uptime_sec,
@@ -1541,6 +1544,12 @@ impl Database {
                 device_id    TEXT PRIMARY KEY REFERENCES devices(id),
                 holders_json TEXT NOT NULL,
                 reported_at  INTEGER NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS device_release_handovers (
+                device_id      TEXT PRIMARY KEY REFERENCES devices(id),
+                release_id     TEXT NOT NULL,
+                handed_over_at INTEGER NOT NULL
             );
 
             -- Earlier versions let a heartbeat change the state of a released device.

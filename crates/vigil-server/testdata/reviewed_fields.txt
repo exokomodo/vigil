@@ -102,6 +102,9 @@ column device_moderator_pins.device_id TEXT clear
 column device_moderator_pins.moderator_id TEXT clear
 column device_moderator_pins.moderator_key_id TEXT clear
 column device_moderator_pins.pinned_at INTEGER clear
+column device_release_handovers.device_id TEXT clear
+column device_release_handovers.handed_over_at INTEGER clear
+column device_release_handovers.release_id TEXT clear
 column device_release_holders.device_id TEXT clear
 column device_release_holders.holders_json TEXT clear
 column device_release_holders.reported_at INTEGER clear

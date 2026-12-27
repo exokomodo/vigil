@@ -2657,6 +2657,9 @@ struct SubmitEventsReq {
 struct SubmitEventsResp {
     ingested: usize,
     server_unix_ts: u64,
+    /// Whether the device counts as released now. Left out unless it reported a release.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    release_counted: Option<bool>,
 }
 
 async fn device_submit_events(
@@ -2674,9 +2677,17 @@ async fn device_submit_events(
         if tx.is_device_released(&device.id)? {
             return Ok::<_, ApiError>(None);
         }
-        ingest_device_events(tx, &device, device.last_heartbeat_seq, &req.events, now).map(Some)
+        let alerts =
+            ingest_device_events(tx, &device, device.last_heartbeat_seq, &req.events, now)?;
+        let reports_release = req.events.iter().any(|event| {
+            matches!(event, ReportedEvent::Known(e) if e.kind == TamperEventKind::CleanUnenroll)
+        });
+        let release_counted = reports_release
+            .then(|| tx.is_device_released(&device.id))
+            .transpose()?;
+        Ok(Some((alerts, release_counted)))
     })?;
-    let Some(alerts) = accepted else {
+    let Some((alerts, release_counted)) = accepted else {
         return Err(refuse_released_device(&state, &device.id, now)?);
     };
     send_reported_alerts(&state, &device.user_id, &alerts).await;
@@ -2684,6 +2695,7 @@ async fn device_submit_events(
     Ok(Json(SubmitEventsResp {
         ingested: req.events.len(),
         server_unix_ts: now,
+        release_counted,
     }))
 }
 
@@ -2742,18 +2754,54 @@ async fn device_active_grants(
 // Internal helpers
 // ---------------------------------------------------------------------------
 
-/// The ID of the approved release that supports the release that `event` reports.
+/// The release behind an accepted report of one.
+struct SupportingRelease {
+    id: String,
+    /// When the server handed it to the device. Set only if the report came too late to be judged by the release
+    /// itself.
+    handed_over_at: Option<u64>,
+}
+
+/// The release that supports the release that `event` reports: an approved one that the device would accept now,
+/// or the one that it was last handed while that was valid.
 fn supporting_release(
     tx: &WriteTransaction<'_>,
     device_id: &str,
     event: &TelemetryEvent,
     now: u64,
-) -> Result<Option<String>, ApiError> {
+) -> Result<Option<SupportingRelease>, ApiError> {
     let Some(reported) = event.metadata.get("release_id").and_then(|v| v.as_str()) else {
         return Ok(None);
     };
-    let approved = tx.approved_release(device_id, Some(reported), now)?;
-    Ok(approved.map(|(_, release)| release.release_id))
+    let handed_over_at = if tx
+        .approved_release(device_id, Some(reported), now)?
+        .is_some()
+    {
+        None
+    } else {
+        let Some(handed_over_at) = tx.release_handed_over_at(device_id, reported)? else {
+            return Ok(None);
+        };
+        Some(handed_over_at)
+    };
+    Ok(Some(SupportingRelease {
+        id: reported.to_owned(),
+        handed_over_at,
+    }))
+}
+
+/// Say in the metadata of a reported release whether the report came late. What the device says about that does
+/// not count.
+fn mark_late_release(metadata: &mut serde_json::Value, release: &SupportingRelease) {
+    let Some(fields) = metadata.as_object_mut() else {
+        return;
+    };
+    fields.remove("reported_late");
+    fields.remove("handed_over_at");
+    if let Some(handed_over_at) = release.handed_over_at {
+        fields.insert("reported_late".to_owned(), true.into());
+        fields.insert("handed_over_at".to_owned(), handed_over_at.into());
+    }
 }
 
 pub(crate) fn new_event_id() -> String {
@@ -2962,7 +3010,9 @@ fn ingest_device_event(
         rejection = Some(("server_only_event_kind", "EVENT_KIND_REJECTED"));
     } else if release_claim {
         release = supporting_release(tx, &device.id, reported, now)?;
-        if release.is_none() {
+        if let Some(release) = &release {
+            mark_late_release(&mut event.metadata, release);
+        } else {
             rejection = Some((
                 "clean_unenroll_without_valid_release",
                 "CLEAN_UNENROLL_REJECTED",
@@ -3022,14 +3072,16 @@ fn ingest_device_event(
         )?;
     }
 
-    if let Some(release_id) = &release {
+    if let Some(release) = &release {
+        let mut details = serde_json::json!({ "release_id": release.id });
+        mark_late_release(&mut details, release);
         tx.set_device_deadman_state(&device.id, "unenrolled", Some(now))?;
         tx.append_audit_log(
             "device",
             &device.id,
             "CLEAN_UNENROLL",
             Some(&device.id),
-            &serde_json::json!({ "release_id": release_id }),
+            &details,
             now,
         )?;
     }
