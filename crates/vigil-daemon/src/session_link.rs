@@ -351,7 +351,8 @@ mod tests {
         };
         assert!(!link.tell(SessionFront::Nothing, Ok(())));
         assert!(!link.failing);
-        assert!(!older.join().expect("thread").is_empty());
+        let report = older.join().expect("thread");
+        assert_eq!(report, br#"{"session":"3","front":"nothing"}"#);
         assert!(!link.tell(SessionFront::Nothing, Ok(())));
         assert!(link.failing, "nobody listens any more");
     }
