@@ -9,6 +9,7 @@ import android.app.PendingIntent
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.content.IntentFilter
 import android.os.Build
 import android.os.SystemClock
 import android.util.Log
@@ -49,8 +50,14 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         /** A list can take minutes, longer than a broadcast may run. The VPN service keeps the app alive meanwhile. */
         private val downloads = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-lists") }
 
+        /** Not the thread of the client, which can wait for the server for a while. */
+        private val installs = Executors.newSingleThreadExecutor { task -> Thread(task, "vigil-installs") }
+
         @Volatile
         private var client: VigilDeviceClient? = null
+
+        @Volatile
+        private var appBlocks: VigilAppBlocks? = null
 
         @Volatile
         private var otherProfiles: VigilOtherProfiles? = null
@@ -105,6 +112,36 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
             Log.w("VigilClient", message)
         }
 
+        @Synchronized
+        private fun appBlocks(app: Context): VigilAppBlocks =
+            appBlocks ?: VigilAppBlocks(
+                VigilStateStore(File(app.filesDir, "blocked-apps.json")),
+                VigilAndroidApps(app),
+                { beginGrantUse(app, it) },
+                VigilTelemetryBridge.queue(app),
+                ::logWarning,
+            ).also {
+                appBlocks = it
+                checkAfterInstalls(app, it)
+            }
+
+        /**
+         * Check when an app was installed or updated. Android tells only an app that runs, and the VPN service keeps
+         * this one running. The next heartbeat finds what was missed.
+         */
+        private fun checkAfterInstalls(app: Context, blocks: VigilAppBlocks) {
+            val receiver = object : BroadcastReceiver() {
+                override fun onReceive(context: Context, intent: Intent) {
+                    installs.execute {
+                        enforceStored(app)
+                        blocks.check()
+                    }
+                }
+            }
+            val installed = IntentFilter(Intent.ACTION_PACKAGE_ADDED).apply { addDataScheme("package") }
+            app.registerReceiver(receiver, installed, Context.RECEIVER_NOT_EXPORTED)
+        }
+
         private fun newClient(app: Context): VigilDeviceClient {
             val transport = VigilHttpTransport()
             val events = VigilTelemetryBridge.queue(app)
@@ -122,6 +159,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
                     events,
                     ::logWarning,
                 ),
+                appBlocks = appBlocks(app),
                 log = ::logWarning,
             )
         }

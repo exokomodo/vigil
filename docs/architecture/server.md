@@ -471,6 +471,8 @@ left out, and `not_covered` is `null` when the report cannot be read. `category_
 "Enforced", "Only measured" or "Unknown". It is unknown if there is no report, if the report cannot be read or is about another
 version of the policy, and if a device that reported "Enforced" is missing now. No client sends these reports yet, so
 every real device shows "Unknown".
+`app_blocks` is the same for the [report about blocked apps](./protocol.md#blocked-apps), and the console shows it for Android
+phones: "Blocked", "None found", "Not blocked" or "Unknown". It is unknown for the same reasons, and for every phone that is missing.
 
 Each entry in `users` on `/api/v1/mod/dashboard` carries the caller's assignment `role`. When that role is `viewer`,
 the console shows the read-only badge and disables ally check-in, sign-in code, request-resolution and offline-code

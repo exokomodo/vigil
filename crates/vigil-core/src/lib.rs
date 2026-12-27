@@ -4,6 +4,7 @@
 
 pub mod android_usage;
 pub mod antibypass;
+pub mod app_blocks;
 pub mod app_limits;
 pub mod app_time;
 pub mod block_choices;
@@ -64,6 +65,9 @@ pub use antibypass::{
     DOH_PROVIDERS, DohProvider, EventReportRule, FIREFOX_DOH_CANARY_DOMAIN,
     ICLOUD_PRIVATE_RELAY_DOMAINS, KNOWN_TOR_PORTS, KNOWN_VPN_PORTS, TamperEventKind,
     TelemetrySeverity, is_known_doh_ip, known_doh_domains, known_doh_ipv4, known_doh_ipv6,
+};
+pub use app_blocks::{
+    AppBlockReport, AppBlockSteps, AppBlocks, AppRule, AppState, GrantsNow, PhoneApp, PhoneRoles,
 };
 pub use app_limits::{
     LimitProblem, MAX_APP_LIMITS, MAX_COOL_DOWN_MINUTES, MAX_DAILY_BUDGET_MINUTES, MAX_LIMIT_APPS,

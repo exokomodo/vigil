@@ -814,3 +814,53 @@ async fn another_profile_alerts_at_full_severity_and_an_unknown_number_stays_unk
     assert!(stored.iter().any(|m| m.get("other_profiles").is_none()));
     assert_eq!(h.alerted()[0], (name, TelemetrySeverity::HighTamper));
 }
+
+#[tokio::test]
+async fn a_report_about_blocked_apps_alerts_only_about_a_problem_and_the_latest_one_counts() {
+    let h = harness();
+    let devices = h
+        .state
+        .db
+        .list_devices_for_user("usr_sam")
+        .expect("devices");
+    let blocks = || json!(h.state.db.app_blocks(&devices).expect("blocks"));
+    assert_eq!(blocks(), json!([]), "a silent device is left out");
+
+    let not_blocked = TamperEventKind::AppNotBlocked;
+    let open = json!({ "policy_version": 1, "blocked": ["named"], "not_blocked": ["gambling"] });
+    let report = event("evt_1", not_blocked, TelemetrySeverity::Info, open.clone());
+    h.heartbeat(1, &[report]).await;
+    assert_eq!(h.stored_kinds(), [pair("APP_NOT_BLOCKED", "WARN")]);
+    let alerts = [("APP_NOT_BLOCKED", TelemetrySeverity::Warn)];
+    assert_eq!(h.alerted(), alerts);
+    assert_eq!(
+        blocks(),
+        json!([{ "device_id": LAPTOP, "reported_at": T0, "report": open }])
+    );
+
+    let blocked = TamperEventKind::AppsBlocked;
+    let fine = json!({ "policy_version": 1, "blocked": ["gambling", "named"], "not_blocked": [] });
+    let report = event("evt_2", blocked, TelemetrySeverity::Info, fine.clone());
+    h.heartbeat(2, &[report]).await;
+    assert_eq!(h.alerted(), alerts);
+    assert_eq!(blocks()[0]["report"], fine);
+
+    let unknown = json!({ "policy_version": 1 });
+    let report = event(
+        "evt_3",
+        not_blocked,
+        TelemetrySeverity::Warn,
+        unknown.clone(),
+    );
+    h.heartbeat(3, &[report]).await;
+    assert_eq!(blocks()[0]["report"], unknown);
+
+    // Neither a half report nor one with the name of an app says that anything is blocked.
+    let named = json!({ "policy_version": 1, "blocked": ["org.example.app"], "not_blocked": [] });
+    for (seq, metadata) in [(4, unknown), (5, open), (6, named)] {
+        let id = format!("evt_{seq}");
+        let report = event(&id, blocked, TelemetrySeverity::Info, metadata);
+        h.heartbeat(seq, &[report]).await;
+        assert_eq!(blocks()[0]["report"], json!(null), "unknown, not blocked");
+    }
+}

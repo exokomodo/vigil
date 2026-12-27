@@ -24,6 +24,7 @@ import { setupRuleChanges } from "./rule-changes.js";
 import {
   type BrowserCoverage,
   type CategoryCoverage,
+  type AppBlockStatus,
   type LimitEnforcement,
   browserCoverageHtml,
   type SetupClosure,
@@ -36,6 +37,7 @@ import {
   eventFieldsHtml,
   eventKindHtml,
   formatDuration,
+  appBlocksHtml,
   limitEnforcementHtml,
   localTime,
   moodBadgeHtml,
@@ -196,6 +198,7 @@ interface DashboardResponse {
   category_coverage?: CategoryCoverage[];
   limit_enforcement?: LimitEnforcement[];
   device_enrollers?: DeviceEnroller[];
+  app_blocks?: AppBlockStatus[];
   pending_requests: AccessRequestSummary[];
   running_approvals: RunningApproval[];
   recent_events: EventSummary[];
@@ -216,6 +219,7 @@ interface UserPortalSummary {
   category_coverage?: CategoryCoverage[];
   limit_enforcement?: LimitEnforcement[];
   device_enrollers?: DeviceEnroller[];
+  app_blocks?: AppBlockStatus[];
   active_policy_version: number | null;
   active_policy_summary: unknown;
   recent_requests: AnsweredRequest[];
@@ -447,7 +451,8 @@ async function loadDashboard(notice?: string): Promise<void> {
       data.browser_coverage ?? [],
       data.category_coverage ?? [],
       data.limit_enforcement ?? [],
-      data.device_enrollers ?? []
+      data.device_enrollers ?? [],
+      data.app_blocks ?? []
     );
     renderRequests(data.pending_requests, distinct, users, data.moderator_id);
     byId<HTMLDivElement>("approvals-list").innerHTML = runningApprovalsHtml(
@@ -788,6 +793,19 @@ function limitsOf(device: DeviceSummary, limits: LimitEnforcement[]): string {
   );
 }
 
+function appBlocksOf(device: DeviceSummary, blocks: AppBlockStatus[]): string {
+  // Only the Android app blocks apps. On an iPhone, Vigil has nothing that could.
+  if (device.deadman_state === "unenrolled") return "";
+  if (device.platform === "ios") {
+    return `<div class="muted">Blocked apps: Vigil blocks no apps on an iPhone or iPad</div>`;
+  }
+  if (device.platform !== "android") return "";
+  return appBlocksHtml(
+    blocks.find((b) => b.device_id === device.id),
+    device
+  );
+}
+
 function renderDevices(
   devices: DeviceSummary[],
   roles: Map<string, string>,
@@ -795,7 +813,8 @@ function renderDevices(
   coverage: BrowserCoverage[],
   categories: CategoryCoverage[],
   limits: LimitEnforcement[],
-  enrollers: DeviceEnroller[]
+  enrollers: DeviceEnroller[],
+  appBlocks: AppBlockStatus[]
 ): void {
   const tbody = byId<HTMLTableSectionElement>("devices-tbody");
   if (devices.length === 0) {
@@ -806,7 +825,7 @@ function renderDevices(
     .map(
       (d) => `
       <tr>
-        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
+        <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
         <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
@@ -1208,6 +1227,7 @@ function renderUserSummary(summary: UserPortalSummary): void {
             ${categoriesOf(d, summary.category_coverage ?? [])}
             ${limitsOf(d, summary.limit_enforcement ?? [])}
             ${enrollerHtml(d.id, summary.device_enrollers ?? [], d.deadman_state === "unenrolled")}
+            ${appBlocksOf(d, summary.app_blocks ?? [])}
             ${supportCodesHtml([d.id])}
           </div>
           <div class="actions">

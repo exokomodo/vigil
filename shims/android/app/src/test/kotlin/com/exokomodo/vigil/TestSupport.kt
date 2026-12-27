@@ -70,9 +70,11 @@ internal class TestAlly {
         signedBy: TestAlly = this,
         beginsAt: Long = Kat.now,
         deny: String = "none.test",
+        /** The section `apps`, in canonical form. */
+        apps: String? = null,
     ): JSONObject {
         val categories = list?.let { "\"categories\":{\"deny\":[\"adult\"],\"list_bundle_sha256\":\"${it.digest}\"}," }
-        val payload = "{${categories.orEmpty()}\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
+        val payload = "{${apps?.let { "\"apps\":$it," }.orEmpty()}${categories.orEmpty()}\"domains\":{\"deny\":[\"$deny\"]},\"expires_at\":${beginsAt + 86_400}," +
             "\"issued_at\":${Kat.now},\"not_before\":$beginsAt,\"policy_id\":\"pol_test\"," +
             "\"policy_version\":$version,\"user_id\":\"${Kat.USER_ID}\"}"
         return envelope("policy", payload, signedBy)
@@ -267,6 +269,59 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             .toString(),
     )
 }
+
+/** Apps on a phone, and who suspended each. */
+internal class TestPhoneApps : VigilPhoneApps {
+    val installed = HashMap<String, MutableSet<String>>()
+    val roles = mutableMapOf(
+        "phone" to listOf("com.example.dialer"),
+        "messages" to emptyList(),
+        "launcher" to listOf("com.example.home"),
+        "keyboards" to listOf("com.example.keys"),
+        "settings" to listOf("com.android.settings"),
+        "accessibility" to emptyList(),
+    )
+
+    /** Android refuses these. */
+    val refused = mutableSetOf<String>()
+
+    /** Android gives no answer about these. */
+    val silent = mutableSetOf<String>()
+    var givesSuspended = true
+
+    /** Runs before each change, with the names and whether to suspend. */
+    var beforeChange: (List<String>, Boolean) -> Unit = { _, _ -> }
+
+    fun install(vararg names: String) = names.forEach { installed[it] = mutableSetOf() }
+
+    fun isOpen(name: String) = installed.getValue(name).isEmpty()
+
+    override fun state(name: String): VigilAppState {
+        if (name in silent) throw SecurityException("no")
+        val by = installed[name] ?: return VigilAppState.ABSENT
+        return if (by.isEmpty()) VigilAppState.OPEN else VigilAppState.SUSPENDED
+    }
+
+    override fun isSystem(name: String): Boolean = name.startsWith("com.android.")
+
+    override fun suspended(): List<String> {
+        if (!givesSuspended) throw SecurityException("no")
+        return installed.filterValues { it.isNotEmpty() }.keys.toList()
+    }
+
+    override fun holders(role: String): List<String> = roles[role] ?: throw IllegalStateException(role)
+
+    override fun setSuspended(names: List<String>, suspended: Boolean) {
+        beforeChange(names, suspended)
+        for (name in names - refused) {
+            if (suspended) installed.getValue(name) += "vigil" else installed.getValue(name) -= "vigil"
+        }
+    }
+}
+
+/** No app is installed, and the policies of these tests block none. */
+internal fun noAppBlocks(folder: File, events: VigilEventQueue) =
+    VigilAppBlocks(VigilStateStore(File(folder, "blocked-apps.json")), TestPhoneApps(), { false }, events) { }
 
 /** Preferences in memory. */
 internal class TestPreferences : SharedPreferences {

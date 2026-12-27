@@ -5,6 +5,10 @@ use serde::{Deserialize, Serialize};
 
 use crate::clock::{ClockGuard, ClockHealth, DEFAULT_MAX_WALL_DRIFT_SECS};
 
+/// How far behind the end of the request [`DeviceClock::anchor`] places the server's time. Trusted time stands still
+/// for that long after an answer.
+pub(crate) const ANCHOR_MARGIN_SECS: u64 = 2;
+
 /// Trusted time on a device, from its enrollment or its last start on.
 ///
 /// Every reading of the monotonic clock has to come from the same clock. When that clock starts again, as after a
@@ -147,7 +151,7 @@ impl DeviceClock {
         // because the server's time settles it.
         let _ = self.check(asked_at, wall_unix_ts);
         let answered_at = asked_at.saturating_add(answered_after_secs);
-        let placed_at = answered_at.saturating_add(2);
+        let placed_at = answered_at.saturating_add(ANCHOR_MARGIN_SECS);
         let mut set_back_secs = 0;
         if !self.confirmed && server_unix_ts >= self.confirmed_before {
             let before = self

@@ -283,7 +283,14 @@ async fn seed_missing_device(moderator: &Moderator, user_id: &str) -> Result<Str
     shorten_grace(moderator, user_id, &device, 1, 1).await?;
     device.sync_policy().await?;
     // The server applies a policy's grace window when it receives a heartbeat.
-    device.heartbeat(HealthFlags::healthy(), Vec::new()).await?;
+    let report = event(
+        TamperEventKind::AppsBlocked,
+        TelemetrySeverity::Info,
+        json!({ "policy_version": 2, "blocked": ["gambling"], "not_blocked": [] }),
+    );
+    device
+        .heartbeat(HealthFlags::healthy(), vec![report])
+        .await?;
     Ok(device.id().to_owned())
 }
 

@@ -46,6 +46,7 @@ class VigilUsageTest {
             events,
             VigilLists(folder.root, server, { it() }) { },
             VigilUsage(VigilStateStore(file), phone, events) { },
+            noAppBlocks(folder.root, events),
         ) { }
     }
 

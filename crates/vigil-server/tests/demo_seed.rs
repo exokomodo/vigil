@@ -111,6 +111,7 @@ fn check_coverage(dashboard: &Value, summary: &Value) {
     let limits = &dashboard["limit_enforcement"];
     assert_eq!(limits[0]["report"]["problem"], "helper_missing");
     assert_eq!(&summary["limit_enforcement"], limits);
+    assert_eq!(summary["app_blocks"], dashboard["app_blocks"]);
     assert_eq!(
         strings(&summary["key_checks"]["holders"], "state"),
         BTreeSet::from(["never_checked", "proven"])
@@ -149,6 +150,7 @@ fn check_event_kinds(events: &Value) {
     assert_eq!(
         strings(events, "kind"),
         BTreeSet::from([
+            "APPS_BLOCKED",
             "APP_LIMIT_NOT_ENFORCED",
             "BROWSER_NOT_COVERED",
             "BYPASS_DOH_ATTEMPT",

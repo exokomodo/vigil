@@ -362,6 +362,16 @@ public final class VigilFFI: Sendable {
         return try invokeRaw(requestJSON, fn: vigil_ffi_check_other_profiles)
     }
 
+    /// Name the apps that an Android phone has to look at. Only the Android app has a use for this and the next one.
+    public func listAppsToCheck(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_list_apps_to_check)
+    }
+
+    /// Say which apps an Android phone has to suspend and which to open again.
+    public func checkApps(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_check_apps)
+    }
+
     /// Check that the pinned server signed the answer for this device, and take over its time.
     public func verifyHeartbeatAnswer(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_verify_heartbeat_answer)

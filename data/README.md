@@ -6,6 +6,7 @@ This directory contains ExoKomodo-authored non-code data artifacts for Vigil:
 - `explicit-terms.toml` — Baseline `CC0-1.0` search-query keyword deny lists (`cc0-explicit-terms-v1`, `cc0-bypass-terms-v1`, `cc0-gambling-terms-v1`).
 - `content-categories.toml` — What a finding of on-device content analysis can be about. A keyword list names one of these categories, unless none fits. They are not categories of apps.
 - `app-categories.toml` — Categories of foreground apps for usage reports. No client reports usage yet.
+- `gambling-apps.txt` — Android apps for betting, by package name, with the store page that was read for each. A phone with Device Owner blocks them if the policy blocks the app category `gambling` at every hour. The file says what belongs in it. Look again every three months.
 - `site-categories.toml` — Well-known websites and the app category that each is mainly for. The browser extension has a copy.
 - `page-exclusions.toml` — Websites and form fields that on-device content analysis never looks at, and where each list comes from. Part of it was taken from [Wikidata](https://www.wikidata.org), which is `CC0-1.0` too. Nothing uses it yet, and it does not change reports about time.
 - `cross-check-rules.toml` — Versioned rules that compare a device's signals and record disagreements as findings. The server loads another file with `--cross-check-rules`.

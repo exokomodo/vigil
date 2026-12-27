@@ -12,22 +12,11 @@ use crate::app_limits::is_app_target;
 use crate::block_choices::BlockChoices;
 use crate::policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
-    EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, LocalTimeContext,
-    PolicyBundle, SafeSearchConfig, SafeSearchLevel, Weekday, normalize_rule_pattern,
-    window_is_active,
+    EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, PolicyBundle,
+    SafeSearchConfig, SafeSearchLevel, WEEK, Weekday, blocked_minutes, normalize_rule_pattern,
 };
 use crate::unlisted_sites::{UnlistedSites, UnlistedSitesMode};
 use crate::url_filter::{KeywordListRegistry, normalize_path_pattern};
-
-const WEEK: [Weekday; 7] = [
-    Weekday::Mon,
-    Weekday::Tue,
-    Weekday::Wed,
-    Weekday::Thu,
-    Weekday::Fri,
-    Weekday::Sat,
-    Weekday::Sun,
-];
 
 /// Whether a change protects less or more. The order is the one to show them in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, Serialize)]
@@ -493,7 +482,7 @@ impl Changes {
             (ChangeEffect::Tightens, "Adds", added),
         ] {
             for rule in rules {
-                let window = curfew_window(rule);
+                let window = LimitSchedule::from(rule);
                 let text = format!(
                     "{verb} the curfew {} for {}: {}",
                     quoted(&rule.id),
@@ -614,7 +603,7 @@ impl Changes {
         } = old;
         let rule = format!("The curfew {}", quoted(id));
         self.targets(&rule, apps, &new.apps);
-        self.hours(&rule, &[curfew_window(old)], &[curfew_window(new)]);
+        self.hours(&rule, &[old.into()], &[new.into()]);
         if timezone.trim() != new.timezone.trim() {
             self.unclear(format!(
                 "{rule} names the time zone {}, was {}",
@@ -1009,14 +998,6 @@ pub fn denied_exact_names(policy: &PolicyBundle) -> Vec<String> {
     sites.iter().filter(is_exact).cloned().collect()
 }
 
-fn curfew_window(curfew: &AppSchedule) -> LimitSchedule {
-    LimitSchedule {
-        days: curfew.days.clone(),
-        block_start_local: curfew.block_start_local.clone(),
-        block_end_local: curfew.block_end_local.clone(),
-    }
-}
-
 /// The words that an ally knows a category by, if Vigil has any.
 fn category_choice(category: &str) -> Option<String> {
     let choices = BlockChoices::bundled().map_or_else(|_| Vec::new(), |file| file.choices);
@@ -1107,25 +1088,6 @@ fn limit_text(limit: &AppLimit) -> String {
         rules.push("only warns".to_owned());
     }
     rules.join(", ")
-}
-
-/// For each minute of a week, whether one of `schedules` blocks it.
-fn blocked_minutes(schedules: &[LimitSchedule]) -> Vec<bool> {
-    let minutes = WEEK.iter().flat_map(|day| {
-        (0..24).flat_map(move |hour| (0..60).map(move |minute| (*day, hour, minute)))
-    });
-    minutes
-        .map(|(weekday, hour, minute)| {
-            let local = LocalTimeContext {
-                weekday,
-                hour,
-                minute,
-            };
-            schedules
-                .iter()
-                .any(|s| window_is_active(&s.days, &s.block_start_local, &s.block_end_local, local))
-        })
-        .collect()
 }
 
 type Paired<'a, T> = (Vec<(&'a T, &'a T)>, Vec<&'a T>, Vec<&'a T>);

@@ -12,6 +12,7 @@
 //! - Failure: `{"ok":false,"error":"<message>"}`
 
 mod android_usage;
+mod app_blocks;
 mod device;
 mod lists;
 mod other_profiles;
@@ -139,12 +140,15 @@ trait Request: for<'de> Deserialize<'de> {
 
 macro_rules! requests {
     (with_policy: $($with:ty),+; without_policy: $($without:ty),+ $(,)?) => {
+        $crate::requests!(with_policy: $($with),+);
+        $crate::requests!(without_policy: $($without),+);
+    };
+    (with_policy: $($with:ty),+ $(,)?) => {
         $(impl $crate::Request for $with {
             fn policy(&self) -> Option<&vigil_core::PolicyBundle> {
                 Some(&self.policy)
             }
         })+
-        $crate::requests!(without_policy: $($without),+);
     };
     (without_policy: $($without:ty),+ $(,)?) => {
         $(impl $crate::Request for $without {

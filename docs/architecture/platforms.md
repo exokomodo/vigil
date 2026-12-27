@@ -108,6 +108,8 @@ The header is `shims/apple/include/vigil_ffi.h`. Every returned string must be f
 | `vigil_ffi_collect_android_usage` | Count time in apps from those events, and return the usage for the next heartbeat |
 | `vigil_ffi_settle_android_usage` | Take over what the answer to a heartbeat says about its usage |
 | `vigil_ffi_check_other_profiles` | Say whether the number of other users and profiles on an Android phone has to be reported |
+| `vigil_ffi_list_apps_to_check` | Name the apps that an Android phone has to look at, because the policy blocks them or Vigil suspended them |
+| `vigil_ffi_check_apps` | Say which of those apps to suspend, which to open again, and what to report |
 | `vigil_ffi_verify_grant` | Check a signed grant, its device, its time and its use |
 | `vigil_ffi_begin_grant_use` | Begin the use of a grant |
 | `vigil_ffi_relay_start`, `vigil_ffi_relay_stop` | Start and end a [TCP relay](#carrying-tcp-connections) |
@@ -209,7 +211,7 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
-| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session, and so are browsers taken together | No | No |
+| `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [apps that are blocked at every hour](#blocked-apps-on-android), with Device Owner. Apple: no | No |
 | `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). Nobody can publish one yet | No. Refused | No. Refused |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
@@ -218,8 +220,8 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
 - `apps.deny`, curfew schedules and `apps.limits` are evaluated by `PolicyEvaluator::evaluate_app_with_usage`.
   On Linux they are **measured and reported, but not enforced**: the daemon closes no app (#262), and gives
   no orders to [the helper that could](#the-helper-that-ends-programs). It does not send the
-  [report about that](./protocol.md#whether-app-limits-are-enforced) yet, so the console shows "Unknown". The Apple and
-  Android shims do not evaluate them. [App limits on Linux](#linux) has the details.
+  [report about that](./protocol.md#whether-app-limits-are-enforced) yet, so the console shows "Unknown". [App limits on Linux](#linux) has the details. The Android app blocks
+  [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage. Only the switches in `safesearch` come from the signed
   policy.
@@ -513,8 +515,9 @@ were looked up in December 2026. It is a sample, and the list changes every day.
 
 Vigil does not stop these:
 
-- **Apps.** No client closes a betting app or keeps it from being installed. An app whose servers are on the list may stop
-  working, which nobody has measured (#334, and #262 for Linux).
+- **Apps.** Denying `gambling` in `categories` is about websites. On an Android phone that Vigil manages as Device Owner, an ally can
+  [block gambling apps as well](#blocked-apps-on-android), with a rule of its own. Linux (#262) and the iPhone (#334) block none.
+  An app whose servers are on the list of websites may stop working, which nobody has measured.
 - **Searches**, unless the browser has the extension and `search_query_deny_lists` in its managed settings names
   `cc0-gambling-terms-v1`. Naming the list in the signed policy does nothing in the browser yet (#275). The terms are
   phrases of somebody about to bet, in English, Spanish, Portuguese, French, German and Italian. Scores, fixtures and
@@ -770,6 +773,7 @@ cargo build --release -p vigil-daemon
 - `VigilProvisioning.kt` saves the settings from a provisioning QR code made by `vigilctl android-qr`.
 - `VigilUsage.kt` and `VigilUsageAccess.kt` measure time in apps.
 - `VigilOtherProfiles.kt` reports users and profiles that Vigil does not cover.
+- `VigilAppBlocks.kt` and `VigilAndroidApps.kt` suspend the apps that the policy blocks at every hour.
 - `VigilDeviceClient.kt` enrolls the device, sends heartbeats and fetches newer policies. `VigilHeartbeatReceiver.kt` says
   when. `VigilLists.kt` fetches and keeps category lists.
 
@@ -795,6 +799,52 @@ Before each heartbeat the app also counts the users and profiles that exist anyw
 - On a phone without Device Owner the app does not count, because Android then does not list them all.
 - **Phone makers have second spaces and app clones of their own. None was tried.** One that is a user or profile of Android
   should be in the lists. An app that keeps two accounts apart by itself is not. Do not rely on either.
+
+### Blocked apps on Android
+
+A phone with Device Owner suspends the apps that the policy blocks at every hour. The icon stays, in grey. Instead of
+opening the app, Android 16 says "Blocked by work policy" and to ask the IT admin. That is the ally here. Nothing in it is deleted, and it sends no notifications. Which apps these are is
+decided in `crates/vigil-core/src/app_blocks.rs`:
+
+| In the policy | Blocks | Reported as |
+| --- | --- | --- |
+| A package name in `apps.deny` | That app | `named` |
+| A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, that leaves no minute of the week open, for a package name | That app | `named` |
+| The same for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt) | `gambling` |
+
+[The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to write that. Denying `gambling` in `categories` is about websites, and blocks no app.
+
+- **The list has 70 well-known names and is not complete.** Each one was looked up in Google Play in December 2026. An app that is
+  not on it is not covered, unless the policy names it.
+- **When.** Before each heartbeat, after a new policy or a grant arrived, and as soon as an app is installed or updated. A phone
+  that is offline goes by the policy that it has.
+- **Never blocked, also if the policy names it:** Vigil, every app that came with the phone, the apps in use for calls, messages, the home screen
+  and settings, each keyboard and accessibility service that is switched on, and apps for passwords, banking, health and the lock
+  screen that Vigil knows. Without them the user could lose the phone, or help that they need. If the policy blocks one of them anyway,
+  the phone reports it as not blocked, so the ally sees that the rule has no effect.
+  A user can therefore keep an app open by making it the home screen or a keyboard, if the app offers that. That is reported too.
+- **If Android does not say which apps those are**, nothing new is suspended, and what was suspended stays so. That is reported.
+- **If something else makes a suspended app usable again**, Vigil suspends it again at the next check and reports that. An
+  app that was removed and installed again counts as that too, unless a check came in between.
+- **Vigil lifts only its own suspensions**, when the policy no longer blocks the app. Android keeps those of other apps apart.
+  `blocked-apps.json` holds which ones are Vigil's. If that file is damaged, the app asks Android which apps are suspended, and
+  lifts its own that the policy does not block.
+- **A pause or a grant for the app opens it** when it arrives, with a heartbeat. A [single-use grant](./protocol.md#single-use-grants) begins at that
+  moment, because Android does not say when a suspended app is tapped.
+- **The app wakes up when the grant ends** and suspends the app again. That is a few seconds late, and never sooner than a
+  minute after the last heartbeat. In deep sleep Android can delay it by about 9 minutes, or until the screen comes on. If the
+  phone is off, the app is suspended at the first heartbeat after the start. After a restart, grants apply again only from
+  the first answer of the server on, so the app is blocked until then.
+
+The phone reports [`APPS_BLOCKED` or `APP_NOT_BLOCKED`](./protocol.md#blocked-apps), and no name of an app. The console shows the last
+report of each phone. It says "Blocked" only for the version of the policy that is in force, and "Unknown" if there is no report, if it is
+about another version, or if the phone is silent.
+
+**Not covered:** curfews and blocked hours that leave some time open, daily budgets, the number of opens, the cool-down, every other
+category, app stores inside other apps, and websites in a browser, for which there is `categories`. A phone without Device Owner blocks no app and
+reports that.
+
+### Locks and heartbeats on Android
 
 **Keeping the locks.** The app looks at each lock when it starts after a boot or an update and before each heartbeat, and sets what
 is missing. Android ignores some calls without an error, so the app reads each lock again afterwards. One that is not in place

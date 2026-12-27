@@ -98,6 +98,18 @@ export interface LimitEnforcement {
   report: { policy_version: number; limit_id?: string; problem?: string } | null;
 }
 
+export interface AppBlockStatus {
+  device_id: string;
+  reported_at: number;
+  // Both lists are missing if the phone could not find out.
+  report: { policy_version: number; blocked?: string[]; not_blocked?: string[] } | null;
+}
+
+const APP_RULES: Record<string, string> = {
+  gambling: "gambling apps on Vigil's list",
+  named: "apps that the policy names",
+};
+
 const LIMIT_PROBLEMS: Record<string, string> = {
   helper_missing: "The part of Vigil that enforces them is not installed or cannot be reached.",
   no_answer: "The part of Vigil that enforces them did not answer.",
@@ -160,6 +172,8 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   CATEGORIES_CHECKED: "Denied categories checked",
   APP_LIMIT_NOT_ENFORCED: "Strict app limit not enforced",
   APP_LIMITS_ENFORCED: "Strict app limits can be enforced",
+  APPS_BLOCKED: "Blocked apps checked",
+  APP_NOT_BLOCKED: "Blocked app can be opened, or not checked",
   USAGE_NOT_MEASURED: "Time in apps not measured",
   OTHER_PROFILE_FOUND: "Another user or profile on the phone, or not checked",
   BYPASS_DOH_ATTEMPT: "Encrypted DNS bypass blocked",
@@ -504,6 +518,54 @@ export function limitEnforcementHtml(
     return unknown(`The device is silent. Before that it reported that it enforces them. ${when}`);
   }
   return line("badge-ok", "Enforced", `The device reported that it can enforce strict limits. ${when}`);
+}
+
+/**
+ * Whether a phone blocks the apps that its policy blocks, as it last reported it. Whatever is missing, old or not
+ * understood is unknown, and never blocked. This says nothing about websites.
+ */
+export function appBlocksHtml(
+  blocks: AppBlockStatus | undefined,
+  device: { active_policy_version: number; deadman_state: string },
+  format: TimeFormat = {}
+): string {
+  const line = (badge: string, word: string, text: string): string =>
+    `<div>Blocked apps <span class="badge ${badge}">${word}</span> ${text}</div>`;
+  const unknown = (text: string): string => line("badge-warn", "Unknown", text);
+  const names = (rules: string[]): string =>
+    rules.map((rule) => escapeHtml(Object.hasOwn(APP_RULES, rule) ? APP_RULES[rule] : rule)).join(" and ");
+  if (!blocks) {
+    return unknown(
+      "This phone has not reported whether it blocks apps. It reports that only if the policy blocks some at every hour. A list of websites does not block apps."
+    );
+  }
+
+  const { report } = blocks;
+  const when = `<span class="muted">Reported ${timeHtml(blocks.reported_at, format)}.</span>`;
+  if (!report) return unknown(`The report could not be read. ${when}`);
+  if (report.policy_version !== device.active_policy_version) {
+    return unknown(
+      `The last report was about version ${report.policy_version} of the policy. A phone reports only if the policy blocks apps at every hour. ${when}`
+    );
+  }
+  if (device.deadman_state === "missing") {
+    return unknown(`The phone is silent, so its last report may no longer be true. ${when}`);
+  }
+  const { blocked, not_blocked: open } = report;
+  if (!blocked || !open) return unknown(`The phone could not find out. ${when}`);
+  if (open.length > 0) {
+    const others = blocked.length > 0 ? ` Blocked: ${names(blocked)}.` : "";
+    return line(
+      "badge-bad",
+      "Not blocked",
+      `At least one installed app can still be opened: ${names(open)}. Vigil never blocks an app that the phone needs, or one for passwords, banking or health.${others} ${when}`
+    );
+  }
+  const limit = "An app that is neither on Vigil's list nor named in the policy is not covered.";
+  if (blocked.length === 0) {
+    return line("badge-info", "None found", `No app that the policy blocks is installed, or a grant opens it. ${limit} ${when}`);
+  }
+  return line("badge-ok", "Blocked", `Installed and blocked: ${names(blocked)}. ${limit} ${when}`);
 }
 
 function labelFor(key: string): string {

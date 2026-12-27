@@ -24,9 +24,9 @@ use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use vigil_core::{
-    AppLimitReport, BrowserProblem, BrowserReport, BrowserResolution, CategoryReport,
-    ExtensionState, GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS, OfflineSecret,
-    SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
+    AppBlockReport, AppLimitReport, BrowserProblem, BrowserReport, BrowserResolution,
+    CategoryReport, ExtensionState, GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS,
+    OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -478,6 +478,17 @@ pub struct LimitEnforcement {
     pub reported_at: u64,
     /// What it said. `None` if the report could not be read.
     pub report: Option<AppLimitReport>,
+}
+
+/// What a device last reported about the apps that its policy blocks.
+#[derive(Debug, Clone, Serialize)]
+pub struct AppBlockStatus {
+    /// The device.
+    pub device_id: String,
+    /// When the server received the report.
+    pub reported_at: u64,
+    /// What it said. `None` if the report could not be read.
+    pub report: Option<AppBlockReport>,
 }
 
 /// The latest event of some kinds from one device.
@@ -4229,6 +4240,25 @@ impl Database {
         Ok(reports
             .map(|latest| LimitEnforcement {
                 report: AppLimitReport::from_metadata(&latest.kind, &latest.metadata_json),
+                device_id: latest.device_id,
+                reported_at: latest.received_at,
+            })
+            .collect())
+    }
+
+    /// The latest report about blocked apps from each of `devices`. A device that never sent one is left out.
+    ///
+    /// # Errors
+    /// Returns [`DbError::Sqlite`] if the query fails.
+    ///
+    /// # Panics
+    /// Panics if the internal `SQLite` mutex is poisoned.
+    pub fn app_blocks(&self, devices: &[DeviceRecord]) -> Result<Vec<AppBlockStatus>, DbError> {
+        let kinds = [TamperEventKind::AppNotBlocked, TamperEventKind::AppsBlocked];
+        let reports = self.latest_reports(devices, kinds)?.into_iter();
+        Ok(reports
+            .map(|latest| AppBlockStatus {
+                report: AppBlockReport::from_metadata(&latest.kind, &latest.metadata_json),
                 device_id: latest.device_id,
                 reported_at: latest.received_at,
             })

@@ -1,0 +1,208 @@
+//! Apps that the policy blocks on an Android phone. The rules are in `vigil_core::app_blocks`.
+
+use std::collections::BTreeSet;
+use std::ffi::c_char;
+
+use serde::{Deserialize, Serialize};
+use vigil_core::{
+    AppBlockReport, AppBlocks, GrantUses, GrantsNow, PhoneApp, PhoneRoles, PolicyBundle,
+    TamperEventKind, TelemetrySeverity, UnlockGrant,
+};
+
+use crate::{FfiError, make_clock_health, requests, run_ffi_json};
+
+/// JSON request payload for `vigil_ffi_list_apps_to_check`.
+#[derive(Debug, Deserialize)]
+struct ListAppsToCheckRequest {
+    policy: PolicyBundle,
+    /// As an earlier call of `vigil_ffi_check_apps` returned it. Left out if there is none.
+    #[serde(default)]
+    state: Option<AppBlocks>,
+}
+
+/// JSON response data for `vigil_ffi_list_apps_to_check`.
+#[derive(Debug, Serialize)]
+struct ListAppsToCheckResponse {
+    names: BTreeSet<String>,
+}
+
+/// JSON request payload for `vigil_ffi_check_apps`.
+#[derive(Debug, Deserialize)]
+struct CheckAppsRequest {
+    policy: PolicyBundle,
+    #[serde(default)]
+    grants: Vec<UnlockGrant>,
+    /// The uses of grants that the device has saved. Without them, no single-use grant opens an app.
+    #[serde(default)]
+    grant_uses: Option<GrantUses>,
+    trusted_now: u64,
+    #[serde(default)]
+    clock_tampered: bool,
+    /// As an earlier call returned it. Left out if there is none, and then `apps` also has each suspended app.
+    #[serde(default)]
+    state: Option<AppBlocks>,
+    apps: Vec<PhoneApp>,
+    roles: PhoneRoles,
+    /// Whether the phone has just done what the last call asked for.
+    #[serde(default)]
+    acted: bool,
+}
+
+/// JSON response data for `vigil_ffi_check_apps`.
+#[derive(Debug, Serialize)]
+struct CheckAppsResponse {
+    /// To save before the phone does anything, and after the event was queued.
+    state: AppBlocks,
+    suspend: Vec<String>,
+    open: Vec<String>,
+    grant_to_begin: Option<String>,
+    check_again_in_secs: Option<u64>,
+    /// What to report now, if anything.
+    tamper_kind: Option<TamperEventKind>,
+    tamper_severity: Option<TelemetrySeverity>,
+    tamper_metadata: Option<AppBlockReport>,
+}
+
+requests!(with_policy: ListAppsToCheckRequest, CheckAppsRequest);
+
+fn handle_list(req: ListAppsToCheckRequest) -> ListAppsToCheckResponse {
+    ListAppsToCheckResponse {
+        names: req.state.unwrap_or_default().to_ask_about(&req.policy),
+    }
+}
+
+fn handle_check(req: CheckAppsRequest) -> CheckAppsResponse {
+    let is_first = req.state.is_none();
+    let mut state = req.state.unwrap_or_default();
+    let now = GrantsNow {
+        grants: &req.grants,
+        uses: &req.grant_uses.unwrap_or_default(),
+        clock: make_clock_health(req.trusted_now, req.clock_tampered),
+    };
+    let steps = state.check(&req.policy, now, &req.apps, &req.roles, is_first, req.acted);
+    CheckAppsResponse {
+        state,
+        suspend: steps.suspend,
+        open: steps.open,
+        grant_to_begin: steps.grant_to_begin,
+        check_again_in_secs: steps.check_again_in_secs,
+        tamper_kind: steps.report.as_ref().map(AppBlockReport::kind),
+        tamper_severity: steps.report.as_ref().map(AppBlockReport::severity),
+        tamper_metadata: steps.report,
+    }
+}
+
+/// Name the apps that the phone has to look at for [`vigil_ffi_check_apps`].
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `ListAppsToCheckRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_list_apps_to_check(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, |req| Ok::<_, FfiError>(handle_list(req)))
+}
+
+/// Say which apps to suspend and which to open again, and what to report.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `CheckAppsRequest`. The returned pointer must be freed via [`crate::vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_check_apps(request_json: *const c_char) -> *mut c_char {
+    run_ffi_json(request_json, |req| Ok::<_, FfiError>(handle_check(req)))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::tests::call_ffi;
+    use serde_json::{Value, json};
+    use vigil_core::{StarterProfileKind, build_starter_policy};
+
+    const GAME: &str = "org.example.game";
+
+    fn policy() -> PolicyBundle {
+        let kind = StarterProfileKind::Standard;
+        let mut policy =
+            build_starter_policy(kind, "pol_a", "usr_a", Some("dev_a".to_owned()), 1_000, 90);
+        policy.apps.deny = vec![GAME.to_owned()];
+        policy
+    }
+
+    fn check(change: &Value) -> Value {
+        let mut request = json!({
+            "policy": policy(),
+            "trusted_now": 2_000,
+            "apps": [{ "name": GAME, "state": "open", "system": false }],
+            "roles": {
+                "phone": [], "messages": [], "launcher": ["org.example.home"], "keyboards": [],
+                "settings": ["com.android.settings"], "accessibility": [],
+            },
+        });
+        for (name, value) in change.as_object().expect("object") {
+            request[name] = value.clone();
+        }
+        call_ffi(vigil_ffi_check_apps, &request)
+    }
+
+    #[test]
+    fn an_app_is_listed_suspended_and_reported_without_its_name() {
+        let listed = call_ffi(vigil_ffi_list_apps_to_check, &json!({ "policy": policy() }));
+        assert_eq!(listed["data"]["names"], json!([GAME]));
+
+        let first = check(&json!({}))["data"].take();
+        assert_eq!(first["suspend"], json!([GAME]));
+        assert_eq!(first["tamper_kind"], Value::Null);
+        let suspended = json!([{ "name": GAME, "state": "suspended", "system": false }]);
+        let acted = json!({ "state": first["state"], "apps": suspended, "acted": true });
+        let second = check(&acted)["data"].take();
+        assert_eq!(second["suspend"], json!([]));
+        assert_eq!(second["tamper_kind"], "APPS_BLOCKED");
+        assert_eq!(second["tamper_severity"], "INFO");
+        assert_eq!(
+            second["tamper_metadata"],
+            json!({ "policy_version": policy().policy_version, "blocked": ["named"], "not_blocked": [] })
+        );
+    }
+
+    #[test]
+    fn a_grant_opens_the_app_and_a_single_use_one_has_to_begin() {
+        let grant = |single_use: bool| {
+            json!({
+                "grant_id": "grt_a", "device_id": "dev_a", "issued_by_moderator_id": "mod_a",
+                "scope": { "type": "allow_app", "value": GAME }, "reason": "",
+                "not_before": 1_000, "expires_at": 3_000, "single_use": single_use,
+            })
+        };
+        let open = check(&json!({ "grants": [grant(false)] }))["data"].take();
+        assert_eq!(open["suspend"], json!([]));
+        assert_eq!(open["check_again_in_secs"], 1_003);
+        let unused = check(&json!({ "grants": [grant(true)] }))["data"].take();
+        assert_eq!(unused["suspend"], json!([GAME]));
+        assert_eq!(unused["grant_to_begin"], "grt_a");
+        let uses = json!({ "grt_a": 2_500 });
+        let begun = check(&json!({ "grants": [grant(true)], "grant_uses": uses }))["data"].take();
+        assert_eq!(begun["suspend"], json!([]));
+        assert_eq!(begun["check_again_in_secs"], 503);
+    }
+
+    #[test]
+    fn a_missing_role_suspends_nothing_and_a_bad_request_is_an_error() {
+        let unknown = check(&json!({ "roles": {} }))["data"].take();
+        assert_eq!(unknown["suspend"], json!([]));
+        assert_eq!(unknown["tamper_kind"], "APP_NOT_BLOCKED");
+        for change in [
+            json!({ "roles": null }),
+            json!({ "apps": null }),
+            json!({ "apps": [{ "name": GAME, "state": "maybe" }] }),
+            json!({ "state": 3 }),
+            json!({ "trusted_now": null }),
+        ] {
+            assert_eq!(check(&change)["ok"], false, "{change}");
+        }
+    }
+}

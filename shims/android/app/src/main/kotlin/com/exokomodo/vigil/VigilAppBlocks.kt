@@ -1,0 +1,203 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// Apps that the policy blocks at every hour. Rust names those to look at and decides, and Android suspends them.
+//
+// Nothing here uses an Android class directly, so the tests run it with a stand-in for the phone.
+
+package com.exokomodo.vigil
+
+import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONObject
+
+/** As `AppState` in `vigil-core`, which has one more for no answer. */
+internal enum class VigilAppState { ABSENT, OPEN, SUSPENDED }
+
+/** What Android knows and does about apps. Each function throws if Android gives no answer. */
+internal interface VigilPhoneApps {
+    fun state(name: String): VigilAppState
+
+    /** Whether the app came with the phone, or `null` if Android does not show us the app. */
+    fun isSystem(name: String): Boolean?
+
+    /** Every suspended app that Android shows us. */
+    fun suspended(): List<String>
+
+    /** The apps with this role, by the names in `PhoneRoles` of `vigil-core`. An empty list is an answer. */
+    fun holders(role: String): List<String>
+
+    /** Lifting affects only what this app suspended. An app that Android refuses is no error. */
+    fun setSuspended(names: List<String>, suspended: Boolean)
+}
+
+/**
+ * Has Rust decide which apps to suspend and which to open again, and keeps in [store] which ones Vigil suspended.
+ *
+ * No name of an app goes into an event or the log.
+ */
+internal class VigilAppBlocks(
+    private val store: VigilStateStore,
+    private val phone: VigilPhoneApps,
+    private val beginGrantUse: (id: String) -> Boolean,
+    private val events: VigilEventQueue,
+    private val log: (String) -> Unit,
+) {
+    /** Also here, so that a file that cannot be written does not lead to the same report each time. */
+    private var state: JSONObject? = null
+
+    private var failureReported = false
+
+    /** Check now. Returns the seconds after which a grant that opens an app has ended, or `null` if there is none. */
+    @Synchronized
+    fun check(): Long? {
+        try {
+            val now = VigilRuntimeState.snapshot() ?: return null
+            val again = checkBy(now)
+            failureReported = false
+            return again
+        } catch (failure: Exception) {
+            report(failure)
+        } catch (failure: LinkageError) {
+            // `libvigil_ffi.so` is older than this file.
+            report(failure)
+        }
+        return null
+    }
+
+    private fun checkBy(first: VigilRuntimeState.Snapshot): Long? {
+        var before = state ?: saved()
+        val names = try {
+            namesToCheck(first, before)
+        } catch (refusal: VigilRefusal) {
+            if (before == null) throw refusal
+            // The file can hold JSON that Rust does not take.
+            log("the blocked apps cannot be used: ${refusal.javaClass.simpleName}")
+            before = null
+            namesToCheck(first, null)
+        }
+        // Without a state, nobody knows which of these Vigil suspended.
+        if (before == null) names += phone.suspended()
+
+        var now = first
+        var answer = ask(now, before, names, acted = false)
+        // Each use that begins leaves one grant less that could.
+        while (true) {
+            val id = answer.stringOrNull("grant_to_begin") ?: break
+            if (!beginGrantUse(id)) break
+            now = VigilRuntimeState.snapshot() ?: break
+            answer = ask(now, before, names, acted = false)
+        }
+        queue(answer)
+        val suspend = answer.getJSONArray("suspend").strings()
+        val open = answer.getJSONArray("open").strings()
+        // On disk before anything is suspended, or Vigil could forget that it did it.
+        val isSaved = keep(answer.getJSONObject("state"), before)
+        if (suspend.isNotEmpty() || open.isNotEmpty()) {
+            if (isSaved) act(suspend, true)
+            act(open, false)
+            val done = state
+            answer = ask(now, done, names, acted = true)
+            queue(answer)
+            keep(answer.getJSONObject("state"), done)
+        }
+        return if (answer.isNull("check_again_in_secs")) null else answer.getLong("check_again_in_secs")
+    }
+
+    private fun namesToCheck(now: VigilRuntimeState.Snapshot, state: JSONObject?): MutableSet<String> =
+        VigilNative.dataOf(
+            VigilNative.listAppsToCheck(
+                JSONObject().put("policy", JSONObject(now.policyJson)).putOpt("state", state).toString(),
+            ),
+        ).getJSONArray("names").strings().toMutableSet()
+
+    private fun ask(
+        now: VigilRuntimeState.Snapshot,
+        state: JSONObject?,
+        names: Set<String>,
+        acted: Boolean,
+    ): JSONObject =
+        VigilNative.dataOf(
+            VigilNative.checkApps(
+                JSONObject()
+                    .put("policy", JSONObject(now.policyJson))
+                    .put("grants", JSONArray(now.grantsJson))
+                    .putOpt("grant_uses", now.grantUsesJson?.let(::JSONObject))
+                    .put("trusted_now", now.trustedNowUnixSecs)
+                    .put("clock_tampered", now.clockTampered)
+                    .putOpt("state", state)
+                    .put("apps", JSONArray(names.map(::look)))
+                    .put("roles", roles())
+                    .put("acted", acted)
+                    .toString(),
+            ),
+        )
+
+    private fun look(name: String): JSONObject {
+        val state = attempt("an app") { phone.state(name) }
+        val app = JSONObject().put("name", name).put("state", state?.name?.lowercase() ?: "unknown")
+        if (state != VigilAppState.ABSENT) app.putOpt("system", attempt("the kind of an app") { phone.isSystem(name) })
+        return app
+    }
+
+    /** A role is left out if Android gives no answer. Rust suspends nothing new then. */
+    private fun roles(): JSONObject =
+        ROLES.fold(JSONObject()) { roles, role ->
+            roles.putOpt(role, attempt(role) { JSONArray(phone.holders(role)) })
+        }
+
+    private fun act(names: List<String>, suspended: Boolean) {
+        if (names.isEmpty()) return
+        attempt(if (suspended) "suspending" else "opening") { phone.setSuspended(names, suspended) }
+    }
+
+    private fun <T> attempt(what: String, call: () -> T): T? =
+        try {
+            call()
+        } catch (failure: Exception) {
+            log("blocked apps, $what: ${failure.javaClass.simpleName}")
+            null
+        }
+
+    /** Before the state is saved, because that says that it was reported. Twice is better than never. */
+    private fun queue(answer: JSONObject) {
+        val kind = answer.stringOrNull("tamper_kind") ?: return
+        events.add(kind, answer.getString("tamper_severity"), DETAIL, answer.getJSONObject("tamper_metadata"))
+    }
+
+    /** Go by [next] from now on. Returns whether it is on disk. */
+    private fun keep(next: JSONObject, before: JSONObject?): Boolean {
+        state = next
+        if (next.toString() == before?.toString()) return true
+        return try {
+            store.save(next)
+            true
+        } catch (failure: IOException) {
+            log("the blocked apps were not saved: ${failure.javaClass.simpleName}")
+            false
+        }
+    }
+
+    private fun saved(): JSONObject? =
+        try {
+            store.load()
+        } catch (failure: IOException) {
+            log("the blocked apps cannot be read: ${failure.javaClass.simpleName}")
+            null
+        }
+
+    /** Rust gave no answer, or Android did not say what is suspended. So nobody knows whether apps are blocked. */
+    private fun report(failure: Throwable) {
+        log("blocked apps were not checked: ${failure.javaClass.simpleName}")
+        if (failureReported) return
+        failureReported = true
+        val metadata = JSONObject().put("policy_version", VigilRuntimeState.policy()?.version ?: 0L)
+        events.add("APP_NOT_BLOCKED", "WARN", DETAIL, metadata)
+    }
+
+    private fun JSONArray.strings(): List<String> = (0 until length()).map(::getString)
+
+    private companion object {
+        const val DETAIL = "This phone checked the apps that the policy blocks"
+        val ROLES = listOf("phone", "messages", "launcher", "keyboards", "settings", "accessibility")
+    }
+}

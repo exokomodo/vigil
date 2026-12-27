@@ -285,6 +285,16 @@ pub struct LimitSchedule {
     pub block_end_local: String,
 }
 
+impl From<&AppSchedule> for LimitSchedule {
+    fn from(curfew: &AppSchedule) -> Self {
+        Self {
+            days: curfew.days.clone(),
+            block_start_local: curfew.block_start_local.clone(),
+            block_end_local: curfew.block_end_local.clone(),
+        }
+    }
+}
+
 /// Limits on how much the listed apps or app categories may be used. Every rule that is set
 /// applies; [`crate::check_policy_limits`] says which values are accepted.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -690,7 +700,34 @@ impl UnlockGrant {
         }
         trusted_now >= self.not_before && trusted_now <= self.expires_at
     }
+
+    /// Whether this grant lifts the rules about `app_id` at `trusted_now`. A pause does.
+    pub(crate) fn opens_app_at(
+        &self,
+        app_id: &str,
+        device_id: Option<&str>,
+        trusted_now: u64,
+    ) -> bool {
+        self.is_active_at(device_id, trusted_now)
+            && match &self.scope {
+                GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => true,
+                GrantScope::AllowApp(allowed_app) => allowed_app.trim() == app_id,
+                GrantScope::AllowDomain(_) | GrantScope::TravelWindow | GrantScope::Unenroll => {
+                    false
+                }
+            }
+    }
 }
+
+pub(crate) const WEEK: [Weekday; 7] = [
+    Weekday::Mon,
+    Weekday::Tue,
+    Weekday::Wed,
+    Weekday::Thu,
+    Weekday::Fri,
+    Weekday::Sat,
+    Weekday::Sun,
+];
 
 /// Local calendar day and clock minute (`0..1440`) used to evaluate curfew schedules.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -1428,14 +1465,7 @@ impl PolicyEvaluator {
         trusted_now: u64,
     ) -> impl Iterator<Item = &UnlockGrant> {
         self.grants.iter().filter(move |grant| {
-            grant.is_active_at(self.policy.device_id.as_deref(), trusted_now)
-                && match &grant.scope {
-                    GrantScope::PauseFiltering | GrantScope::CaptivePortalBypass => true,
-                    GrantScope::AllowApp(allowed_app) => allowed_app.trim() == app_id,
-                    GrantScope::AllowDomain(_)
-                    | GrantScope::TravelWindow
-                    | GrantScope::Unenroll => false,
-                }
+            grant.opens_app_at(app_id, self.policy.device_id.as_deref(), trusted_now)
         })
     }
 }
@@ -1524,6 +1554,25 @@ pub(crate) fn window_is_active(
         (days.contains(&local.weekday) && now >= start)
             || (days.contains(&local.weekday.previous()) && now < end)
     }
+}
+
+/// For each minute of a week, whether one of `schedules` blocks it.
+pub(crate) fn blocked_minutes(schedules: &[LimitSchedule]) -> Vec<bool> {
+    let minutes = WEEK.iter().flat_map(|day| {
+        (0..24).flat_map(move |hour| (0..60).map(move |minute| (*day, hour, minute)))
+    });
+    minutes
+        .map(|(weekday, hour, minute)| {
+            let local = LocalTimeContext {
+                weekday,
+                hour,
+                minute,
+            };
+            schedules
+                .iter()
+                .any(|s| window_is_active(&s.days, &s.block_start_local, &s.block_end_local, local))
+        })
+        .collect()
 }
 
 pub(crate) fn parse_hh_mm(input: &str) -> Option<u16> {
