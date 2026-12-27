@@ -631,17 +631,21 @@ ally can go through it together (`learning_week.rs`). Denied names and categorie
 - **At most 2,000 names** are kept. A site takes the place of a looked up name if there is no room. The list says about how many
   were left out.
 - **It says that it is incomplete** if a browser ran without the connected extension for five minutes, the list of known sites could not be used,
-  the daemon did not run for ten minutes while the computer was on, earlier notes were lost, or the clock was not trusted. An empty
-  list is then "not known" and not "none".
+  the daemon did not run for ten minutes while the computer was on, earlier notes were lost, the clock was not trusted, or
+  filtering was paused, because lookups in a pause are not noted. An empty list is then "not known" and not "none". It also
+  says so if the last changes could not be saved.
+- **Blocking starts on time**, at most 15 seconds after `starts_at`, also if no heartbeat gets through.
 
 The notes are in `learning-week.json` in the state directory, which only the daemon can read, and nowhere else. No name goes
 into a heartbeat, an event, the journal, the log or an alert, and so neither the server nor its operator learns one. The file is deleted
-when a policy without `unlisted_sites` is applied, when the device is released, and 14 days after `starts_at`. A policy
-with another `starts_at` that is still ahead starts a new list.
+when a policy without `unlisted_sites` is applied, when the device is released, and 14 days after `starts_at`. If the
+ally moves `starts_at` during the week, or ends the week early, the notes stay. A learning week that begins after blocking has
+started gets a new list.
 
-`vigil-daemon learning-week` prints the list. The daemon answers it on a socket of its own, only for the account in
-`--usage-account` and root. That account sees what everybody on this computer opened, because the daemon does not tell accounts
-apart. Names about health, money, passwords and getting help are only counted, until `--private` asks for them. Which names
+`vigil-daemon learning-week` prints the list. The daemon answers it on a socket of its own, only for root and
+the account in `--learning-account` or `VIGIL_LEARNING_ACCOUNT`. Without either, that is the account for the
+screen time, in `--usage-account`. That account sees what everybody on this computer opened, because the daemon does not tell accounts
+apart. Names about health, money, messages, passwords and getting help are only counted, until `--show-private` asks for them. Which names
 these are comes from `data/page-exclusions.toml`, and that list is short, so a small clinic or bank can stand among the others. Any local account
 can connect to the socket for browsers and add names to the list.
 

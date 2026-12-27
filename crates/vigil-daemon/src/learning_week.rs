@@ -52,6 +52,8 @@ pub enum Gap {
     NotesLost,
     /// The clock was not trusted, and blocking applies then.
     ClockNotTrusted,
+    /// Filtering was paused. What programs look up then is not noted.
+    Paused,
 }
 
 impl Gap {
@@ -62,6 +64,7 @@ impl Gap {
             Self::NotRunning => "the daemon did not run for a while",
             Self::NotesLost => "earlier notes were lost",
             Self::ClockNotTrusted => "the clock of this computer was not trusted for a while",
+            Self::Paused => "filtering was paused for a while",
         }
     }
 }
@@ -90,6 +93,9 @@ pub struct LearningWeek {
     /// Names for which there was no room. A restart may count one twice.
     left_out: u64,
     gaps: BTreeSet<Gap>,
+    /// Whether the last changes are not in the file. Set only in what the daemon answers.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    not_saved: bool,
 }
 
 impl LearningWeek {
@@ -103,6 +109,7 @@ impl LearningWeek {
             lookups: BTreeMap::new(),
             left_out: 0,
             gaps: BTreeSet::new(),
+            not_saved: false,
         }
     }
 
@@ -152,6 +159,8 @@ fn covering<'a>(names: &'a BTreeMap<String, Days>, entry: &str) -> Option<&'a St
 struct Notes {
     week: Option<LearningWeek>,
     unsaved: bool,
+    /// Whether the last try to write the file failed.
+    save_failed: bool,
     /// Whether the notes are from before a restart that was not looked at yet.
     resumed: bool,
     looks_without_extension: u32,
@@ -263,8 +272,8 @@ impl LearningNotes {
         }
     }
 
-    /// `policy` is in force from `now` on. A learning week that is new to the device starts new notes, and a policy that
-    /// blocks no unlisted sites ends them.
+    /// `policy` is in force from `now` on. While a learning week runs, the ally can move its end or end it at once, and the
+    /// notes stay. A week after that starts new ones, and a policy that blocks no unlisted sites removes them.
     pub fn follow_policy(&self, policy: &PolicyBundle, now: u64) {
         let mut notes = self.lock();
         let Some(section) = &policy.unlisted_sites else {
@@ -272,10 +281,11 @@ impl LearningNotes {
             return;
         };
         let ahead = section.starts_at.filter(|start| now < *start);
-        let present = notes.week.as_ref().map(|week| week.starts_at);
-        if let Some(starts_at) = ahead
-            && present != Some(starts_at)
-        {
+        if let Some(week) = notes.week.as_mut().filter(|week| now < week.starts_at) {
+            let starts_at = ahead.unwrap_or(now);
+            let is_moved = std::mem::replace(&mut week.starts_at, starts_at) != starts_at;
+            notes.unsaved |= is_moved;
+        } else if let Some(starts_at) = ahead {
             *notes = Notes {
                 week: Some(LearningWeek::new(starts_at, now)),
                 unsaved: true,
@@ -315,6 +325,7 @@ impl LearningNotes {
     /// # Errors
     ///
     /// Returns [`StateError`] if the file cannot be written or removed. The notes are kept, and this can be called again.
+    /// Until that works, [`Self::week`] says that they are not saved.
     pub(crate) fn save(
         &self,
         store: Option<&StateStore>,
@@ -328,6 +339,7 @@ impl LearningNotes {
         let Some(store) = store else { return Ok(()) };
         let (unsaved, resumed) = (notes.unsaved, notes.resumed);
         let Some(week) = &mut notes.week else {
+            drop(notes);
             return store.remove_learning_week();
         };
         // Until a restart was looked at, the time of the last save is still needed.
@@ -335,14 +347,16 @@ impl LearningNotes {
         if !is_last && (resumed || !is_due) {
             return Ok(());
         }
-        let before = week.until;
-        week.until = now.max(before);
-        if let Err(err) = store.save_learning_week(week) {
-            week.until = before;
-            return Err(err);
-        }
+        week.until = now.max(week.until);
+        let week = week.clone();
         notes.unsaved = false;
-        Ok(())
+        // Lookups do not wait for the disk. Only the agent saves, so nothing overtakes this.
+        drop(notes);
+        let saved = store.save_learning_week(&week);
+        let mut notes = self.lock();
+        notes.save_failed = saved.is_err();
+        notes.unsaved |= saved.is_err();
+        saved
     }
 
     /// Forget everything. The caller removes the file.
@@ -353,7 +367,10 @@ impl LearningNotes {
     /// What is noted, or `None` without a learning week.
     #[must_use]
     pub fn week(&self) -> Option<LearningWeek> {
-        self.lock().week.clone()
+        let notes = self.lock();
+        let mut week = notes.week.clone()?;
+        week.not_saved = notes.save_failed;
+        Some(week)
     }
 }
 
@@ -383,7 +400,8 @@ impl LearningAnswer {
                  days ago. Your ally can sign rules with a new one",
             ),
             Self::Refused => Err(
-                "the daemon shows them to another account only. An administrator names it with --usage-account",
+                "the daemon shows them to another account only. An administrator names it with \
+                 --learning-account",
             ),
         }
     }
@@ -415,16 +433,19 @@ pub struct LearningList {
     pub sites: Vec<NotedName>,
     /// Names that were looked up without one of these sites being opened, the most used first.
     pub lookups: Vec<NotedName>,
-    /// How many names of both kinds are about health, money, passwords or getting help, and so are not among them.
+    /// How many names of both kinds are about health, money, messages, passwords or getting help, and so are not among
+    /// them.
     pub private_count: usize,
     /// Those names, if they were asked for.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub private: Option<Vec<NotedName>>,
     /// About how many more names there were.
     pub left_out: u64,
+    /// Whether the last changes could not be saved, so that a restart loses them.
+    pub not_saved: bool,
 }
 
-/// Whether the use of `name` says something about health, money, passwords or getting help.
+/// Whether the use of `name` says something about health, money, messages, passwords or getting help.
 fn is_private(name: &str) -> bool {
     let page = Page {
         url: &format!("https://{name}/"),
@@ -435,6 +456,7 @@ fn is_private(name: &str) -> bool {
         check_may_analyse(&page, Some(&[])),
         Err(NotAnalysed::Finance
             | NotAnalysed::Health
+            | NotAnalysed::Messaging
             | NotAnalysed::PasswordManager
             | NotAnalysed::Help)
     )
@@ -473,6 +495,7 @@ impl LearningList {
             private_count: private.len(),
             private: with_private.then_some(private),
             left_out: week.left_out,
+            not_saved: week.not_saved,
         }
     }
 
@@ -518,13 +541,13 @@ impl LearningList {
         );
         if let Some(private) = self.private.as_deref().filter(|names| !names.is_empty()) {
             section(
-                "About health, money, passwords or getting help",
+                "About health, money, messages, passwords or getting help",
                 private,
                 false,
             );
         } else if has_private {
             lines.push(format!(
-                "About health, money, passwords or getting help: {}. To see them, add --private",
+                "About health, money, messages, passwords or getting help: {}. To see them, add --show-private",
                 self.private_count
             ));
         }
@@ -533,6 +556,12 @@ impl LearningList {
                 "Left out, because the list is full: about {}",
                 self.left_out
             ));
+        }
+        if self.not_saved {
+            lines.push(
+                "Not saved: the last changes are lost if Vigil or this computer restarts now"
+                    .to_owned(),
+            );
         }
         lines
     }
@@ -550,7 +579,7 @@ pub fn allow_snippet(week: &LearningWeek, chosen: &[String]) -> Result<String, S
         let mut noted = week.sites.keys().chain(week.lookups.keys());
         let entry = noted.find(|entry| shown(entry) == wanted).ok_or_else(|| {
             format!(
-                "{wanted} is not in the list. Run `vigil-daemon learning-week --private` to see every name in it"
+                "{wanted} is not in the list. Run `vigil-daemon learning-week --show-private` to see every name in it"
             )
         })?;
         entries.insert(entry);
@@ -705,25 +734,29 @@ mod tests {
     #[test]
     fn private_names_are_counted_and_named_only_if_asked_for() {
         let notes = notes();
-        for host in ["www.paypal.com", "bitwarden.com", "shop.example"] {
+        for host in [
+            "www.paypal.com",
+            "bitwarden.com",
+            "mail.club.example",
+            "shop.example",
+        ] {
             notes.note_site(host, NOW);
         }
         let week = notes.week().expect("a week");
         let hidden = LearningList::new(&week, false);
         assert_eq!(
             (names(&hidden.sites), hidden.private_count),
-            (vec![("shop.example", 1)], 2)
+            (vec![("shop.example", 1)], 3)
         );
         let text = hidden.lines(NOW).join("\n") + &serde_json::to_string(&hidden).expect("json");
         assert!(
-            !text.contains("paypal") && !text.contains("bitwarden"),
+            !["paypal", "bitwarden", "mail.club"]
+                .iter()
+                .any(|name| text.contains(name)),
             "{text}"
         );
         let lines = LearningList::new(&week, true).lines(NOW);
-        assert!(
-            lines.last().expect("line").contains("paypal.com"),
-            "{lines:?}"
-        );
+        assert!(lines.concat().contains("paypal.com"), "{lines:?}");
     }
 
     #[test]
@@ -790,8 +823,7 @@ mod tests {
         assert_eq!(names(&list(&again).sites), [("shop.example", 1)]);
         assert!(list(&again).complete);
 
-        // Blocking starts, by the clock or by another policy. The list is still needed.
-        again.follow_policy(&policy(None), NOW + 60);
+        // Blocking has started. The list is still needed.
         again
             .save(Some(&store), START + KEPT_SECS - 1, false)
             .expect("save");
@@ -801,15 +833,61 @@ mod tests {
             .expect("save");
         assert!(again.week().is_none() && !file.exists());
 
-        // Another week has another list.
-        first.follow_policy(&policy(Some(START + 60)), NOW + 90);
-        assert_eq!(list(&first).sites, []);
-        first.save(Some(&store), NOW + 90, false).expect("save");
         let mut plain = policy(None);
         plain.unlisted_sites = None;
         first.follow_policy(&plain, NOW + 100);
         first.save(Some(&store), NOW + 100, false).expect("save");
         assert!(!file.exists());
+    }
+
+    #[test]
+    fn the_ally_can_move_the_end_or_end_the_week_early_and_the_notes_stay() {
+        let notes = notes();
+        notes.note_site("shop.example", NOW);
+        for start in [START + DAY_SECS, NOW + 600] {
+            notes.follow_policy(&policy(Some(start)), NOW + 60);
+            let list = list(&notes);
+            assert_eq!(names(&list.sites), [("shop.example", 1)]);
+            assert_eq!((list.starts_at, list.began_at), (start, NOW));
+        }
+        // Without a start, or with one that is past, blocking begins at once.
+        for starts_at in [None, Some(NOW - DAY_SECS)] {
+            let notes = LearningNotes::default();
+            notes.follow_policy(&policy(Some(START)), NOW);
+            notes.note_site("shop.example", NOW);
+            for now in [NOW + 90, NOW + 120] {
+                notes.follow_policy(&policy(starts_at), now);
+            }
+            let list = list(&notes);
+            assert_eq!(names(&list.sites), [("shop.example", 1)]);
+            assert_eq!(list.starts_at, NOW + 90);
+            assert!(list.lines(NOW + 120)[0].starts_with("Blocking has started"));
+        }
+        // A week after that has another list.
+        notes.follow_policy(&policy(Some(START)), NOW + 700);
+        assert_eq!(list(&notes).sites, []);
+    }
+
+    #[test]
+    fn a_failed_save_is_shown_and_tried_again() {
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let store = StateStore::open(tmp.path()).expect("store");
+        let notes = notes();
+        notes.note_site("shop.example", NOW);
+        // A directory in its place cannot be replaced by a file.
+        let file = tmp.path().join("learning-week.json");
+        std::fs::create_dir(&file).expect("mkdir");
+        for _ in 0..2 {
+            assert!(notes.save(Some(&store), NOW, false).is_err());
+            let list = list(&notes);
+            assert!(list.not_saved);
+            assert!(list.lines(NOW).concat().contains("Not saved"));
+        }
+        std::fs::remove_dir(&file).expect("rmdir");
+        notes.save(Some(&store), NOW, false).expect("save");
+        assert!(!list(&notes).not_saved);
+        let saved = store.learning_week().expect("read").expect("a week");
+        assert_eq!(saved, notes.week().expect("a week"));
     }
 
     #[test]

@@ -98,11 +98,14 @@ async fn the_named_account_gets_the_list_and_what_the_ally_has_to_sign() {
     );
     let text = text_of(learning_week(&socket, &[]).await);
     assert!(
-        text.contains("  shop.example: 1 day\n") && text.contains("add --private"),
+        text.contains("  shop.example: 1 day\n") && text.contains("add --show-private"),
         "{text}"
     );
     assert!(!text.contains("paypal"), "{text}");
-    assert!(text_of(learning_week(&socket, &["--private"]).await).contains("paypal.com: 1 day"));
+    for option in ["--show-private", "--private"] {
+        let text = text_of(learning_week(&socket, &[option]).await);
+        assert!(text.contains("paypal.com: 1 day"), "{text}");
+    }
 
     let chosen = ["--allow", "shop.example", "--allow", "paypal.com"];
     let snippet = text_of(learning_week(&socket, &chosen).await);
@@ -122,7 +125,7 @@ async fn nobody_else_gets_a_name_and_errors_say_what_to_do() {
     let tmp = tempfile::tempdir().expect("tempdir");
     let socket = tmp.path().join("learning.sock");
     let missing = learning_week(&socket, &[]).await;
-    assert!(error_of(&missing).contains("--usage-account"));
+    assert!(error_of(&missing).contains("--learning-account"));
 
     let me = std::fs::metadata(tmp.path()).expect("metadata").uid();
     let proxy = proxy_after(&["shop.example"]);

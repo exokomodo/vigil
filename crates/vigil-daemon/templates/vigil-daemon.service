@@ -13,8 +13,8 @@ Type=simple
 User=_vigil
 Group=_vigil
 # VIGIL_SERVER_URL, VIGIL_MODERATOR_PK and, for the first start only, VIGIL_ENROLLMENT_TOKEN and
-# VIGIL_RELEASE_HOLDERS. VIGIL_DEVICE_NAME, VIGIL_BROWSER_SOCKET, VIGIL_FOREGROUND_SOCKET and
-# VIGIL_USAGE_ACCOUNT are optional. The daemon reads those four from its environment
+# VIGIL_RELEASE_HOLDERS. VIGIL_DEVICE_NAME, VIGIL_BROWSER_SOCKET, VIGIL_FOREGROUND_SOCKET,
+# VIGIL_USAGE_ACCOUNT and VIGIL_LEARNING_ACCOUNT are optional. The daemon reads those five from its environment
 EnvironmentFile=/etc/vigil/daemon.env
 ExecStart=/usr/local/bin/vigil-daemon run --server-url ${VIGIL_SERVER_URL} --moderator-pk ${VIGIL_MODERATOR_PK} --release-holders ${VIGIL_RELEASE_HOLDERS} --state-dir /var/lib/vigil --dns-bind 127.0.0.1:53
 # As root, because the daemon may not. It does nothing until the device was released and checks the release itself.
@@ -48,7 +48,7 @@ LockPersonality=true
 StateDirectory=vigil
 StateDirectoryMode=0700
 ReadWritePaths=/var/lib/vigil
-# For the sockets of VIGIL_BROWSER_SOCKET, VIGIL_FOREGROUND_SOCKET and VIGIL_USAGE_ACCOUNT, which other accounts have to reach
+# For the sockets of VIGIL_BROWSER_SOCKET, VIGIL_FOREGROUND_SOCKET, VIGIL_USAGE_ACCOUNT and VIGIL_LEARNING_ACCOUNT, which other accounts have to reach
 RuntimeDirectory=vigil
 RuntimeDirectoryMode=0755
 

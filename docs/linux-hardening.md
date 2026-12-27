@@ -415,9 +415,9 @@ From then on the Moderator is told when one of these browsers [runs without the 
 
 If your ally signs rules that block every site that nobody listed, they can put up to two weeks before the start of blocking. In that time Vigil notes on this device [which sites would be blocked](./architecture/platforms.md#the-learning-week). Nothing in the list is sent to the server. Go through it with your ally before blocking starts:
 
-1. Set `VIGIL_USAGE_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, as for [today's screen time](#todays-screen-time), and run `sudo systemctl restart vigil-daemon`.
+1. Set `VIGIL_LEARNING_ACCOUNT` in `/etc/vigil/daemon.env` to the name of the user's account, and run `sudo systemctl restart vigil-daemon`. Without it, the account for [today's screen time](#todays-screen-time) can read the list.
 2. [Connect the browser extension](#exceptions-in-the-browser-extension) in every browser. Without it, Vigil cannot tell which sites somebody opened, and the list says that it is incomplete.
-3. As that user, run `vigil-daemon learning-week`. Names about health, money, passwords and getting help are only counted. Add `--private` to see them too.
+3. As that user, run `vigil-daemon learning-week`. Names about health, money, messages, passwords and getting help are only counted. Add `--show-private` to see them too.
 4. Print what your ally has to sign, with every site that should stay open:
 
    ```sh
@@ -426,7 +426,7 @@ If your ally signs rules that block every site that nobody listed, they can put 
 
 5. Your ally adds these entries to `allow` under `[domains]` in the policy, raises its version, signs it and publishes it.
 
-Whoever runs the server can read the approved sites in the policy. The list is deleted 14 days after blocking starts.
+Whoever runs the server can read the approved sites in the policy. Your ally can also sign a new date, or end the week early, and the list stays. It is deleted 14 days after blocking starts.
 
 ### Today's Screen Time
 
