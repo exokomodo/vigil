@@ -10,6 +10,7 @@ import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
 import { areImageResults, areVideoResults } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
+import { pageAddress } from "./page-address.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { categoryOfSite } from "./site-categories.js";
 import { readUsageState, subjectOf, switchTo } from "./usage.js";
@@ -109,9 +110,10 @@ async function searchSwitches(current, wait) {
         block_video_search: current.block_video_search === true || signed?.block_video_search === true,
     };
 }
-/** The address of the page to show in place of `url`, or null when `url` is allowed. For `wait`, see `exceptions`. */
-async function blockedUrlFor(url, wait) {
-    if (!/^https?:\/\//i.test(url)) {
+/** The address of the page to show in place of `shown`, or null when that is allowed. For `wait`, see `exceptions`. */
+async function blockedUrlFor(shown, wait) {
+    const url = pageAddress(shown);
+    if (url === null) {
         return null;
     }
     const current = await policy;
@@ -222,6 +224,28 @@ async function blockTab({ tabId, frameId, url }, wait) {
         chrome.tabs.update(tabId, { url: blockedUrl });
     }
 }
+/** The address at which each tab began to load a document. */
+const begun = new Map();
+function beginNavigation(details) {
+    if (details.frameId === 0) {
+        begun.set(details.tabId, details.url);
+    }
+    void blockTab(details, true);
+}
+/**
+ * The document of a tab has its final address. After a redirect that is not the one that was judged. A web page asks
+ * for itself, but no content script runs in the browser's own views of one.
+ */
+function commitNavigation(details) {
+    if (details.frameId !== 0) {
+        return;
+    }
+    const judged = begun.get(details.tabId);
+    begun.delete(details.tabId);
+    if (details.url !== judged) {
+        void blockTab(details, true);
+    }
+}
 /** A page changed its own address without loading a new document, and is on the screen. */
 async function blockRouteChange(details) {
     if (details.frameId === 0) {
@@ -251,7 +275,8 @@ chrome.storage.onChanged.addListener((_changes, area) => {
     connectDaemon();
 });
 connectDaemon();
-chrome.webNavigation.onBeforeNavigate.addListener((details) => void blockTab(details, true));
+chrome.webNavigation.onBeforeNavigate.addListener(beginNavigation);
+chrome.webNavigation.onCommitted.addListener(commitNavigation);
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
     void blockRouteChange(details);
     void updatePictures(details);

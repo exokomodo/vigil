@@ -131,6 +131,23 @@ const CHECKS = {
     }
   },
 
+  async "the source view and the reader view of a page are judged like the page"(browser) {
+    const views = [(url) => `view-source:${url}`];
+    // Only Firefox has an address for its reader view.
+    if (DRIVER === "firefox") views.push((url) => `about:reader?url=${encodeURIComponent(url)}`);
+    for (const view of views) {
+      await (await browser.open(view("http://denied.test/"))).assertBlocked("domain_deny");
+      await (await browser.open(view("http://fine.test/blocked-path/page"))).assertBlocked("url_path_deny");
+      await (await browser.open(view("http://fine.test/to-denied-article"))).assertBlocked("domain_deny");
+      const allowed = "http://fine.test/article";
+      const tab = await browser.open(view(allowed));
+      // Nothing says that a view was judged and left alone. One that is opened after it is judged after it.
+      await (await browser.open(view("http://denied.test/"))).assertBlocked("domain_deny");
+      // In its source view, Chromium gives the address of the page itself.
+      assert.ok([allowed, view(allowed)].includes(await tab.eval("location.href")));
+    }
+  },
+
   async "a denied search is blocked, and another is not"(browser) {
     const search = "http://search.test/find?q=";
     await (await browser.open(`${search}Forbidden+words`)).assertBlocked("search_query_keyword_deny");
@@ -352,6 +369,8 @@ const CONTENTS = new Map([
   ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
   ...["linked", "passed-on", "named", "shop", "files", "icons"].map((kind) => [`/${kind}`, tiles(kind)]),
   ...["videos", "own-videos", "clock"].map((kind) => [`/${kind}`, `${tiles(kind)}${PLAYER}`]),
+  // The reader view of Firefox needs enough text.
+  ["/article", `<article>${"<p>A sentence about lighthouses, which is long enough to be read.</p>".repeat(20)}</article>`],
   ["/empty", '<input type="search">'],
   ["/labelled-in-body", LABEL],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
@@ -363,6 +382,10 @@ const posted = [];
 const server = createServer(async (request, response) => {
   // Firefox gives the whole address, because the server is its proxy.
   const { pathname } = new URL(request.url, "http://page.test");
+  if (pathname === "/to-denied-article") {
+    response.writeHead(302, { location: "http://denied.test/article" }).end();
+    return;
+  }
   if (pathname === "/found") posted.push((await request.toArray()).join(""));
   response.setHeader("content-type", "text/html");
   response.write(`<!doctype html><title>page</title>${HEADS.get(pathname) ?? ""}`);
