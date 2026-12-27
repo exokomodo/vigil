@@ -28,6 +28,7 @@ export function readPolicy(managed: Readonly<Record<string, unknown>>): Extensio
     "block_image_search",
     "block_video_search",
     "block_unlisted_sites",
+    "hide_unknown_site_images",
   ] as const) {
     const value = managed[key];
     if (value === undefined) continue;

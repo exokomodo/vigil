@@ -338,6 +338,7 @@ export interface ExtensionPolicy {
   block_image_search?: boolean;
   block_video_search?: boolean;
   block_unlisted_sites?: boolean;
+  hide_unknown_site_images?: boolean;
 }
 
 export interface ClockContext {

@@ -7,6 +7,8 @@
 // The same holds for the hosts that the pictures of a page come from.
 
 declare const chrome: {
+  /** Only in Chromium. */
+  dom?: { openOrClosedShadowRoot?(element: Element): ShadowRoot | null };
   runtime: {
     lastError?: { message?: string };
     sendMessage(
@@ -49,29 +51,6 @@ function hide(): void {
 /** For pictures.css. */
 function hidePictures(on: boolean): void {
   root?.toggleAttribute("data-vigil-hide-pictures", on);
-}
-
-/** For pictures.css. An SVG document has this too. */
-const UNKNOWN_SITE = "data-vigil-unknown-site";
-
-/**
- * Hides the pictures of this document, also if a script of the page writes its root anew. What it returns shows them. A
- * page can make a part of itself visible while its root is hidden, and an SVG document has no such root.
- */
-function hideUnknownPictures(): () => void {
-  const observer = new MutationObserver(() => mark());
-  const mark = (): void => {
-    const { documentElement } = document;
-    if (!documentElement || documentElement.hasAttribute(UNKNOWN_SITE)) return;
-    documentElement.toggleAttribute(UNKNOWN_SITE, true);
-    observer.observe(documentElement, { attributes: true, attributeFilter: [UNKNOWN_SITE] });
-  };
-  mark();
-  observer.observe(document, { childList: true });
-  return () => {
-    observer.disconnect();
-    document.documentElement?.toggleAttribute(UNKNOWN_SITE, false);
-  };
 }
 
 /** Says at the bottom of the page why its pictures are hidden. The styles and scripts of the page do not reach it. */
@@ -159,6 +138,19 @@ function guardDocument(): void {
     } else if (msg.type === "vigil:hide_pictures") {
       hidePictures(msg.hidePictures === true);
     }
+  });
+}
+
+/**
+ * Hides the pictures of a document that has no address of its own on the web, such as a frame that a script of the page
+ * writes, until the background script has said that the page around it keeps its pictures. Nothing else in it is judged.
+ */
+function guardInnerDocument(): void {
+  const showPictures = hideUnknownPictures();
+  chrome.runtime.sendMessage({ type: "vigil:check_inner_document" }, (resp) => {
+    if (chrome.runtime.lastError) return;
+    if (resp?.unknownSite === null) showPictures();
+    else if (resp?.unknownSite && window === window.top) showNotice(resp.unknownSite);
   });
 }
 
@@ -572,12 +564,16 @@ function watchPictures(): void {
   });
 }
 
-guardDocument();
-guardSearches();
-if (window === window.top) {
-  if (document.readyState === "loading") {
-    document.addEventListener("DOMContentLoaded", initSafeMode);
-  } else {
-    initSafeMode();
+if (/^https?:$/.test(window.location.protocol)) {
+  guardDocument();
+  guardSearches();
+  if (window === window.top) {
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", initSafeMode);
+    } else {
+      initSafeMode();
+    }
   }
+} else {
+  guardInnerDocument();
 }

@@ -640,7 +640,11 @@ async function openPainted(browser, host) {
 }
 
 /** How many red pixels `tab` shows. The page itself counts them in the screenshot. */
-async function redPixels(tab) {
+const redPixels = (tab) => countPixels(tab, 0);
+const bluePixels = (tab) => countPixels(tab, 2);
+
+/** How many pixels have only the color at `channel` of red, green and blue. */
+async function countPixels(tab, channel) {
   const source = JSON.stringify(`data:image/png;base64,${await tab.screenshot()}`);
   return tab.eval(`(async () => {
     const picture = new Image();
@@ -650,9 +654,11 @@ async function redPixels(tab) {
     const paint = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d");
     paint.drawImage(picture, 0, 0);
     const { data } = paint.getImageData(0, 0, width, height);
-    let red = 0;
-    for (let at = 0; at < data.length; at += 4) red += data[at] > 200 && data[at + 1] < 60 && data[at + 2] < 60;
-    return red;
+    let count = 0;
+    for (let at = 0; at < data.length; at += 4) {
+      count += [0, 1, 2].every((other) => (other === ${channel} ? data[at + other] > 200 : data[at + other] < 60));
+    }
+    return count;
   })()`);
 }
 
@@ -681,6 +687,27 @@ const PICTURE_CHECKS = {
     await until("the notice", () => unlisted.eval(HAS_NOTICE));
     await sleep(500);
     assert.equal(await redPixels(unlisted), 0);
+  },
+
+  async "pictures are hidden in every part of a page, as soon as it has them"(browser) {
+    for (const path of ["/parts", "/strict-parts"]) {
+      const open = async (host) => {
+        const tab = await browser.open(`http://${host}${path}`);
+        await tab.assertShown(`http://${host}${path}`);
+        await until("the last part", () => tab.eval("window.isDone === true"));
+        return tab;
+      };
+      const known = await open("known.test");
+      // Each part has one picture.
+      await until(`the parts of ${path}`, async () => (await redPixels(known)) >= PARTS * 40 * 20 * 0.95);
+      assert.ok((await known.eval("window.drawn")) > 0, "the page counts what it draws");
+      const unlisted = await open("unlisted.test");
+      await until("the notice", () => unlisted.eval(HAS_NOTICE));
+      await sleep(500);
+      assert.equal(await redPixels(unlisted), 0, path);
+      assert.ok((await bluePixels(unlisted)) >= FRAMES * 20 * 20 * 0.95, `the rest of each frame in ${path}`);
+      assert.equal(await unlisted.eval("window.drawn"), 0, "pictures that were drawn before they were hidden");
+    }
   },
 
   async "a page shows no picture before the answer comes"(browser) {
@@ -725,6 +752,15 @@ const PICTURE_CHECKS = {
 };
 
 /** With the managed setting, and without a daemon or a policy. */
+const MANAGED_CHECKS = {
+  async "the managed settings hide pictures too, without an answer"(browser) {
+    const tab = await browser.open("http://unlisted.test/parts");
+    await until("the last part", () => tab.eval("window.isDone === true"));
+    await until("the notice", () => tab.eval(HAS_NOTICE));
+    assert.equal(await redPixels(tab), 0);
+  },
+};
+
 const SILENT_CHECKS = {
   async "no page opens without an answer when the managed settings block unlisted sites"(browser) {
     for (const host of ["known.test", "192.0.2.7"]) {
@@ -762,6 +798,71 @@ const RED = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.
 const PLAYER = '<iframe allow="autoplay; fullscreen"></iframe><iframe title="notice"></iframe>';
 
 const LABEL = '<meta name="rating" content="RTA-5042-1996-1400-1577-RTA">';
+
+/** How many pictures `partsOfPage` has. */
+const PARTS = 13;
+/** How many of them are in frames, each beside a blue box of 20 by 20 that is not a picture. */
+const FRAMES = 5;
+
+/** Pictures in shadow roots, and in frames that the page writes itself. */
+function partsOfPage() {
+  const picture = `<img alt="" width="40" height="20" src="${RED}">`;
+  const box = '<table bgcolor="#0000ff" width="20" height="20" align="right"><tr><td></table>';
+  // Not as a style, which /strict-parts does not allow itself.
+  const size = 'width="100" height="40" frameborder="0"';
+  return `<span id="open"></span> <span id="closed"></span> <span id="nested"></span> <span id="rewritten"></span>
+    <div><template shadowrootmode="closed">${picture}</template></div>
+    <late-part></late-part> <span id="late"></span> <span id="own-style"></span>
+    ${["srcdoc", "written", "blob", "data"].map((id) => `<iframe id="${id}" ${size}></iframe>`).join("")}
+    <iframe id="sandboxed" ${size} sandbox></iframe>
+    <script>
+      const picture = ${JSON.stringify(picture)};
+      const byId = (id) => document.getElementById(id);
+      const fill = (host, html = picture, mode = "closed") => {
+        const root = host.attachShadow({ mode });
+        root.innerHTML = html;
+        return root;
+      };
+      // After each frame is drawn, counts the pictures in it that are where they belong.
+      window.drawn = 0;
+      const drawn = (root) => {
+        const look = () => {
+          const picture = root.querySelector("img");
+          if (picture && !(parseInt(getComputedStyle(picture).objectPosition, 10) < -10000)) window.drawn += 1;
+        };
+        const next = () => requestAnimationFrame(() => {
+          const { port1, port2 } = new MessageChannel();
+          port1.onmessage = look;
+          port2.postMessage(null);
+          next();
+        });
+        next();
+      };
+      fill(byId("open"), picture, "open");
+      drawn(fill(byId("closed")));
+      fill(fill(byId("nested"), "<div></div>").firstChild);
+      const rewritten = fill(byId("rewritten"));
+      drawn(rewritten);
+      fill(byId("own-style")).adoptedStyleSheets = [new CSSStyleSheet()];
+      const inFrame = ${JSON.stringify(box + picture)};
+      byId("srcdoc").srcdoc = byId("sandboxed").srcdoc = inFrame;
+      byId("written").contentDocument.write(inFrame);
+      byId("written").contentDocument.close();
+      byId("blob").src = URL.createObjectURL(new Blob([inFrame], { type: "text/html" }));
+      byId("data").src = "data:text/html," + encodeURIComponent(inFrame);
+      setTimeout(() => {
+        rewritten.innerHTML = picture;
+        fill(byId("late"));
+        customElements.define("late-part", class extends HTMLElement {
+          constructor() {
+            super();
+            drawn(fill(this));
+          }
+        });
+        setTimeout(() => (window.isDone = true), 500);
+      }, 1000);
+    </script>`;
+}
 
 /** What the head of a page has besides. */
 const HEADS = new Map([["/labelled", LABEL]]);
@@ -820,6 +921,7 @@ const CONTENTS = new Map([
        paint.fillRect(0, 0, 80, 40);
      </script>`,
   ],
+  ...["/parts", "/strict-parts"].map((path) => [path, partsOfPage()]),
   ["/with-unlisted-frame", `<iframe src="http://unlisted.test${PAINTED}"></iframe>`],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
@@ -838,6 +940,10 @@ const server = createServer(async (request, response) => {
   if (pathname === "/to-denied-article") {
     response.writeHead(302, { location: "http://denied.test/article" }).end();
     return;
+  }
+  // The page allows itself only the scripts and pictures of the test, and no style beside those of the page.
+  if (pathname === "/strict-parts") {
+    response.setHeader("content-security-policy", "default-src 'none'; script-src 'unsafe-inline'; img-src data:; frame-src blob: data:");
   }
   if (pathname === "/found") posted.push((await request.toArray()).join(""));
   if (REDIRECTS.has(pathname)) response.writeHead(302, { location: REDIRECTS.get(pathname) });
@@ -870,6 +976,7 @@ try {
   const listed = await writeListedHelper();
   await run(LISTED_CHECKS, listed);
   await run(PICTURE_CHECKS, await writePicturesHelper());
+  await run(MANAGED_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, hide_unknown_site_images: true });
   await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });
 } finally {
   server.closeAllConnections();

@@ -49,6 +49,8 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
   const redirects = [];
   const newTabs = [];
   const frameMessages = [];
+  /** The address and the parent of each frame of a tab, by its number. */
+  const frames = {};
   const ports = [];
   const timers = [];
   // The extension gives the daemon a limited time to answer. Here it is over when a test says so, however slow the
@@ -103,6 +105,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
       sendMessage: (tabId, message, { frameId }) => frameMessages.push({ tabId, frameId, message }),
     },
     webNavigation: {
+      getFrame: async ({ frameId }) => frames[frameId] ?? null,
       onBeforeNavigate: event(),
       onCommitted: event(),
       onCreatedNavigationTarget: event(),
@@ -123,6 +126,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
     browserState,
     redirects,
     frameMessages,
+    frames,
     ports,
     /** Ends the time that the daemon has to answer. */
     endWait: () => timers.splice(0).forEach((cb) => cb()),
@@ -1184,7 +1188,7 @@ test("other keys end the connection, and other rules do not", async () => {
 });
 
 /** Run the content script in an embedded frame, or in a tab when `isTop` is set. */
-function startDocument({ isTop = false, readyState = "loading", labels = [] } = {}) {
+function startDocument({ isTop = false, readyState = "loading", labels = [], protocol = "https:" } = {}) {
   const style = new Map();
   class HTMLElement {
     style = {
@@ -1259,7 +1263,7 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
     stop() {},
     setTimeout: (cb, ms) => (frame.timers.set(++timer, cb), assert.ok(ms > 0), timer),
     clearTimeout: (id) => frame.timers.delete(id),
-    location: { replace: (url) => (frame.replacedBy = url) },
+    location: { protocol, replace: (url) => (frame.replacedBy = url) },
   };
   window.top = isTop ? window : {};
   Object.assign(frame.runtime, {
@@ -1292,11 +1296,15 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
       get activeElement() {
         return frame.activeElement;
       },
-      querySelectorAll: (selector) => (selector.includes("password") ? frame.secretFields : frame.boxes),
+      querySelectorAll(selector) {
+        if (selector === "*") return [];
+        return selector.includes("password") ? frame.secretFields : frame.boxes;
+      },
       addEventListener() {},
       removeEventListener() {},
     },
     MutationObserver,
+    requestAnimationFrame() {},
     HTMLElement,
     HTMLFormElement,
     HTMLInputElement: Field,
@@ -1304,7 +1312,10 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
     chrome: { runtime: frame.runtime },
   };
   // Its functions become properties of `script`.
-  vm.runInNewContext(fs.readFileSync(new URL("../dist/content.js", import.meta.url), "utf8"), frame.script);
+  vm.createContext(frame.script);
+  for (const name of ["pictures", "content"]) {
+    vm.runInContext(fs.readFileSync(new URL(`../dist/${name}.js`, import.meta.url), "utf8"), frame.script);
+  }
   return frame;
 }
 
@@ -1348,7 +1359,7 @@ test("pictures stay hidden until an answer says that they stay, also if the page
     page.sent[0].cb(answer);
     assert.equal(page.style.has("visibility"), false, "the text is shown");
     page.marks.clear();
-    page.observers[0].look();
+    page.observers[0].look([]);
     assert.deepEqual([...page.marks], ["data-vigil-unknown-site"]);
   }
 });
@@ -2241,4 +2252,68 @@ test("rules from before the extension could hide pictures get that from the same
   assert.deepEqual([hide_unknown_site_images, approved_sites], [true, []]);
   const browser = await startHiding({ local: { vigil_signed_rules: older } });
   assert.notEqual(await noticeOf(browser, "https://unlisted.test/"), null);
+});
+
+test("a document that a page writes itself keeps its pictures if the page around it does", async () => {
+  const browser = await startHiding();
+  const ask = async (sender) =>
+    (await browser.ask({ type: "vigil:check_inner_document" }, { tab: { id: 7 }, ...sender })).unknownSite;
+  const inside = { url: "about:srcdoc", parentFrameId: 3 };
+  for (const [url, isHidden] of [[SITE_PAGE, false], ["https://unlisted.test/", true]]) {
+    // The page at the top does not count, only the nearest one.
+    Object.assign(browser.frames, {
+      0: { url: isHidden ? SITE_PAGE : "https://unlisted.test/", parentFrameId: -1 },
+      3: { url, parentFrameId: 0 },
+      4: inside,
+      5: { url: "data:text/html,x", parentFrameId: 4 },
+    });
+    for (const frameId of [4, 5]) {
+      assert.equal((await ask({ url: inside.url, origin: "null", frameId })) !== null, isHidden, `${url} ${frameId}`);
+    }
+  }
+  const window = { url: "about:blank", frameId: 0 };
+  assert.equal(await ask({ ...window, origin: "https://www.known.test" }), null);
+  assert.notEqual(await ask({ ...window, origin: "https://unlisted.test" }), null);
+  for (const sender of [{ ...window, origin: "null" }, window, { ...window, frameId: 9 }]) {
+    const waiting = ask(sender);
+    await settled();
+    browser.endWait();
+    assert.notEqual(await waiting, null, "nobody knows where it is from");
+  }
+});
+
+test("a document without an address on the web is asked about its pictures only", () => {
+  const page = startDocument({ protocol: "about:" });
+  assert.deepEqual(page.sent.map(({ message }) => message.type), ["vigil:check_inner_document"]);
+  assert.equal(page.style.has("visibility"), false);
+  page.sent[0].cb({});
+  assert.ok(page.marks.has("data-vigil-unknown-site"));
+  page.sent[0].cb({ unknownSite: null });
+  assert.equal(page.marks.size, 0);
+});
+
+test("the managed settings hide pictures without a policy, and without a daemon", async () => {
+  const settings = { hide_unknown_site_images: true };
+  const alone = await startBackground();
+  await alone.answer(settings);
+  assert.match(await noticeOf(alone, SITE_PAGE), /did not say/);
+  assert.equal(await noticeOf(alone, "https://988lifeline.org/"), null);
+
+  const silent = await startBackground();
+  await silent.answer({ ...KEYS, ...settings });
+  assert.match(await noticeOf(silent, SITE_PAGE, { waits: true }), /did not say/);
+});
+
+test("shadow roots get the rules that pictures.css has for the document", () => {
+  const read = (path) => fs.readFileSync(new URL(path, import.meta.url), "utf8");
+  const script = read("../dist/pictures.js");
+  const own = /PICTURE_RULES = `\n(.*?)`;/s.exec(script)[1];
+  const css = read("../pictures.css").replaceAll(/\/\*.*?\*\//gs, "");
+  const ofUnknownSites = css.slice(css.indexOf(":root[data-vigil-unknown-site]"));
+  const withoutRoot = ofUnknownSites
+    // The root itself, in HTML and in SVG, is not in a shadow root.
+    .replace(/^:root\[data-vigil-unknown-site\],\n/m, "")
+    .replace(/,\nsvg:root\[data-vigil-unknown-site\],\nsvg:root\[data-vigil-unknown-site\] \*/, "")
+    .replaceAll(":root[data-vigil-unknown-site] ", "");
+  assert.equal(own.trim().replaceAll(/\n+/g, "\n"), withoutRoot.trim().replaceAll(/\n+/g, "\n"));
 });

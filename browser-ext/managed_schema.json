@@ -59,6 +59,10 @@
       "type": "boolean",
       "description": "Open only sites that the Vigil daemon on this computer says may open, whatever the signed policy says. Without an answer nothing opens. For a device whose signed policy blocks unlisted sites."
     },
+    "hide_unknown_site_images": {
+      "type": "boolean",
+      "description": "Hide pictures on sites that the Vigil daemon on this computer does not call known or approved, whatever the signed policy says. For a device whose signed policy hides them."
+    },
     "dom_safe_mode_selectors": {
       "type": "array",
       "items": { "type": "string" },

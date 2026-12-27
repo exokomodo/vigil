@@ -26,6 +26,11 @@
   object-position: -999999px 0 !important;
   object-view-box: none !important;
 }
+/* Firefox moves the document in a frame too, and that one is judged by itself. */
+:root[data-vigil-unknown-site] :is(iframe, frame) {
+  object-position: 50% 50% !important;
+}
+
 :root[data-vigil-unknown-site] :is(img, video, canvas, input[type="image"]) {
   overflow: clip !important;
   outline: 1px dashed #808080 !important;

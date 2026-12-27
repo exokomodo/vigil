@@ -26,6 +26,7 @@ export function readPolicy(managed) {
         "block_image_search",
         "block_video_search",
         "block_unlisted_sites",
+        "hide_unknown_site_images",
     ]) {
         const value = managed[key];
         if (value === undefined)
