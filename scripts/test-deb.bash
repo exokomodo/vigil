@@ -191,6 +191,12 @@ inside() {
     fail "the Cinnamon applet is incomplete"
   [[ -z $(find "${cinnamon}" -type l) ]] || fail "the Cinnamon applet has links in it"
   ok "the Cinnamon applet is there"
+  local xfce=/usr/share/vigil-daemon/xfce
+  [[ -x ${xfce}/screen-time.sh && -f ${xfce}/unknown.svg && ! -L ${xfce}/unknown.svg ]] || fail "the command for the Xfce panel is incomplete"
+  # Nobody may read the numbers here, so it has to say that they are unknown.
+  [[ $(XDG_RUNTIME_DIR='' "${xfce}/screen-time.sh" 2>/dev/null) == "<img>${xfce}/unknown.svg</img>"*"Screen time today: unknown"*"</tool>" ]] ||
+    fail "the command for the Xfce panel printed no question mark"
+  ok "the command for the Xfce panel is there"
   grep -q 'disclaims copyright' /usr/share/doc/vigil-daemon/THIRD-PARTY-LICENSES.txt ||
     fail "the licence texts of the dependencies are missing, or SQLite's is"
   ok "the licence texts of the dependencies are there"
@@ -201,6 +207,7 @@ inside() {
   [[ ! -e ${gnome} ]] || fail "the GNOME extension was left"
   [[ ! -e ${plasma} ]] || fail "the Plasma widget was left"
   [[ ! -e ${cinnamon} ]] || fail "the Cinnamon applet was left"
+  [[ ! -e ${xfce} ]] || fail "the command for the Xfce panel was left"
   grep -q DisablePocket "${firefox}" && grep -q DisablePocket "${flatpak_firefox}" || fail "a Firefox policy that is not Vigil's was deleted"
   getent passwd _vigil >/dev/null || fail "the account was deleted"
   ok "only the account and the other Firefox policy remain"

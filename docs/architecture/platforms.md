@@ -296,6 +296,12 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
   Plasma widget and `picture.js` of the GNOME extension, so it asks at the same times and calls the same answers
   "unknown". It reports nothing: on X11 the daemon itself reads which app is in front, and in Cinnamon's Wayland session
   nothing tells it. It was seen in Cinnamon 6.4 and 6.8 on X11 in containers only, with the same stand-in.
+- **The ring for Xfce** needs the panel plugin Generic Monitor (`xfce4-genmon-plugin`), which runs a command and shows the
+  picture and text that it prints. The command is `desktop/xfce/screen-time.sh`. It asks for the ring each time that the
+  plugin runs it, ends `vigil-daemon` after 10 seconds, and answers "unknown" with the question mark in the same cases.
+  The plugin waits for it, so without that limit an old ring could stay. After sleep the old ring stays until the next
+  run, so the guide sets 10 seconds between two. It was seen in the panel of Xfce 4.20 with version 4.1.1 of the plugin,
+  on X11 in a container only, with the same stand-in.
 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.
