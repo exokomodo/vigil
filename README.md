@@ -2,7 +2,9 @@
 
 **Public-domain, self-hostable cross-platform accountability and content blocker.**
 
-Vigil replaces proprietary accountability SaaS products (such as Covenant Eyes / Victory Shield, Canopy, Accountable2You, Qustodio, and Bark) with an open, self-hosted suite built around **cryptographic User vs. Moderator authority separation**, honest OS protection tiers, dead-man's-switch tamper telemetry, defense-in-depth DNS filtering, and **[permanently zero cloud screenshot uploads](./docs/no-image-data.md)**.
+Vigil is a self-hosted accountability and content-filtering suite. A person agrees to have their devices filtered and watched for tampering. Someone they trust, the moderator or ally, signs the rules and is told when protection stops working. A device obeys only rules that the moderator signed, so the server cannot loosen them. Screenshots are [never stored or sent](./docs/no-image-data.md).
+
+**Vigil is early.** Linux is the only platform with a working device client, and Vigil does not replace a commercial accountability service today. See [what works](#what-works-today) before you rely on it.
 
 - **Homepage & product overview:** <https://vigil.exokomodo.com> (source in [`site/`](./site/), [how it deploys](./docs/site-deployment.md))
 - **Architecture:** [ARCHITECTURE.md](./ARCHITECTURE.md), with per-topic pages in [`docs/architecture/`](./docs/architecture/README.md)
