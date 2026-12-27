@@ -10,7 +10,7 @@ use std::path::Path;
 use common::{T0, UPTIME, World};
 use vigil_core::{
     AppCategory, AppId, AppLimit, Decision, DecisionReason, GrantScope, LimitKind, LimitMode,
-    PolicyBundle, StarterProfileKind, build_starter_policy,
+    LimitProblemReason, PolicyBundle, StarterProfileKind, build_starter_policy,
 };
 use vigil_daemon::DaemonAgent;
 use vigil_daemon::usage::ForegroundSample;
@@ -374,6 +374,105 @@ async fn sampled_use_past_a_strict_limit_reaches_the_server_and_survives_a_resta
         .map(|a| a.foreground_seconds)
         .collect();
     assert_eq!(seconds, [45 + 150], "the use after the limit is reported");
+}
+
+/// What the console shows about enforcing limits: the limit and the reason. It must never be that they are enforced.
+fn shown_problem(
+    world: &World,
+    agent: &DaemonAgent,
+) -> Option<(Option<String>, LimitProblemReason)> {
+    let device = world.device(agent.device_id());
+    let shown = world.state.db.limit_enforcement(&[device]).expect("shown");
+    let report = shown.into_iter().next()?.report.expect("readable");
+    Some((report.limit_id, report.problem.expect("never enforced")))
+}
+
+/// How many reports about enforcing limits the server has.
+fn limit_reports(world: &World) -> usize {
+    let kinds = world.event_kinds().into_iter();
+    kinds.filter(|kind| kind.starts_with("APP_LIMIT")).count()
+}
+
+#[tokio::test]
+async fn what_keeps_a_strict_limit_from_being_enforced_reaches_the_server() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = daemon_with(&world, tmp.path(), sampled_budget()).await;
+    assert!(agent.is_closer_test_due());
+    agent.note_closer_test(Err(LimitProblemReason::HelperMissing));
+    assert!(!agent.is_closer_test_due());
+    agent.checkpoint();
+    assert!(
+        !agent.has_unsent_events(),
+        "not before the server says that it reads these reports"
+    );
+
+    beat(&world, &mut agent, UPTIME + 1, T0 + 1).await;
+    agent.checkpoint();
+    beat(&world, &mut agent, UPTIME + 2, T0 + 2).await;
+    let missing = Some((None, LimitProblemReason::HelperMissing));
+    assert_eq!(shown_problem(&world, &agent), missing);
+
+    // The app runs on for as long as nothing closes it, although the helper works by now.
+    agent.note_closer_test(Ok(()));
+    for passed in (15..=150).step_by(15) {
+        agent.record_usage(Some(&focused()), UPTIME + passed, T0 + passed);
+        agent.checkpoint();
+    }
+    beat(&world, &mut agent, UPTIME + 151, T0 + 151).await;
+    let ran_on = Some((Some("games".to_owned()), LimitProblemReason::StillRunning));
+    assert_eq!(shown_problem(&world, &agent), ran_on);
+    assert_eq!(limit_reports(&world), 2, "each problem once");
+    drop(agent);
+
+    let mut agent = world.restart(tmp.path(), T0 + 160).await.expect("restart");
+    assert!(agent.is_closer_test_due(), "after each start");
+    agent.note_closer_test(Ok(()));
+    agent.record_usage(Some(&focused()), 1, T0 + 161);
+    agent.checkpoint();
+    beat(&world, &mut agent, 2, T0 + 162).await;
+    assert_eq!(limit_reports(&world), 2, "a restart repeats nothing");
+    assert_eq!(shown_problem(&world, &agent), ran_on);
+}
+
+#[tokio::test]
+async fn a_helper_that_works_does_not_hide_that_the_foreground_is_unknown() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = daemon_with(&world, tmp.path(), sampled_budget()).await;
+    beat(&world, &mut agent, UPTIME + 1, T0 + 1).await;
+    agent.note_closer_test(Ok(()));
+    for passed in (15..=300).step_by(15) {
+        agent.record_usage(None, UPTIME + passed, T0 + passed);
+        agent.checkpoint();
+    }
+    beat(&world, &mut agent, UPTIME + 301, T0 + 301).await;
+    assert_eq!(shown_problem(&world, &agent), None, "it may be a short gap");
+    agent.record_usage(None, UPTIME + 315, T0 + 315);
+    agent.checkpoint();
+    beat(&world, &mut agent, UPTIME + 316, T0 + 316).await;
+    let unknown = Some((None, LimitProblemReason::ForegroundUnknown));
+    assert_eq!(shown_problem(&world, &agent), unknown);
+}
+
+#[tokio::test]
+async fn a_policy_without_strict_rules_needs_no_report() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let soft = AppLimit {
+        mode: LimitMode::Soft,
+        ..sampled_budget()
+    };
+    let mut agent = daemon_with(&world, tmp.path(), soft).await;
+    beat(&world, &mut agent, UPTIME + 1, T0 + 1).await;
+    assert!(!agent.is_closer_test_due());
+    agent.note_closer_test(Err(LimitProblemReason::HelperMissing));
+    for passed in (15..=600).step_by(15) {
+        agent.record_usage(None, UPTIME + passed, T0 + passed);
+        agent.checkpoint();
+    }
+    beat(&world, &mut agent, UPTIME + 601, T0 + 601).await;
+    assert_eq!(limit_reports(&world), 0);
 }
 
 #[tokio::test]

@@ -452,14 +452,14 @@ The daemon sends none before a heartbeat response had `reads_category_reports`, 
 ### Whether app limits are enforced
 
 A device can say whether it enforces the strict [app limits](#app-limits) and curfews of its policy:
-`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. **No client sends either yet**, because
-none closes apps (#262). The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
+`APP_LIMIT_NOT_ENFORCED` if it could not, and `APP_LIMITS_ENFORCED` once it can. The Linux daemon sends
+the first, and [says when](platforms.md#linux). **No client sends the second yet**, because none closes apps (#262). The metadata of both is an `AppLimitReport` (`crates/vigil-core/src/limit_reports.rs`):
 
 | Field | Values |
 | --- | --- |
 | `policy_version` | The version of the policy that the report is about |
 | `limit_id` | The ID of the limit or curfew. Left out if the problem was found before one applied. No field names an app |
-| `problem` | `helper_missing`, `no_answer`, `refused` or `still_running`. Always there in `APP_LIMIT_NOT_ENFORCED`, and never in the other |
+| `problem` | `helper_missing`, `no_answer`, `refused`, `still_running` or `foreground_unknown`. Always there in `APP_LIMIT_NOT_ENFORCED`, and never in the other |
 
 A report that does not fit its kind counts as unreadable. The server says that it reads these reports with
 `reads_limit_reports` in every heartbeat response. A client must send none before that, for the reason given under

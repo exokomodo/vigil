@@ -2,7 +2,7 @@
 //!
 //! The helper has the right to end programs of other accounts, so it checks everything itself and does nothing that
 //! the order does not say. An order names one process by four facts, and all have to match what the kernel says. It has
-//! no field for a command, a signal or a path. Nothing sends orders yet (#262).
+//! no field for a command, a signal or a path. The daemon only asks for the self-test yet (#262).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -173,7 +173,8 @@ impl CloseOrder {
 
 /// Whether an account number can be one of a person. Numbers below 1000 are for the system. Those from 60514 to 65535
 /// are for sign-in screens, for services with an account of their own, and for `nobody`, as systemd divides them.
-const fn is_account_of_a_person(uid: u32) -> bool {
+#[must_use]
+pub const fn is_account_of_a_person(uid: u32) -> bool {
     matches!(uid, 1000..=60_513 | 65_536..=0xFFFF_FFFE)
 }
 

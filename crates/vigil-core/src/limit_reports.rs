@@ -14,8 +14,10 @@ pub enum LimitProblemReason {
     NoAnswer,
     /// It refused.
     Refused,
-    /// It tried, and the app still runs.
+    /// The app still runs, because it could not be ended or nothing tried to.
     StillRunning,
+    /// The device has not been able to tell for a while which app is in front.
+    ForegroundUnknown,
 }
 
 /// The metadata of `APP_LIMIT_NOT_ENFORCED` and `APP_LIMITS_ENFORCED`. It has no field for an app.

@@ -12,8 +12,8 @@ use clap::{Parser, Subcommand};
 use tokio::sync::watch;
 use tokio::task::JoinSet;
 use vigil_core::{
-    MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier, ReleaseKeyHolders,
-    next_heartbeat_wait, refuse_unlisted_sites, render_mobileconfig,
+    LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle, ProtectionTier,
+    ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites, render_mobileconfig,
 };
 #[cfg(unix)]
 use vigil_daemon::browser_link;
@@ -238,6 +238,10 @@ enum Commands {
         /// Socket for `vigil-daemon usage-today`.
         #[arg(long, default_value = DEFAULT_USAGE_SOCKET)]
         usage_socket: PathBuf,
+
+        /// Socket of `vigil-closer`, the helper that can end a program.
+        #[arg(long, default_value = "/run/vigil-closer.sock")]
+        closer_socket: PathBuf,
 
         /// Longest time between heartbeats in seconds. A policy that asks for more of them wins.
         #[arg(long, default_value_t = 900)]
@@ -486,6 +490,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
             foreground_socket,
             usage_account,
             usage_socket,
+            closer_socket,
             heartbeat_secs,
         } => {
             let pinned_mod_pk = ModeratorPublicKey::from_base64url(&moderator_pk)
@@ -529,6 +534,7 @@ async fn execute(cli: Cli) -> Result<ExitCode, String> {
                     .or_else(|| std::env::var("VIGIL_USAGE_ACCOUNT").ok())
                     .filter(|name| !name.is_empty()),
                 usage_socket,
+                closer_socket,
                 heartbeat_interval: Duration::from_secs(heartbeat_secs.max(10)),
             })
             .await
@@ -603,6 +609,30 @@ enum Ended {
     Stopped,
 }
 
+/// The question to the helper that ends programs whether it works. It is asked beside everything else, because the
+/// answer may take a while.
+struct CloserTest {
+    socket: PathBuf,
+    open: JoinSet<Result<(), LimitProblemReason>>,
+}
+
+impl CloserTest {
+    fn new(socket: PathBuf) -> Self {
+        let open = JoinSet::new();
+        Self { socket, open }
+    }
+
+    /// Tell the agent the answer if there is one, and ask again if it is time to.
+    fn continue_with(&mut self, agent: &mut DaemonAgent) {
+        if let Some(answer) = self.open.try_join_next() {
+            agent.note_closer_test(answer.unwrap_or(Err(LimitProblemReason::NoAnswer)));
+        }
+        if self.open.is_empty() && agent.is_closer_test_due() {
+            self.open.spawn(test_closer(self.socket.clone()));
+        }
+    }
+}
+
 struct RunOptions {
     enroll: EnrollOptions,
     dns_bind: SocketAddr,
@@ -614,6 +644,7 @@ struct RunOptions {
     foreground_socket: Option<PathBuf>,
     usage_account: Option<String>,
     usage_socket: PathBuf,
+    closer_socket: PathBuf,
     heartbeat_interval: Duration,
 }
 
@@ -672,6 +703,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let mut checkpoints = tokio::time::interval(CHECKPOINT_INTERVAL);
     let mut next_heartbeat = tokio::time::Instant::now();
     let mut failures = 0u32;
+    let mut closer = CloserTest::new(options.closer_socket);
     loop {
         tokio::select! {
             () = &mut stop => break,
@@ -681,6 +713,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 if let Some((today, _)) = &usage_link {
                     today.send_replace(agent.usage_today(utc_offset_min, uptime, unix_now()));
                 }
+                closer.continue_with(&mut agent);
                 continue;
             }
             () = tokio::time::sleep_until(next_heartbeat) => {}
@@ -719,6 +752,16 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     agent.stop();
     tracing::info!("stopping; the state is saved");
     Ok(Ended::Stopped)
+}
+
+#[cfg(unix)]
+async fn test_closer(socket: PathBuf) -> Result<(), LimitProblemReason> {
+    vigil_daemon::closer_link::self_test(&socket).await
+}
+
+#[cfg(not(unix))]
+async fn test_closer(_: PathBuf) -> Result<(), LimitProblemReason> {
+    std::future::ready(Err(LimitProblemReason::HelperMissing)).await
 }
 
 fn log_heartbeat(report: &HeartbeatTickReport) {

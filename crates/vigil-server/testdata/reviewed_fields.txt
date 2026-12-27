@@ -531,6 +531,9 @@ field KeywordsConfig.url_path_deny: Vec<String>
 field LimitEnforcement.device_id: String
 field LimitSchedule.block_end_local: String
 field LimitSchedule.block_start_local: String
+field LimitWatch.denied: BTreeSet<String>
+field LimitWatch.ran_past: BTreeSet<String>
+field LimitWatch.test: Option<HelperTest>
 field ListAppsToCheckResponse.names: BTreeSet<String>
 field ListSource.blocks_ordinary_sites: Vec<String>
 field ListSource.categories: Vec<String>

@@ -86,7 +86,7 @@ pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use close_order::{
     CLOSER_VERSION, CloseOrder, CloserAnswer, CloserMessage, CloserRefusal, CloserRequest,
-    MAX_CLOSER_REQUEST_BYTES, ObservedProcess,
+    MAX_CLOSER_REQUEST_BYTES, ObservedProcess, is_account_of_a_person,
 };
 pub use content::{
     Confidence, ContentAction, ContentAnalysisState, ContentCategory, ContentFinding,

@@ -256,11 +256,12 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
 - A [usage](./protocol.md#usage) sampler (`usage.rs`). Every 15 seconds it asks `loginctl` for the session at
-  `seat0`, and for an X11 session asks `xprop` for the process and the class of the focused window and reads the
-  name of the process from `/proc`. It never reads a window title. `identify_app` in `vigil-core` goes by the class
-  instead of the process if the policy names it, or if it is a known browser. Time while the session is idle or locked, or nobody is signed in,
+  `seat0`, and for an X11 session asks `xprop` for the focused window and its class, asks the X server
+  which process the window belongs to (`x_server.rs`), and reads the name of that process from `/proc`. Only if the X server does
+  not say it, the window's own word counts, and then only for a process of the account whose session it is. It never reads a window title. `identify_app` in `vigil-core` goes by the class
+  instead of the process if the policy names it, or if it is a known browser. Time while the session is idle or locked, or nobody is signed in, as at the sign-in screen,
   counts for nothing. A session that says it is idle or locked is so only once the X server has had no input for a
-  minute (`x_idle.rs`). If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
+  minute. If the X server does not say, the foreground is unknown. The X server has to let the `_vigil` user connect, for example after
   `xhost +si:localuser:_vigil`. Otherwise the foreground is unknown, and the usage report only says for how long. `UsageAggregator` in `vigil-core` sorts apps into categories, reports password managers,
   banking and health apps as `vigil.sensitive` with their category only, and could move browser time to websites. No
   client names a website: the names stay in the browser until the operator cannot read usage (#38).
@@ -324,6 +325,19 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
 **App limits.** Each sample also drives the app sessions (`app_sessions.rs`) that `app_limits.rs` holds against
 `apps.limits` and the curfews. Limits are measured and reported, not enforced.
 
+If the policy has a strict limit or a curfew, the daemon tells the ally [why it is not
+enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`). It never says that one is, because nothing
+closes apps yet (#262):
+
+- **`helper_missing`, `no_answer` or `refused`** if [the helper](#the-helper-that-ends-programs) failed its self-test. The daemon asks
+  for one at the start, for each new policy and once an hour, or five minutes after a failure.
+- **`foreground_unknown`** if the daemon has not been able to read for more than five minutes what is in front. An idle or
+  locked session and the sign-in screen count as read. A helper that works does not hide this.
+- **`still_running`** with the ID of the limit if two samples in a row find an app in use past its budget or in its curfew. The
+  opens and the cool-down are left out, because every return to a window counts as an open.
+- Each problem is reported once for each policy, also after a restart. The console shows the latest report, so a problem
+  that lasts is told again when a later one has ended. When the last one has ended, the console goes on showing it.
+
 - A session starts when a sample finds the app in the foreground, and ends when one finds another app, no app, an
   idle or locked session, or nobody signed in. It then ended when the app was last seen, and the cool-down counts from
   there. Every return to an app is therefore an open, also after a short look at another window. A visit that falls
@@ -382,7 +396,7 @@ the limit events.
 ### The helper that ends programs
 
 `vigil-closer` can end one program of a person when the daemon orders it. **Nothing orders it yet, so no app closes**
-(#262). The package installs it, so that the part with this right can be looked at and tested by itself.
+(#262). The daemon only asks it for the self-test below, and [tells the ally](#linux) if that fails.
 
 - **One right.** The [unit](../../crates/vigil-daemon/templates/vigil-closer@.service) gives it `CAP_KILL`, with which it can
   send signals to programs of other accounts. It has no network and an account that exists only while it runs, and it reads
