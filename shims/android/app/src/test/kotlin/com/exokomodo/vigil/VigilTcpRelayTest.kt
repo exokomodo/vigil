@@ -149,7 +149,8 @@ class VigilTcpRelayTest {
             ),
             snapshot = VigilRuntimeState::snapshot,
             toApps = { packet, length -> toApp += packet.copyOf(length) },
-            onTrouble = { trouble += it },
+            onError = { trouble += it },
+            onLimit = { trouble += it },
             mtu = MTU,
         )
         VigilRuntimeState.onChange = relay::recheck
@@ -263,6 +264,17 @@ class VigilTcpRelayTest {
         greet("denied.test").run { until { reset } }
         assertEquals(listOf("gr_once", "gr_once"), begun)
         assertBlocked(0)
+    }
+
+    @Test
+    fun anErrorInsideIsToldApartFromALimit() {
+        val before = VigilRelayStatus(open = 3, overLimit = 1, undecided = 1, restarts = 1)
+        val limits = before.copy(overLimit = 3, undecided = 2)
+        assertEquals("2 over the limit, 1 without a decision in time", limits.limitsSince(before))
+        assertEquals(null, limits.errorsSince(before))
+        val restarted = before.copy(open = 0, restarts = 2)
+        assertEquals(null, restarted.limitsSince(before))
+        assertEquals("the TCP relay restarted after errors inside: 1", restarted.errorsSince(before))
     }
 
     @Test

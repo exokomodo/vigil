@@ -19,8 +19,10 @@ internal class VigilTcpRelay(
     private val snapshot: () -> VigilRuntimeState.Snapshot?,
     /** Gives a packet to the apps: the first so many bytes of an array that is used again. */
     private val toApps: (ByteArray, Int) -> Unit,
-    /** Is told of trouble that lets nothing out, such as connections over the limit. It can happen often. */
-    private val onTrouble: (what: String) -> Unit,
+    /** Is told of an error, after which connections were refused or ended. It can happen often. */
+    private val onError: (what: String) -> Unit,
+    /** Is told of connections that were refused because of a limit. It can happen often. */
+    private val onLimit: (what: String) -> Unit,
     mtu: Int,
 ) : Closeable {
     private val id = VigilNative.startRelay(mtu)
@@ -70,7 +72,10 @@ internal class VigilTcpRelay(
         while (open.get()) {
             guarded {
                 VigilNative.nextRelayQuestion(id, WAIT_MS)?.let(::answer)
-                before = status().also { it.troubleSince(before)?.let(onTrouble) }
+                val now = status()
+                now.limitsSince(before)?.let(onLimit)
+                now.errorsSince(before)?.let(onError)
+                before = now
             }
         }
     }
@@ -91,7 +96,7 @@ internal class VigilTcpRelay(
             work()
         } catch (problem: Exception) {
             if (!open.get()) return
-            onTrouble(problem.javaClass.simpleName)
+            onError((problem as? VigilRefusal)?.message ?: problem.javaClass.simpleName)
             Thread.sleep(PAUSE_MS)
         }
     }
@@ -111,12 +116,15 @@ internal data class VigilRelayStatus(
     val undecided: Long = 0,
     val restarts: Long = 0,
 ) {
-    /** What went wrong since [before], or `null`. */
-    fun troubleSince(before: VigilRelayStatus): String? = listOf(
+    /** What was refused because of a limit since [before], or `null`. */
+    fun limitsSince(before: VigilRelayStatus): String? = listOf(
         "over the limit" to overLimit - before.overLimit,
         "without a decision in time" to undecided - before.undecided,
-        "errors inside" to restarts - before.restarts,
     ).filter { (_, count) -> count > 0 }
         .joinToString { (what, count) -> "$count $what" }
         .ifEmpty { null }
+
+    /** The errors inside since [before], each of which ended all connections, or `null`. */
+    fun errorsSince(before: VigilRelayStatus): String? =
+        (restarts - before.restarts).takeIf { it > 0 }?.let { "the TCP relay restarted after errors inside: $it" }
 }

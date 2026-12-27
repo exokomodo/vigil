@@ -22,16 +22,22 @@ use vigil_core::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greet
 pub struct Outside {
     /// Opens a connection without waiting for it.
     pub connect: Box<dyn Fn(SocketAddr) -> io::Result<TcpStream> + Send>,
-    /// Whether the network has a way to this address.
-    pub has_route: fn(SocketAddr) -> bool,
+    /// The phone's own address on the way to this one, or `None` if the network has no way there.
+    pub way_to: fn(SocketAddr) -> Option<IpAddr>,
 }
 
 impl Outside {
     pub fn real() -> Self {
         Self {
             connect: Box::new(TcpStream::connect),
-            has_route,
+            way_to,
         }
+    }
+
+    /// Whether a connection of the relay would leave the phone. The apps' own address is that of the tunnel, so a way
+    /// from there leads back into it.
+    fn leads_out(&self, ends: Ends) -> bool {
+        (self.way_to)(ends.destination).is_some_and(|from| from != ends.app.ip())
     }
 }
 
@@ -259,7 +265,7 @@ impl Engine {
             return None;
         }
         // The app would take the connection for made and not try its other addresses.
-        if step == FirstStep::ReadGreeting && !(self.outside.has_route)(ends.destination) {
+        if step == FirstStep::ReadGreeting && !self.outside.leads_out(ends) {
             return None;
         }
         if self.connections.len() >= self.limits.connections {
@@ -463,6 +469,9 @@ impl Connection {
     }
 
     fn connect_to_server(&mut self, id: usize, outside: &Outside, poll: &Poll) -> io::Result<()> {
+        if !outside.leads_out(self.ends) {
+            return Err(ErrorKind::NetworkUnreachable.into());
+        }
         let mut server = (outside.connect)(self.ends.destination)?;
         poll.registry().register(
             &mut server,
@@ -613,8 +622,8 @@ fn retry<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     }
 }
 
-/// Whether the network has a way to this address. Asks the system and sends nothing.
-fn has_route(destination: SocketAddr) -> bool {
+/// The address that a connection to `destination` would come from. Asks the system and sends nothing.
+fn way_to(destination: SocketAddr) -> Option<IpAddr> {
     let any: SocketAddr = if destination.is_ipv4() {
         (Ipv4Addr::UNSPECIFIED, 0).into()
     } else {
@@ -624,7 +633,8 @@ fn has_route(destination: SocketAddr) -> bool {
         socket.connect(destination)?;
         socket.local_addr()
     });
-    from.is_ok_and(|from| leads_there(from.ip(), destination.ip()))
+    let from = from.ok()?.ip();
+    leads_there(from, destination.ip()).then_some(from)
 }
 
 /// Whether answers from `destination` can find `from`. A network without IPv6 to the internet can still give the phone

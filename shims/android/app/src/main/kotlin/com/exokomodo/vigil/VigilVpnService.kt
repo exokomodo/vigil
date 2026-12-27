@@ -169,15 +169,15 @@ internal object VigilUpstreamFailureReporter {
 }
 
 /**
- * Notes in the system log that the TCP relay refused connections because of a limit or an error. Rate-bounded by
- * [VigilReportLimiter]. It has numbers only, and nothing got out that should not.
+ * Notes in the system log that the TCP relay refused connections because of a limit. Rate-bounded by
+ * [VigilReportLimiter]. It has numbers only. It is no event, because any app that opens many connections causes it.
  */
-internal object VigilRelayTroubleReporter {
-    private val limiter = VigilReportLimiter<Unit, Unit> { _, _, times, trouble ->
-        Log.w("VigilTcp", "refused connections: $trouble (times since the last report: $times)")
+internal object VigilRelayLimitReporter {
+    private val limiter = VigilReportLimiter<Unit, Unit> { _, _, times, refused ->
+        Log.w("VigilTcp", "refused connections: $refused (times since the last report: $times)")
     }
 
-    fun report(trouble: String) = limiter.report(Unit, Unit, trouble)
+    fun report(refused: String) = limiter.report(Unit, Unit, refused)
 }
 
 /** Follows the network that carries the tunnel: the best one with internet that is not a VPN. */
@@ -291,7 +291,7 @@ class VigilVpnService : VpnService() {
             .setBlocking(true)
 
         // Exclude Vigil's own control-plane sockets from looping back into the TUN.
-        runCatching { builder.addDisallowedApplication(packageName) }
+        val staysOutside = runCatching { builder.addDisallowedApplication(packageName) }.isSuccess
 
         val pfd = runCatching { builder.establish() }.getOrNull() ?: run {
             running.set(false)
@@ -309,7 +309,12 @@ class VigilVpnService : VpnService() {
         val network = VigilUnderlyingNetwork(this).also { underlying = it }
         dns = VigilDnsForwarder(decisions, ::snapshot, network::path, dnsHealth, VigilUpstreamFailureReporter::report)
 
-        tcp = startTcpRelay(pfd)
+        // Otherwise its connections would come back in here.
+        if (staysOutside) {
+            tcp = startTcpRelay(pfd)
+        } else {
+            VigilFfiErrorReporter.report(this, VigilFfiOperation.TCP_RELAY, "Vigil's own traffic goes into the tunnel")
+        }
         VigilRuntimeState.onChange = { tcp?.recheck() }
 
         readerThread = Thread({ pumpTunPackets(pfd) }, "vigil-tun-reader").apply {
@@ -326,7 +331,8 @@ class VigilVpnService : VpnService() {
                 decisions = decisions,
                 snapshot = ::snapshot,
                 toApps = { packet, length -> output.write(packet, 0, length) },
-                onTrouble = VigilRelayTroubleReporter::report,
+                onError = { VigilFfiErrorReporter.report(this, VigilFfiOperation.TCP_RELAY, it) },
+                onLimit = VigilRelayLimitReporter::report,
                 mtu = MTU,
             )
         } catch (problem: Exception) {
