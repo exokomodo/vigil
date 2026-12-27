@@ -536,7 +536,7 @@ impl DaemonAgent {
         agent.unreadable_grants = state.unreadable_grants;
         agent.refused_releases = state.refused_releases;
         agent.refused_policy = state.refused_policy;
-        agent.use_reports = state.use_reports;
+        agent.use_reports = state.grant_reports.unwrap_or_default();
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
@@ -1024,7 +1024,7 @@ impl DaemonAgent {
         state.unreadable_grants.clone_from(&self.unreadable_grants);
         state.refused_releases.clone_from(&self.refused_releases);
         state.refused_policy.clone_from(&self.refused_policy);
-        state.use_reports.clone_from(&self.use_reports);
+        state.grant_reports = Some(self.use_reports.clone());
         state.last_heartbeat_ack_at = self.last_heartbeat_ack_at;
         state.app_limits.clone_from(&self.app_limits);
         state.usage.clone_from(&self.usage);
@@ -1997,10 +1997,10 @@ impl DaemonAgent {
         // Saved before it is used, so that a restart never uses it a second time.
         self.heartbeat_seq = seq;
         self.write_journal(monotonic_secs, wall_unix_ts);
+        let one_use_grants = self.grant_uses_to_send();
         self.save(false);
         let records_sent = self.has_measurements();
         let usage = self.usage_to_send(wall_unix_ts);
-        let one_use_grants = self.grant_uses_to_send();
 
         let payload = HeartbeatPayload {
             device_id: self.device_id.clone(),
@@ -2152,8 +2152,10 @@ impl DaemonAgent {
     }
 
     /// The grants for one use, and when the use of each ends, if the server reads that.
-    fn grant_uses_to_send(&self) -> Option<BTreeMap<String, Option<u64>>> {
-        let uses = self.dns_proxy.grant_ledger().uses();
+    fn grant_uses_to_send(&mut self) -> Option<BTreeMap<String, Option<u64>>> {
+        let ledger = self.dns_proxy.grant_ledger();
+        self.use_reports.doubt(&ledger.not_saved());
+        let uses = ledger.uses();
         let report = self.use_reports.to_send(&uses.borrow());
         report.filter(|_| self.server_reads_grant_uses)
     }

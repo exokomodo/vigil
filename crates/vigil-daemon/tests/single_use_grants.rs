@@ -338,10 +338,8 @@ async fn an_unused_grant_is_reported_until_the_server_heard_of_it_after_its_end(
     let failed = agent.send_heartbeat(UPTIME + 700, T0 + 700).await;
     failed.expect_err("offline");
     drop(agent);
-    assert_eq!(
-        vigil_state(tmp.path())["use_reports"],
-        serde_json::json!({ "grt_once": expires_at })
-    );
+    let held = &vigil_state(tmp.path())["grant_reports"]["grants"];
+    assert_eq!(held["grt_once"]["expires_at"], expires_at);
     world.set_link(Link::Up).await;
     let restarted = world.restart(tmp.path(), T0 + 800).await;
     let mut agent = restarted.expect("restart");
@@ -353,10 +351,8 @@ async fn an_unused_grant_is_reported_until_the_server_heard_of_it_after_its_end(
     );
     beat(&world, &mut agent, 70, T0 + 870).await;
     assert_eq!(reported(&world), Some((T0 + 870, None)));
-    assert_eq!(
-        vigil_state(tmp.path())["use_reports"],
-        serde_json::json!({})
-    );
+    let held = &vigil_state(tmp.path())["grant_reports"]["grants"];
+    assert_eq!(*held, serde_json::json!({}));
     beat(&world, &mut agent, 130, T0 + 930).await;
     assert_eq!(reported(&world), Some((T0 + 870, None)), "no longer named");
 }
@@ -380,4 +376,86 @@ async fn an_older_server_is_not_told_about_uses_and_still_accepts_every_heartbea
     beat(&world, &mut agent, UPTIME + 250, T0 + 250).await;
     let end = Some(T0 + 10 + HOUR);
     assert_eq!(reported(&world), Some((T0 + 250, end)));
+}
+
+#[tokio::test]
+async fn a_server_that_was_downgraded_gets_the_field_at_most_once_more() {
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = blocking_daemon(&world, tmp.path()).await;
+    approve(&world, &agent, T0 + 5 * HOUR);
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    assert_eq!(reported(&world), Some((T0 + 70, None)));
+
+    world.set_link(Link::HidesGrantUses).await;
+    for passed in [130, 190, 250] {
+        world.clock.set(T0 + passed);
+        // It does not matter here whether the daemon takes the answer of such a server.
+        let _ = agent.send_heartbeat(UPTIME + passed, T0 + passed).await;
+        assert_eq!(reported(&world), Some((T0 + 130, None)));
+    }
+}
+
+#[tokio::test]
+async fn a_use_that_a_browser_began_and_that_was_not_saved_is_not_reported_as_unused() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = blocking_daemon(&world, tmp.path()).await;
+    approve(&world, &agent, T0 + 5 * HOUR);
+    beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+
+    let blocker = tmp.path().join("state.json.tmp");
+    std::fs::create_dir(&blocker).expect("block the file");
+    let end = T0 + 600;
+    assert!(!agent.dns_proxy().begun_in_browser("grt_once", end));
+    std::fs::remove_dir(&blocker).expect("unblock");
+    beat(&world, &mut agent, UPTIME + 70, T0 + 70).await;
+    assert_eq!(reported(&world), None);
+
+    drop(agent);
+    let restarted = world.restart(tmp.path(), T0 + 80).await;
+    let mut agent = restarted.expect("restart");
+    beat(&world, &mut agent, 10, T0 + 90).await;
+    beat(&world, &mut agent, 70, T0 + 150).await;
+    assert_eq!(reported(&world), None, "also after a restart");
+
+    // The browser says it again.
+    assert!(agent.dns_proxy().begun_in_browser("grt_once", end));
+    beat(&world, &mut agent, 130, T0 + 210).await;
+    assert_eq!(reported(&world), Some((T0 + 210, Some(end))));
+}
+
+#[tokio::test]
+async fn a_grant_from_before_an_upgrade_is_not_reported_as_unused() {
+    // What earlier daemons kept: neither uses nor reports, uses only, or both with the reports in another shape.
+    let kept: [&[&str]; 3] = [&[], &["grant_uses"], &["grant_uses", "use_reports"]];
+    for kept in kept {
+        let world = World::new().await;
+        let tmp = tempfile::tempdir().expect("tempdir");
+        let mut agent = blocking_daemon(&world, tmp.path()).await;
+        approve(&world, &agent, T0 + 5 * HOUR);
+        beat(&world, &mut agent, UPTIME + 10, T0 + 10).await;
+        drop(agent);
+        let mut state = vigil_state(tmp.path());
+        let fields = state.as_object_mut().expect("object");
+        fields.remove("grant_reports").expect("the reports");
+        let old_shape = serde_json::json!({ "grt_once": T0 + 5 * HOUR });
+        fields.insert("use_reports".to_owned(), old_shape);
+        for field in ["grant_uses", "use_reports"] {
+            if !kept.contains(&field) {
+                fields.remove(field).expect(field);
+            }
+        }
+        std::fs::write(tmp.path().join("state.json"), state.to_string()).expect("write");
+
+        let restarted = world.restart(tmp.path(), T0 + 20).await;
+        let mut agent = restarted.expect("restart");
+        beat(&world, &mut agent, 10, T0 + 30).await;
+        beat(&world, &mut agent, 70, T0 + 90).await;
+        assert_eq!(reported(&world), None, "{kept:?}");
+        assert!(opens(&agent, SITE).await);
+        beat(&world, &mut agent, 130, T0 + 150).await;
+        assert_eq!(reported(&world), Some((T0 + 150, Some(T0 + 90 + HOUR))));
+    }
 }

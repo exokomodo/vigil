@@ -1,5 +1,6 @@
 //! Begins and ends the uses of single-use grants, and saves each one before it takes effect.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex, Weak};
 
 use tokio::sync::watch;
@@ -15,6 +16,8 @@ pub struct GrantLedger {
     store: Mutex<Option<Weak<StateStore>>>,
     /// Changed only while `store` is held.
     uses: watch::Sender<GrantUses>,
+    /// The grants whose use began in a browser and could not be saved, by ID.
+    not_saved: Mutex<BTreeSet<String>>,
 }
 
 impl GrantLedger {
@@ -65,7 +68,21 @@ impl GrantLedger {
         let store = self.store.lock().expect("grant ledger lock");
         let mut uses = self.uses.borrow().clone();
         uses.begun_elsewhere(grant, ends_at, now);
-        *self.uses.borrow() == uses || self.record(store.as_ref(), uses)
+        let saved = *self.uses.borrow() == uses || self.record(store.as_ref(), uses);
+        let mut not_saved = self.not_saved.lock().expect("grant ledger lock");
+        if saved {
+            not_saved.remove(&grant.grant_id);
+        } else {
+            not_saved.insert(grant.grant_id.clone());
+        }
+        saved
+    }
+
+    /// The grants of which this record does not say that their use has begun, although it has.
+    #[must_use]
+    #[allow(clippy::missing_panics_doc)]
+    pub fn not_saved(&self) -> BTreeSet<String> {
+        self.not_saved.lock().expect("grant ledger lock").clone()
     }
 
     /// Save `uses` to `store`, which the caller has locked, and then use them. Returns whether that worked.

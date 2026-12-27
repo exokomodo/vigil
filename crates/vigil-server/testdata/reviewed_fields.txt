@@ -1135,7 +1135,7 @@ field UsageSummary.user_id: String
 field UsageTotal.app_category: String
 field UsageTotal.day: String
 field UsageTotal.device_id: String
-field UseReports.0: BTreeMap<String, u64>
+field UseReports.grants: BTreeMap<String, ReportedGrant>
 field UserAccessRequestReq.device_id: String
 field UserAccessRequestReq.domain: String
 field UserAccessRequestReq.user_reason: String
