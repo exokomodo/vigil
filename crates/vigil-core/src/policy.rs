@@ -171,7 +171,7 @@ pub struct SafeSearchConfig {
     #[serde(skip_serializing_if = "is_false")]
     pub block_video_search: bool,
     /// Whether to hide pictures on sites that are neither known nor approved, and to keep text and links. Left out when
-    /// off, in the same way. No client follows it yet.
+    /// off, in the same way. Only the browser extension does it, connected to the Linux daemon.
     #[serde(skip_serializing_if = "is_false")]
     pub hide_unknown_site_images: bool,
     /// SHA-256 digest of the list of known sites for `hide_unknown_site_images`, if the policy has no `unlisted_sites`,

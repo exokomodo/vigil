@@ -217,7 +217,9 @@ fn picture_warnings(policy: &PolicyBundle) -> Vec<String> {
             "this policy hides pictures on every site {sites}. Text and links stay. Tell the person whose devices these \
              are before you sign it"
         ),
-        "no Vigil client follows safesearch.hide_unknown_site_images yet, so signing it hides nothing today".to_owned(),
+        "only Vigil's browser extension hides these pictures, in a browser that is connected to the Linux daemon. Update \
+         both first, because older ones ignore the rule"
+            .to_owned(),
     ]
 }
 

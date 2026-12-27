@@ -19,10 +19,17 @@ export function newSigner() {
     publicKey: rawKey.toString("base64url"),
     signGrantText: (payload_jcs) => signEnvelope("grant", payload_jcs),
     /** Signs what the extension reads of a policy. A real one has more. */
-    signRules: ({ version = 1, user_id = "usr_test", interrupts, ...safesearch }, excluded_sites) =>
+    signRules: ({ version = 1, user_id = "usr_test", interrupts, domains, ...safesearch }, excluded_sites) =>
       signEnvelope(
         "policy",
-        JSON.stringify({ interrupts, local_ai: { excluded_sites }, policy_version: version, safesearch, user_id }),
+        JSON.stringify({
+          domains,
+          interrupts,
+          local_ai: { excluded_sites },
+          policy_version: version,
+          safesearch,
+          user_id,
+        }),
       ),
     /** A policy that blocks every site that nobody listed. Only `v2` is right for it. */
     signListed: ({ version = 1, format = "v2", ...safesearch } = {}) =>

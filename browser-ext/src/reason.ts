@@ -2,6 +2,7 @@
 //
 // Why a page was blocked, in the words that `blocked.html` shows.
 
+import type { PictureHost } from "./daemon-link.js";
 import type { UrlEvaluationResult } from "./filter.js";
 import type { MediaSearchBlock } from "./media-search.js";
 
@@ -42,4 +43,29 @@ const SENTENCES: Readonly<Record<BlockReason, string>> = {
 /** A sentence for `reason`, which comes from the address of the block page and can be anything. */
 export function describeReason(reason: string | null): string {
   return reason !== null && Object.hasOwn(SENTENCES, reason) ? SENTENCES[reason as BlockReason] : "Unknown";
+}
+
+/** Why the pictures of a document are hidden. `daemon_silent` if nobody could say what its website is. */
+export type HiddenPicturesReason = Exclude<PictureHost, "known" | "approved"> | "daemon_silent";
+
+/** What a page says about its pictures that are hidden: what, why, and what to do. */
+export interface PicturesNotice {
+  title: string;
+  text: string[];
+}
+
+/** The notice for a page at `host`. */
+export function describeHiddenPictures(host: string, reason: HiddenPicturesReason): PicturesNotice {
+  const why: Record<HiddenPicturesReason, string> = {
+    unknown: `${host} is not on the list of known websites, and your ally has not approved it.`,
+    list_missing:
+      "Vigil has no list of known websites to look in, so it hides pictures wherever your ally has not approved the website.",
+    daemon_silent:
+      "Vigil on this computer did not say whether this website is known. It may not be running, or it needs an update.",
+  };
+  const how =
+    reason === "daemon_silent"
+      ? "Load the page again in a minute. If this stays, tell your ally."
+      : `To see the pictures, ask your ally to approve ${host} in Vigil. Load the page again once they have.`;
+  return { title: "Vigil hides the pictures on this website", text: [why[reason], `${how} Text and links still work.`] };
 }

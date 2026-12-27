@@ -102,9 +102,9 @@ fields ignores them. Only the browser extension applies them, and it checks the 
 ### Hiding pictures on unknown sites
 
 Two optional fields in `safesearch` hide pictures on sites that nobody listed or approved, until the ally approves the
-site (#521). Text and links stay. **No client follows them yet**, so signing them hides nothing on a device. The Linux
-daemon already fetches the list and answers for it.
-`vigilctl sign-policy` and the console say so.
+site (#521). Text and links stay. Only [the browser
+extension](./platforms.md#hidden-pictures-on-unknown-sites) follows them, in a browser that is connected to the Linux
+daemon. `vigilctl sign-policy` and the console say so.
 
 | Field | Meaning | Without it |
 | --- | --- | --- |
@@ -143,7 +143,7 @@ Neither message is signed.
 A client older than the fields accepts the policy and ignores them, so pictures stay there. `strict` does not turn the
 switch on yet.
 
-**Upgrade order:** the server first, then the clients that will follow the fields, then `vigilctl`. A `vigilctl` from
+**Upgrade order:** the server first, then the Linux daemon and the extension, then `vigilctl`. A `vigilctl` from
 before the fields warns that it does not know them, and signs the policy without them. An older server stores the
 policy without checking them, does not ask for the list, and may delete the list later as unused.
 

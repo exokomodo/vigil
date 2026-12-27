@@ -10,3 +10,34 @@
 :root[data-vigil-hide-players] iframe:is([allowfullscreen], [allow*="fullscreen"], [allow*="autoplay"]) {
   visibility: hidden !important;
 }
+
+/*
+ * content.ts sets this attribute while nobody has said yet whether the site is known, and keeps it on an unknown one. The
+ * picture leaves its box and the box stays, so that links, buttons and the alternative text work as before.
+ */
+:root[data-vigil-unknown-site],
+:root[data-vigil-unknown-site] *,
+:root[data-vigil-unknown-site] *::before,
+:root[data-vigil-unknown-site] *::after {
+  background-image: none !important;
+  border-image-source: none !important;
+  list-style-image: none !important;
+  object-fit: none !important;
+  object-position: -999999px 0 !important;
+  object-view-box: none !important;
+}
+:root[data-vigil-unknown-site] :is(img, video, canvas, input[type="image"]) {
+  overflow: clip !important;
+  outline: 1px dashed #808080 !important;
+  outline-offset: -1px !important;
+}
+:root[data-vigil-unknown-site] :is(object, embed) {
+  overflow: clip !important;
+}
+/* These have no such box. */
+:root[data-vigil-unknown-site] :is(svg image, svg feImage, object[type^="image/"], embed[type^="image/"]),
+svg:root[data-vigil-unknown-site],
+svg:root[data-vigil-unknown-site] * {
+  opacity: 0 !important;
+  transition: none !important;
+}

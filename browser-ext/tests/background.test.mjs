@@ -408,7 +408,7 @@ test("an embedded frame is blocked on its own and leaves the tab alone", async (
   await browser.answer({});
   const check = (url) => browser.ask({ type: "vigil:check_document" }, { url });
 
-  assert.deepEqual(await check("https://embed.example.test/video"), { blockedUrl: null, hidePictures: false });
+  assert.deepEqual(await check("https://embed.example.test/video"), { blockedUrl: null, hidePictures: false, unknownSite: null });
   const { blockedUrl } = await check("https://embed.example.test/adult/video");
   assert.equal(new URL(blockedUrl).searchParams.get("reason"), "url_path_deny");
 
@@ -444,6 +444,7 @@ test("image search is blocked, and a page of results is told to hide its picture
   assert.deepEqual(await browser.ask({ type: "vigil:check_document" }, results), {
     blockedUrl: null,
     hidePictures: true,
+    unknownSite: null,
   });
 });
 
@@ -580,6 +581,7 @@ test("a pause opens everything, also image search", async () => {
   assert.deepEqual(await browser.ask({ type: "vigil:check_document" }, { url: results }), {
     blockedUrl: null,
     hidePictures: false,
+    unknownSite: null,
   });
 });
 
@@ -1032,11 +1034,11 @@ test("a page of search results does not use up a grant, and an image search does
   await sendUses(browser, {}, [search]);
   const results = "https://www.google.com/search?q=lighthouse";
   const look = () => browser.ask({ type: "vigil:check_document" }, { url: results });
-  assert.deepEqual(await look(), { blockedUrl: null, hidePictures: true });
+  assert.deepEqual(await look(), { blockedUrl: null, hidePictures: true, unknownSite: null });
   assert.equal(browser.local.vigil_grant_uses, undefined);
   assert.equal(await judge(browser, `${results}&udm=2`), null);
   assert.equal(browser.local.vigil_grant_uses.length, 1);
-  assert.deepEqual(await look(), { blockedUrl: null, hidePictures: false });
+  assert.deepEqual(await look(), { blockedUrl: null, hidePictures: false, unknownSite: null });
 });
 
 test("a single use does not outlast its grant", async () => {
@@ -1192,9 +1194,11 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
     // Recorded with whether the document was still hidden.
     toggleAttribute(name, on) {
       frame.attributes.push([name, on, style.has("visibility")]);
+      frame.marks[on ? "add" : "delete"](name);
     }
+    hasAttribute = (name) => frame.marks.has(name);
   }
-  const frame = { style, attributes: [], sent: [], replacedBy: null, onMessage: event(), runtime: {} };
+  const frame = { style, attributes: [], marks: new Set(), sent: [], replacedBy: null, onMessage: event(), runtime: {} };
   Object.assign(frame, {
     read: [],
     submitted: 0,
@@ -1308,15 +1312,19 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   const allowed = startDocument({ isTop });
   assert.equal(allowed.sent[0].message.type, "vigil:check_document");
   assert.equal(allowed.style.get("visibility"), "hidden");
-  allowed.sent[0].cb({ blockedUrl: null });
+  assert.deepEqual(allowed.attributes, [["data-vigil-unknown-site", true, true]]);
+  allowed.sent[0].cb({ blockedUrl: null, unknownSite: null });
   assert.equal(allowed.style.has("visibility"), false);
-  assert.deepEqual(allowed.attributes, [["data-vigil-hide-pictures", false, true]]);
+  assert.deepEqual(allowed.attributes.slice(1), [
+    ["data-vigil-hide-pictures", false, true],
+    ["data-vigil-unknown-site", false, true],
+  ]);
 
   const results = startDocument({ isTop });
   results.sent[0].cb({ blockedUrl: null, hidePictures: true });
-  assert.deepEqual(results.attributes, [["data-vigil-hide-pictures", true, true]]);
+  assert.deepEqual(results.attributes.at(-1), ["data-vigil-hide-pictures", true, true]);
   results.onMessage.fire({ type: "vigil:hide_pictures", hidePictures: false });
-  assert.deepEqual(results.attributes[1], ["data-vigil-hide-pictures", false, false]);
+  assert.deepEqual(results.attributes.at(-1), ["data-vigil-hide-pictures", false, false]);
   assert.equal(results.style.has("visibility"), false);
 
   allowed.onMessage.fire({ type: "vigil:block_frame", blockedUrl: "blocked" });
@@ -1331,6 +1339,18 @@ for (const isTop of [false, true]) test(`a document stays hidden until its addre
   const unanswered = startDocument({ isTop });
   unanswered.sent[0].cb(undefined);
   assert.equal(unanswered.style.get("visibility"), "hidden");
+  assert.ok(unanswered.marks.has("data-vigil-unknown-site"));
+});
+
+test("pictures stay hidden until an answer says that they stay, also if the page takes the mark away", () => {
+  for (const answer of [{ blockedUrl: null }, { blockedUrl: null, unknownSite: { title: "Hidden", text: [] } }]) {
+    const page = startDocument();
+    page.sent[0].cb(answer);
+    assert.equal(page.style.has("visibility"), false, "the text is shown");
+    page.marks.clear();
+    page.observers[0].look();
+    assert.deepEqual([...page.marks], ["data-vigil-unknown-site"]);
+  }
 });
 
 const askedForLabel = (page) => page.sent.filter(({ message }) => message.type === "vigil:check_label");
@@ -1338,7 +1358,7 @@ const askedForLabel = (page) => page.sent.filter(({ message }) => message.type =
 test("a page that labels itself as adult is hidden until it is judged", () => {
   for (const label of ["adult", " Adult ", "RTA-5042-1996-1400-1577-RTA", "rta-5042-1996-1400-1577-rta"]) {
     const page = startDocument();
-    page.sent[0].cb({ blockedUrl: null });
+    page.sent[0].cb({ blockedUrl: null, unknownSite: null });
     assert.equal(page.style.has("visibility"), false);
     assert.equal(askedForLabel(page).length, 0);
 
@@ -1359,7 +1379,7 @@ test("a page that labels itself as adult is hidden until it is judged", () => {
 test("a label that is there from the start is found too, and an exception shows the page", () => {
   for (const readyState of ["loading", "complete"]) {
     const page = startDocument({ readyState, labels: ["adult"] });
-    page.sent[0].cb({ blockedUrl: null });
+    page.sent[0].cb({ blockedUrl: null, unknownSite: null });
     assert.equal(page.style.get("visibility"), "hidden");
     askedForLabel(page)[0].cb({ blockedUrl: null });
     assert.equal(page.style.has("visibility"), false);
@@ -1370,7 +1390,7 @@ test("a label that is there from the start is found too, and an exception shows 
 test("any other rating is no label", () => {
   const labels = ["", "general", "safe for kids", "not adult", "adults", "14 years", null, "RTA", "adult".repeat(10_000)];
   const page = startDocument({ readyState: "complete", labels });
-  page.sent[0].cb({ blockedUrl: null });
+  page.sent[0].cb({ blockedUrl: null, unknownSite: null });
   assert.equal(askedForLabel(page).length, 0);
   assert.equal(page.style.has("visibility"), false);
 });
@@ -1379,7 +1399,7 @@ test("a page is watched only after it is allowed, and only when a search is off"
   const page = startDocument();
   const asked = () => page.sent.filter(({ message }) => message.type === "vigil:must_watch_pictures");
   assert.equal(asked().length, 0);
-  page.sent[0].cb({ blockedUrl: null });
+  page.sent[0].cb({ blockedUrl: null, unknownSite: null });
   assert.equal(asked().length, 1);
   asked()[0].cb({ watchPictures: false });
   asked()[0].cb(undefined);
@@ -1458,7 +1478,7 @@ function startEngine({ judgesTyping = true, ...options } = {}) {
   const page = startDocument({ isTop: true, readyState: "complete", ...options });
   return Object.assign(page, {
     show() {
-      page.sent[0].cb({ blockedUrl: null });
+      page.sent[0].cb({ blockedUrl: null, unknownSite: null });
       page.sent.find(({ message }) => message.type === "vigil:judges_typing")?.cb({ judgesTyping });
       return page;
     },
@@ -2089,4 +2109,136 @@ test("while the user is away, the idle state does not start a script that was st
   assert.ok(browserState.idleSecs > 1_000_000);
   chrome.runtime.onSuspendCanceled.fire();
   assert.equal(browserState.idleSecs, 60, "the script goes on");
+});
+
+const HIDING = { hide_unknown_site_images: true };
+/** What the daemon of these tests says about the pictures of a host. */
+const PICTURES = {
+  "www.known.test": "known",
+  "approved.test": "approved",
+  "unlisted.test": "unknown",
+  "192.0.2.1": "unknown",
+  "waiting.test": "list_missing",
+};
+
+/** A browser under a policy that hides pictures on unknown sites, with a daemon that says what `pictures` has. */
+async function startHiding({ pictures = PICTURES, policy = HIDING, message, ...options } = {}) {
+  const browser = await startBackground(options);
+  await browser.answer(KEYS);
+  const port = browser.ports.at(-1);
+  const { postMessage } = port;
+  port.postMessage = (sent) => {
+    postMessage(sent);
+    if (Object.hasOwn(pictures, sent.document)) {
+      setImmediate(() => port.onMessage.fire({ host: sent.document, pictures: pictures[sent.document] }));
+    }
+  };
+  await sendListed(browser, {
+    policy: ally.signRules(policy),
+    answers_hosts: undefined,
+    answers_pictures: true,
+    ...message,
+  });
+  return browser;
+}
+
+/** What the document at `url` is told to say about its hidden pictures, or null if they stay. */
+async function noticeOf(browser, url, { waits = false, ...message } = {}) {
+  const sender = { url, tab: { id: 7, url: SITE_PAGE } };
+  const answer = browser.ask({ type: "vigil:check_document", ...message }, sender);
+  if (waits) {
+    await settled();
+    browser.endWait();
+  }
+  const { blockedUrl, unknownSite } = await answer;
+  assert.equal(blockedUrl, null, "the page opens");
+  return unknownSite && [unknownSite.title, ...unknownSite.text].join(" ");
+}
+
+const askedForPictures = (browser) =>
+  browser.ports.flatMap(({ sent }) => sent.map(({ document }) => document).filter(Boolean));
+
+test("pictures stay on known and approved sites only, and the page is told why others have none", async () => {
+  const browser = await startHiding();
+  for (const embedded of [false, true]) {
+    for (const [url, expected] of [
+      [SITE_PAGE, null],
+      ["https://approved.test/a", null],
+      ["https://unlisted.test/a", /unlisted\.test is not on the list of known websites.*ask your ally to approve unlisted\.test/],
+      ["http://192.0.2.1:8080/", /192\.0\.2\.1 is not on the list/],
+      ["https://waiting.test/", /no list of known websites.*approve waiting\.test/],
+    ]) {
+      const notice = await noticeOf(browser, url, { embedded });
+      if (expected) assert.match(notice, expected);
+      else assert.equal(notice, null, url);
+    }
+  }
+  assert.ok(browser.ports[0].sent.some((sent) => sent.hides_pictures === true), "the daemon hears that it does");
+});
+
+test("without such a policy the daemon is asked about no pictures, and hears nothing about them", async () => {
+  const browser = await startHiding({ policy: { block_image_search: true } });
+  assert.equal(await noticeOf(browser, "https://unlisted.test/"), null);
+  assert.deepEqual(askedForPictures(browser), []);
+  assert.ok(!browser.ports[0].sent.some((sent) => "hides_pictures" in sent));
+  // The daemon hears of a change, and then not again.
+  for (const version of [2, 2, 3]) {
+    const policy = ally.signRules({ version, hide_unknown_site_images: version === 2 });
+    await sendListed(browser, { policy, answers_pictures: true });
+  }
+  const said = browser.ports[0].sent.filter((sent) => "hides_pictures" in sent);
+  assert.deepEqual(said, [{ hides_pictures: true }, { hides_pictures: false }]);
+});
+
+test("pictures are hidden when the daemon is old, silent, gone, or says something else", async () => {
+  const unlisted = "https://unlisted.test/";
+  const old = await startHiding({ message: { answers_pictures: undefined } });
+  assert.match(await noticeOf(old, SITE_PAGE), /did not say whether this website is known/);
+  assert.deepEqual(old.ports[0].sent.filter((sent) => !("front" in sent)), [], "an old daemon would end the connection");
+
+  const silent = await startHiding({ pictures: {} });
+  assert.match(await noticeOf(silent, SITE_PAGE, { waits: true }), /did not say/);
+  silent.ports[0].onDisconnect.fire();
+  assert.match(await noticeOf(silent, unlisted, { waits: true }), /did not say/);
+
+  for (const said of [null, "", "Known", true, ["known"], "added_later"]) {
+    const browser = await startHiding({ pictures: { "www.known.test": said } });
+    assert.match(await noticeOf(browser, SITE_PAGE), /did not say/, String(said));
+  }
+  // An answer to the other question is none to this one.
+  const mixed = await startHiding({ pictures: {} });
+  const waiting = noticeOf(mixed, SITE_PAGE, { waits: true });
+  mixed.ports[0].onMessage.fire({ host: "www.known.test", page: "site" });
+  assert.match(await waiting, /did not say/);
+});
+
+test("places to get help and what the ally approved keep their pictures without a daemon, also after a restart", async () => {
+  const policy = { ...HIDING, domains: { allow: ["approved.test", "*.wide.test"] } };
+  const { local } = await startHiding({ policy });
+  const browser = await startBackground({ local });
+  await browser.answer(KEYS);
+  for (const [url, isHidden] of [
+    ["https://988lifeline.org/", false],
+    ["https://approved.test/", false],
+    ["https://a.wide.test/", false],
+    ["https://www.approved.test/", true],
+    [SITE_PAGE, true],
+  ]) {
+    assert.equal((await noticeOf(browser, url, { waits: true })) !== null, isHidden, url);
+  }
+});
+
+test("a site that the ally allows for a while keeps its pictures", async () => {
+  const allow = signedGrant({ type: "allow_domain", value: "unlisted.test" });
+  const browser = await startHiding({ message: { grants: [allow] } });
+  assert.equal(await noticeOf(browser, "https://unlisted.test/"), null);
+  assert.notEqual(await noticeOf(browser, "http://192.0.2.1/"), null);
+});
+
+test("rules from before the extension could hide pictures get that from the same version", async () => {
+  const first = await startHiding();
+  const { hide_unknown_site_images, approved_sites, ...older } = first.local.vigil_signed_rules;
+  assert.deepEqual([hide_unknown_site_images, approved_sites], [true, []]);
+  const browser = await startHiding({ local: { vigil_signed_rules: older } });
+  assert.notEqual(await noticeOf(browser, "https://unlisted.test/"), null);
 });

@@ -1,7 +1,8 @@
 //! Hiding pictures on sites that are neither known nor approved: which list of known sites a policy names for it, and
 //! which sites keep their pictures.
 //!
-//! The switch blocks no site and opens none, so a policy with it is signed like one without. No client follows it yet.
+//! The switch blocks no site and opens none, so a policy with it is signed like one without. Only the browser
+//! extension follows it, connected to the Linux daemon.
 
 use serde::{Deserialize, Serialize};
 

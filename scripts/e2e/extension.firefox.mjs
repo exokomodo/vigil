@@ -211,6 +211,12 @@ class FirefoxPage extends Page {
     }
   }
 
+  /** What the page looks like, as a PNG in Base64. */
+  async screenshot() {
+    await this.browser.send("WebDriver:SwitchToWindow", { handle: this.handle });
+    return (await this.browser.send("WebDriver:TakeScreenshot", { full: false })).value;
+  }
+
   /** The frame of this page, if it shows an address beginning with `urlPrefix`. */
   async frame(urlPrefix) {
     const frame = new FirefoxPage(this.browser, this.handle, true);

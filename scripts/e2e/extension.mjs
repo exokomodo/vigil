@@ -57,7 +57,7 @@ async function writeHelper() {
 }
 
 /** The same under a policy that blocks every site that nobody listed. It says what each host is. */
-async function writeListedHelper() {
+function writeListedHelper() {
   const time = timekeeper.signTime(DEVICE, Math.floor(Date.now() / 1000));
   const message = { time, grants: [], policy: ally.signListed({ block_video_search: true }), answers_hosts: true };
   const hosts = {
@@ -70,8 +70,28 @@ async function writeListedHelper() {
     "192.0.2.1": "not_listed",
     "192.0.2.7": "site",
   };
-  const [helper, file] = [join(WORK, "listed-helper"), join(WORK, "listed")];
-  await writeFile(file, JSON.stringify({ message, hosts }));
+  return writeAnsweringHelper("listed", { message, hosts });
+}
+
+/** The same for a policy that hides pictures on unknown sites. */
+function writePicturesHelper() {
+  const time = timekeeper.signTime(DEVICE, Math.floor(Date.now() / 1000));
+  const policy = ally.signRules({ hide_unknown_site_images: true, domains: { allow: ["approved.test"] } });
+  const pictures = {
+    "known.test": "known",
+    "slow.test": "known",
+    "approved.test": "approved",
+    "unlisted.test": "unknown",
+    "waiting.test": "list_missing",
+    "later.test": "added_later",
+  };
+  const message = { time, grants: [], policy, answers_pictures: true };
+  return writeAnsweringHelper("pictures", { message, pictures, slow: ["slow.test"] });
+}
+
+async function writeAnsweringHelper(name, answers) {
+  const [helper, file] = [join(WORK, `${name}-helper`), join(WORK, name)];
+  await writeFile(file, JSON.stringify(answers));
   const script = fileURLToPath(new URL("extension.helper.mjs", import.meta.url));
   await writeFile(helper, `#!/bin/sh\nexec '${process.execPath}' '${script}' '${file}'\n`, { mode: 0o755 });
   return { name: "org.exokomodo.vigil", description: "Test", path: helper, type: "stdio" };
@@ -600,6 +620,110 @@ const LISTED_CHECKS = {
   },
 };
 
+const PAINTED = "/painted";
+/** For each picture of the page: whether it can be seen where it belongs. */
+const SEEN = `(() => {
+  const isMoved = (style) => parseInt(style.objectPosition, 10) < -10000 && style.objectFit === "none" && style.overflow === "clip";
+  const seen = [...document.querySelectorAll("img, video, canvas, input[type=image]")].map((part) => !isMoved(getComputedStyle(part)));
+  seen.push(getComputedStyle(document.querySelector("svg image")).opacity !== "0");
+  seen.push(getComputedStyle(document.getElementById("background")).backgroundImage !== "none");
+  seen.push(getComputedStyle(document.getElementById("background"), "::before").backgroundImage !== "none");
+  return [...new Set(seen)].join(" ");
+})()`;
+const HAS_NOTICE = `document.querySelector("vigil-notice")?.checkVisibility() === true`;
+
+async function openPainted(browser, host) {
+  const page = `http://${host}${PAINTED}`;
+  const tab = await browser.open(page);
+  await tab.assertShown(page);
+  return tab;
+}
+
+/** How many red pixels `tab` shows. The page itself counts them in the screenshot. */
+async function redPixels(tab) {
+  const source = JSON.stringify(`data:image/png;base64,${await tab.screenshot()}`);
+  return tab.eval(`(async () => {
+    const picture = new Image();
+    picture.src = ${source};
+    await picture.decode();
+    const { width, height } = picture;
+    const paint = Object.assign(document.createElement("canvas"), { width, height }).getContext("2d");
+    paint.drawImage(picture, 0, 0);
+    const { data } = paint.getImageData(0, 0, width, height);
+    let red = 0;
+    for (let at = 0; at < data.length; at += 4) red += data[at] > 200 && data[at + 1] < 60 && data[at + 2] < 60;
+    return red;
+  })()`);
+}
+
+const PICTURE_CHECKS = {
+  async "pictures stay on known and approved websites"(browser) {
+    for (const host of ["known.test", "approved.test"]) {
+      const tab = await openPainted(browser, host);
+      assert.equal(await tab.eval(SEEN), "true", host);
+      assert.equal(await tab.eval(HAS_NOTICE), false, host);
+    }
+  },
+
+  async "pictures are hidden on every other website, which says so"(browser) {
+    // The daemon never answers about the last one.
+    for (const host of ["unlisted.test", "waiting.test", "later.test", "silent.test"]) {
+      const tab = await openPainted(browser, host);
+      assert.equal(await tab.eval(SEEN), "false", host);
+      await until(`the notice at ${host}`, () => tab.eval(HAS_NOTICE));
+    }
+  },
+
+  async "nothing of the pictures is on the screen"(browser) {
+    const known = await openPainted(browser, "known.test");
+    await until("the pictures are drawn", async () => (await redPixels(known)) > 5 * 80 * 40);
+    const unlisted = await openPainted(browser, "unlisted.test");
+    await until("the notice", () => unlisted.eval(HAS_NOTICE));
+    await sleep(500);
+    assert.equal(await redPixels(unlisted), 0);
+  },
+
+  async "a page shows no picture before the answer comes"(browser) {
+    const tab = await openPainted(browser, "slow.test");
+    assert.equal(await tab.eval(SEEN), "true");
+    const [first, ...rest] = JSON.parse(await tab.eval("JSON.stringify(window.states)"));
+    assert.equal(first, "false", "the page was drawn before the answer");
+    assert.ok(rest.every((state, at) => state === "true" || rest.slice(0, at).every((before) => before === "false")));
+  },
+
+  async "text, links, forms and the texts of pictures stay on such a page"(browser) {
+    const tab = await openPainted(browser, "unlisted.test");
+    const isUsable = (selector) => `(() => {
+      const part = document.querySelector("${selector}");
+      const { visibility, opacity, display } = getComputedStyle(part);
+      const { width, height } = part.getBoundingClientRect();
+      return visibility === "visible" && opacity === "1" && display !== "none" && width > 0 && height > 0;
+    })()`;
+    for (const selector of ["#page", "a", "a img", "form [name=q]", "input[type=image]"]) {
+      assert.equal(await tab.eval(isUsable(selector)), true, selector);
+    }
+    assert.equal(await tab.eval("document.querySelector('a img').alt"), "A lighthouse");
+    await tab.eval("void document.querySelector('input[type=image]').click()");
+    await until("the form is sent", async () => /^http:\/\/unlisted\.test\/other\?/.test(await tab.eval("location.href")));
+  },
+
+  async "pictures stay hidden when the page changes, and in a frame of an unknown website"(browser) {
+    const tab = await openPainted(browser, "unlisted.test");
+    await tab.eval("void document.body.insertAdjacentHTML('beforeend', '<img alt=late>')");
+    assert.equal(await tab.eval(SEEN), "false");
+    await tab.eval("void [...document.documentElement.attributes].forEach(({ name }) => document.documentElement.removeAttribute(name))");
+    await until("the pictures are hidden again", async () => (await tab.eval(SEEN)) === "false");
+
+    const page = "http://known.test/with-unlisted-frame";
+    const known = await browser.open(page);
+    await known.assertShown(page);
+    const frame = await until("the frame loads", () => known.frame(`http://unlisted.test${PAINTED}`));
+    await until("the frame is judged", async () => (await frame.eval("getComputedStyle(document.documentElement).visibility")) === "visible");
+    assert.equal(await frame.eval(SEEN), "false");
+    assert.equal(await frame.eval("document.querySelector('vigil-notice') === null"), true);
+  },
+};
+
 /** With the managed setting, and without a daemon or a policy. */
 const SILENT_CHECKS = {
   async "no page opens without an answer when the managed settings block unlisted sites"(browser) {
@@ -612,7 +736,7 @@ const SILENT_CHECKS = {
 /** Twelve pictures as different websites show them. */
 function tiles(kind) {
   const picture = (size) =>
-    `<img alt="" width="${size}" height="${size}" src="data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=">`;
+    `<img alt="" width="${size}" height="${size}" src="${DOT}">`;
   const onPicture = (text) => `<span style="position: relative; left: -50px; top: -10px">${text}</span>`;
   const tile = {
     // Where an image search says that a picture comes from: its link, an address in its link, or its caption.
@@ -629,6 +753,11 @@ function tiles(kind) {
   }[kind];
   return Array.from({ length: 12 }, (_, at) => `<div class="tile">${tile(at)}</div>`).join("");
 }
+
+const DOT = "data:image/gif;base64,R0lGODlhAQABAAAAACwAAAAAAQABAAA=";
+
+/** Easy to find in a screenshot. */
+const RED = `data:image/svg+xml,${encodeURIComponent('<svg xmlns="http://www.w3.org/2000/svg" width="80" height="40"><path fill="#f00" d="M0 0h80v40H0z"/></svg>')}`;
 
 const PLAYER = '<iframe allow="autoplay; fullscreen"></iframe><iframe title="notice"></iframe>';
 
@@ -669,6 +798,29 @@ const CONTENTS = new Map([
   ["/with-known-numbers", '<iframe src="http://192.0.2.7/"></iframe>'],
   ["/with-unlisted-numbers", '<iframe src="http://192.0.2.1/"></iframe>'],
   ["/with-part", '<iframe src="http://img.cdn.test/"></iframe>'],
+  [
+    PAINTED,
+    `<script>
+       window.states = [];
+       const look = () => {
+         if (document.getElementById("background")) window.states.push(${SEEN});
+         if (window.states.length < 200) requestAnimationFrame(look);
+       };
+       look();
+     </script>
+     <style>#background, #background::before { content: ""; background-image: url(${RED}); }</style>
+     <a href="/other"><img alt="A lighthouse" width="80" height="40" src="${RED}"></a>
+     <video width="80" height="40" poster="${RED}"></video><canvas width="80" height="40"></canvas>
+     <object width="80" height="40" type="image/svg+xml" data="${RED}"></object>
+     <svg width="80" height="40"><image href="${RED}" width="80" height="40" /></svg><div id="background">text</div>
+     <form action="/other"><input name="q"><input type="image" alt="Search" width="40" height="40" src="${RED}"></form>
+     <script>
+       const paint = document.querySelector("canvas").getContext("2d");
+       paint.fillStyle = "#f00";
+       paint.fillRect(0, 0, 80, 40);
+     </script>`,
+  ],
+  ["/with-unlisted-frame", `<iframe src="http://unlisted.test${PAINTED}"></iframe>`],
   ["/with-other-frame", '<iframe src="http://route.test/"></iframe>'],
 ]);
 
@@ -717,6 +869,7 @@ try {
   await run({ ...CHECKS, ...OWN_CHECKS }, await writeHelper());
   const listed = await writeListedHelper();
   await run(LISTED_CHECKS, listed);
+  await run(PICTURE_CHECKS, await writePicturesHelper());
   await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });
 } finally {
   server.closeAllConnections();

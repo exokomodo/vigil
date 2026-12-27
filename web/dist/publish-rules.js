@@ -157,7 +157,7 @@ function picturesLines(rules) {
         : "that is neither on the list of known sites nor approved by you. Many good sites are not on it, above all small and local ones";
     return [
         `Meant to hide pictures on every site ${where}. Text and links stay. Tell the person whose devices these are before you publish the rules.`,
-        "No Vigil client hides these pictures yet, so this changes nothing today.",
+        "Only Vigil's browser extension hides these pictures, in a browser that is connected to the Linux daemon. Update both first, because older ones ignore the rule.",
     ];
 }
 /** What closing denied apps means for the person. */

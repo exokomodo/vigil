@@ -51,6 +51,13 @@ export interface SignedRules {
   excluded_sites: readonly string[] | null;
   /** The prompts of the block page. `null` if nobody knows them, for the same reason. */
   interrupts: Interrupts | null;
+  /**
+   * Whether pictures are hidden on sites that are neither known nor approved. `null` if nobody knows it, for the same
+   * reason.
+   */
+  hide_unknown_site_images: boolean | null;
+  /** `domains.allow` under such a policy, for when the daemon does not answer. Empty otherwise. */
+  approved_sites: readonly string[];
 }
 
 type JsonObject = Record<string, unknown>;
@@ -234,13 +241,13 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
   if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
     return null;
   }
-  // Nothing here follows these two yet, but a device refuses a policy in which they are something else.
   const { hide_unknown_site_images = false, known_sites_sha256 } = safesearch;
   if (typeof hide_unknown_site_images !== "boolean" || typeof (known_sites_sha256 ?? "") !== "string") {
     return null;
   }
   const { excluded_sites = [] } = local_ai;
-  if (!isTextList(excluded_sites)) {
+  const approved_sites = hide_unknown_site_images && isObject(policy.domains) ? (policy.domains.allow ?? []) : [];
+  if (!isTextList(excluded_sites) || !isTextList(approved_sites)) {
     return null;
   }
   return {
@@ -251,6 +258,8 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
     block_unlisted_sites,
     excluded_sites,
     interrupts,
+    hide_unknown_site_images,
+    approved_sites,
   };
 }
 

@@ -104,6 +104,8 @@ for (const [label, mod] of [
       block_video_search: false,
       excluded_sites: [],
       interrupts: DEFAULTS,
+      hide_unknown_site_images: false,
+      approved_sites: [],
     };
     assert.deepEqual(await verify(unlisted.plain), { ...rules, block_unlisted_sites: false });
     assert.ok(Object.keys(unlisted.readable).length >= 5);
