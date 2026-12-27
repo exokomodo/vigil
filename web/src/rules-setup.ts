@@ -5,12 +5,15 @@ import { textEl } from "./elements.js";
 import { KEY_PROBLEMS, KeyTextError } from "./key-text.js";
 import { showStatus } from "./status.js";
 import {
+  type RuleChoice,
   type StarterRules,
   firstRules,
   hasHours,
+  isInProfile,
   isUserId,
   signRules,
   userInAddress,
+  withChoices,
 } from "./starter-rules.js";
 
 function byId<T extends HTMLElement>(id: string): T {
@@ -23,6 +26,7 @@ const form = byId<HTMLFormElement>("sign-form");
 const person = byId<HTMLInputElement>("sign-person");
 const profile = byId<HTMLSelectElement>("sign-profile");
 const summary = byId<HTMLDivElement>("sign-summary");
+const choiceList = byId<HTMLDivElement>("sign-choices");
 const exactRules = byId<HTMLPreElement>("sign-exact");
 const key = byId<HTMLInputElement>("sign-key");
 const result = byId<HTMLElement>("sign-result");
@@ -31,6 +35,11 @@ const file = byId<HTMLParagraphElement>("sign-file");
 
 const timeZone = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const profiles: StarterRules[] = JSON.parse(byId("starter-rules").textContent ?? "[]");
+const choices: RuleChoice[] = JSON.parse(byId("rule-choices").textContent ?? "[]");
+/** Ticked at the start with every profile, whether or not the profile blocks them. */
+const TICKED_AT_START = ["adult", "gambling"];
+/** The box to tick for each choice, and the question to settle before it is signed. */
+const boxes = new Map<string, { box: HTMLInputElement; question: HTMLElement }>();
 let payload: string | null = null;
 
 function say(message: string, isError = false): void {
@@ -42,10 +51,51 @@ function randomText(): string {
   return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
 }
 
+/** Where a choice works, because no choice works everywhere. */
+function whereItWorks(choice: RuleChoice): string {
+  if (choice.switch) return "Only browsers with Vigil's extension block this.";
+  if (choice.app_category) return "Only Android phones that Vigil manages block this.";
+  return choice.has_list
+    ? "Needs a list of sites, which these first rules do not have yet."
+    : "Nothing blocks this until somebody makes a list for it.";
+}
+
+function choiceItem(choice: RuleChoice): HTMLElement {
+  const box = document.createElement("input");
+  box.type = "checkbox";
+  box.addEventListener("change", show);
+  const label = textEl("label", "", "check");
+  label.append(box, ` ${choice.name}`);
+
+  const question = textEl("p", choice.ask_first ? `Ask first: ${choice.ask_first}` : "");
+  boxes.set(choice.id, { box, question });
+
+  const more = textEl("details", "");
+  more.append(
+    textEl("summary", "What this blocks and what stays open"),
+    textEl("p", choice.covers),
+    textEl("p", `Stays open: ${choice.leaves_open}`)
+  );
+  const item = document.createElement("div");
+  item.append(label, textEl("p", whereItWorks(choice), "muted field-note"), question, more);
+  return item;
+}
+
+/** Ticks what the chosen profile blocks. */
+function tickProfile(): void {
+  const chosen = profiles[Number(profile.value)];
+  if (!chosen) return;
+  for (const choice of choices) {
+    const box = boxes.get(choice.id)?.box;
+    if (box) box.checked = TICKED_AT_START.includes(choice.id) || isInProfile(chosen, choice);
+  }
+}
+
 /** Shows what would be signed. Any change makes new rules, so what is on the page is what the key signs. */
 function show(): void {
   result.hidden = true;
   file.replaceChildren();
+  for (const { box, question } of boxes.values()) question.hidden = !box.checked || !question.textContent;
   const chosen = profiles[Number(profile.value)];
   const userId = person.value.trim();
   summary.replaceChildren();
@@ -57,7 +107,8 @@ function show(): void {
     summary.append(textEl("p", `The hours are in the time zone of this browser: ${timeZone}.`));
   }
   if (!isUserId(userId)) return;
-  payload = firstRules(chosen, userId, Math.floor(Date.now() / 1000), timeZone, randomText());
+  const rules = withChoices(chosen, choices, ({ id }) => boxes.get(id)?.box.checked === true);
+  payload = firstRules(rules, userId, Math.floor(Date.now() / 1000), timeZone, randomText());
   exactRules.textContent = JSON.stringify(JSON.parse(payload), null, 2);
 }
 
@@ -101,7 +152,10 @@ form.addEventListener("submit", (ev) => {
     pending = false;
   });
 });
-profile.addEventListener("change", show);
+profile.addEventListener("change", () => {
+  tickProfile();
+  show();
+});
 person.addEventListener("input", show);
 window.addEventListener("pagehide", () => {
   key.value = "";
@@ -110,6 +164,8 @@ window.addEventListener("pagehide", () => {
 if (window.isSecureContext) {
   person.value = userInAddress(document.URL) ?? "";
   profile.replaceChildren(...profiles.map(({ name }, index) => new Option(name, String(index))));
+  choiceList.replaceChildren(...choices.map(choiceItem));
+  tickProfile();
   show();
   form.hidden = false;
   say("Nothing is signed until you press the button.");

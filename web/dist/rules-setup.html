@@ -36,7 +36,12 @@
           <select id="sign-profile" name="profile"></select>
         </label>
         <div id="sign-summary" aria-live="polite"></div>
-        <p class="muted field-note">Categories of sites, such as adult sites, are blocked only once the rules also name a list of sites. These first rules name none. Add one later with <code>vigilctl fetch-lists</code>. The rules last 90 days. Later versions are signed with <code>vigilctl</code>.</p>
+        <fieldset class="check-group choice-group">
+          <legend>What to block</legend>
+          <p>These boxes decide, also where the rules above say something else about what they block. They can block more or less than that.</p>
+          <div id="sign-choices"></div>
+        </fieldset>
+        <p class="muted field-note">Websites of a kind, such as adult sites, are blocked only once the rules also name a list of sites. These first rules name none. Add one later with <code>vigilctl fetch-lists</code>. The rules last 90 days. Later versions are signed with <code>vigilctl</code>.</p>
         <details class="details-box">
           <summary>Exactly what you sign</summary>
           <pre id="sign-exact" class="json-box"></pre>
@@ -60,6 +65,7 @@
   </main>
 
   <script id="starter-rules" type="application/json">["STARTER_RULES"]</script>
+  <script id="rule-choices" type="application/json">["RULE_CHOICES"]</script>
   <script type="module" src="/assets/rules-setup.js"></script>
 </body>
 </html>

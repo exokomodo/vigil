@@ -3,9 +3,12 @@
 use axum::http::{HeaderName, HeaderValue, StatusCode, header};
 use axum::response::{Html, IntoResponse, Response};
 use serde::Serialize;
-use vigil_core::{StarterProfileKind, build_starter_policy, starter_profile_catalog};
+use vigil_core::{
+    AppSchedule, StarterProfileKind, block_app_category, build_starter_policy,
+    starter_profile_catalog,
+};
 
-use crate::api::ApiError;
+use crate::api::{ApiError, BlockChoiceResp, block_choices};
 
 const INDEX_HTML: &str = include_str!("../../../web/dist/index.html");
 const APP_JS: &str = include_str!("../../../web/dist/app.js");
@@ -386,6 +389,19 @@ const STARTER_RULES_DAYS: u64 = 90;
 /// Where the page for signing the first rules has the starter profiles.
 const STARTER_RULES_PLACE: &str = "[\"STARTER_RULES\"]";
 
+/// Where the page for signing the first rules has what can be blocked.
+const RULE_CHOICES_PLACE: &str = "[\"RULE_CHOICES\"]";
+
+/// Something to block as the page for signing the first rules gets it.
+#[derive(Serialize)]
+struct RuleChoice {
+    #[serde(flatten)]
+    choice: BlockChoiceResp,
+    /// The curfew that blocks the apps of this choice, if it is about apps.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    schedule: Option<AppSchedule>,
+}
+
 /// A starter profile as the page for signing the first rules gets it.
 #[derive(Serialize)]
 struct StarterRules {
@@ -397,14 +413,15 @@ struct StarterRules {
 
 /// Serve the page on which a moderator chooses and signs the first rules for somebody.
 ///
-/// It takes a private key, so like [`key_setup`] it may send nothing. The profiles are in the page for that reason:
-/// it could not ask for them.
+/// It takes a private key, so like [`key_setup`] it may send nothing. The profiles and what can be blocked are in the
+/// page for that reason: it could not ask for them.
 ///
 /// # Errors
 ///
-/// Returns [`ApiError::Internal`] if a profile cannot be written as JSON.
+/// Returns [`ApiError::Internal`] if a profile or a choice cannot be written as JSON.
 pub async fn rules_setup() -> Result<Response, ApiError> {
-    let page = rules_setup_page().map_err(|e| ApiError::Internal(e.to_string()))?;
+    let choices = block_choices()?;
+    let page = rules_setup_page(choices).map_err(|e| ApiError::Internal(e.to_string()))?;
     Ok((
         [(header::CONTENT_SECURITY_POLICY, KEY_SETUP_CSP)],
         Html(page),
@@ -412,7 +429,7 @@ pub async fn rules_setup() -> Result<Response, ApiError> {
         .into_response())
 }
 
-fn rules_setup_page() -> Result<String, serde_json::Error> {
+fn rules_setup_page(choices: Vec<BlockChoiceResp>) -> Result<String, serde_json::Error> {
     let profiles = starter_profile_catalog()
         .into_iter()
         .zip(StarterProfileKind::all())
@@ -425,9 +442,27 @@ fn rules_setup_page() -> Result<String, serde_json::Error> {
             })
         })
         .collect::<Result<Vec<_>, serde_json::Error>>()?;
-    // Nothing in a profile can end the element that holds them.
-    let profiles = serde_json::to_string(&profiles)?.replace('<', "\\u003c");
-    Ok(RULES_SETUP_HTML.replace(STARTER_RULES_PLACE, &profiles))
+    let choices: Vec<RuleChoice> = choices
+        .into_iter()
+        .map(|choice| RuleChoice {
+            schedule: choice.choice.app_category.and_then(|category| {
+                let mut policy =
+                    build_starter_policy(StarterProfileKind::Standard, "", "", None, 0, 1);
+                policy.apps.schedules.clear();
+                block_app_category(&mut policy, category);
+                policy.apps.schedules.pop()
+            }),
+            choice,
+        })
+        .collect();
+    Ok(RULES_SETUP_HTML
+        .replace(STARTER_RULES_PLACE, &json_in_page(&profiles)?)
+        .replace(RULE_CHOICES_PLACE, &json_in_page(&choices)?))
+}
+
+/// JSON for a `<script>` element. Nothing in it can end the element.
+fn json_in_page(value: &impl Serialize) -> Result<String, serde_json::Error> {
+    Ok(serde_json::to_string(value)?.replace('<', "\\u003c"))
 }
 
 /// Serve the script of the page for signing the first rules.

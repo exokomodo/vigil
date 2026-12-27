@@ -1,6 +1,7 @@
 // Makes the first rules for somebody from a starter profile, and signs them in this browser. Like sign_policy in
 // crates/vigil-core/src/crypto.rs, which both are tested against. Nothing here sends or stores anything.
 
+import type { BlockChoice } from "./block-choices.js";
 import { decodeSigningKey, publicHalf, sha256, signWithSeed } from "./key-text.js";
 
 /** A starter profile, as `rules_setup` in crates/vigil-server/src/web.rs puts it in the page. */
@@ -9,6 +10,12 @@ export interface StarterRules {
   summary: string;
   /** The policy without its ID and user, issued at 0. */
   policy: Record<string, unknown>;
+}
+
+/** Something to block, as `rules_setup` puts it in the page. */
+export interface RuleChoice extends BlockChoice {
+  /** The curfew that blocks the apps of this choice, if it is about apps. */
+  schedule?: Record<string, unknown>;
 }
 
 export interface SignedRules {
@@ -49,6 +56,46 @@ function objectOf(value: unknown): Record<string, unknown> {
 function schedulesOf(policy: Record<string, unknown>): unknown[] {
   const { schedules } = objectOf(policy.apps);
   return Array.isArray(schedules) ? schedules : [];
+}
+
+function deniedIn(policy: Record<string, unknown>): string[] {
+  const { deny } = objectOf(policy.categories);
+  return Array.isArray(deny) ? deny.filter((category) => typeof category === "string") : [];
+}
+
+/** Whether a profile blocks a choice, or a part of it. */
+export function isInProfile({ policy }: StarterRules, choice: RuleChoice): boolean {
+  if (choice.switch) return objectOf(policy.safesearch)[choice.switch] === true;
+  const denied = deniedIn(policy);
+  return choice.categories.some((category) => denied.includes(category));
+}
+
+/** The profile that blocks exactly the ticked choices. It keeps its other rules, and a category without a choice. */
+export function withChoices(
+  profile: StarterRules,
+  choices: RuleChoice[],
+  isTicked: (choice: RuleChoice) => boolean
+): StarterRules {
+  const { policy } = profile;
+  const ticked = choices.filter(isTicked);
+  const open = choices.filter((choice) => !ticked.includes(choice)).flatMap(({ categories }) => categories);
+  const deny = new Set(deniedIn(policy).filter((category) => !open.includes(category)));
+  for (const category of ticked.flatMap(({ categories }) => categories)) deny.add(category);
+
+  // A setting that is off is left out, as vigil-core does.
+  const isOff = (name: string): boolean => choices.some((choice) => choice.switch === name && !ticked.includes(choice));
+  const kept = Object.entries(objectOf(policy.safesearch)).filter(([name]) => !isOff(name));
+  const switches = ticked.flatMap((choice) => (choice.switch ? [[choice.switch, true]] : []));
+  const schedules = ticked.flatMap(({ schedule }) => (schedule ? [schedule] : []));
+  return {
+    ...profile,
+    policy: {
+      ...policy,
+      categories: { ...objectOf(policy.categories), deny: [...deny] },
+      safesearch: Object.fromEntries([...kept, ...switches]),
+      apps: { ...objectOf(policy.apps), schedules: [...schedulesOf(policy), ...schedules] },
+    },
+  };
 }
 
 /** The first rules for all devices of a person, as they are signed. */

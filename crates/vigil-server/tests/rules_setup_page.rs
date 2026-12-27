@@ -9,8 +9,9 @@ use axum::http::{HeaderMap, Request, StatusCode, header};
 use serde_json::{Value, json};
 use tower::ServiceExt;
 use vigil_core::{
-    ModeratorKeypair, ServerKeypair, StarterProfileKind, build_starter_policy, moderator_key_text,
-    sign_policy, starter_profile_catalog,
+    BlockChoices, ModeratorKeypair, PolicyBundle, ServerKeypair, StarterProfileKind,
+    block_app_category, build_starter_policy, moderator_key_text, sign_policy,
+    starter_profile_catalog,
 };
 use vigil_server::clock::ManualServerClock;
 use vigil_server::db::Database;
@@ -55,34 +56,59 @@ fn quoted_after<'a>(text: &'a str, start: &'a str) -> impl Iterator<Item = &'a s
         .map(|rest| rest.split('"').next().expect("closing quote"))
 }
 
-/// The profiles in the page, as its script reads them.
-fn profiles_in(page: &str) -> Value {
+/// What the page has for its script in the element `id`.
+fn data_in(page: &str, id: &str) -> Value {
     let (_, rest) = page
-        .split_once("<script id=\"starter-rules\" type=\"application/json\">")
-        .expect("the profiles");
-    let (profiles, _) = rest.split_once("</script>").expect("the end");
-    serde_json::from_str(profiles).expect("json")
+        .split_once(&format!("<script id=\"{id}\" type=\"application/json\">"))
+        .expect("the data");
+    let (data, _) = rest.split_once("</script>").expect("the end");
+    serde_json::from_str(data).expect("json")
+}
+
+/// The policy with all choices ticked, as `vigilctl init-policy --block` makes it, or with none.
+fn tick(policy: &mut PolicyBundle, all: bool) {
+    policy.safesearch.block_image_search = all;
+    policy.safesearch.block_video_search = all;
+    if !all {
+        policy.categories.deny.clear();
+        return;
+    }
+    for choice in BlockChoices::bundled().expect("choices").choices {
+        for category in choice.categories {
+            if !policy.categories.deny.contains(&category) {
+                policy.categories.deny.push(category);
+            }
+        }
+        if let Some(category) = choice.app_category {
+            block_app_category(policy, category);
+        }
+    }
 }
 
 /// What `web/tests/starter-rules.test.mjs` checks the page's script against.
-fn known_answers(profiles: &Value) -> Value {
+fn known_answers(profiles: &Value, choices: &Value) -> Value {
     let seed = [0x11; 32];
     let key = ModeratorKeypair::from_secret_bytes(&seed);
     let (user, random, time_zone) = ("usr_sam", "00ff00ff00ff00ff", "Europe/Oslo");
-    let signed: Vec<Value> = StarterProfileKind::all()
-        .into_iter()
-        .map(|kind| {
-            let id = format!("pol_{}_{T0}_{random}", kind.as_str());
-            let mut policy = build_starter_policy(kind, id, user, None, T0, 90);
-            for schedule in &mut policy.apps.schedules {
-                time_zone.clone_into(&mut schedule.timezone);
-            }
-            json!({
-                "profile": kind.as_str(),
-                "envelope": sign_policy(&policy, &key).expect("signed"),
+    let sign_all = |ticked: Option<bool>| -> Vec<Value> {
+        StarterProfileKind::all()
+            .into_iter()
+            .map(|kind| {
+                let id = format!("pol_{}_{T0}_{random}", kind.as_str());
+                let mut policy = build_starter_policy(kind, id, user, None, T0, 90);
+                if let Some(all) = ticked {
+                    tick(&mut policy, all);
+                }
+                for schedule in &mut policy.apps.schedules {
+                    time_zone.clone_into(&mut schedule.timezone);
+                }
+                json!({
+                    "profile": kind.as_str(),
+                    "envelope": sign_policy(&policy, &key).expect("signed"),
+                })
             })
-        })
-        .collect();
+            .collect()
+    };
     json!({
         "about": "The first rules that the page at /rules-setup signs. The key is public, so never use it.",
         "now": T0,
@@ -92,14 +118,18 @@ fn known_answers(profiles: &Value) -> Value {
         "random": random,
         "time_zone": time_zone,
         "profiles": profiles,
-        "signed": signed,
+        "choices": choices,
+        "signed": sign_all(None),
+        "signed_with_all_choices": sign_all(Some(true)),
+        "signed_with_no_choice": sign_all(Some(false)),
     })
 }
 
 #[tokio::test]
 async fn the_page_has_the_profiles_and_known_answers_that_its_script_is_tested_with() {
     let (_, _, page) = send("GET", "/rules-setup").await;
-    let profiles = profiles_in(&page);
+    let profiles = data_in(&page, "starter-rules");
+    let choices = data_in(&page, "rule-choices");
     let names: Vec<String> = starter_profile_catalog()
         .into_iter()
         .map(|p| p.name)
@@ -114,7 +144,18 @@ async fn the_page_has_the_profiles_and_known_answers_that_its_script_is_tested_w
 
     let stored: Value =
         serde_json::from_str(include_str!("../testdata/starter_rules_kat.json")).expect("json");
-    assert_eq!(known_answers(&profiles), stored);
+    assert_eq!(known_answers(&profiles, &choices), stored);
+    let ids: Vec<&Value> = choices
+        .as_array()
+        .expect("a list")
+        .iter()
+        .map(|choice| &choice["id"])
+        .collect();
+    let bundled = BlockChoices::bundled().expect("choices").choices;
+    assert_eq!(
+        ids,
+        bundled.iter().map(|choice| &choice.id).collect::<Vec<_>>()
+    );
 }
 
 #[tokio::test]
