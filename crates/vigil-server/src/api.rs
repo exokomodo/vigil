@@ -63,6 +63,7 @@ use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
 use crate::request_page::{OwnRequestItem, RunningApproval};
+use crate::set_up_again;
 use crate::web;
 use crate::{time_use, usage};
 
@@ -224,6 +225,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/failure-messages.js", get(web::failure_messages_js))
         .route("/assets/answer-request.js", get(web::answer_request_js))
         .route("/assets/close-setup.js", get(web::close_setup_js))
+        .route("/assets/set-up-again.js", get(web::set_up_again_js))
         .route("/assets/device-names.js", get(web::device_names_js))
         .route("/assets/grant-text.js", get(web::grant_text_js))
         .route("/assets/approve-panel.js", get(web::approve_panel_js))
@@ -329,6 +331,10 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route(
             "/api/v1/mod/devices/{id}/close-setup",
             post(closed_setups::mod_close_setup),
+        )
+        .route(
+            "/api/v1/mod/devices/{id}/set-up-again",
+            post(set_up_again::mod_set_up_again),
         )
         .route(
             "/api/v1/mod/devices/{id}/name",

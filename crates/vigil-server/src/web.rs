@@ -28,6 +28,7 @@ const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
 const HELD_PASSCODES_JS: &str = include_str!("../../../web/dist/held-passcodes.js");
 const FAILURE_MESSAGES_JS: &str = include_str!("../../../web/dist/failure-messages.js");
 const CLOSE_SETUP_JS: &str = include_str!("../../../web/dist/close-setup.js");
+const SET_UP_AGAIN_JS: &str = include_str!("../../../web/dist/set-up-again.js");
 const DEVICE_NAMES_JS: &str = include_str!("../../../web/dist/device-names.js");
 const ANSWER_REQUEST_JS: &str = include_str!("../../../web/dist/answer-request.js");
 const ADD_DEVICE_JS: &str = include_str!("../../../web/dist/add-device.js");
@@ -190,6 +191,11 @@ pub async fn answer_request_js() -> Response {
 /// Serve the module that closes the entry of a setup that never finished.
 pub async fn close_setup_js() -> Response {
     script(CLOSE_SETUP_JS)
+}
+
+/// Serve the module that marks a device as set up again.
+pub async fn set_up_again_js() -> Response {
+    script(SET_UP_AGAIN_JS)
 }
 
 /// Serve the module that names devices.

@@ -34,6 +34,7 @@ import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
 import { showStatus } from "./status.js";
 import { syncModeratorSession, syncUserSession } from "./session-forms.js";
+import { markSetUpAgain, setUpAgainFormHtml, setUpAgainHtml, } from "./set-up-again.js";
 import { setupTableScroll } from "./table-scroll.js";
 import { recordTab, tabFromSearch } from "./tab-url.js";
 import { tabForKey } from "./tabs.js";
@@ -589,7 +590,7 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
         <td><strong>${escapeHtml(d.name)}</strong><br/><code>${escapeHtml(d.id)}</code>${sharedNameHtml(d, devices)}${renameFormHtml(d, roles.get(d.user_id))}${browsersOf(d, coverage, false)}${categoriesOf(d, categories)}${unlistedOf(d, unlisted)}${picturesOf(d, unlisted, coverage)}${limitsOf(d, limits)}${appBlocksOf(d, appBlocks)}${setUpHtml(d, devices, Date.now() / 1000)}${enrollerHtml(d.id, enrollers, d.deadman_state === "unenrolled")}</td>
         <td>${escapeHtml(d.platform)}</td>
         <td>${tierBadgeHtml(d.protection_tier)}</td>
-        <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}</td>
+        <td>${deviceStateHtml(d)}${closeSetupButtonHtml(d, roles.get(d.user_id))}${setUpAgainHtml(d, devices)}${setUpAgainFormHtml(d, devices, roles.get(d.user_id))}</td>
         <td>${releaseBadge(d, releaseKeys)}</td>
         <td>${d.last_heartbeat_at === null ? "unknown" : `v${d.active_policy_version}`}</td>
         <td>${d.last_heartbeat_at === null ? "never" : `${timeHtml(d.last_heartbeat_at)} (#${d.last_heartbeat_seq})`}</td>
@@ -604,6 +605,18 @@ function renderDevices(devices, roles, releaseKeys, coverage, categories, limits
                 return;
             button.disabled = true;
             await renameDevice(device, name.value, answerConsole);
+            button.disabled = false;
+        });
+    });
+    tbody.querySelectorAll("form[data-set-up-again-id]").forEach((form) => {
+        onSubmit(form, async () => {
+            const device = devices.find((d) => d.id === form.dataset.setUpAgainId);
+            const entry = form.querySelector("select");
+            const button = form.querySelector("button");
+            if (!device || !entry || !button)
+                return;
+            button.disabled = true;
+            await markSetUpAgain(device, entry.value, devices, answerConsole);
             button.disabled = false;
         });
     });
@@ -935,6 +948,7 @@ function renderUserSummary(summary) {
           <div>
             <strong>${escapeHtml(label(d.id))}</strong> (${escapeHtml(d.platform)})
             <div class="muted">Last check-in: ${timeHtml(d.last_heartbeat_at)}</div>
+            ${setUpAgainHtml(d, summary.devices)}
             ${browsersOf(d, summary.browser_coverage ?? [], true)}
             ${categoriesOf(d, summary.category_coverage ?? [])}
             ${unlistedOf(d, summary.unlisted_sites ?? [])}

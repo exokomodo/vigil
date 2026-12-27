@@ -27,6 +27,7 @@ const ALEX: &str = "usr_alex";
 const DEVICE: &str = "dev_sam";
 /// Nothing ever arrived from this one.
 const NEVER_HEARD: &str = "dev_never_heard";
+const SET_UP_AGAIN: &str = "dev_phone_again";
 /// A moderator's signing key and session token.
 struct Credentials {
     keypair: ModeratorKeypair,
@@ -140,6 +141,20 @@ fn seed_device(db: &Database, moderators: &HashMap<&'static str, Credentials>) {
         enrolled_at: T0,
     })
     .expect("device without a report");
+    db.create_device(&NewDevice {
+        id: SET_UP_AGAIN,
+        user_id: SAM,
+        name: "phone",
+        platform: "ios",
+        device_pk_b64: &DeviceKeypair::generate().public_key().to_base64url(),
+        offline_secret: &OfflineSecret::parse_encoded(&(random() + &random())).expect("secret"),
+        protection_tier: "TIER_2_HARDENED",
+        heartbeat_grace_sec: 3_600,
+        enrolled_at: T0 + 1,
+    })
+    .expect("new entry of the device");
+    db.set_device_deadman_state(DEVICE, "missing", None)
+        .expect("state");
     let enrollment_secret = random();
     db.create_mdm_enrollment_secret(&enrollment_secret, DEVICE, ACTING[0].0, T0)
         .expect("enrollment secret");
@@ -288,6 +303,10 @@ fn acting_calls(h: &Harness, moderator: &str) -> Vec<Call> {
         post(
             format!("mod/devices/{NEVER_HEARD}/close-setup"),
             Value::Null,
+        ),
+        post(
+            format!("{device}/set-up-again"),
+            json!({ "new_device_id": SET_UP_AGAIN }),
         ),
         post(
             format!("{device}/unenroll-quorum"),

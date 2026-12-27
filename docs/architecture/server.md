@@ -118,6 +118,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `tamper_events` | Events reported by devices or created by the server |
 | `device_contacts` | When something first arrived from each device. [A setup can be closed](#closing-a-setup-that-never-finished) only without a row |
 | `closed_setups` | Who closed the entry of a setup that never finished, when, and when the device was heard from after all. Rows are never deleted |
+| `set_up_again_marks` | Which silent device a moderator [marked as set up again](#a-device-that-was-set-up-again), as which one, when, and when that ended. Rows are never deleted |
 | `gaps` | The [gap ledger](#gap-ledger): one row per silent period |
 | `analysis_gaps` | The [gap ledger](#content-analysis): one row per period in which content analysis did not run |
 | `journal_entries` | The verified chain of each device's [journal](#journal-backfill): sequence number, device time, record type and hashes. Never the record's content |
@@ -1121,6 +1122,23 @@ A server restored from a backup may not know that a device reported, and may let
 from the device opens it again. A restored server that lost the closing itself shows the entry as it was before, and it can be
 closed again.
 
+### A device that was set up again
+
+A device that is installed anew without a release gets a new entry, and the old one stays missing. A moderator who may act
+for the user can mark the old entry as set up again, with `POST /api/v1/mod/devices/{id}/set-up-again` and the
+`new_device_id`. The server cannot check that both are the same device, and says so wherever it shows the mark.
+
+- **It ends nothing.** The state, the open period in the [gap ledger](#gap-ledger), the triage list, the protection score,
+  and the time and severity of each alert stay as they are. Only the text of the daily alert changes: it names the
+  moderator and the new device by their IDs, and says that Vigil cannot check it.
+- **Both entries must fit.** The old one is `missing`. They belong to one user, neither was released or closed, and the new one was enrolled after the
+  last heartbeat and the last DNS query of the old one. An entry of another user gets the answer of one that does not exist.
+- **Everyone is told.** All moderators of the user get a `DEVICE_MARKED_SET_UP_AGAIN` alert at `WARN`, the audit log has the
+  same action, and the user sees the mark with the name of the moderator in their own list.
+- **Whatever arrives from the old entry ends the mark**, as it [opens a closed setup](#closing-a-setup-that-never-finished).
+  That sends `MARKED_DEVICE_REPORTED` at `WARN` to all moderators and adds a `SET_UP_AGAIN_MARK_ENDED` audit entry.
+- **A wrong mark can be replaced** by one with another new entry. Every mark stays on record.
+
 During an active travel window, `travel` replaces `healthy` and no other state. The heartbeat handler and
 the sweep both apply this rule through `state_for_travel_window` in `deadman.rs`, so `degraded` and
 `tamper_suspected` stay visible while a device travels.
@@ -1500,11 +1518,11 @@ gives no access. A webhook also gets it as `link`, and a tap on an ntfy push ope
 the reason and scope of an access request and the note and mood of a check-in. The [weekly time-use digest](#weekly-time-use-digest) is the
 one exception. Its body holds the whole summary: hours by category, unusual days, limits, silent periods, pauses and
 findings with their evidence. A moderator asks for it by setting a channel to `INFO`. The body of an alert about new rules, a new
-device or devices to check also has what its `metadata` says.
+device, devices to check or a device marked as set up again also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `DEVICE_MARKED_SET_UP_AGAIN`, `MARKED_DEVICE_REPORTED`, `ENROLLED_DEVICES_TO_CHECK`, `DEVICE_ENROLLED`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
 `KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
@@ -1514,7 +1532,8 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 
 | Alert | `metadata` |
 | --- | --- |
-| Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq` |
+| Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq`. If it is [marked as set up again](#a-device-that-was-set-up-again), also `set_up_again` with `moderator_id`, `new_device_id` and `marked_at`, and its body says so |
+| Device marked as set up again | `moderator_id`, `new_device_id` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
 | Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |

@@ -18,7 +18,7 @@ use crate::backups;
 use crate::cross_check;
 use crate::db::{DbError, DeviceRecord, TamperEventRecord};
 use crate::held_passcodes::send_reminders;
-use crate::notify::{AlertDetails, AlertMessage};
+use crate::notify::{AlertDetails, AlertMessage, SetUpAgainNote};
 use crate::time_use::send_weekly_digests;
 use crate::usage::prune_usage;
 
@@ -198,6 +198,16 @@ async fn report_missing(
             heartbeat_grace_sec: allowed_secs,
             last_heartbeat_at: device.last_heartbeat_at,
             last_heartbeat_seq: device.last_heartbeat_seq,
+            set_up_again: device
+                .set_up_again
+                .as_ref()
+                .filter(|mark| mark.ended_at.is_none())
+                .map(|mark| SetUpAgainNote {
+                    moderator_id: mark.marked_by.clone(),
+                    new_device_id: mark.new_device_id.clone(),
+                    marked_at: mark.marked_at,
+                    now,
+                }),
         },
     );
     let _ = state

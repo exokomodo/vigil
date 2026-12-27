@@ -15,6 +15,7 @@ mod gaps;
 mod grant_pickups;
 mod grant_uses;
 mod release;
+mod set_up_again;
 
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
@@ -65,6 +66,7 @@ pub use release::{
     CollectedSignatures, KEY_HOLDERS_ACTION, KeyRequest, KeyRequestState, RELEASE_ACTION,
     ReportedKeyHolders, cosigned_kind, is_complete,
 };
+pub use set_up_again::SetUpAgain;
 mod pauses;
 pub(crate) mod policy_history;
 mod readiness;
@@ -338,6 +340,10 @@ pub struct DeviceRecord {
     /// Who closed the entry of the unfinished setup, if anyone did.
     #[serde(default)]
     pub setup_closed: Option<SetupClosure>,
+    /// Under which entry the device was set up again, if a moderator said so. It changes nothing about
+    /// [`Self::deadman_state`].
+    #[serde(default)]
+    pub set_up_again: Option<SetUpAgain>,
 }
 
 impl DeviceRecord {
@@ -1618,6 +1624,7 @@ impl Database {
         tx.execute_batch(organizations::SCHEMA)?;
         tx.execute_batch(category_lists::SCHEMA)?;
         tx.execute_batch(closed_setups::SCHEMA)?;
+        tx.execute_batch(set_up_again::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
         tx.execute_batch(grant_pickups::SCHEMA)?;
@@ -2511,6 +2518,7 @@ impl Database {
             setup_unfinished: true,
             setup_closable: true,
             setup_closed: None,
+            set_up_again: None,
         })
     }
 
@@ -4837,6 +4845,11 @@ fn map_device(r: &rusqlite::Row<'_>) -> rusqlite::Result<DeviceRecord> {
             .map(|json| serde_json::from_str(&json))
             .transpose()
             .map_err(|e| rusqlite::Error::FromSqlConversionFailure(16, Type::Text, Box::new(e)))?,
+        set_up_again: r
+            .get::<_, Option<String>>(17)?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()
+            .map_err(|e| rusqlite::Error::FromSqlConversionFailure(17, Type::Text, Box::new(e)))?,
     })
 }
 
@@ -4847,8 +4860,10 @@ fn setup_columns() -> String {
          {},
          (SELECT json_object('closed_at', c.closed_at, 'closed_by', c.closed_by,
                              'closed_by_name', m.display_name, 'reopened_at', c.reopened_at)
-          FROM closed_setups c JOIN moderators m ON m.id = c.closed_by WHERE c.device_id = d.id)",
-        setup_closable()
+          FROM closed_setups c JOIN moderators m ON m.id = c.closed_by WHERE c.device_id = d.id),
+         {}",
+        setup_closable(),
+        set_up_again::LATEST_MARK
     )
 }
 
