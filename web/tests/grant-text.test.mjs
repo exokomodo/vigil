@@ -162,9 +162,22 @@ for (const [label, grants] of [
       grant({}, { moderator_key_id: "x" }),
       grant({ grant_id: undefined, policy_id: "pol_1" }),
       grant({ expires_at: "soon" }),
+      grant({ single_use: "yes" }),
+      grant({ single_use: null }),
     ]) {
       assert.equal(problem(text), "not_a_grant", text);
     }
+  });
+
+  test(`[${label}] a grant is for one use only where a device ends it after one`, () => {
+    const oneUse = (changes, requested_scope = asked().requested_scope) =>
+      checkGrant(grant(changes), asked({ requested_scope }), NOW).oneUse;
+    const app = { type: "allow_app", value: "com.example.chat" };
+    assert.equal(oneUse({ single_use: true }), true);
+    assert.equal(oneUse({ single_use: true, scope: app }, "app:com.example.chat"), true);
+    assert.equal(oneUse({}), false);
+    assert.equal(oneUse({ single_use: undefined }), false);
+    assert.equal(oneUse({ single_use: true, scope: { type: "pause_filtering" } }, "pause_all"), false);
   });
 
   test(`[${label}] a request for a whole site can be approved as asked, or for one name of it`, () => {

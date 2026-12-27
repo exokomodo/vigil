@@ -34,9 +34,10 @@ export type GrantProblem =
   | "other_scope"
   | "expired";
 
-// `onlyName` is set when a whole site was asked for, and the grant allows a single name of it.
+// `onlyName` is set when a whole site was asked for, and the grant allows a single name of it. `oneUse` says that the
+// device ends it after one use.
 export type GrantCheck =
-  | { envelope: SignedEnvelope; expiresAt: number; onlyName: string | null }
+  | { envelope: SignedEnvelope; expiresAt: number; onlyName: string | null; oneUse: boolean }
   | { problem: GrantProblem };
 
 const SCOPE_NAMES: Record<string, GrantScope["type"]> = {
@@ -186,11 +187,15 @@ export function checkGrant(text: string, request: RequestedAccess, nowSecs: numb
   const grant = envelope && parseObject(envelope.payload_jcs);
   if (!envelope || !grant || typeof grant.grant_id !== "string") return { problem: "not_a_grant" };
   if (typeof grant.expires_at !== "number") return { problem: "not_a_grant" };
+  const { single_use = false } = grant;
+  if (typeof single_use !== "boolean") return { problem: "not_a_grant" };
   if (grant.device_id !== request.device_id) return { problem: "other_device" };
   const asked = readScope(request.requested_scope);
   if (!asked) return { problem: "other_scope" };
   const onlyName = singleNameOf(grant.scope, asked);
   if (onlyName === null && !allowsWhatWasAsked(grant.scope, asked)) return { problem: "other_scope" };
   if (grant.expires_at < nowSecs) return { problem: "expired" };
-  return { envelope, expiresAt: grant.expires_at, onlyName };
+  // `records_use` in crates/vigil-core/src/grant_use.rs. One use of the other kinds lasts until the grant ends.
+  const oneUse = single_use && (asked.type === "allow_domain" || asked.type === "allow_app");
+  return { envelope, expiresAt: grant.expires_at, onlyName, oneUse };
 }

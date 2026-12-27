@@ -147,7 +147,7 @@ impl Harness {
             reason: String::new(),
             not_before: now,
             expires_at: now + GRANT_SECS,
-            single_use: false,
+            single_use: true,
         };
         let envelope = sign_grant(&grant, &self.ally).expect("sign");
         self.answer(json!({ "approve": true, "grant_envelope": envelope }))
@@ -360,6 +360,7 @@ async fn the_console_lists_running_approvals_to_the_allies_of_the_user_only() {
         assert_eq!(running[0]["request"]["id"], REQUEST);
         assert_eq!(running[0]["granted"]["fetched_at"], T0);
         assert_eq!(running[0]["granted"]["refused_at"], Value::Null);
+        assert_eq!(running[0]["granted"]["one_use"], true);
     }
     assert_eq!(list(STRANGER).await, json!([]));
     h.clock.advance(GRANT_SECS);
@@ -409,6 +410,7 @@ async fn the_user_sees_their_own_pickups_and_nobody_elses() {
             "scope": { "type": "allow_domain", "value": "example.com" },
             "not_before": T0,
             "expires_at": T0 + GRANT_SECS,
+            "one_use": true,
             "fetched_at": null,
             "refused_at": null,
         })

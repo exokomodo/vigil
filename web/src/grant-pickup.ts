@@ -14,6 +14,8 @@ export interface GrantedAccess {
   scope: AllowedScope | null;
   not_before: number;
   expires_at: number;
+  // Whether it ends after one use, or null if the server cannot read the signed grant.
+  one_use: boolean | null;
   // When the device first fetched the grant, and when it reported that it does not apply it.
   fetched_at: number | null;
   refused_at: number | null;
@@ -33,6 +35,16 @@ export interface Pickup {
 /** The scope as the functions that put it into words take it. */
 export function scopeCode({ type, value }: AllowedScope): string {
   return value === undefined ? type : `${type}:${value}`;
+}
+
+// `SINGLE_USE_SECS` in crates/vigil-core/src/grant_use.rs is the hour.
+export const ONE_USE = "It begins the first time it is needed and lasts an hour at most.";
+
+/** Says that an approval is for one use, or "" if it is not. No device reports a use, so this does not say if it began. */
+export function oneUseText({ one_use, expires_at }: GrantedAccess, nowSecs: number): string {
+  if (one_use === false) return "";
+  if (one_use !== true) return "It is unknown whether this is for one use.";
+  return expires_at <= nowSecs ? "It was for one use." : `For one use. ${ONE_USE}`;
 }
 
 type PickupState = "refused" | "fetched" | "unknown" | "not_yet";
@@ -122,7 +134,7 @@ export function runningApprovalsHtml(
           ${allowed}
           <span class="muted">until ${timeHtml(granted.expires_at)} on</span>
           <strong>${escapeHtml(device?.name || request.device_id)}</strong>
-          <p>${escapeHtml(text)}</p>
+          <p>${escapeHtml([oneUseText(granted, nowSecs), text].filter(Boolean).join(" "))}</p>
         </div>
         <span class="badge ${tone}">${label}</span>
       </div>`;

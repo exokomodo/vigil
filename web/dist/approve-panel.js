@@ -1,5 +1,5 @@
 // The part of an access request in which a moderator pastes a grant that they signed with vigilctl.
-import { approveRequest } from "./answer-request.js";
+import { approveRequest, pastedGrantNote } from "./answer-request.js";
 import { button, textEl } from "./elements.js";
 import { readScope, signGrantCommand, wholeSiteName } from "./grant-text.js";
 const CANNOT_GRANT = "This request asks for something that Vigil does not know how to grant, so it cannot be approved here.";
@@ -51,13 +51,21 @@ export function approvePanel(asked, moderatorId, page, onClose) {
     grant.spellcheck = false;
     const label = textEl("label", "Signed grant");
     label.append(grant);
+    // A live region has to be on the page before its text changes, or a screen reader may miss it.
+    const note = textEl("p", "");
+    note.setAttribute("role", "status");
+    grant.addEventListener("input", () => {
+        note.textContent = pastedGrantNote(asked, grant.value, Date.now() / 1000);
+    });
     const steps = document.createElement("ol");
     steps.append(signingStep(asked, moderatorId, page), textEl("li", "Paste everything it prints below. It is a signed grant, not your key."));
     const actions = textEl("div", "", "actions");
     actions.append(button("Approve With This Grant", async () => {
         const result = await approveRequest(asked, grant.value, page);
-        if (result === "private_key")
+        if (result === "private_key") {
             grant.value = "";
+            note.textContent = "";
+        }
     }, true));
     if (onClose) {
         actions.append(button("Cancel", onClose));
@@ -73,6 +81,6 @@ export function approvePanel(asked, moderatorId, page, onClose) {
             }
         });
     }
-    panel.append(textEl("p", "Only a grant signed with your key can approve this. The key stays with you: never paste it here."), steps, label, actions);
+    panel.append(textEl("p", "Only a grant signed with your key can approve this. The key stays with you: never paste it here."), steps, label, note, actions);
     return panel;
 }

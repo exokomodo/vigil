@@ -2,7 +2,7 @@
 // earlier requests. The server decides who is asking from the session.
 
 import { HttpError, reportFailure } from "./failure-messages.js";
-import { type GrantedAccess, pickup, scopeCode } from "./grant-pickup.js";
+import { type GrantedAccess, oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { compareWithAsked } from "./grant-text.js";
 import {
   deviceLabels,
@@ -141,7 +141,7 @@ function approvalHtml(request: AnsweredRequest, devices: OwnDevice[], nowSecs: n
   const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
   const { expires_at } = request.granted;
   const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
-  return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml(text)}</p>`;
+  return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs), text].filter(Boolean).join(" "))}</p>`;
 }
 
 export function requestsHtml(requests: AnsweredRequest[], devices: OwnDevice[], nowSecs: number): string {

@@ -2,7 +2,7 @@ import test from "node:test";
 import assert from "node:assert/strict";
 import { randomBytes } from "node:crypto";
 
-import { approveRequest, denyRequest } from "../dist/answer-request.js";
+import { approveRequest, denyRequest, pastedGrantNote } from "../dist/answer-request.js";
 import { HttpError } from "../dist/failure-messages.js";
 
 const ASKED = {
@@ -65,13 +65,14 @@ test("a denial that failed is not reported as done", async (t) => {
   ]);
 });
 
-function signedGrant(device_id = ASKED.device_id) {
+function signedGrant(device_id = ASKED.device_id, single_use = false) {
   return {
     payload_jcs: JSON.stringify({
       grant_id: "grt_1",
       device_id,
       scope: { type: "allow_domain", value: "forum.example.com" },
       expires_at: Math.floor(Date.now() / 1000) + 600,
+      single_use,
     }),
     moderator_key_id: `modkey_${randomBytes(12).toString("base64url")}`,
     signature_ed25519: randomBytes(64).toString("base64url"),
@@ -87,6 +88,18 @@ test("a fitting grant is sent with the approval, and the result goes through the
   assert.deepEqual(JSON.parse(init.body), { approve: true, grant_envelope: envelope });
   assert.equal(name, "reload");
   assert.match(notice, /^Approved the request for allow_domain:forum\.example\.com until /);
+});
+
+test("the form says that a pasted grant is for one use, and so does the result", async () => {
+  const note = (envelope) => pastedGrantNote(ASKED, JSON.stringify(envelope), Date.now() / 1000);
+  const once = signedGrant(ASKED.device_id, true);
+  assert.match(note(once), /^This grant is for one use\. .*an hour at most\. After that the device blocks it again/);
+  assert.equal(note(signedGrant()), "");
+  assert.equal(note(signedGrant("dev_other", true)), "");
+  assert.equal(pastedGrantNote(ASKED, "", 0), "");
+  const approved = page();
+  await approveRequest(ASKED, JSON.stringify(once), approved);
+  assert.match(approved.calls.at(-1)[1], /^Approved the request for allow_domain:forum\.example\.com for one use, until /);
 });
 
 test("a private key or a grant for another device is never sent or repeated", async () => {

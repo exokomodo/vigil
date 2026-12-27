@@ -141,6 +141,9 @@ export function checkGrant(text, request, nowSecs) {
         return { problem: "not_a_grant" };
     if (typeof grant.expires_at !== "number")
         return { problem: "not_a_grant" };
+    const { single_use = false } = grant;
+    if (typeof single_use !== "boolean")
+        return { problem: "not_a_grant" };
     if (grant.device_id !== request.device_id)
         return { problem: "other_device" };
     const asked = readScope(request.requested_scope);
@@ -151,5 +154,7 @@ export function checkGrant(text, request, nowSecs) {
         return { problem: "other_scope" };
     if (grant.expires_at < nowSecs)
         return { problem: "expired" };
-    return { envelope, expiresAt: grant.expires_at, onlyName };
+    // `records_use` in crates/vigil-core/src/grant_use.rs. One use of the other kinds lasts until the grant ends.
+    const oneUse = single_use && (asked.type === "allow_domain" || asked.type === "allow_app");
+    return { envelope, expiresAt: grant.expires_at, onlyName, oneUse };
 }

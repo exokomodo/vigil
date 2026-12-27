@@ -1,7 +1,7 @@
 // Puts one access request and its answer into words. Names, sites and reasons come from the person who asks,
 // so the page shows everything here as plain text.
 
-import { type GrantedAccess, pickup, scopeCode } from "./grant-pickup.js";
+import { type GrantedAccess, oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { type RequestedAccess, readScope, wholeSiteName } from "./grant-text.js";
 import { localTime, scopeText } from "./readable.js";
 
@@ -81,7 +81,7 @@ export function answerLines(opened: OpenedRequest, nowSecs: number): string[] {
   if (granted === null) return ["Approved. It is unknown for how long.", answered];
   const over = granted.expires_at <= nowSecs ? " That time is over." : "";
   return [
-    `Approved until ${localTime(granted.expires_at)}.${over}`,
+    `Approved until ${localTime(granted.expires_at)}.${over} ${oneUseText(granted, nowSecs)}`.trimEnd(),
     grantedText(granted),
     pickup(granted, opened.device_last_seen, nowSecs).text,
     answered,

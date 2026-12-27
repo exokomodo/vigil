@@ -68,7 +68,7 @@ test("an open request says who can answer", () => {
 test("an answered request says what was allowed, and that the device has it only if it was seen to fetch it", () => {
   const approved = { status: "approved", resolved_by: "mod_1", resolved_at: NOW - 10 };
   const scope = { type: "allow_domain", value: "example.com" };
-  const none = { fetched_at: null, refused_at: null };
+  const none = { one_use: false, fetched_at: null, refused_at: null };
   const now = said({ request: approved, granted: { scope, expires_at: NOW + 60, ...none } });
   assert.match(now, /^Approved until .*Allowed: example\.com\. Only this exact name/);
   assert.match(now, /has not fetched it yet/);
@@ -81,6 +81,9 @@ test("an answered request says what was allowed, and that the device has it only
   assert.match(said({ request: approved, granted: { scope, expires_at: NOW } }), /That time is over/);
   assert.match(said({ request: { ...approved, resolved_by: "mod_2" } }), /unknown for how long.*Another ally answered/);
   assert.match(said({ request: approved, granted: { scope: null, expires_at: NOW + 60 } }), /unknown what was allowed/);
+  assert.doesNotMatch(now, /one use/);
+  assert.match(said({ request: approved, granted: { scope, expires_at: NOW + 60, ...none, one_use: true } }), /^Approved until .*\. For one use\. It begins/);
+  assert.match(said({ request: approved, granted: { scope, expires_at: NOW + 60, ...none, one_use: null } }), /unknown whether this is for one use/);
   const pause = { type: "pause_filtering" };
   assert.match(said({ request: approved, granted: { scope: pause, expires_at: NOW + 60 } }), /Allowed: Pause filtering\./);
 });

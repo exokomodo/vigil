@@ -1,7 +1,7 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 import { HttpError, reportFailure } from "./failure-messages.js";
-import { pickup, scopeCode } from "./grant-pickup.js";
+import { oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { compareWithAsked } from "./grant-text.js";
 import { deviceLabels, escapeHtml, formatDuration, scopeText, isSetupClosed, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
 const STATUSES = {
@@ -67,7 +67,7 @@ function approvalHtml(request, devices, nowSecs) {
     const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
     const { expires_at } = request.granted;
     const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
-    return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml(text)}</p>`;
+    return `${differenceHtml(request, request.granted)}<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml([oneUseText(request.granted, nowSecs), text].filter(Boolean).join(" "))}</p>`;
 }
 export function requestsHtml(requests, devices, nowSecs) {
     if (requests.length === 0)
