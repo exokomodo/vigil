@@ -32,6 +32,9 @@ const MOST_CLOSES: usize = 3;
 /// A process that has another name each time when it is to be closed gets this many orders before that is a problem.
 const MOST_CHANGES: u32 = 3;
 
+/// How many processes that were in front are remembered. Past it, the one that was in front longest ago is forgotten.
+const MOST_KNOWN: usize = 4_096;
+
 /// One look at the screen.
 #[derive(Debug)]
 pub struct Look {
@@ -75,6 +78,9 @@ pub struct Denied<'a> {
 pub enum Verdict {
     /// The process ran before its app was denied, or nobody knows. It stays.
     RanBefore,
+    /// As [`Self::RanBefore`], but it is in front as this app for the first time, so its app is in use anew. It stays,
+    /// and that is a problem to report.
+    FirstInFront,
     /// It is to be closed.
     Close,
     /// As [`Self::Close`], and it is back so often that closing does not keep it from being used. Said once until that
@@ -105,6 +111,8 @@ pub enum Outcome {
 pub struct AppClosing {
     /// The look before this one.
     looked_at: Option<u64>,
+    /// The one before that.
+    looked_before: Option<u64>,
     /// Up to when nobody knows what was in front.
     blind_until: u64,
     /// Every app that a rule or a grant named since the start. The others go by their category.
@@ -113,6 +121,8 @@ pub struct AppClosing {
     denied_since: BTreeMap<String, u64>,
     /// When each app was last in front, with its category.
     seen_in_front: BTreeMap<String, (AppCategory, u64)>,
+    /// The processes that were in front, by number, start and app, and when each last was.
+    known: BTreeMap<(u32, u64, String), u64>,
     /// A process that opened although the opens were used up or in the cool-down. Those are not looked at again while
     /// it runs.
     opened_denied: Option<CloseOrder>,
@@ -139,7 +149,13 @@ impl AppClosing {
         if long_gap || !was_read {
             self.blind_until = uptime;
         }
-        self.looked_at = Some(uptime);
+        self.looked_before = self.looked_at.replace(uptime);
+    }
+
+    /// Nobody can say at this look what is denied. Whatever starts until the next one stays, because its app may have been
+    /// allowed.
+    pub fn forget_denials(&mut self) {
+        self.denied_since.clear();
     }
 
     /// Note at this look for each app that `apps` or a grant for one of `granted` names, and for each category there,
@@ -168,11 +184,21 @@ impl AppClosing {
             .collect();
     }
 
-    /// Note which app this look found in front. Call it after [`Self::judge`].
-    pub fn note_front(&mut self, app: &AppId, category: AppCategory) {
-        if let Some(now) = self.looked_at {
-            self.seen_in_front
-                .insert(app.as_str().to_owned(), (category, now));
+    /// Note which app this look found in front, and its process. Call it after [`Self::judge`].
+    pub fn note_front(&mut self, front: &FrontProcess, app: &AppId, category: AppCategory) {
+        let Some(now) = self.looked_at else {
+            return;
+        };
+        self.seen_in_front
+            .insert(app.as_str().to_owned(), (category, now));
+        if let Some(order) = &front.order {
+            self.known.insert(known_as(order, app), now);
+        }
+        if self.known.len() > MOST_KNOWN {
+            let oldest = self.known.iter().min_by_key(|(_, at)| **at);
+            if let Some(oldest) = oldest.map(|(process, _)| process.clone()) {
+                self.known.remove(&oldest);
+            }
         }
     }
 
@@ -199,7 +225,11 @@ impl AppClosing {
             .denied_since(denied.app, denied.category)
             .is_none_or(|since| order.start_time <= since)
         {
-            return Verdict::RanBefore;
+            return if self.is_first_in_front(&order, denied.app) {
+                Verdict::FirstInFront
+            } else {
+                Verdict::RanBefore
+            };
         }
         let is_left_alone = self
             .left_alone
@@ -310,6 +340,17 @@ impl AppClosing {
         limit.is_some_and(|limit| order.start_time > self.last_seen(limit))
     }
 
+    /// Whether the process of `order` ran at the look before this one and was never in front as `app` until now. One that
+    /// may have been there while nobody could look does not count.
+    fn is_first_in_front(&self, order: &CloseOrder, app: &AppId) -> bool {
+        let ran_before = self
+            .looked_before
+            .is_some_and(|look| order.start_time <= look);
+        ran_before
+            && order.start_time > self.blind_until
+            && !self.known.contains_key(&known_as(order, app))
+    }
+
     /// When an app that `limit` covers was last in front, or may have been.
     fn last_seen(&self, limit: &AppLimit) -> u64 {
         let seen = self.seen_in_front.iter();
@@ -321,6 +362,11 @@ impl AppClosing {
 
 /// How a rule names a category.
 const CATEGORY: &str = "category:";
+
+/// The key of the process of `order` in [`AppClosing::known`].
+fn known_as(order: &CloseOrder, app: &AppId) -> (u32, u64, String) {
+    (order.pid, order.start_time, app.as_str().to_owned())
+}
 
 /// Whether two orders are for one process. It can have changed its name in between.
 fn is_same_process(one: &CloseOrder, other: &CloseOrder) -> bool {
@@ -494,8 +540,8 @@ mod tests {
         for (start, expected) in [
             (5_000, Verdict::RanBefore),
             // Between two looks, so nobody knows whether it was denied then.
-            (10_700, Verdict::RanBefore),
-            (11_500, Verdict::RanBefore),
+            (10_700, Verdict::FirstInFront),
+            (11_500, Verdict::FirstInFront),
             (11_501, Verdict::Close),
         ] {
             let front = program.started_at(start);
@@ -551,7 +597,7 @@ mod tests {
         look(&mut closing, 4_000, &["firefox"], &["firefox"]);
         // The grant has ended and is gone.
         look(&mut closing, 5_500, &[], &[]);
-        assert_eq!(judge(&mut closing, 3_000), Verdict::RanBefore);
+        assert_eq!(judge(&mut closing, 3_000), Verdict::FirstInFront);
         assert_eq!(judge(&mut closing, 5_600), Verdict::Close);
     }
 
@@ -562,17 +608,17 @@ mod tests {
             let program = Program::start();
             look(&mut closing, 10_000, &[]);
             look(&mut closing, 11_500, &[]);
-            closing.note_front(&app(GAME), PLAIN);
+            let ran_before = program.started_at(10_500);
+            closing.note_front(&ran_before, &app(GAME), PLAIN);
             // Something else is in front, and then the same process is back.
             look(&mut closing, 13_000, &[]);
             look(&mut closing, 14_500, &[]);
-            let ran_before = program.started_at(10_500);
             assert_eq!(judge(&mut closing, &ran_before, kind), Verdict::RanBefore);
             assert!(!closing.opened_denied(&ran_before));
 
             let opened_again = program.started_at(13_100);
             assert_eq!(judge(&mut closing, &opened_again, kind), Verdict::Close);
-            closing.note_front(&app(GAME), PLAIN);
+            closing.note_front(&opened_again, &app(GAME), PLAIN);
             // The helper gave no answer. The process is still one that should not have opened.
             look(&mut closing, 16_000, &[]);
             assert!(closing.opened_denied(&opened_again));
@@ -583,17 +629,95 @@ mod tests {
     }
 
     #[test]
+    fn a_process_that_is_in_front_as_the_app_for_the_first_time_is_told_apart() {
+        let program = Program::start();
+        let mut closing = AppClosing::default();
+        looks(&mut closing, 1_000, 10_000, &[]);
+        let front = program.started_at(5_000);
+        // Another process of the app was in front when the last open was used up.
+        let other = Program::start();
+        closing.note_front(&other.started_at(4_000), &app(GAME), PLAIN);
+        looks(&mut closing, 11_500, 14_500, &[]);
+        for kind in [LimitKind::CoolDown, LimitKind::DailyBudget] {
+            assert_eq!(judge(&mut closing, &front, kind), Verdict::FirstInFront);
+            assert!(closing.take_job().is_none(), "it stays");
+        }
+        // In front as another app is not the same.
+        closing.note_front(&front, &app("editor"), PLAIN);
+        let first = judge(&mut closing, &front, LimitKind::CoolDown);
+        assert_eq!(first, Verdict::FirstInFront);
+
+        closing.note_front(&front, &app(GAME), PLAIN);
+        looks(&mut closing, 16_000, 17_500, &[]);
+        let back = judge(&mut closing, &front, LimitKind::CoolDown);
+        assert_eq!(back, Verdict::RanBefore, "it was there already");
+        let started_since = program.started_at(17_000);
+        let since = judge(&mut closing, &started_since, LimitKind::DailyBudget);
+        assert_eq!(since, Verdict::RanBefore, "it may have opened just before");
+    }
+
+    #[test]
+    fn a_process_that_may_have_been_in_front_unseen_is_not_called_new() {
+        let program = Program::start();
+        let front = program.started_at(5_000);
+        // A daemon that starts, a look that could not tell, and a sleep.
+        let mut restarted = AppClosing::default();
+        looks(&mut restarted, 9_000, 13_500, &[]);
+        let mut unread = AppClosing::default();
+        looks(&mut unread, 1_000, 8_500, &[]);
+        unread.begin_look(10_000, false);
+        looks(&mut unread, 11_500, 14_500, &[]);
+        let mut slept = AppClosing::default();
+        looks(&mut slept, 1_000, 8_500, &[]);
+        looks(&mut slept, 90_000, 93_000, &[]);
+        for closing in [&mut restarted, &mut unread, &mut slept] {
+            let verdict = judge(closing, &front, LimitKind::CoolDown);
+            assert_eq!(verdict, Verdict::RanBefore);
+        }
+    }
+
+    #[test]
+    fn what_started_while_nobody_knew_what_is_denied_stays() {
+        let program = Program::start();
+        for (is_known, expected) in [(true, Verdict::Close), (false, Verdict::RanBefore)] {
+            let mut closing = AppClosing::default();
+            looks(&mut closing, 1_000, 4_000, &[GAME]);
+            if !is_known {
+                closing.forget_denials();
+            }
+            look(&mut closing, 5_500, &[GAME]);
+            let front = program.started_at(4_700);
+            let verdict = judge(&mut closing, &front, LimitKind::DailyBudget);
+            assert_eq!(verdict, expected);
+        }
+    }
+
+    #[test]
+    fn the_processes_that_were_in_front_are_not_kept_for_ever() {
+        let program = Program::start();
+        let mut closing = AppClosing::default();
+        for start_time in 0..=MOST_KNOWN as u64 {
+            look(&mut closing, 10_000 + start_time, &[]);
+            closing.note_front(&program.started_at(start_time), &app(GAME), PLAIN);
+        }
+        assert_eq!(closing.known.len(), MOST_KNOWN);
+        let oldest = program.started_at(0).order.expect("order");
+        assert!(!closing.known.contains_key(&known_as(&oldest, &app(GAME))));
+    }
+
+    #[test]
     fn a_cool_down_counts_from_every_app_that_the_limit_covers() {
         let mut closing = AppClosing::default();
         let program = Program::start();
         look(&mut closing, 10_000, &[]);
         look(&mut closing, 11_500, &[]);
-        closing.note_front(&app("chess"), PLAIN);
+        let other = Program::start();
+        closing.note_front(&other.started_at(10_800), &app("chess"), PLAIN);
         look(&mut closing, 13_000, &[]);
-        closing.note_front(&app("editor"), PLAIN);
+        closing.note_front(&other.started_at(10_700), &app("editor"), PLAIN);
         let kind = LimitKind::CoolDown;
         let before = program.started_at(11_000);
-        assert_eq!(judge(&mut closing, &before, kind), Verdict::RanBefore);
+        assert_eq!(judge(&mut closing, &before, kind), Verdict::FirstInFront);
         let after = program.started_at(11_600);
         assert_eq!(judge(&mut closing, &after, kind), Verdict::Close);
     }

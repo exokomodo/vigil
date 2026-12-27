@@ -1206,10 +1206,13 @@ impl DaemonAgent {
         let elapsed = passed.min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
         self.usage_sampled_at = monotonic_secs;
         let look = self.look.take();
-        self.limit_watch
-            .note_foreground(foreground_read(sample, look.as_ref()), monotonic_secs);
+        let read = foreground_read(sample, look.as_ref());
+        self.limit_watch.note_foreground(read, monotonic_secs);
         if let Some(look) = &look {
-            self.closing.begin_look(look.uptime, sample.is_some());
+            self.closing
+                .begin_look(look.uptime, read != ForegroundRead::No);
+        } else {
+            self.closing.forget_denials();
         }
         if passed > elapsed {
             // The clock stands still while the computer sleeps, so the daemon was held up.
@@ -1226,6 +1229,9 @@ impl DaemonAgent {
                 let (evaluator, single_use) = self.app_evaluators();
                 let at = self.moment_of_look(utc_offset_min, monotonic_secs, wall_unix_ts);
                 self.note_denials(&evaluator, &single_use, at);
+            } else {
+                // Without the local time nobody knows whether an app was allowed meanwhile.
+                self.closing.forget_denials();
             }
             match utc_offset_min.filter(|_| browsing.is_some()) {
                 Some(offset) => self.usage_day.note(browsing, elapsed, wall_unix_ts, offset),
@@ -1407,7 +1413,8 @@ impl DaemonAgent {
             let verdict = of_app.map_or(Verdict::RanBefore, |(_, front)| {
                 self.judge(front, app, decision, &limit_id, at)
             });
-            if verdict == Verdict::RanBefore && !denied.has_opened {
+            let stays = matches!(verdict, Verdict::RanBefore | Verdict::FirstInFront);
+            if stays && !denied.has_opened {
                 ran_on.push(limit_id);
             }
         }
@@ -1421,7 +1428,7 @@ impl DaemonAgent {
         if !is_denied && self.closing.opened_denied(front.0) {
             self.judge_open_again(&evaluator, &single_use, app, front, at);
         }
-        self.closing.note_front(app, categorize_app(app).0);
+        self.closing.note_front(front.0, app, categorize_app(app).0);
     }
 
     /// The process in front opened although `app` might not, and still runs. Close it unless it may have opened by now.
@@ -1474,6 +1481,10 @@ impl DaemonAgent {
             Verdict::Refused => {
                 self.limit_watch
                     .note_failed(limit_id, LimitProblemReason::Refused);
+            }
+            Verdict::FirstInFront => {
+                self.limit_watch
+                    .note_failed(limit_id, LimitProblemReason::StillRunning);
             }
             Verdict::CloseAgain => {
                 self.limit_watch

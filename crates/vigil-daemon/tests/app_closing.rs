@@ -5,10 +5,11 @@
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
+use std::cell::RefCell;
 use std::io;
 use std::path::Path;
 use std::process::{Child, Command};
-use std::sync::{Arc, Mutex};
+use std::sync::Once;
 
 use common::{T0, UPTIME, World};
 use vigil_core::{
@@ -106,6 +107,7 @@ fn cool_down() -> AppLimit {
 
 impl Device {
     async fn new(limits: Vec<AppLimit>, curfews: Vec<AppSchedule>) -> Self {
+        log_every_test();
         let world = World::new().await;
         let state = tempfile::tempdir().expect("tempdir");
         let agent = enroll(&world, state.path(), limits, curfews).await;
@@ -416,6 +418,49 @@ async fn a_grant_for_the_app_keeps_it_open_and_one_for_another_app_does_not() {
 }
 
 #[tokio::test]
+async fn a_process_that_is_in_front_as_the_app_for_the_first_time_stays_and_is_reported() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device.look(None);
+    let first = Program::start(GAME, device.now + 1);
+    let second = Program::start(GAME, device.now + 2);
+    device.look(Some(&first));
+    device.look(None);
+    device.look(Some(&first));
+    assert!(!device.has_job());
+    let enforced = Some((None, None));
+    assert_eq!(device.shown().await, enforced, "it was there already");
+    device.look(None);
+
+    device.look(Some(&second));
+    assert!(!device.has_job(), "it ran before the cool-down began");
+    let still_running = Some(failed(LimitProblemReason::StillRunning));
+    assert_eq!(device.shown().await, still_running);
+}
+
+#[tokio::test]
+async fn what_opened_while_the_local_time_was_unknown_stays() {
+    for (offset, closes) in [(Some(0), true), (None, false)] {
+        let mut device = Device::new(vec![budget()], Vec::new()).await;
+        let mut game = Program::start(GAME, 5);
+        device.looks(6, Some(&game));
+        game.end();
+        device.look(None);
+        device.now += 15;
+        let (uptime, now) = (UPTIME + device.now, T0 + device.now);
+        device.agent.begin_look(Look {
+            uptime: START + device.now * 100,
+            front: None,
+        });
+        device
+            .agent
+            .record_usage_beside(None, None, offset, uptime, now);
+        let game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        assert_eq!(device.has_job(), closes);
+    }
+}
+
+#[tokio::test]
 async fn a_grant_for_one_use_begins_when_the_app_is_opened_and_not_when_vigil_looks() {
     let once = AppLimit {
         max_opens_per_day: Some(1),
@@ -505,18 +550,34 @@ async fn a_released_device_closes_nothing() {
     assert!(!device.has_job());
 }
 
-#[derive(Clone, Default)]
-struct Log(Arc<Mutex<Vec<u8>>>);
+thread_local! {
+    static LOG: RefCell<Vec<u8>> = const { RefCell::new(Vec::new()) };
+}
 
-impl io::Write for Log {
+/// Writes each line to the log of the thread that it comes from.
+struct ThreadLog;
+
+impl io::Write for ThreadLog {
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        self.0.lock().expect("log").extend_from_slice(bytes);
+        LOG.with_borrow_mut(|log| log.extend_from_slice(bytes));
         Ok(bytes.len())
     }
 
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// Log every test of this file, each apart from the others. `tracing` remembers for the whole process whether anybody
+/// reads a line. With a subscriber for one thread only, that thread loses the lines that another test reaches first.
+fn log_every_test() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        tracing_subscriber::fmt()
+            .with_max_level(tracing::Level::TRACE)
+            .with_writer(|| ThreadLog)
+            .init();
+    });
 }
 
 #[tokio::test]
@@ -527,26 +588,17 @@ async fn the_log_has_the_limit_and_never_the_app() {
         ..cool_down()
     };
     let mut device = Device::new(vec![rule], Vec::new()).await;
-    let log = Log::default();
-    let writer = log.clone();
-    let subscriber = tracing_subscriber::fmt()
-        .with_max_level(tracing::Level::TRACE)
-        .with_writer(move || writer.clone())
-        .finish();
-    let logging = tracing::subscriber::set_default(subscriber);
+    LOG.take();
     device.look(None);
-    for _ in 0..2 {
-        let mut program = Program::start(private, device.now + 1);
-        device.look(Some(&program));
-        if let Some(job) = device.agent.take_close_job() {
-            let refused = CloserAnswer::Refused(CloserRefusal::OutsideSession);
-            device.answer(&job, refused);
-        }
-        program.end();
-        device.look(None);
-    }
-    drop(logging);
-    let log = String::from_utf8(log.0.lock().expect("log").clone()).expect("text");
+    let mut program = Program::start(private, device.now + 1);
+    device.look(Some(&program));
+    program.end();
+    device.look(None);
+    let program = Program::start(private, device.now + 1);
+    device.look(Some(&program));
+    let job = device.agent.take_close_job().expect("something to close");
+    device.answer(&job, CloserAnswer::Refused(CloserRefusal::OutsideSession));
+    let log = String::from_utf8(LOG.take()).expect("text");
     assert!(log.contains("OutsideSession") && log.contains("games"));
     assert!(!log.contains(private));
 }

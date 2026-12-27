@@ -339,7 +339,8 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
   window it is. An idle or locked session and the sign-in screen count as read. A helper that works does not hide this.
 - **`still_running`** with the ID of the limit if two samples in a row find an app that goes on past its budget, in its blocked
   hours or in its curfew. Also if the helper could not end it, if it changed its name three times when it was to be closed, and
-  if it was closed three times within five minutes and is back.
+  if it was closed three times within five minutes and is back. And at once if the app is denied when it comes to the front
+  and its process, which ran before, is in front as this app for the first time.
 - **`refused`** with the ID of the limit if the helper or the daemon refused to close the app. For a limit that names a program
   which is never closed, such as a terminal, the daemon says so at once and not only when the limit is reached.
 - **Each limit has its own entry**, which ends only when an app was closed for that very limit. A passed self-test does not end
@@ -397,7 +398,7 @@ budget is used up or its curfew begins stays open, and the ally hears that it di
   cool-down, it has to have started after an app of the limit was last in front. Coming back to a window that was open all the
   time closes nothing.
 - **In doubt it stays.** That is so for whatever started before the daemon did, during a sleep, or while the foreground was
-  unknown. The daemon also checks that the process in front has not ended meanwhile.
+  or the local time was unknown. The daemon also checks that the process in front has not ended meanwhile.
 - **Which process it is** comes from the X server or from the session, never from the window itself. The daemon takes hold of the
   process at once, and decides and orders by what it read then.
 - **A process of another name stays.** If only the class of the window belongs to the limited app, the process may have other windows
