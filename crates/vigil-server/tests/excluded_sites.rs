@@ -125,7 +125,7 @@ impl Harness {
     /// What Sam sees.
     async fn own(&self) -> Value {
         let (status, answer) = self.get(&user_path(SAM), Some(&session(SAM))).await;
-        assert_eq!(status, StatusCode::OK, "{answer}");
+        assert_eq!(status, StatusCode::OK);
         answer
     }
 
@@ -186,7 +186,7 @@ impl Harness {
             .header(header::CONTENT_TYPE, "application/json")
             .body(Body::from(body.to_string()));
         let (status, answer) = self.send(request.expect("request")).await;
-        assert_eq!(status, StatusCode::CREATED, "{answer}");
+        assert_eq!(status, StatusCode::CREATED);
         (
             answer["device_id"].as_str().expect("id").to_owned(),
             keypair,
@@ -238,7 +238,7 @@ async fn only_the_user_and_their_moderators_see_the_sites_and_both_leave_a_trace
     h.store(&leaving_out(1, None, &["example.com"]), PAT);
     let (own, seen) = (user_path(SAM), mod_path(SAM));
     let of_alex = mod_path(ALEX);
-    for (path, token, expected) in [
+    let refusals = [
         (&own, None, StatusCode::UNAUTHORIZED),
         (&own, Some("wrong".to_owned()), StatusCode::UNAUTHORIZED),
         (&own, Some(session(ALEX)), StatusCode::FORBIDDEN),
@@ -247,10 +247,11 @@ async fn only_the_user_and_their_moderators_see_the_sites_and_both_leave_a_trace
         (&seen, Some(session(SAM)), StatusCode::UNAUTHORIZED),
         (&seen, Some(session(STRANGER)), StatusCode::FORBIDDEN),
         (&of_alex, Some(session(PAT)), StatusCode::FORBIDDEN),
-    ] {
+    ];
+    for (case, (path, token, expected)) in refusals.into_iter().enumerate() {
         let (status, body) = h.get(path, token.as_deref()).await;
-        assert_eq!(status, expected, "{path} {token:?}");
-        assert!(!body.to_string().contains("example.com"));
+        assert_eq!(status, expected, "case {case}");
+        assert!(!body.to_string().contains("example.com"), "case {case}");
     }
     let now = h.now();
     let signature = sign_device_request(&keypair, "GET", &own, now, &[]);
@@ -332,6 +333,6 @@ async fn a_check_of_too_many_sites_or_of_something_else_is_refused_without_repea
     ] {
         let (status, answer) = h.check(&body, Some(&token)).await;
         assert_eq!(status, StatusCode::BAD_REQUEST);
-        assert!(!answer.to_string().contains("secret"), "{answer}");
+        assert!(!answer.to_string().contains("secret"));
     }
 }
