@@ -35,7 +35,7 @@ use vigil_core::{
 };
 
 use crate::app_closing::{AppClosing, CloseJob, Denied, Look, Outcome, Verdict, is_about_opening};
-use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
+use crate::app_limits::{AppLimitTracker, Moment, is_only_by_name, unnamed_browser};
 use crate::app_sessions;
 use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{
@@ -1654,7 +1654,8 @@ impl DaemonAgent {
         let Some((app, front)) = in_front else {
             return;
         };
-        let is_denied = denied.iter().any(|denied| denied.app == *app);
+        let mut by_rule = denied.iter().filter(|d| !is_only_by_name(&d.decision));
+        let is_denied = by_rule.any(|denied| denied.app == *app);
         if is_denied {
             // Judged above.
         } else if self.closing.opened_denied(front.0) {

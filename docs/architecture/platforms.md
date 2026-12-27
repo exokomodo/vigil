@@ -278,7 +278,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   On Linux limits and curfews are **measured, reported and enforced in part**: the daemon
   [closes an app that is opened although it is denied](#closing-apps-on-linux), and one that ran before after a notice, if
   notices were set up.
-  An app in `apps.deny` is not closed. [App limits on Linux](#linux) has the details. The Android app blocks
+  The list `apps.deny` alone closes nothing there. [App limits on Linux](#linux) has the details. The Android app blocks
   [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
 - The extension takes its settings from managed browser storage. Only the switches in `safesearch` and `unlisted_sites`
@@ -430,7 +430,8 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
   gone past.
 - A limit or curfew that names one browser, such as `firefox`, does not apply there, and no event says so.
   `usage-today` treats that time as [not measured](#what-is-left-of-a-daily-limit) for such a limit. The weekly summary says that such limits do not count this time.
-- Use of an app in `apps.deny` counts as time and queues no event.
+- Use of an app in `apps.deny` counts as time, and the list alone queues no event and closes nothing. Limits and curfews that
+  cover the app too apply to it as to any other.
 - The daemon sorts apps into `browsers`, `finance`, `health`, `system` and `uncategorized` only. A limit or curfew on
   another category, such as `social` and `video` in the starter profiles, covers no app, and counts websites if it includes them. One that names the process,
   such as `steam`, works.

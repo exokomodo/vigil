@@ -150,10 +150,19 @@ fn curfew_that_begins() -> AppSchedule {
 
 impl Device {
     async fn new(limits: Vec<AppLimit>, curfews: Vec<AppSchedule>) -> Self {
+        Self::with_denied_apps(limits, curfews, Vec::new()).await
+    }
+
+    /// A device whose policy names `deny` in `apps.deny` too.
+    async fn with_denied_apps(
+        limits: Vec<AppLimit>,
+        curfews: Vec<AppSchedule>,
+        deny: Vec<String>,
+    ) -> Self {
         log_every_test();
         let world = World::new().await;
         let state = tempfile::tempdir().expect("tempdir");
-        let agent = enroll(&world, state.path(), limits, curfews).await;
+        let agent = enroll(&world, state.path(), limits, curfews, deny).await;
         let mut device = Self {
             world,
             agent,
@@ -333,12 +342,14 @@ async fn enroll(
     dir: &Path,
     limits: Vec<AppLimit>,
     curfews: Vec<AppSchedule>,
+    deny: Vec<String>,
 ) -> DaemonAgent {
     let kind = StarterProfileKind::Standard;
     let mut policy = build_starter_policy(kind, "pol", "usr_sam", None, T0, 10);
     policy.policy_version = 1;
     policy.apps.schedules = curfews;
     policy.apps.limits = limits;
+    policy.apps.deny = deny;
     world.store_policy(&policy, &world.moderator);
     world.enroll(dir).await
 }
@@ -1140,4 +1151,100 @@ async fn the_log_has_the_limit_and_never_the_app() {
     let log = String::from_utf8(LOG.take()).expect("text");
     assert!(log.contains("OutsideSession") && log.contains("games"));
     assert!(!log.contains(private));
+}
+
+/// A device whose policy names the game both in `apps.deny` and in `limits` or `curfews`.
+async fn with_both_rules(
+    limits: Vec<AppLimit>,
+    curfews: Vec<AppSchedule>,
+    gives_notice: bool,
+) -> Device {
+    let deny = vec![GAME.to_owned()];
+    let mut device = Device::with_denied_apps(limits, curfews, deny).await;
+    if gives_notice {
+        device.agent.give_notices();
+    }
+    device
+}
+
+#[tokio::test]
+async fn a_strict_rule_applies_to_an_app_that_the_policy_also_denies_by_name() {
+    for (limits, curfews) in [
+        (vec![budget()], Vec::new()),
+        (Vec::new(), vec![curfew_that_begins()]),
+    ] {
+        let mut game = Program::start(GAME, 5);
+        let mut device = with_both_rules(limits, curfews, true).await;
+        device.looks(3, Some(&game));
+        assert_eq!(device.notices(), NO_NOTICE, "the limit is not reached");
+        assert!(!device.has_job());
+        while device.notices().is_empty() {
+            assert!(device.now < 300, "no notice");
+            assert!(!device.has_job(), "it ran before");
+            device.look(Some(&game));
+        }
+        device.looks(4, Some(&game));
+        device.close(&mut game);
+        device.look(None);
+        assert_eq!(device.shown().await, Some((None, None)));
+
+        let mut again = Program::start(GAME, device.now + 1);
+        device.look(Some(&again));
+        device.close(&mut again);
+        let (events, _) = device.usage().await;
+        assert_eq!(events, ["vigil.limit.reached"]);
+    }
+}
+
+#[tokio::test]
+async fn enforced_is_not_shown_while_an_app_with_both_rules_runs_past_its_limit() {
+    let game = Program::start(GAME, 5);
+    let mut device = with_both_rules(vec![budget()], Vec::new(), false).await;
+    device.looks(12, Some(&game));
+    assert!(!device.has_job());
+    let expected = failed(LimitProblemReason::StillRunning);
+    assert_eq!(device.shown().await, Some(expected));
+}
+
+#[tokio::test]
+async fn the_cool_down_applies_to_an_app_that_the_policy_also_denies_by_name() {
+    let mut device = with_both_rules(vec![cool_down()], Vec::new(), true).await;
+    let mut first = Program::start(GAME, 5);
+    device.looks(2, Some(&first));
+    assert!(!device.has_job(), "nothing closes it for `apps.deny`");
+    first.end();
+    device.look(None);
+
+    let mut second = Program::start(GAME, device.now + 1);
+    device.look(Some(&second));
+    let job = device.job_after_asking().expect("an order");
+    assert!(!device.answer(&job, CloserAnswer::StillRunning));
+    device.look(Some(&second));
+    device.close(&mut second);
+    // Neither attempt prolongs it.
+    device.look(None);
+    while device.now < 45 + 10 * 60 {
+        device.look(None);
+    }
+    let third = Program::start(GAME, device.now + 1);
+    device.looks(2, Some(&third));
+    assert!(!device.has_job(), "the cool-down is over");
+}
+
+#[tokio::test]
+async fn an_app_that_is_only_denied_by_name_is_not_closed_and_counts_for_no_limit() {
+    let game = Program::start(GAME, 5);
+    let other = AppLimit {
+        apps: vec!["org.example.other".to_owned()],
+        ..budget()
+    };
+    let mut device = with_both_rules(vec![other], Vec::new(), true).await;
+    for _ in 0..8 {
+        device.look(Some(&game));
+        assert_eq!(device.notices(), NO_NOTICE);
+        assert!(!device.has_job());
+    }
+    let (events, secs) = device.usage().await;
+    assert_eq!(events, Vec::<String>::new());
+    assert!(secs >= 7 * 15, "the time counts");
 }
