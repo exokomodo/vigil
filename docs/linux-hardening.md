@@ -412,7 +412,13 @@ cp -rL crates/vigil-daemon/desktop/cinnamon ~/.local/share/cinnamon/applets/vigi
 
 Nobody has seen the applet on a real Cinnamon desktop yet. It was tried in Cinnamon 6.4 and 6.8 on X11 in containers.
 
-**On Xfce** Vigil brings no ring.
+**In Xfce** the plugin **Generic Monitor** shows the ring. It may have to be installed first, with `sudo apt install xfce4-genmon-plugin` on Debian and Ubuntu. Then right-click the panel, choose **Panel**, then **Add New Items…**, and add **Generic Monitor**. Right-click the new item, choose **Properties**, and set:
+
+- **Command:** `/usr/share/vigil-daemon/xfce/screen-time.sh`, which the Debian package brings. Without the package, copy the directory `crates/vigil-daemon/desktop/xfce` from the source code with `cp -rL` and enter the full path of the script in the copy.
+- **Label:** off.
+- **Period (s):** 10. With a longer one the ring from before stays longer after the computer slept.
+
+The numbers appear when the pointer is on the ring. A click opens the chart in the program that shows SVG pictures. Without numbers the ring is the question mark, and the text says "unknown" and why. Taking the item out of the panel changes nothing about filtering or reporting. Nobody has seen this on a real Xfce desktop yet. It was tried in the panel of Xfce 4.20 on X11 in a container.
 
 ### Screen Time in a Wayland Session
 

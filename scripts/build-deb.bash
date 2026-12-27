@@ -82,6 +82,10 @@ firefox_policies=$("${binaries[0]}" print-templates --kind all |
   sed -nE 's#^=== (/.*/policies/policies\.json) ===$#\1#p' | paste -sd ' ')
 [[ -n ${firefox_policies} ]] || fail "the daemon printed no policies for Firefox."
 install -D -m 0644 -t "${share}" "${templates}/firefox-policies.json" "${package}/daemon.env"
+# The user names the script in the settings of the Xfce panel. It is no program for the path.
+xfce=crates/vigil-daemon/desktop/xfce
+install -D -m 0755 -t "${share}/xfce" "${xfce}/screen-time.sh"
+install -m 0644 -t "${share}/xfce" "${xfce}/unknown.svg"
 # GNOME Shell finds it there. Each user turns it on.
 gnome=crates/vigil-daemon/desktop/gnome
 uuid=$(sed -n 's/^ *"uuid": "\(.*\)",$/\1/p' "${gnome}/metadata.json")
