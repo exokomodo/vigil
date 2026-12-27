@@ -47,6 +47,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
   const reads = [];
   const browserState = { idle: "active", window: { focused: true, tabs: [{ active: true, url: "about:blank" }] } };
   const redirects = [];
+  const newTabs = [];
   const frameMessages = [];
   const ports = [];
   const timers = [];
@@ -80,6 +81,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
       session: {
         get: async (key) => ({ [key]: structuredClone(session[key]) }),
         set: async (items) => void Object.assign(session, structuredClone(items)),
+        remove: async (key) => void delete session[key],
       },
     },
     alarms: { get: async () => undefined, create: () => {}, onAlarm: event() },
@@ -89,6 +91,8 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
       onActivated: event(),
       onRemoved: event(),
       onUpdated: event(),
+      create: async (tab) => void newTabs.push(tab),
+      remove: async (tabId) => chrome.tabs.onRemoved.fire(tabId),
       update: (tabId, { url }) => redirects.push({ tabId, url: new URL(url) }),
       sendMessage: (tabId, message, { frameId }) => frameMessages.push({ tabId, frameId, message }),
     },
@@ -108,6 +112,7 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
     chrome,
     local,
     session,
+    newTabs,
     stored: () => local.vigil_usage,
     browserState,
     redirects,
@@ -128,6 +133,11 @@ async function startBackground({ unsupported = false, local = {}, session = {} }
     async commit(url, frameId = 0) {
       chrome.webNavigation.onCommitted.fire({ tabId: 7, frameId, url });
       await settled();
+    },
+    /** A tab goes to `from` and gets the document at `url`. */
+    async open(from, url = from) {
+      await this.navigate(from);
+      await this.commit(url);
     },
     async changeRoute(url, frameId = 0) {
       chrome.webNavigation.onHistoryStateUpdated.fire({ tabId: 7, frameId, url });
@@ -219,6 +229,167 @@ test("a tab is checked again only when a redirect gave it another address", asyn
   // An embedded frame asks for itself.
   await browser.commit(denied, 3);
   assert.deepEqual(browser.redirects, []);
+});
+
+test("the block page learns which moment it is, for a search that people get help for only", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const browser = await startBackground();
+  await browser.answer({ custom_search_terms: ["forbidden words"] });
+  const moment = async (words, kind = "vigil:check_document") => {
+    const url = `https://find.example.test/?q=${words}`;
+    const { blockedUrl } = await browser.ask({ type: kind, searches: [words] }, { url });
+    return new URL(blockedUrl).searchParams.get("moment");
+  };
+  await browser.navigate("https://find.example.test/?q=porn");
+  assert.equal(browser.redirects[0].url.searchParams.get("moment"), "1");
+  assert.equal(await moment("porn"), "1", "the document of the same page");
+  t.mock.timers.setTime(Date.now() + 60_000);
+  assert.equal(await moment("xxx", "vigil:check_search"), "2");
+  assert.equal(await moment("forbidden words"), null);
+  t.mock.timers.setTime(Date.now() + 60_000);
+  assert.equal(await moment("porn"), "3");
+
+  const { vigil_blocked_searches: stored, ...others } = browser.local;
+  assert.equal(stored.length, 3);
+  assert.ok(stored.every(Number.isFinite));
+  assert.doesNotMatch(JSON.stringify(others), /porn|xxx|find/);
+
+  t.mock.timers.setTime(Date.now() + 30 * 60_000);
+  browser.chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
+  await settled();
+  assert.deepEqual(browser.local.vigil_blocked_searches, []);
+});
+
+test("Go Back opens the page before the blocked one, also after the worker was stopped", async () => {
+  const session = {};
+  const goBack = (browser, sender) => browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab: { id: 7, index: 2 }, ...sender });
+  const first = await startBackground({ session });
+  await first.answer({});
+  await first.open("https://fine.example.test/");
+  await first.changeRoute("https://fine.example.test/next");
+  await first.open("https://find.example.test/?q=porn");
+  await first.open(first.redirects[0].url.href);
+  assert.doesNotMatch(JSON.stringify([session, first.local.vigil_blocked_searches]), /porn/);
+  assert.doesNotMatch(JSON.stringify(first.local), /fine/, "it is kept in memory only");
+
+  const second = await startBackground({ session });
+  await second.answer({});
+  assert.equal(await goBack(second), true);
+  assert.equal(second.redirects[0].url.href, "https://fine.example.test/next");
+  assert.deepEqual(second.newTabs, []);
+
+  await second.open("chrome://newtab/");
+  await second.open("https://find.example.test/?q=porn");
+  assert.equal(await goBack(second), true);
+  assert.deepEqual(second.newTabs, [{ index: 2 }]);
+
+  const restored = { url: "https://restored.example.test/", frameId: 0, tab: { id: 8 } };
+  assert.equal(await goBack(second, { tab: { id: 8 } }), false, "not known");
+  await second.ask({ type: "vigil:check_document" }, restored);
+  await second.ask({ type: "vigil:check_document" }, { ...restored, url: "https://frame.example.test/", frameId: 2 });
+  assert.equal(await goBack(second, { tab: { id: 8 } }), true);
+  assert.equal(second.redirects.at(-1).url.href, restored.url);
+  second.chrome.tabs.onRemoved.fire(8);
+
+  await second.open("https://fine.example.test/");
+  second.chrome.tabs.onRemoved.fire(7);
+  await settled();
+  assert.deepEqual(session, {});
+  assert.deepEqual(second.chrome.runtime.onMessage.fire({ type: "vigil:go_back" }, { frameId: 3 }), [false], "a frame");
+});
+
+test("Go Back from a page blocked for its label opens the page before it, not the labelled one", async () => {
+  const session = {};
+  const browser = await startBackground({ session });
+  await browser.answer({});
+  const tab = { id: 7, index: 2 };
+  const goBack = () => browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab });
+  const label = async (url, frameId = 0) => {
+    const { blockedUrl } = await browser.ask({ type: "vigil:check_label" }, { url, frameId, tab });
+    assert.equal(new URL(blockedUrl).searchParams.get("reason"), "adult_label");
+    await settled();
+  };
+  /** Opens a page that leads from the first address to the last, and has a label. */
+  const openLabelled = async (from, url = from) => {
+    await browser.open(from, url);
+    await browser.ask({ type: "vigil:check_document" }, { url, frameId: 0, tab });
+    await label(url);
+  };
+
+  await openLabelled("https://labelled.example.test/");
+  assert.equal(await goBack(), false, "nothing is known of before");
+
+  await browser.open("https://fine.example.test/");
+  await openLabelled("http://labelled.example.test/", "https://labelled.example.test/");
+  assert.doesNotMatch(JSON.stringify(session), /labelled/);
+  assert.equal(await goBack(), true);
+  assert.equal(browser.redirects.at(-1).url.href, "https://fine.example.test/");
+
+  await label("https://frame.example.test/", 3);
+  assert.equal(await goBack(), true);
+  assert.equal(browser.redirects.at(-1).url.href, "https://fine.example.test/", "a frame leaves the tab alone");
+
+  await browser.open("chrome://newtab/");
+  await openLabelled("https://labelled.example.test/");
+  assert.equal(await goBack(), true);
+  assert.deepEqual(browser.newTabs, [{ index: 2 }]);
+});
+
+test("Go Back does not lead to a labelled page whose label is read before the browser reports the page", async () => {
+  const browser = await startBackground();
+  await browser.answer({});
+  const sender = { url: "https://labelled.example.test/", frameId: 0, tab: { id: 7, index: 2 } };
+  await browser.open("https://fine.example.test/");
+  await browser.navigate(sender.url);
+  await browser.ask({ type: "vigil:check_document" }, sender);
+  await browser.ask({ type: "vigil:check_label" }, sender);
+  await browser.commit(sender.url);
+  assert.equal(await browser.ask({ type: "vigil:go_back" }, sender), true);
+  assert.equal(browser.redirects.at(-1).url.href, "https://fine.example.test/");
+});
+
+test("Go Back never leads to an address that is blocked, also after a redirect", async () => {
+  const session = {};
+  const browser = await startBackground({ session });
+  await browser.answer({ domains_deny: ["managed.example.test"] });
+  const tab = { id: 7, index: 2 };
+  const goBack = async () => {
+    assert.equal(await browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab }), true);
+    return browser.redirects.at(-1).url.href;
+  };
+  const fine = "https://fine.example.test/";
+  const denied = "https://managed.example.test/";
+  await browser.open(fine);
+
+  await browser.open("https://short.example.test/1", denied);
+  assert.doesNotMatch(JSON.stringify(session), /short|managed/, "neither where it began nor where it led");
+  assert.equal(await goBack(), fine);
+
+  await browser.navigate("https://slow.example.test/");
+  await browser.open(denied);
+  assert.equal(await goBack(), fine, "a page that never came");
+
+  await browser.open("https://short.example.test/2", "https://next.example.test/");
+  await browser.open(denied);
+  assert.equal(await goBack(), "https://next.example.test/", "where an allowed redirect led");
+
+  // The policy changed since that page was open.
+  browser.chrome.storage.onChanged.fire({}, "managed");
+  await browser.answer({ domains_deny: ["managed.example.test", "next.example.test"] });
+  await browser.navigate("https://next.example.test/");
+  assert.equal(await goBack(), fine);
+});
+
+test("a search stays blocked when the times cannot be read", async (t) => {
+  t.mock.method(console, "error", () => {});
+  const browser = await startBackground();
+  await browser.answer({});
+  browser.chrome.storage.local.get = async () => {
+    throw new Error("storage is broken");
+  };
+  await browser.navigate("https://find.example.test/?q=porn");
+  assert.deepEqual(reasons(browser), ["search_query_keyword_deny"]);
+  assert.equal(browser.redirects[0].url.searchParams.get("moment"), "1");
 });
 
 test("an embedded frame is blocked on its own and leaves the tab alone", async () => {
@@ -1407,6 +1578,47 @@ test("a step opens only in a tab that showed an open site or a step within ten m
   assert.equal(await judge(browser, SITE_PAGE), null);
   assert.equal(await judge(browser, STEP_PAGE), "page_step");
   assert.doesNotMatch(JSON.stringify([browser.session, browser.local]), /\.test\b/, "no website is kept");
+});
+
+test("Go Back from an unlisted page leads out, and opens a step only while it may open anyway", async (t) => {
+  let time = 1_797_600_000_000;
+  t.mock.method(Date, "now", () => time);
+  const browser = await startListed();
+  const tab = { id: 7, index: 2 };
+  /** Where Go Back leads, and why the browser then blocks that page, or null. */
+  const goBack = async () => {
+    assert.equal(await browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab }), true);
+    const { href } = browser.redirects.at(-1).url;
+    browser.redirects.length = 0;
+    await browser.open(href);
+    return [href, reasons(browser)[0] ?? null];
+  };
+  const unlisted = "https://unlisted.test/";
+  await browser.open(SITE_PAGE);
+  await browser.open(unlisted);
+  assert.deepEqual(reasons(browser), ["not_listed"]);
+  assert.deepEqual(await goBack(), [SITE_PAGE, null]);
+  await browser.open(SITE_PAGE, unlisted);
+  assert.deepEqual(await goBack(), [SITE_PAGE, null], "after a redirect");
+
+  await browser.open(STEP_PAGE);
+  await browser.open(unlisted);
+  time += 9 * 60_000;
+  assert.deepEqual(await goBack(), [STEP_PAGE, null], "a step within ten minutes");
+  await browser.open(unlisted);
+  time += 11 * 60_000;
+  assert.deepEqual(await goBack(), [STEP_PAGE, "page_step"], "too late");
+  assert.deepEqual(await goBack(), [SITE_PAGE, null], "not to the step again");
+  assert.doesNotMatch(JSON.stringify(browser.session), /unlisted\.test|login\.test/);
+
+  await browser.open(STEP_PAGE);
+  await browser.open(unlisted);
+  time += 9 * 60_000;
+  await browser.ask({ type: "vigil:go_back" }, { frameId: 0, tab });
+  time += 2 * 60_000;
+  browser.redirects.length = 0;
+  await browser.open(STEP_PAGE);
+  assert.deepEqual(reasons(browser), ["page_step"], "pressing the button gives a step no more time");
 });
 
 test("a step opens in a tab that such a page opened, and tabs are remembered while the script is stopped", async () => {

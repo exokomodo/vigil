@@ -1137,6 +1137,17 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   request, or one more look into the browser's cache for every page, which
   [misses some pages](https://github.com/exokomodo/vigil/issues/492). In a small sample, 1 of 20 adult front pages had
   the label only there.
+- `kind-words.ts` holds the words of the block page for searches on those two lists. The rule that matched is under
+  "Details", and the page offers a message to copy to the clipboard. The words change with the second and the third such
+  search within 30 minutes, and start over after 30 minutes without one. The search stays blocked either way. For that,
+  `moments.ts` keeps the times of up to three searches in local storage, without the search or the website, and deletes
+  them after those 30 minutes, or when the browser starts next. What is blocked within 10 seconds of the last one counts
+  as the same search. If the times cannot be read or saved, the page has the first words. Nothing is reported.
+- "Go Back" on the block page opens the page that the tab showed before, or a new tab if that was no web page. The history
+  of the tab would often lead to the blocked page again. For that, `background.ts` keeps the addresses of the last two
+  pages in each tab in the session storage of the extension, which is in memory only, until the tab is closed. An address
+  that is blocked is not kept, also when that shows only after a redirect or in the label of the page. A page that comes
+  back this way is loaded again.
 - `daemon-link.ts` gets an ally's grants and the signed policy from the daemon, if the managed settings have the
   public keys of the ally and the server (`ally_public_key`, `server_public_key`) and the `device_id`. The browser
   starts `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
@@ -1177,6 +1188,7 @@ reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_ser
   front pages of 23 well-known adult websites were requested, without a browser. Of the 20 that answered with a page, 17
   were labelled: 16 in the head, and one only in an HTTP header, which the extension does not see. None of 57 well-known
   other websites and none of 27 places to get help was. Pages behind a sign-in or an age check were not looked at.
+- The words of the block page are in English only. Nobody who has been through such a moment has read them yet.
 - When it blocks one of the search engines above, the block page names those of DuckDuckGo, Google and Bing that its
   own settings leave open. It does not know what the policy blocks on the network.
 - An engine may change its addresses. The switches of the signed policy reach only an extension that is

@@ -8,8 +8,10 @@ import { isBlockedForLabel } from "./adult-label.js";
 import { DaemonLink } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import { collectSafeModeSelectors, evaluateUrl, findDeniedTerm, parseUrlComponents, } from "./filter.js";
+import { helpFor } from "./help.js";
 import { areImageResults, areVideoResults } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch } from "./media-search.js";
+import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
 import { categoryOfSite } from "./site-categories.js";
@@ -111,6 +113,20 @@ async function searchSwitches(current, wait) {
         block_video_search: current.block_video_search === true || signed?.block_video_search === true,
     };
 }
+const MOMENTS_KEY = "vigil_blocked_searches";
+const moments = new Moments({
+    load: async () => (await chrome.storage.local.get(MOMENTS_KEY))[MOMENTS_KEY],
+    save: (times) => chrome.storage.local.set({ [MOMENTS_KEY]: times }),
+});
+/** `page` with which moment it is, if the search in `detail` is one that people get help for. */
+async function withMoment(page, reason, detail) {
+    if (helpFor(reason, detail).length === 0) {
+        return page;
+    }
+    const url = new URL(page);
+    url.searchParams.set("moment", String(await moments.count()));
+    return url.toString();
+}
 const STEP_TABS_KEY = "vigil_step_tabs";
 const stepTabs = new StepTabs({
     load: async () => (await chrome.storage.session.get(STEP_TABS_KEY))[STEP_TABS_KEY],
@@ -179,7 +195,7 @@ async function blockedUrlFor(shown, wait, tabId) {
     if (blocked.reason === "domain_deny" && isSearchEngine(decision.host)) {
         page.searchParams.set("engines", usableEngines((engine) => evaluateUrl(engine, current).allowed));
     }
-    return page.toString();
+    return withMoment(page.toString(), blocked.reason, blocked.detail);
 }
 /**
  * The page to show in place of the one at `url`, in which somebody searches for `searches`, or null when that is
@@ -195,7 +211,8 @@ async function blockedUrlForSearch(url, searches) {
     if (!denied || (await isExcepted(url, current, true))) {
         return null;
     }
-    return blockPage(host, "search_query_keyword_deny", `${denied.list}:form:${denied.term}`);
+    const [reason, detail] = ["search_query_keyword_deny", `${denied.list}:form:${denied.term}`];
+    return withMoment(blockPage(host, reason, detail), reason, detail);
 }
 /** The page to show in place of the one at `url`, which labels itself as adult, or null when it may stay. */
 async function blockedUrlForLabel(url) {
@@ -257,49 +274,114 @@ async function checkDocument(url, isEmbedded, tabId = NO_TAB) {
 }
 /** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
 const judging = new Map();
+/** Whether the tab may show the page. False also if it went elsewhere in the meantime. */
 async function blockTab({ tabId, frameId, url }, wait) {
     // Each document also asks for itself, through content.ts, before it shows anything. For an embedded
     // frame that is enough.
     if (frameId !== 0) {
-        return;
+        return false;
     }
     judging.set(tabId, url);
     // A page that changes its own address stays on its host.
     const blockedUrl = await (wait ? blockedUrlForPage(url, tabId) : blockedUrlFor(url, false));
     if (judging.get(tabId) !== url) {
-        return;
+        return false;
     }
     judging.delete(tabId);
     if (blockedUrl) {
         chrome.tabs.update(tabId, { url: blockedUrl });
+        await forgetOpenPage(tabId, url);
     }
+    return blockedUrl === null;
 }
-/** The address at which each tab began to load a document. */
+/** Where the addresses of the last two pages in a tab are kept, in memory only, for "Go Back" on the block page. */
+function openPageKey(tabId) {
+    return `vigil_open_page_${tabId}`;
+}
+let openPageUpdates = Promise.resolve();
+/** Changes what is known of a tab, one update at a time. `change` returns null to forget all of it. */
+function updateOpenPages(tabId, change) {
+    const key = openPageKey(tabId);
+    openPageUpdates = openPageUpdates
+        .then(async () => {
+        const pages = (await chrome.storage.session.get(key))[key] ?? {};
+        const changed = change(pages);
+        await (changed ? chrome.storage.session.set({ [key]: changed }) : chrome.storage.session.remove(key));
+    })
+        .catch((error) => console.error("vigil: page for Go Back not remembered", error));
+    return openPageUpdates;
+}
+/** The address that was last blocked in each tab, until the tab goes on. The browser may report its document after that. */
+const lastBlocked = new Map();
+/** The tab shows `url`, which is allowed. */
+async function rememberOpenPage(tabId, url) {
+    if (url.startsWith(chrome.runtime.getURL("")) || lastBlocked.get(tabId) === url) {
+        return;
+    }
+    const page = pageAddress(url);
+    await updateOpenPages(tabId, (pages) => (pages.page === page ? pages : { page, before: pages.page }));
+}
+/** `url` is blocked, maybe only after it had begun to open. "Go Back" must not lead to it. */
+async function forgetOpenPage(tabId, url) {
+    lastBlocked.set(tabId, url);
+    const blocked = pageAddress(url);
+    await updateOpenPages(tabId, ({ page, before }) => {
+        const known = before === blocked ? undefined : before;
+        return page === blocked ? { page: known } : { page, before: known };
+    });
+}
+/**
+ * Opens what `tab` showed before a page was blocked, or a new tab in its place if that was no web page. Returns false
+ * if that is not known.
+ */
+async function goBack({ id, index }) {
+    if (id === undefined) {
+        return false;
+    }
+    const key = openPageKey(id);
+    await openPageUpdates;
+    const url = (await chrome.storage.session.get(key))[key]?.page;
+    if (typeof url === "string") {
+        chrome.tabs.update(id, { url });
+        return true;
+    }
+    if (url !== null) {
+        return false;
+    }
+    await chrome.tabs.create({ index });
+    await chrome.tabs.remove(id);
+    return true;
+}
+/** The address at which each tab began to load a document, and whether that is allowed. */
 const begun = new Map();
 function beginNavigation(details) {
+    const isAllowed = blockTab(details, true);
     if (details.frameId === 0) {
-        begun.set(details.tabId, details.url);
+        begun.set(details.tabId, { url: details.url, isAllowed });
+        lastBlocked.delete(details.tabId);
     }
-    void blockTab(details, true);
 }
 /**
  * The document of a tab has its final address. After a redirect that is not the one that was judged. A web page asks
  * for itself, but no content script runs in the browser's own views of one.
  */
-function commitNavigation(details) {
+async function commitNavigation(details) {
     if (details.frameId !== 0) {
         return;
     }
     const judged = begun.get(details.tabId);
     begun.delete(details.tabId);
-    if (details.url !== judged) {
-        void blockTab(details, true);
+    if (await (details.url === judged?.url ? judged.isAllowed : blockTab(details, true))) {
+        await rememberOpenPage(details.tabId, details.url);
     }
 }
 /** A page changed its own address without loading a new document, and is on the screen. */
 async function blockRouteChange(details) {
     if (details.frameId === 0) {
-        return blockTab(details, false);
+        if (await blockTab(details, false)) {
+            await rememberOpenPage(details.tabId, details.url);
+        }
+        return;
     }
     const blockedUrl = await blockedUrlFor(details.url, false);
     if (blockedUrl) {
@@ -333,11 +415,15 @@ chrome.storage.onChanged.addListener((_changes, area) => {
 });
 connectDaemon();
 chrome.webNavigation.onBeforeNavigate.addListener(beginNavigation);
-chrome.webNavigation.onCommitted.addListener(commitNavigation);
+chrome.webNavigation.onCommitted.addListener((details) => void commitNavigation(details));
 chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
     void stepTabs.follow(sourceTabId, tabId);
 });
-chrome.tabs.onRemoved.addListener((tabId) => void stepTabs.close(tabId));
+chrome.tabs.onRemoved.addListener((tabId) => {
+    void stepTabs.close(tabId);
+    lastBlocked.delete(tabId);
+    void updateOpenPages(tabId, () => null);
+});
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
     void blockRouteChange(details);
     void updatePictures(details);
@@ -347,7 +433,14 @@ chrome.webNavigation.onReferenceFragmentUpdated.addListener((details) => void bl
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
     switch (message?.type) {
         case "vigil:check_document":
-            void checkDocument(sender.url ?? "", isEmbedded(message, sender.tab), sender.tab?.id).then(sendResponse);
+            void checkDocument(sender.url ?? "", isEmbedded(message, sender.tab), sender.tab?.id).then((answer) => {
+                sendResponse(answer);
+                // `commitNavigation` does not hear of the tabs that the browser opens as it starts.
+                if (sender.frameId === 0 && sender.tab?.id !== undefined) {
+                    const note = answer.blockedUrl === null ? rememberOpenPage : forgetOpenPage;
+                    void note(sender.tab.id, sender.url ?? "");
+                }
+            });
             return true;
         case "vigil:check_search":
             void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
@@ -355,7 +448,12 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
             });
             return true;
         case "vigil:check_label":
-            void blockedUrlForLabel(sender.url ?? "").then((blockedUrl) => sendResponse({ blockedUrl }));
+            void blockedUrlForLabel(sender.url ?? "").then(async (blockedUrl) => {
+                if (blockedUrl !== null && sender.frameId === 0 && sender.tab?.id !== undefined) {
+                    await forgetOpenPage(sender.tab.id, sender.url ?? "");
+                }
+                sendResponse({ blockedUrl });
+            });
             return true;
         case "vigil:must_watch_pictures":
             void mustWatchPictures(sender.url ?? "").then((watchPictures) => sendResponse({ watchPictures }));
@@ -371,6 +469,13 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
                 const selectors = collectSafeModeSelectors(applied, allowed?.grants, message.host ?? "", allowed?.clock);
                 sendResponse({ selectors });
             });
+            return true;
+        case "vigil:go_back":
+            if (sender.frameId !== 0)
+                return false;
+            void goBack(sender.tab ?? {})
+                .catch(() => false)
+                .then(sendResponse);
             return true;
         default:
             return false;
@@ -418,6 +523,7 @@ chrome.alarms.onAlarm.addListener(({ name }) => {
     if (name !== USAGE_ALARM)
         return;
     recordUsage();
+    void moments.forget();
     void link?.saveTime();
     // The daemon may have started since.
     connectDaemon();
