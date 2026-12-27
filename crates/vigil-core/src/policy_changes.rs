@@ -1036,12 +1036,13 @@ fn start_text(start: u64, from: u64) -> String {
     if start == from {
         "at once".to_owned()
     } else {
-        date_text(start)
+        utc_date_text(start)
     }
 }
 
-/// `unix_secs` as a date and time in UTC.
-fn date_text(unix_secs: u64) -> String {
+/// `unix_secs` as a date and time in UTC, such as `2026-12-17 18:40 UTC`.
+#[must_use]
+pub fn utc_date_text(unix_secs: u64) -> String {
     // Counts from 1 March of the year 0, so that a leap day is the last of its year.
     let days = unix_secs / 86_400 + 719_468;
     let (era, day_of_era) = (days / 146_097, days % 146_097);
@@ -2184,8 +2185,8 @@ mod tests {
             (1_798_761_600, "2027-01-01 00:00 UTC"),
             (4_107_542_400, "2100-03-01 00:00 UTC"),
         ] {
-            assert_eq!(date_text(secs), text);
+            assert_eq!(utc_date_text(secs), text);
         }
-        date_text(u64::MAX);
+        let _ = utc_date_text(u64::MAX);
     }
 }

@@ -657,6 +657,11 @@ moderator and the protected person together. `vigilctl block-choices` says in pl
 [page](./architecture/server.md#page-for-the-first-rules) takes the signing key and cannot send it, but whoever runs the
 server controls the page. Its rules name no list of sites, so they block nothing by category. The steps below do.
 
+A server that is started with `--fetch-lists true` fetches the lists of sites itself once a week. It then connects to
+`nsfw.oisd.nl` and `raw.githubusercontent.com`, and passes the lists on to devices, some of them under the GPL. The page
+`/lists` has what that licence asks for. Rules for these lists cannot be signed in the console yet, so this does not
+replace the steps below.
+
 The moderator's computer needs `vigilctl`, from [step 1](#get-the-program). They also need the ID of the protected
 person, which starts with `usr_`. If the key is in a password manager,
 [`--key-cmd`](./signing-key-storage.md) reads it from there. If it is on paper, they type it into a text file that only

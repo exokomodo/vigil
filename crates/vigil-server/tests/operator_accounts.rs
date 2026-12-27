@@ -392,6 +392,7 @@ async fn the_status_is_about_the_server_and_nobody_else() {
             "database_bytes": bytes,
             "alerts": { "delivered": 0, "failed": 0, "dropped": 0, "waiting": 0 },
             "last_backup": answer["last_backup"],
+            "list_sources": null,
         })
     );
     assert_eq!(answer["last_backup"]["state"], "not_set_up");

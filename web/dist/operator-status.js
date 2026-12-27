@@ -33,6 +33,30 @@ function backupLine(backup, format) {
         badge: UNKNOWN,
     };
 }
+const LIST_PROBLEMS = {
+    not_allowed: "this server may not connect to its address",
+    unreachable: "it did not answer",
+    bad_answer: "it answered with something else",
+    too_large: "it was far too large",
+    failed_check: "it was not a working list",
+    shrunk: "it lost more than half of its sites",
+};
+/** How old the oldest list is, and which ones could not be renewed. The last good ones stay in use. */
+function listLine(sources, format) {
+    const label = "Lists of sites";
+    if (sources === null) {
+        return { label, text: "Not fetched by this server. Start it with --fetch-lists true to have it do that." };
+    }
+    const missing = sources.filter((source) => source.fetched_at === null).map(({ id }) => id);
+    const times = sources.flatMap(({ fetched_at }) => (fetched_at === null ? [] : [fetched_at]));
+    const age = times.length > 0 ? `The oldest was fetched ${localTime(Math.min(...times), format)}.` : "None yet.";
+    const problems = sources.flatMap(({ id, problem }) => problem === null ? [] : [`${id} was not renewed: ${LIST_PROBLEMS[problem] ?? "the reason is unknown"}.`]);
+    const lacking = times.length > 0 && missing.length > 0 ? [`Never fetched: ${missing.join(", ")}.`] : [];
+    const text = [age, ...lacking, ...problems].join(" ");
+    if (problems.length > 0)
+        return { label, text, badge: { tone: "warn", word: "Some are old" } };
+    return missing.length > 0 ? { label, text, badge: UNKNOWN } : { label, text };
+}
 export function statusLines(status, format = {}) {
     const { alerts } = status;
     const checks = Object.entries(status.checks).map(([check, state]) => ({
@@ -53,6 +77,7 @@ export function statusLines(status, format = {}) {
             ...(lost > 0 ? { badge: { tone: "warn", word: "Some were lost" } } : {}),
         },
         backupLine(status.last_backup, format),
+        listLine(status.list_sources, format),
         { label: "Size of the database", text: sizeText(status.database_bytes) },
         { label: "Running for", text: formatDuration(Math.max(0, status.server_unix_ts - status.started_at)) },
         { label: "Version", text: status.version },

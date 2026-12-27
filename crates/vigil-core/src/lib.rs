@@ -216,6 +216,7 @@ pub use policy::{
 };
 pub use policy_changes::{
     ChangeEffect, OtherUser, PolicyChange, denied_exact_names, policy_changes, unknown_settings,
+    utc_date_text,
 };
 pub use policy_version::{
     FREE_POLICY_VERSIONS, MAX_POLICY_VERSION_STEP, PolicyVersionTooHigh, check_policy_version_step,

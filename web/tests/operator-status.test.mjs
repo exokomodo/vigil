@@ -16,6 +16,7 @@ function status(overrides = {}) {
     database_bytes: 25_400_000,
     alerts: { delivered: 3, failed: 0, dropped: 0, waiting: 1 },
     last_backup: { state: "recent", made_at: NOW - 3600 },
+    list_sources: [{ id: "bets", fetched_at: NOW - 3600, problem: null }],
     ...overrides,
   };
 }
@@ -52,6 +53,22 @@ test("lost alerts and an old backup stand out", () => {
   assert.equal(lost.text, "0 delivered, 3 not delivered, 0 waiting");
   assert.equal(lost.badge.tone, "warn");
   assert.equal(line("Last backup", { last_backup: { state: "old", made_at: 1 } }).badge.word, "Old");
+});
+
+test("a list that is old, missing or not fetched is said", () => {
+  const lists = (list_sources) => line("Lists of sites", { list_sources });
+  assert.match(lists(null).text, /--fetch-lists true/);
+  const good = { id: "bets", fetched_at: NOW, problem: null };
+  const old = { id: "adult", fetched_at: NOW - 86_400, problem: "unreachable" };
+  const never = { id: "social", fetched_at: null, problem: null };
+  assert.equal(lists([good]).badge, undefined);
+  const { text, badge } = lists([good, old, never]);
+  assert.equal(badge.tone, "warn");
+  assert.match(text, /17 Dec 2026/);
+  assert.match(text, /Never fetched: social\. adult was not renewed: it did not answer\./);
+  assert.equal(lists([never]).text, "None yet.");
+  assert.deepEqual(lists([never]).badge, { tone: "warn", word: "Unknown" });
+  assert.match(lists([{ ...old, problem: "a later word" }]).text, /the reason is unknown/);
 });
 
 test("sizes are short", () => {

@@ -11,6 +11,7 @@ mod check_in_asks;
 mod closed_setups;
 mod cross_check;
 mod device_enrollers;
+mod fetched_lists;
 mod gaps;
 mod grant_pickups;
 mod grant_uses;
@@ -53,6 +54,7 @@ pub use assigned_request::{ApprovedRequest, AssignedRequest, OwnRequest, StoredA
 pub use block_suggestions::BlockSuggestionRecord;
 pub use closed_setups::SetupClosure;
 pub use device_enrollers::{DeviceEnroller, Enroller};
+pub use fetched_lists::{FetchedList, StoredSource, StoredText};
 pub use grant_pickups::RefusedGrant;
 pub use grant_uses::ReportedUse;
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
@@ -1617,6 +1619,7 @@ impl Database {
         tx.execute_batch(operators::SCHEMA)?;
         tx.execute_batch(organizations::SCHEMA)?;
         tx.execute_batch(category_lists::SCHEMA)?;
+        tx.execute_batch(fetched_lists::SCHEMA)?;
         tx.execute_batch(closed_setups::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
