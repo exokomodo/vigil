@@ -3,6 +3,7 @@
 
 import { type RequestedAccess } from "./grant-text.js";
 import { escapeHtml, localTime, scopeWordsHtml, timeHtml } from "./readable.js";
+import { dayText } from "./record-views.js";
 
 export interface AllowedScope {
   type: string;
@@ -16,6 +17,9 @@ export interface GrantedAccess {
   expires_at: number;
   // Whether it ends after one use, or null if the server cannot read the signed grant.
   one_use: boolean | null;
+  // Whether that use has begun, or null if nobody can tell, and the UTC day on which it ends.
+  use_state: "not_begun" | "begun" | null;
+  use_ends_day: number | null;
   // When the device first fetched the grant, and when it reported that it does not apply it.
   fetched_at: number | null;
   refused_at: number | null;
@@ -40,11 +44,34 @@ export function scopeCode({ type, value }: AllowedScope): string {
 // `SINGLE_USE_SECS` in crates/vigil-core/src/grant_use.rs is the hour.
 export const ONE_USE = "It begins the first time it is needed and lasts an hour at most.";
 
-/** Says that an approval is for one use, or "" if it is not. No device reports a use, so this does not say if it began. */
-export function oneUseText({ one_use, expires_at }: GrantedAccess, nowSecs: number): string {
-  if (one_use === false) return "";
-  if (one_use !== true) return "It is unknown whether this is for one use.";
-  return expires_at <= nowSecs ? "It was for one use." : `For one use. ${ONE_USE}`;
+// What the user sees of the use of their own approval: when it ends, or null if only the day is known.
+export interface OwnUse {
+  endsAt: number | null;
+}
+
+function useText({ use_state, use_ends_day, refused_at }: GrantedAccess, over: boolean, nowSecs: number, own?: OwnUse): string {
+  // The device does not apply a refused approval, and the line about the refusal says that.
+  if (typeof refused_at === "number") return "";
+  if (use_state === "not_begun") return `${over ? "It was not used" : "Not used yet"}, as far as Vigil knows.`;
+  if (use_state !== "begun") return "It is unknown whether it was used.";
+  if (own && typeof own.endsAt === "number") {
+    return own.endsAt > nowSecs
+      ? `It is in use and ends on ${localTime(own.endsAt)}.`
+      : `It was used, and that ended on ${localTime(own.endsAt)}.`;
+  }
+  if (typeof use_ends_day !== "number") return "It was used. The day is unknown.";
+  return `It was used. The hour ends or ended on ${dayText(use_ends_day)} (UTC).`;
+}
+
+/** Says that an approval is for one use and what is known about that use, or "" if it is not for one. */
+export function oneUseText(granted: GrantedAccess, nowSecs: number, own?: OwnUse): string {
+  if (granted.one_use === false) return "";
+  if (granted.one_use !== true) return "It is unknown whether this is for one use.";
+  const over = granted.expires_at <= nowSecs;
+  const running = granted.use_state === "begun" ? "For one use." : `For one use. ${ONE_USE}`;
+  const parts = [over ? "It was for one use." : running, useText(granted, over, nowSecs, own)];
+  if (own) parts.push("Your allies see whether it was used and on which day, not the time.");
+  return parts.filter(Boolean).join(" ");
 }
 
 type PickupState = "refused" | "fetched" | "unknown" | "not_yet";

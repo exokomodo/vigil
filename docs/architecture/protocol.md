@@ -343,7 +343,7 @@ before it answers the lookup. If it cannot save, the domain stays blocked. The e
 the server relays again nor a restart moves it, and a grant ID whose use is over never works again on that device.
 Only a [clock that was ahead](#server-time-anchor) can bring it forward.
 The daemon reads trusted time at each heartbeat attempt, so the hour can be off by the time between two of them. The
-same is true of `expires_at`. The server does not know whether a grant was used, and relays it until it expires.
+same is true of `expires_at`. The server relays a grant until it expires, whether it was used or not.
 
 The browser extension keeps the end of a use as well, and saves it before it opens the page. When it begins one, it
 tells the daemon the end, which then holds for the whole device, also if the daemon hears of it late. A page of
@@ -409,6 +409,7 @@ signed twice: once as a heartbeat payload and once as a device request.
 | `counters_since_last` | `dns_queries_total`, `dns_blocked`, `sni_blocked`, `bypass_attempts_blocked` |
 | `events` | Tamper and audit events since the last heartbeat |
 | `usage` | Optional: [time spent in apps](#usage), and limit events. The Linux daemon and the Android app send it |
+| `one_use_grants` | Optional: [whether grants for one use were used](#uses-of-grants). No client sends it yet |
 
 ### Events
 
@@ -523,6 +524,22 @@ reason. The metadata has the reason as `problem` (`UsageProblemReport` in `crate
 
 No event says that it works again. The hours in [`usage`](#usage) do. The app does not ask whether the server knows this kind. An
 older one stores it as an [unknown kind](#events) and alerts.
+
+### Uses of grants
+
+`one_use_grants` names the [grants for one use](#single-use-grants) that the device holds, by ID. Each has the time at which
+its use ends, or `null` if the use has not begun:
+
+```json
+"one_use_grants": { "grt_a": 1797536400, "grt_b": null }
+```
+
+It says nothing else, such as what was opened, how often, or by which program. A device has to name a grant for it to count
+as not used. A grant that is left out is unknown. The server reads at most 100, and only for grants that are for this
+device and for which `records_use` holds. An end outside the grant's times counts as the nearest time inside.
+
+An older server refuses a heartbeat with this field. A device therefore sends it only if the server's last answer had
+`"reads_grant_uses": true`. [The server page](./server.md#approvals-for-one-use) says who sees what.
 
 ### Other users and profiles
 

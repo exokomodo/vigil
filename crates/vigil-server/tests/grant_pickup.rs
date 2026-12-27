@@ -216,6 +216,7 @@ impl Harness {
             counters_since_last: TelemetryCounters::default(),
             events,
             usage: None,
+            one_use_grants: None,
         };
         let body = serde_json::to_vec(&sign_heartbeat(payload, keypair).expect("sign"));
         let body = body.expect("body");
@@ -421,6 +422,8 @@ async fn the_user_sees_their_own_pickups_and_nobody_elses() {
             "not_before": T0,
             "expires_at": T0 + GRANT_SECS,
             "one_use": true,
+            "use_state": null,
+            "use_ends_day": null,
             "fetched_at": null,
             "refused_at": null,
         })

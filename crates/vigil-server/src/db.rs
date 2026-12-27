@@ -11,6 +11,7 @@ mod cross_check;
 mod device_enrollers;
 mod gaps;
 mod grant_pickups;
+mod grant_uses;
 mod release;
 
 use std::collections::BTreeMap;
@@ -49,6 +50,7 @@ pub use block_suggestions::BlockSuggestionRecord;
 pub use closed_setups::SetupClosure;
 pub use device_enrollers::{DeviceEnroller, Enroller};
 pub use grant_pickups::RefusedGrant;
+pub use grant_uses::ReportedUse;
 pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
@@ -1581,6 +1583,7 @@ impl Database {
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
         tx.execute_batch(grant_pickups::SCHEMA)?;
+        tx.execute_batch(grant_uses::SCHEMA)?;
         tx.execute_batch(alert_groups::SCHEMA)?;
         tx.execute_batch(alert_retries::SCHEMA)?;
         tx.execute_batch(backup_watch::SCHEMA)?;

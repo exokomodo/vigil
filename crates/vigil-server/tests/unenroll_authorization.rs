@@ -159,6 +159,7 @@ async fn send_heartbeat_with(h: &Harness, events: Vec<TelemetryEvent>) {
         counters_since_last: TelemetryCounters::default(),
         events,
         usage: None,
+        one_use_grants: None,
     };
     let body =
         serde_json::to_vec(&sign_heartbeat(payload, &h.keypair).expect("sign")).expect("serialize");

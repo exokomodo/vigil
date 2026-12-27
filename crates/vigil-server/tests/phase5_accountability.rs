@@ -321,6 +321,7 @@ async fn phase5_accountability_profiles_checkins_digest_and_portal() {
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
             usage: None,
+            one_use_grants: None,
         };
         let signed = sign_heartbeat(payload, &dev_kp).expect("sign hb");
         let body = serde_json::to_vec(&signed).expect("ser hb");

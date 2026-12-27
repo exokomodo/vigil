@@ -229,6 +229,8 @@ async fn an_approval_for_less_than_was_asked_shows_what_it_allowed() {
             "not_before": T0,
             "expires_at": T0 + 600,
             "one_use": false,
+            "use_state": null,
+            "use_ends_day": null,
             "fetched_at": null,
             "refused_at": null,
         })

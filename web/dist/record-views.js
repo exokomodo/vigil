@@ -11,7 +11,7 @@ export function recordViewText(views, nowSecs, locale) {
     const daysAgo = Math.floor(nowSecs / SECS_PER_DAY) - Math.floor(views.last_viewed_day / SECS_PER_DAY);
     return `Has not opened your record for ${daysAgo} days. Latest: ${dayText(views.last_viewed_day, locale)}.`;
 }
-function dayText(dayStart, locale) {
+export function dayText(dayStart, locale) {
     return new Date(dayStart * 1000).toLocaleDateString(locale, {
         weekday: "long",
         day: "numeric",

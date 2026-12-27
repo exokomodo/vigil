@@ -226,6 +226,7 @@ impl Harness {
             counters_since_last: TelemetryCounters::default(),
             events: events.to_vec(),
             usage: None,
+            one_use_grants: None,
         };
         let signed = sign_heartbeat(payload, &self.keypair).expect("sign");
         let body = serde_json::to_vec(&signed).expect("body");

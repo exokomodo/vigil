@@ -8,6 +8,8 @@ const granted = (changes = {}) => ({
   scope: { type: "allow_domain", value: "example.com" },
   expires_at: NOW + 600,
   one_use: false,
+  use_state: null,
+  use_ends_day: null,
   fetched_at: null,
   refused_at: null,
   ...changes,
@@ -60,14 +62,40 @@ test("the console lists what runs, and escapes names and scopes", () => {
   assert.match(runningApprovalsHtml([], devices, NOW), /No approval is running/);
 });
 
-test("an approval for one use says so and nothing about whether it was used", () => {
+test("an approval for one use says so, and what is not known about its use is unknown", () => {
   assert.equal(oneUseText(granted(), NOW), "");
   assert.equal(
     oneUseText(granted({ one_use: true }), NOW),
-    "For one use. It begins the first time it is needed and lasts an hour at most."
+    "For one use. It begins the first time it is needed and lasts an hour at most. It is unknown whether it was used."
   );
-  assert.equal(oneUseText(granted({ one_use: true, expires_at: NOW }), NOW), "It was for one use.");
+  assert.equal(oneUseText(granted({ one_use: true, expires_at: NOW }), NOW), "It was for one use. It is unknown whether it was used.");
   for (const one_use of [null, undefined]) {
     assert.equal(oneUseText(granted({ one_use }), NOW), "It is unknown whether this is for one use.");
+  }
+});
+
+test("allies see the day of a use, and the user sees when it ends", () => {
+  const once = (changes) => granted({ one_use: true, ...changes });
+  const used = { use_state: "begun", use_ends_day: 1_797_552_000 };
+  const over = { expires_at: NOW - 1 };
+  assert.match(oneUseText(once({ use_state: "not_begun" }), NOW), /Not used yet, as far as Vigil knows\.$/);
+  assert.match(oneUseText(once({ use_state: "not_begun", ...over }), NOW), /^It was for one use\. It was not used, as far as Vigil knows\.$/);
+  const ally = oneUseText(once(used), NOW);
+  assert.match(ally, /It was used\. The hour ends or ended on .*18.*\(UTC\)\.$/);
+  assert.doesNotMatch(ally, /\d:\d\d|Your allies|begins/);
+
+  const own = (endsAt, changes = used) => oneUseText(once(changes), NOW, { endsAt });
+  assert.match(own(NOW + 60), /It is in use and ends on .*\d:\d\d.*Your allies see whether it was used and on which day, not the time\.$/);
+  assert.match(own(NOW - 60), /It was used, and that ended on .*\d:\d\d/);
+  for (const endsAt of [null, undefined]) {
+    assert.match(own(endsAt), /The hour ends or ended on .*\(UTC\)/);
+  }
+  assert.match(own(null, {}), /unknown whether it was used/);
+});
+
+test("a refused approval says nothing about a use, and an unknown state is never shown as not used", () => {
+  assert.doesNotMatch(oneUseText(granted({ one_use: true, refused_at: NOW }), NOW), /used\./);
+  for (const use_state of [undefined, null, "other"]) {
+    assert.match(oneUseText(granted({ one_use: true, use_state }), NOW), /unknown whether it was used/);
   }
 });

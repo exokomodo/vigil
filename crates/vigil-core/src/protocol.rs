@@ -1,6 +1,7 @@
 //! Shared wire-protocol schemas, device Ed25519 request/heartbeat signing,
 //! and server-signed timestamp anchor verification (Design 0001 Sections 4.3 & 4.5).
 
+use std::collections::BTreeMap;
 use std::fmt::Write as _;
 use std::time::Duration;
 
@@ -330,7 +331,15 @@ pub struct HeartbeatPayload {
     /// [`HeartbeatResponse::usage_schema_version`], because an older server refuses the whole heartbeat.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub usage: Option<UsageReport>,
+    /// The grants for [one use](crate::records_use) that the device holds, by ID, each with the time at which its use
+    /// ends, or `None` if that has not begun. At most [`MAX_ONE_USE_GRANTS`] are read. Left out unless the server's last
+    /// answer had [`HeartbeatResponse::reads_grant_uses`], because an older server refuses the whole heartbeat.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub one_use_grants: Option<BTreeMap<String, Option<u64>>>,
 }
+
+/// Most grants that are read from [`HeartbeatPayload::one_use_grants`].
+pub const MAX_ONE_USE_GRANTS: usize = 100;
 
 /// Device-signed heartbeat wire payload (Design 0001 Section 4.3).
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -375,6 +384,9 @@ pub struct HeartbeatResponse {
     /// The same for `APP_LIMIT_NOT_ENFORCED` and `APP_LIMITS_ENFORCED`.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub reads_limit_reports: bool,
+    /// Whether the server reads [`HeartbeatPayload::one_use_grants`]. An older one refuses a heartbeat that has it.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub reads_grant_uses: bool,
     /// Seconds after which the server would like the next heartbeat, because somebody waits for an answer
     /// to a request. A device only uses it through [`next_heartbeat_wait`].
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -718,6 +730,7 @@ mod tests {
             counters_since_last: TelemetryCounters::default(),
             events: Vec::new(),
             usage: None,
+            one_use_grants: None,
         };
 
         let mut signed = sign_heartbeat(payload, &dev_kp).expect("sign heartbeat");
@@ -856,9 +869,9 @@ mod tests {
     }
 
     #[test]
-    fn an_older_server_accepts_a_heartbeat_unless_it_has_usage() {
+    fn an_older_server_accepts_a_heartbeat_unless_it_has_usage_or_grant_uses() {
         let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
-        let accepted_by_old_server = |usage: Option<UsageReport>| {
+        let accepted_by_old_server = |usage, one_use_grants| {
             let payload = HeartbeatPayload {
                 device_id: "dev_1".to_owned(),
                 seq: 1,
@@ -874,6 +887,7 @@ mod tests {
                 counters_since_last: TelemetryCounters::default(),
                 events: Vec::new(),
                 usage,
+                one_use_grants,
             };
             let sent = serde_json::to_string(&sign_heartbeat(payload, &keypair).expect("sign"));
             let old: OldSignedHeartbeat =
@@ -884,8 +898,68 @@ mod tests {
                 .verify_raw(&message, &old.signature_ed25519)
                 .is_ok()
         };
-        assert!(accepted_by_old_server(None));
-        assert!(!accepted_by_old_server(Some(UsageReport::default())));
+        assert!(accepted_by_old_server(None, None));
+        assert!(!accepted_by_old_server(Some(UsageReport::default()), None));
+        assert!(!accepted_by_old_server(None, Some(BTreeMap::new())));
+    }
+
+    #[test]
+    fn the_uses_of_grants_are_signed_with_the_heartbeat() {
+        const FIELD: &str = r#""one_use_grants":{"grt_a":1797536400,"grt_b":null}"#;
+        let keypair = DeviceKeypair::from_secret_bytes(&KAT_DEVICE_SEED);
+        let mut payload = HeartbeatPayload {
+            device_id: "dev_1".to_owned(),
+            seq: 1,
+            device_unix_ts: 1_797_533_700,
+            monotonic_uptime_sec: 1,
+            active_policy_version: 0,
+            active_policy_sha256: String::new(),
+            platform: "linux".to_owned(),
+            os_version: "6.12".to_owned(),
+            client_version: "0.3.0".to_owned(),
+            protection_tier: ProtectionTier::Tier1Standard,
+            health_flags: HealthFlags::default(),
+            counters_since_last: TelemetryCounters::default(),
+            events: Vec::new(),
+            usage: None,
+            one_use_grants: None,
+        };
+        let without = to_canonical_string(&payload).expect("canonical");
+        assert!(!without.contains("one_use_grants"));
+        payload.one_use_grants = Some(BTreeMap::from([
+            ("grt_a".to_owned(), Some(1_797_536_400)),
+            ("grt_b".to_owned(), None),
+        ]));
+        let signed = sign_heartbeat(payload, &keypair).expect("sign");
+        let sent = to_canonical_string(&signed).expect("canonical");
+        assert!(sent.contains(FIELD), "{sent}");
+        let read: SignedHeartbeat = serde_json::from_str(&sent).expect("read");
+        assert_eq!(read, signed);
+        verify_heartbeat(&read, keypair.public_key()).expect("verify");
+
+        for changed in [
+            None,
+            Some(BTreeMap::new()),
+            Some(BTreeMap::from([("grt_a".to_owned(), None)])),
+        ] {
+            let mut other = read.clone();
+            other.payload.one_use_grants = changed;
+            assert!(verify_heartbeat(&other, keypair.public_key()).is_err());
+        }
+    }
+
+    #[test]
+    fn an_answer_says_that_grant_uses_are_read_only_if_the_server_reads_them() {
+        const OLDER: &str = r#"{"server_unix_ts":1,"latest_policy_version":2,"pending_grant_ids":[],"server_time_sig_ed25519":"sig","reads_browser_reports":true}"#;
+        let mut answer: HeartbeatResponse = serde_json::from_str(OLDER).expect("older answer");
+        assert!(!answer.reads_grant_uses);
+        let unset = serde_json::to_string(&answer).expect("json");
+        assert!(!unset.contains("reads_grant_uses"));
+
+        answer.reads_grant_uses = true;
+        let sent = serde_json::to_string(&answer).expect("json");
+        assert!(sent.contains(r#""reads_grant_uses":true"#));
+        serde_json::from_str::<OldHeartbeatResponse>(&sent).expect("an old device reads it");
     }
 
     #[test]

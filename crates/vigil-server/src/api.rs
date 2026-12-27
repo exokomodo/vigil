@@ -1117,7 +1117,10 @@ async fn mod_dashboard(
     }
 
     let running_approvals = state.db.list_running_approvals(&moderator.id, now)?;
-    let running_approvals = running_approvals.into_iter().map(Into::into).collect();
+    let running_approvals = running_approvals
+        .into_iter()
+        .map(|approved| RunningApproval::new(approved, now))
+        .collect();
     let release_keys = release_keys_of_enrolled(&state, &devices)?;
     let browser_coverage = state.db.browser_coverage(&devices)?;
     let category_coverage = state.db.category_coverage(&devices)?;
@@ -2142,8 +2145,11 @@ async fn user_summary(
     let devices = state.db.list_devices_for_user(&user_id)?;
     let latest_policy = state.db.get_latest_policy(&user_id, None)?;
     let recent_requests = state.db.list_own_requests(&user_id, 25)?;
-    let recent_requests = recent_requests.into_iter().map(Into::into).collect();
     let now = state.clock.now_unix_ts();
+    let recent_requests = recent_requests
+        .into_iter()
+        .map(|own| OwnRequestItem::new(own, now))
+        .collect();
     let digest = state
         .db
         .compute_user_accountability_digest(&user_id, now, 7)?
@@ -2555,6 +2561,9 @@ async fn device_heartbeat(
         audit_removed_media(tx, &device.id, "health_flags", removed_from_health, now)?;
         tx.record_heartbeat_gap(&heartbeat, gaps::policy_interval(policy.as_ref()))?;
         tx.record_analysis_gap(&heartbeat, analysis_state)?;
+        if let Some(uses) = &payload.one_use_grants {
+            tx.record_grant_uses(&device.id, uses, now)?;
+        }
         ingest_device_events(tx, &device, payload.seq, &events, now).map(Some)
     })?;
     let Some(alerts) = accepted else {
@@ -2588,6 +2597,7 @@ async fn device_heartbeat(
         reads_browser_versions: true,
         reads_category_reports: true,
         reads_limit_reports: true,
+        reads_grant_uses: true,
         next_heartbeat_sec,
         answer_sig_ed25519: None,
     };

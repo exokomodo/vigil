@@ -19,7 +19,7 @@ export function recordViewText(views: ModeratorViews, nowSecs: number, locale?: 
   return `Has not opened your record for ${daysAgo} days. Latest: ${dayText(views.last_viewed_day, locale)}.`;
 }
 
-function dayText(dayStart: number, locale?: string): string {
+export function dayText(dayStart: number, locale?: string): string {
   return new Date(dayStart * 1000).toLocaleDateString(locale, {
     weekday: "long",
     day: "numeric",

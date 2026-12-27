@@ -2,7 +2,10 @@
 
 use rusqlite::{OptionalExtension, Row, params};
 
-use super::{AccessRequestRecord, Database, DbError, from_i64, map_access_request, to_i64};
+use super::grant_uses::map_reported_use;
+use super::{
+    AccessRequestRecord, Database, DbError, ReportedUse, from_i64, map_access_request, to_i64,
+};
 
 /// A stored grant that approved a request.
 #[derive(Debug)]
@@ -19,6 +22,8 @@ pub struct StoredApproval {
     pub fetched_at: Option<u64>,
     /// When the device reported that it does not apply the grant.
     pub refused_at: Option<u64>,
+    /// What the device last reported about its use, if it is for one use.
+    pub reported_use: Option<ReportedUse>,
 }
 
 /// An approved request with its grant.
@@ -57,7 +62,7 @@ pub struct AssignedRequest {
 }
 
 /// Read the columns `scope_json`, `not_before`, `expires_at`, `fetched_at`, `refused_at` and `payload_jcs`,
-/// starting at `first`.
+/// and those of [`map_reported_use`], starting at `first`.
 fn map_approval(r: &Row<'_>, first: usize) -> rusqlite::Result<Option<StoredApproval>> {
     let Some(scope_json) = r.get(first)? else {
         return Ok(None);
@@ -70,6 +75,7 @@ fn map_approval(r: &Row<'_>, first: usize) -> rusqlite::Result<Option<StoredAppr
         fetched_at: time(first + 3)?,
         refused_at: time(first + 4)?,
         payload_jcs: r.get(first + 5)?,
+        reported_use: map_reported_use(r, first + 6)?,
     }))
 }
 
@@ -92,13 +98,15 @@ impl Database {
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, u.display_name, d.name, a.role, d.last_heartbeat_at,
                     g.scope_json, g.not_before, g.expires_at,
-                    p.fetched_at, p.refused_at, g.payload_jcs
+                    p.fetched_at, p.refused_at, g.payload_jcs,
+                    gu.reported_at, gu.ends_at, gu.ends_day
                FROM access_requests ar
                JOIN moderator_assignments a ON a.user_id = ar.user_id AND a.moderator_id = ?2
                JOIN users u ON u.id = ar.user_id
                JOIN devices d ON d.id = ar.device_id
                LEFT JOIN unlock_grants g ON g.id = ar.grant_id
                LEFT JOIN grant_pickups p ON p.grant_id = g.id
+               LEFT JOIN grant_uses gu ON gu.grant_id = g.id
               WHERE ar.id = ?1",
             params![request_id, moderator_id],
             |r| {
@@ -128,10 +136,12 @@ impl Database {
             "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, g.scope_json, g.not_before, g.expires_at,
-                    p.fetched_at, p.refused_at, g.payload_jcs
+                    p.fetched_at, p.refused_at, g.payload_jcs,
+                    gu.reported_at, gu.ends_at, gu.ends_day
                FROM access_requests ar
                LEFT JOIN unlock_grants g ON g.id = ar.grant_id
                LEFT JOIN grant_pickups p ON p.grant_id = g.id
+               LEFT JOIN grant_uses gu ON gu.grant_id = g.id
               WHERE ar.user_id = ?1
               ORDER BY ar.created_at DESC LIMIT ?2",
         )?;
@@ -161,11 +171,13 @@ impl Database {
             "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
                     ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
                     ar.resolved_at, g.scope_json, g.not_before, g.expires_at,
-                    p.fetched_at, p.refused_at, g.payload_jcs
+                    p.fetched_at, p.refused_at, g.payload_jcs,
+                    gu.reported_at, gu.ends_at, gu.ends_day
                FROM access_requests ar
                JOIN moderator_assignments a ON a.user_id = ar.user_id AND a.moderator_id = ?1
                JOIN unlock_grants g ON g.id = ar.grant_id
                LEFT JOIN grant_pickups p ON p.grant_id = g.id
+               LEFT JOIN grant_uses gu ON gu.grant_id = g.id
               WHERE ar.status = 'approved' AND g.expires_at > ?2
               ORDER BY ar.resolved_at DESC, ar.id",
         )?;
