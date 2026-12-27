@@ -60,7 +60,7 @@ use crate::rate_limit::RateLimit;
 use crate::refusals::Refusal;
 use crate::release::{self, ReleaseKeyStatus, release_keys_of_enrolled};
 use crate::reported::{HeartbeatError, ReportedEvent, UnknownEvent, read_heartbeat};
-use crate::request_page::RunningApproval;
+use crate::request_page::{OwnRequestItem, RunningApproval};
 use crate::web;
 use crate::{time_use, usage};
 
@@ -1810,7 +1810,7 @@ struct UserSummaryResp {
     limit_enforcement: Vec<LimitEnforcement>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
-    recent_requests: Vec<AccessRequestRecord>,
+    recent_requests: Vec<OwnRequestItem>,
     clean_streak_days: Option<u64>,
     protection_score: Option<u8>,
     window: WindowSummary,
@@ -2074,7 +2074,8 @@ async fn user_summary(
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
     let devices = state.db.list_devices_for_user(&user_id)?;
     let latest_policy = state.db.get_latest_policy(&user_id, None)?;
-    let recent_requests = state.db.list_requests_for_user(&user_id, 25)?;
+    let recent_requests = state.db.list_own_requests(&user_id, 25)?;
+    let recent_requests = recent_requests.into_iter().map(Into::into).collect();
     let now = state.clock.now_unix_ts();
     let digest = state
         .db

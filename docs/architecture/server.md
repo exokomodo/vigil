@@ -339,7 +339,8 @@ an hour, counted together over the console and all their devices. Each one alert
 `ACCESS_REQUEST_SUBMITTED` with the user as the actor. The entry has the device and the length of time, not the scope or
 the reason.
 
-The user reads the state of their latest 25 requests in the summary. There is no other route for it.
+The user reads the state of their latest 25 requests in the summary, each with its grant and
+[whether the device has it](#whether-the-device-has-the-grant). There is no other route for it.
 
 #### Suggesting what to block
 
@@ -398,7 +399,7 @@ set `--public-address`.
 #### Whether the device has the grant
 
 The page for one request says what became of an approved grant, and the console says it for each approval that still
-runs. Both rest on what the device did with its own [signed requests](./protocol.md#device-request-signing).
+runs. The user sees the same states in other words under each of their approved requests. All of them rest on what the device did with its own [signed requests](./protocol.md#device-request-signing).
 
 | Shown | What the server recorded |
 | --- | --- |

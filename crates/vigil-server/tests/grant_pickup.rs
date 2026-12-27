@@ -24,6 +24,8 @@ use vigil_server::{AppState, build_app, generate_master_key};
 
 const T0: u64 = 1_797_600_000;
 const SAM: &str = "usr_sam";
+/// A user with the same ally.
+const ALEX: &str = "usr_alex";
 const LAPTOP: &str = "dev_laptop";
 /// Another device of the same user.
 const PHONE: &str = "dev_phone";
@@ -362,6 +364,81 @@ async fn the_console_lists_running_approvals_to_the_allies_of_the_user_only() {
     assert_eq!(list(STRANGER).await, json!([]));
     h.clock.advance(GRANT_SECS);
     assert_eq!(list(ALLY).await, json!([]));
+}
+
+#[tokio::test]
+async fn the_user_sees_their_own_pickups_and_nobody_elses() {
+    let h = harness();
+    h.state
+        .db
+        .create_user(ALEX, "Alex", None, T0)
+        .expect("user");
+    h.state
+        .db
+        .assign_moderator(ALLY, ALEX, "primary", T0)
+        .expect("assign");
+    for id in [SAM, ALEX] {
+        h.state
+            .db
+            .create_user_session(id, id, T0, T0 + 86_400)
+            .expect("session");
+    }
+    let get = async |path: &str, token: Option<&str>| {
+        let mut request = Request::get(path);
+        if let Some(token) = token {
+            request = request.header(header::AUTHORIZATION, format!("Bearer {token}"));
+        }
+        h.send(request.body(Body::empty()).expect("request")).await
+    };
+    let summary = |user: &str| format!("/api/v1/user/{user}/summary");
+    let own = async || {
+        let (status, body) = get(&summary(SAM), Some(SAM)).await;
+        assert_eq!(status, StatusCode::OK);
+        body["recent_requests"][0].clone()
+    };
+
+    h.ask();
+    let waiting = own().await;
+    assert_eq!(waiting["id"], REQUEST);
+    assert_eq!(waiting["granted"], Value::Null);
+    let digest = hex(&h.approve().await.payload_jcs);
+    let granted = own().await["granted"].clone();
+    assert_eq!(
+        granted,
+        json!({
+            "scope": { "type": "allow_domain", "value": "example.com" },
+            "expires_at": T0 + GRANT_SECS,
+            "fetched_at": null,
+            "refused_at": null,
+        })
+    );
+    let fetched = h.clock.advance(60);
+    h.device_sends("GET", FETCH, Vec::new(), h.laptop()).await;
+    assert_eq!(own().await["granted"]["fetched_at"], fetched);
+    let refused = h.clock.advance(60);
+    let report = json!({ "reason": "grant_not_applied", "grant_payload_sha256": digest });
+    h.heartbeat(1, h.laptop(), vec![refusal(report)]).await;
+    assert_eq!(own().await["granted"]["refused_at"], refused);
+
+    let (status, other) = get(&summary(ALEX), Some(ALEX)).await;
+    assert_eq!(
+        (status, &other["recent_requests"]),
+        (StatusCode::OK, &json!([]))
+    );
+    let request = format!("/api/v1/mod/requests/{REQUEST}");
+    for (path, token, expected) in [
+        (&summary(SAM), Some(ALEX), StatusCode::FORBIDDEN),
+        (&summary(SAM), Some(ALLY), StatusCode::UNAUTHORIZED),
+        (&summary(SAM), None, StatusCode::UNAUTHORIZED),
+        // What the ally reads is not for a user, not even for the one who asked.
+        (&request, Some(SAM), StatusCode::UNAUTHORIZED),
+        (&request, Some(ALEX), StatusCode::UNAUTHORIZED),
+        (&request, None, StatusCode::UNAUTHORIZED),
+    ] {
+        let (status, body) = get(path, token).await;
+        assert_eq!(status, expected, "{path} {token:?}");
+        assert!(!body.to_string().contains("fetched_at"));
+    }
 }
 
 #[tokio::test]
