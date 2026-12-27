@@ -656,6 +656,10 @@ month:
 
 The table of devices in the console shows the new version once a device uses it, which can take 15 minutes.
 
+To change only time limits for apps, no text editor is needed. Choose `rules.signed.json` in the console under **Time
+Limits for Apps**. The page changes the limits, shows what gets looser and stricter, and gives you a new file and the
+command that signs it. This keeps the end date, so it does not renew the rules. Then rename the two new files as in step 4.
+
 ## 5. Back up
 
 A backup has two parts, kept in different places:

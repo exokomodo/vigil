@@ -33,6 +33,8 @@ const ALERT_CHANNELS_JS: &str = include_str!("../../../web/dist/alert-channels.j
 const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js");
 const BLOCK_SUGGESTIONS_JS: &str = include_str!("../../../web/dist/block-suggestions.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
+const LIMIT_RULES_JS: &str = include_str!("../../../web/dist/limit-rules.js");
+const LIMITS_EDITOR_JS: &str = include_str!("../../../web/dist/limits-editor.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
 const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
@@ -208,6 +210,16 @@ pub async fn block_choices_js() -> Response {
 /// Serve the module with which a user suggests what to block, and a moderator answers.
 pub async fn block_suggestions_js() -> Response {
     script(BLOCK_SUGGESTIONS_JS)
+}
+
+/// Serve the module that reads and changes the time limits in signed rules.
+pub async fn limit_rules_js() -> Response {
+    script(LIMIT_RULES_JS)
+}
+
+/// Serve the module with which a moderator edits the time limits in their signed rules.
+pub async fn limits_editor_js() -> Response {
+    script(LIMITS_EDITOR_JS)
 }
 
 /// Serve the module that publishes signed rules and the list of sites that they name.
