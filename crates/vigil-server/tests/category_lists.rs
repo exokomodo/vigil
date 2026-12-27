@@ -281,6 +281,35 @@ async fn a_list_that_the_server_fetched_reaches_every_device_and_no_stranger() {
 }
 
 #[tokio::test]
+async fn anybody_can_save_a_list_that_the_server_made_but_not_one_that_a_moderator_uploaded() {
+    let h = Harness::new().await;
+    let ally = h.moderator("mod_ally", SAM, "primary");
+    let (made, uploaded) = (list("made.test"), list("uploaded.test"));
+    h.store_fetched(&made);
+    let (status, _) = h.upload(&ally, SAM, uploaded.0).await;
+    assert_eq!(status, StatusCode::CREATED);
+
+    let save = async |digest: &str| {
+        let url = format!("{}/lists/compiled/{digest}", h.base_url);
+        let response = h.http.get(url).send().await.expect("send");
+        (
+            response.status().as_u16(),
+            response.bytes().await.expect("body").to_vec(),
+        )
+    };
+    let digest = made.1.as_str();
+    assert_eq!(save(digest).await, (200, made.0.clone()));
+    assert_eq!(save(&digest.to_uppercase()).await.0, 200);
+    assert_eq!(save(&uploaded.1).await.0, 404);
+    assert_eq!(save("newest").await.0, 400);
+    // The limit of the page for these downloads. A digest that is none does not count.
+    for _ in 0..27 {
+        assert_eq!(save(digest).await.0, 200);
+    }
+    assert_eq!(save(digest).await.0, 429);
+}
+
+#[tokio::test]
 async fn the_ally_learns_whether_the_server_has_the_list_that_new_rules_name() {
     let h = Harness::new().await;
     let sams = h.moderator("mod_ally", SAM, "primary");

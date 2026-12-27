@@ -537,6 +537,7 @@ async fn whoever_gets_a_list_can_read_its_licences_and_save_the_original_texts()
         assert!(page.contains(shown), "the page lacks a fact");
     }
     assert!(!page.contains("<script"));
+    assert!(page.contains(&format!("/lists/compiled/{}", h.newest().sha256)));
     let (status, _, licence) = h.get("/lists/gpl-3.0.txt").await;
     assert_eq!(status, StatusCode::OK);
     assert!(
