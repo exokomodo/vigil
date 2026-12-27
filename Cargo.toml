@@ -3,6 +3,7 @@ resolver = "3"
 members = [
     "crates/vigil-core",
     "crates/vigil-ffi",
+    "crates/vigil-relay",
     "crates/vigil-ai",
     "crates/vigil-cli",
     "crates/vigil-server",
@@ -33,6 +34,7 @@ getrandom = { version = "0.4", features = ["sys_rng"] }
 hkdf = "0.13"
 hmac = "0.13"
 lettre = { version = "0.11", default-features = false, features = ["builder", "hostname", "smtp-transport", "tokio1-rustls-tls"] }
+mio = { version = "1.2", default-features = false, features = ["net", "os-poll"] }
 rand_core = { version = "0.6", features = ["getrandom"] }
 reqwest = { version = "0.12", default-features = false, features = ["json", "rustls-tls"] }
 ring = "0.17"
@@ -41,6 +43,7 @@ serde = { version = "1.0", features = ["derive"] }
 # Without `float_roundtrip`, a decimal can change when it is read, and the signature over it no longer matches.
 serde_json = { version = "1.0", features = ["float_roundtrip"] }
 sha2 = "0.11"
+smoltcp = { version = "0.14", default-features = false, features = ["alloc", "medium-ip", "proto-ipv4", "proto-ipv6", "socket-tcp", "socket-tcp-pause-synack"] }
 tempfile = "3.14"
 thiserror = "2.0"
 tokio = { version = "1.43", features = ["full"] }

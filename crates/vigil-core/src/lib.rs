@@ -47,6 +47,7 @@ pub mod silence_limits;
 pub mod site_request;
 pub mod sni;
 pub mod starter_sites;
+pub mod tcp_relay;
 pub mod unlisted_sites;
 pub mod url_filter;
 pub mod usage;
@@ -202,6 +203,7 @@ pub use sni::{
     extract_handshake_sni, wrap_tls_records,
 };
 pub use starter_sites::is_starter_site;
+pub use tcp_relay::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting};
 pub use unlisted_sites::{
     CATEGORY_KNOWN_SITE, CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM, MAX_HELPER_HOSTS,
     MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, UnlistedSites, UnlistedSitesError,

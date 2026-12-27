@@ -1,0 +1,16 @@
+[package]
+name = "vigil-relay"
+description = "Carries allowed TCP connections of apps from a VPN tunnel to the internet"
+version.workspace = true
+edition.workspace = true
+license = "MIT-0"
+repository.workspace = true
+homepage.workspace = true
+
+[dependencies]
+mio.workspace = true
+smoltcp.workspace = true
+vigil-core = { path = "../vigil-core" }
+
+[lints]
+workspace = true
