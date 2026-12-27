@@ -32,7 +32,7 @@ pub const SERVER_TIME_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:server-time:v1\n"
 pub const HEARTBEAT_ANSWER_DOMAIN_PREFIX: &[u8] = b"exokomodo-vigil:heartbeat-answer:v1\n";
 
 /// The field of [`HeartbeatResponse`] that [`sign_heartbeat_answer`] fills in, and does not cover.
-const ANSWER_SIGNATURE_FIELD: &str = "answer_sig_ed25519";
+pub const ANSWER_SIGNATURE_FIELD: &str = "answer_sig_ed25519";
 
 /// Device Ed25519 public identity key registered during enrollment.
 #[derive(Debug, Clone, PartialEq, Eq)]

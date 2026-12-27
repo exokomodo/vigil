@@ -95,6 +95,10 @@ pub struct ClockGuard {
     max_wall_drift_secs: u64,
     tampered: bool,
     last_tamper_reason: Option<ClockTamperReason>,
+    /// By how much the anchor was behind the high-water mark when [`ClockGuard::follow_back`] placed it there. Trusted
+    /// time waits at the mark until the anchor has caught up.
+    #[serde(default)]
+    behind_secs: u64,
 }
 
 impl ClockGuard {
@@ -112,6 +116,7 @@ impl ClockGuard {
             tampered: initially_tampered,
             last_tamper_reason: initially_tampered
                 .then_some(ClockTamperReason::TrustedTimeRegression),
+            behind_secs: 0,
         }
     }
 
@@ -156,7 +161,14 @@ impl ClockGuard {
             );
         };
 
-        let computed_trusted = self.anchor_server_unix_ts.saturating_add(elapsed);
+        let server_now = self.anchor_server_unix_ts.saturating_add(elapsed);
+        let waits = server_now < self.high_water_unix_ts
+            && server_now.saturating_add(self.behind_secs) >= self.high_water_unix_ts;
+        let computed_trusted = if waits {
+            self.high_water_unix_ts
+        } else {
+            server_now
+        };
         if computed_trusted < self.high_water_unix_ts {
             return self.mark_tampered(
                 ClockTamperReason::TrustedTimeRegression,
@@ -181,7 +193,7 @@ impl ClockGuard {
             );
         }
 
-        let drift = wall_now_unix_ts.abs_diff(computed_trusted);
+        let drift = wall_now_unix_ts.abs_diff(server_now);
         if drift > self.max_wall_drift_secs {
             return self.mark_tampered(
                 ClockTamperReason::WallDriftExceeded { drift_secs: drift },
@@ -227,15 +239,47 @@ impl ClockGuard {
             );
         }
 
+        self.high_water_unix_ts = server_unix_ts;
+        self.place_anchor(server_unix_ts, monotonic_now_secs, wall_now_unix_ts)
+    }
+
+    /// Re-anchor the clock at a server time that may be before the high-water mark. The caller has to know that the
+    /// server signed it just now, and to limit by how much that happens.
+    ///
+    /// Trusted time does not go back. It waits at the mark until the server's clock has reached it, so nothing that
+    /// has ended begins again.
+    pub(crate) fn follow_back(
+        &mut self,
+        server_unix_ts: u64,
+        monotonic_now_secs: u64,
+        wall_now_unix_ts: u64,
+    ) -> ClockHealth {
+        self.high_water_unix_ts = self.high_water_unix_ts.max(server_unix_ts);
+        self.place_anchor(server_unix_ts, monotonic_now_secs, wall_now_unix_ts)
+    }
+
+    /// What the server's clock says at `monotonic_now_secs`, going by the anchor. `None` if the monotonic clock went
+    /// back behind it.
+    pub(crate) fn server_now(&self, monotonic_now_secs: u64) -> Option<u64> {
+        let elapsed = monotonic_now_secs.checked_sub(self.anchor_monotonic_secs)?;
+        Some(self.anchor_server_unix_ts.saturating_add(elapsed))
+    }
+
+    fn place_anchor(
+        &mut self,
+        server_unix_ts: u64,
+        monotonic_now_secs: u64,
+        wall_now_unix_ts: u64,
+    ) -> ClockHealth {
         self.anchor_server_unix_ts = server_unix_ts;
         self.anchor_monotonic_secs = monotonic_now_secs;
-        self.high_water_unix_ts = server_unix_ts;
+        self.behind_secs = self.high_water_unix_ts - server_unix_ts;
 
         let drift = wall_now_unix_ts.abs_diff(server_unix_ts);
         if drift > self.max_wall_drift_secs {
             return self.mark_tampered(
                 ClockTamperReason::WallDriftExceeded { drift_secs: drift },
-                server_unix_ts,
+                self.high_water_unix_ts,
                 wall_now_unix_ts,
             );
         }
@@ -245,7 +289,7 @@ impl ClockGuard {
         self.last_tamper_reason = None;
 
         ClockHealth::Verified {
-            trusted_now: server_unix_ts,
+            trusted_now: self.high_water_unix_ts,
         }
     }
 

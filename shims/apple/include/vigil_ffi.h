@@ -295,14 +295,19 @@ char *vigil_ffi_check_apps(const char *request_json);
 
 /**
  * Check that the pinned server signed the answer for this device, and take over its time.
+ * Pass answer as it arrived, with every field. request_body_b64 is the body_b64 of finish_heartbeat that was sent, and
+ * answer_record what you saved, or {} at first. They go together. With them, the answer has to be the one to this very
+ * heartbeat if the server signs that, and trusted time waits for a server whose clock was set back by a little. Save
+ * data.answer_record with the clock. Without them, nothing of this is checked, as before.
+ * Report everything in data.findings, besides what the clock says.
  * Forget the events and counters that were sent only if data.acknowledged is true. Treat an error like a failed
  * heartbeat, with its status.
  * The first answer after a restart can set trusted time back, if the wall clock was ahead. data.grant_uses then ends
- * sooner, so save it with the clock. End everything else that you timed by trusted time data.set_back_secs sooner.
+ * sooner, as it does when trusted time has to wait, so save it with the clock. End everything else that you timed by trusted time data.set_back_secs sooner.
  * Send the next heartbeat after data.next_heartbeat_sec. heartbeat_interval_sec is the one of the verified policy, and
  * the server can only shorten it.
- * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses }
- * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, next_heartbeat_sec, grant_uses, set_back_secs, + the data of check_clock }
+ * Request JSON: { answer, device_id, server_pk_b64, clock, asked_at_monotonic_secs, answered_after_secs, wall_unix_ts, active_policy_version, heartbeat_interval_sec, grant_uses, request_body_b64?, answer_record? }
+ * Response data: { acknowledged, fetch_policy, fetch_grants, usage_schema_version, next_heartbeat_sec, grant_uses, set_back_secs, answer_record, findings: [{ tamper_kind, tamper_severity, tamper_metadata }], + the data of check_clock }
  */
 char *vigil_ffi_verify_heartbeat_answer(const char *request_json);
 

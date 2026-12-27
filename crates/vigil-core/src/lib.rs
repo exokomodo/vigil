@@ -105,7 +105,9 @@ pub use crypto::{
     VerifiedGrant, VerifiedPolicy, check_policy_validity, refuse_unlisted_sites, sign_grant,
     sign_policy, verify_grant, verify_policy, verify_policy_with_unlisted_sites,
 };
-pub use device_clock::{Anchored, DeviceClock};
+pub use device_clock::{
+    Anchored, AnswerFinding, AnswerRecord, AnswerTaken, DeviceClock, MAX_FOLLOWED_BACK_SECS,
+};
 pub use dns::{
     CLASS_IN, ClientQuery, DNS_HEADER_LEN, DnsError, DnsHeader, DnsMessage, DnsQuestion, DnsRecord,
     MAX_DNS_MESSAGE_LEN, MAX_DNS_QUESTIONS, MAX_DNS_RECORDS_PER_SECTION, RCODE_FORMERR,
@@ -185,14 +187,14 @@ pub use profiles::{
     StarterProfileKind, StarterProfileMetadata, build_starter_policy, starter_profile_catalog,
 };
 pub use protocol::{
-    DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey, HEARTBEAT_ANSWER_DOMAIN_PREFIX,
-    HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HealthState, HeartbeatPayload, HeartbeatResponse,
-    MIN_ASKED_HEARTBEAT_SECS, SERVER_TIME_DOMAIN_PREFIX, ServerKeypair, ServerPublicKey,
-    SignedHeartbeat, TelemetryCounters, TelemetryEvent, VerifiedHeartbeatAnswer,
-    attach_heartbeat_signature, device_request_signing_message, heartbeat_may_be_recorded,
-    heartbeat_signing_message, next_heartbeat_wait, sign_device_request, sign_heartbeat,
-    sign_heartbeat_answer, sign_server_time, verify_device_request, verify_heartbeat,
-    verify_heartbeat_answer, verify_heartbeat_json, verify_server_time,
+    ANSWER_SIGNATURE_FIELD, DEVICE_REQUEST_DOMAIN_PREFIX, DeviceKeypair, DevicePublicKey,
+    HEARTBEAT_ANSWER_DOMAIN_PREFIX, HEARTBEAT_DOMAIN_PREFIX, HealthFlags, HealthState,
+    HeartbeatPayload, HeartbeatResponse, MIN_ASKED_HEARTBEAT_SECS, SERVER_TIME_DOMAIN_PREFIX,
+    ServerKeypair, ServerPublicKey, SignedHeartbeat, TelemetryCounters, TelemetryEvent,
+    VerifiedHeartbeatAnswer, attach_heartbeat_signature, device_request_signing_message,
+    heartbeat_may_be_recorded, heartbeat_signing_message, next_heartbeat_wait, sign_device_request,
+    sign_heartbeat, sign_heartbeat_answer, sign_server_time, verify_device_request,
+    verify_heartbeat, verify_heartbeat_answer, verify_heartbeat_json, verify_server_time,
 };
 pub use quic::{
     QUIC_VERSION_1, QUIC_VERSION_2, QuicInitialHeader, QuicInspectResult,

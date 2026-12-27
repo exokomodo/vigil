@@ -194,6 +194,19 @@ internal class Received(val path: String, val headers: Map<String, String>, val 
 
 private val JSONArray.indices get() = 0 until length()
 
+private fun hex(bytes: ByteArray) = sha256(bytes).joinToString("") { "%02x".format(it) }
+
+/** What `vigil-server` signs of a whole answer. None of its fields has an object in it, so sorting them is enough. */
+private fun TestKey.signAnswer(answer: JSONObject, requestBody: ByteArray): String {
+    val content = answer.keys().asSequence().sorted().joinToString(",", "{", "}") { name ->
+        val value = answer.get(name)
+        "\"$name\":" + if (value is String) JSONObject.quote(value) else value.toString()
+    }
+    val message = "exokomodo-vigil:heartbeat-answer:v1\n${Kat.deviceId}\n" +
+        hex(requestBody) + "\n" + hex(content.toByteArray())
+    return Base64.getUrlEncoder().withoutPadding().encodeToString(sign(message.toByteArray()))
+}
+
 /** Answers like `vigil-server`, unless [next] has an answer of its own. */
 internal class TestServer(private val facts: TestFacts) : VigilTransport {
     val key = TestKey()
@@ -212,12 +225,17 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     /** The usage reports that it reads. An older one says nothing about them. */
     var usageVersion: Int? = null
 
+    /** Whether it signs its whole answer to a heartbeat. An older one does not. */
+    var signsAnswers = false
+    private var lastBody = ByteArray(0)
+
     /** The grants that run, as it hands them out. */
     var grants: List<Any> = emptyList()
     val files = HashMap<String, ByteArray>()
 
     override fun send(serverUrl: String, path: String, headers: Map<String, String>, body: ByteArray?): VigilReply {
         received += Received(path, headers, body?.let { JSONObject(String(it)) } ?: JSONObject())
+        lastBody = body ?: ByteArray(0)
         next.removeFirstOrNull()?.let { return it() }
         return when (path) {
             "/api/v1/enroll" -> VigilReply.Answer(201, enrollment().toString())
@@ -256,6 +274,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
     fun heartbeatAnswer(
         signedBy: TestKey = key,
         unixSecs: Long = facts.wall,
+        requestBody: ByteArray = lastBody,
         change: JSONObject.() -> Unit = {},
     ): VigilReply = VigilReply.Answer(
         200,
@@ -265,6 +284,7 @@ internal class TestServer(private val facts: TestFacts) : VigilTransport {
             .put("pending_grant_ids", JSONArray(grants.indices.map { "grt_$it" }))
             .put("server_time_sig_ed25519", signedBy.signTime(unixSecs, versionOf(policy)))
             .putOpt("usage_schema_version", usageVersion)
+            .apply { if (signsAnswers) put("answer_sig_ed25519", signedBy.signAnswer(this, requestBody)) }
             .apply(change)
             .toString(),
     )

@@ -896,9 +896,28 @@ answers. After the prefix, the signed text has three lines, without a newline at
 `verify_heartbeat_answer` in `vigil-core` checks both signatures. A signature of the answer that is there and does not
 match refuses the whole answer. An answer without it comes from an older server and is marked as such.
 
-The signature of the time stays as it was, because the browser extension and older clients check only that one. No
-client checks the signature of the answer yet. They ignore it, so the server can be upgraded first, as
-[usual](../upgrades.md#upgrade-order).
+The signature of the time stays as it was, because the browser extension and older clients check only that one. They
+ignore the other, so the server can be upgraded first, as [usual](../upgrades.md#upgrade-order).
+
+What a device does with the answer is decided by `DeviceClock::take_answer` in `vigil-core`. The Linux daemon and the
+Android app use it. `AnswerRecord` is what it remembers, and is saved with the clock.
+
+| Signature of the answer | What the device does |
+| --- | --- |
+| Valid | The heartbeat is acknowledged, whatever time the answer has |
+| There and not valid | It refuses the whole answer and keeps everything for the next heartbeat |
+| Missing | It goes by the signature of the time alone, as above. The time has to be from after the request, or nothing is acknowledged |
+| Missing, and the last answer had one | The same, and it reports `CLOCK_TAMPER` once. The server may have gone back to an earlier version |
+
+**If the server's clock was set back**, a device follows it by 300 seconds at most (`MAX_FOLLOWED_BACK_SECS`). That is
+the total since its enrollment. It is saved, and it does not fill up again. Each time is reported as `CLOCK_TAMPER`. A
+larger step is refused as a whole, and the clock counts as tampered with until the server's time has caught up. This needs
+a valid signature of the answer.
+
+Trusted time itself does not go back by this. It waits until the server's clock has caught up. A grant that has ended
+therefore stays ended, and no day of the app limits begins again. What the device timed itself, such as the use of a
+single-use grant or a pause from an offline code, ends sooner by as much, so that waiting does not lengthen it. The
+browser extension gets no new time while the device waits.
 
 ## Offline codes
 
