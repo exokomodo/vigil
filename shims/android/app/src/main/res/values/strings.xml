@@ -2,6 +2,15 @@
 <!-- Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution). -->
 <resources>
     <string name="vigil_device_admin_description">Enforces Vigil Tier 2 Device Owner Always-On VPN lockdown, Private DNS lock, and tamper accountability.</string>
+    <string name="filter_title">Filter</string>
+    <string name="filter_no_internet">No internet right now</string>
+    <string name="filter_working">Running. If a page or an app still does not open, check Wi-Fi and mobile data, or see the list below.</string>
+    <string name="filter_starting">Vigil\'s filter is not running. This phone has no internet until it runs again.</string>
+    <string name="filter_starting_notice">Vigil\'s filter is not running. This phone has no internet until it runs again. You can open Vigil and tap “Try again”.</string>
+    <string name="filter_stuck">Vigil\'s filter has not been running for a few minutes. This phone has no internet until it runs again. Restart the phone. If that does not help, tell your ally.</string>
+    <string name="filter_not_set_up">Not set up. Vigil does not filter this phone.</string>
+    <string name="filter_try_again">Try again</string>
+    <string name="filter_limits">What does not work with Vigil yet, also while the filter runs:\n\n• Voice and video calls in apps may fail or be worse.\n• Many online games do not work.\n• Some VPN apps do not work.\n• The phone does not find other devices at home, such as a TV to cast to.</string>
     <string name="usage_title">Time in apps</string>
     <string name="usage_on">On. Vigil measures your time in apps.</string>
     <string name="usage_off">Off. Vigil does not measure your time in apps, and your ally is told so.</string>

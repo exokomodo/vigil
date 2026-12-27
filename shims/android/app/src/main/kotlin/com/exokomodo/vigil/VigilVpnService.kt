@@ -242,6 +242,10 @@ class VigilVpnService : VpnService() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         live = this
+        if (intent?.action == TRY_AGAIN && !carriesTraffic()) {
+            // Otherwise a tunnel that is only half there would count as started.
+            stopTunTunnel()
+        }
         startTunTunnel()
         // So that the server learns at once whether the tunnel is there.
         VigilHeartbeatReceiver.runNow(this)
@@ -256,6 +260,7 @@ class VigilVpnService : VpnService() {
             detail = "Android VpnService permission revoked by user or OS",
         )
         stopTunTunnel()
+        VigilFilterNotice.check(this)
         super.onRevoke()
     }
 
@@ -271,6 +276,7 @@ class VigilVpnService : VpnService() {
         }
         stopTunTunnel()
         live = null
+        VigilFilterNotice.check(this)
         super.onDestroy()
     }
 
@@ -428,6 +434,8 @@ class VigilVpnService : VpnService() {
         /** Of the tunnel and of the relay's packets. */
         private const val MTU = 1_400
 
+        private const val TRY_AGAIN = "com.exokomodo.vigil.TRY_AGAIN"
+
         /** The service that Android runs now, if there is one. */
         @Volatile
         private var live: VigilVpnService? = null
@@ -452,6 +460,18 @@ class VigilVpnService : VpnService() {
                 // Android does not let an app in the background start one. The next alarm tries again.
                 Log.w("VigilClient", "the VPN service was not started: ${problem.javaClass.simpleName}")
             }
+        }
+
+        /**
+         * Whether allowed traffic can get out through the tunnel, if the phone has a network. DNS needs the policy, and
+         * the rest needs the relay too.
+         */
+        fun carriesTraffic(): Boolean =
+            isTunnelRunning() && live?.tcp != null && VigilRuntimeState.policy() != null
+
+        /** Start the service again because the user asked for it. For an app that is in front. */
+        fun tryAgain(context: Context) {
+            context.startService(Intent(context, VigilVpnService::class.java).setAction(TRY_AGAIN))
         }
 
         /** Whether Android keeps this VPN on and blocks what goes around it. */

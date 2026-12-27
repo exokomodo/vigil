@@ -85,7 +85,9 @@ private fun hasUsageAccess(context: Context): Boolean {
 }
 
 /**
- * Says what Vigil counts and who sees it, and leads to the setting. Only the user can turn that on: Android has no way
+ * The start screen. Says whether the filter runs and what does not work with it.
+ *
+ * It also says what Vigil counts and who sees it, and leads to the setting. Only the user can turn that on: Android has no way
  * for a Device Owner to do it.
  */
 class VigilUsageAccessActivity : Activity() {
@@ -93,13 +95,39 @@ class VigilUsageAccessActivity : Activity() {
         super.onCreate(savedInstanceState)
         setContentView(R.layout.usage_access)
         findViewById<Button>(R.id.open_settings).setOnClickListener { openSettings() }
+        findViewById<Button>(R.id.try_again).setOnClickListener { VigilVpnService.tryAgain(this) }
     }
 
     override fun onResume() {
         super.onResume()
+        showFilter.run()
         val allowed = hasUsageAccess(this)
         findViewById<TextView>(R.id.state).setText(if (allowed) R.string.usage_on else R.string.usage_off)
         findViewById<View>(R.id.open_settings).visibility = if (allowed) View.GONE else View.VISIBLE
+    }
+
+    override fun onPause() {
+        window.decorView.removeCallbacks(showFilter)
+        super.onPause()
+    }
+
+    /** Shows the state of the filter, and again every second while this page is in front. */
+    private val showFilter = object : Runnable {
+        override fun run() {
+            val state = VigilFilterNotice.state(this@VigilUsageAccessActivity)
+            val text = when (state) {
+                VigilFilterState.WORKING -> R.string.filter_working
+                VigilFilterState.STARTING -> R.string.filter_starting
+                VigilFilterState.STUCK -> R.string.filter_stuck
+                VigilFilterState.NOT_SET_UP -> R.string.filter_not_set_up
+            }
+            val view = findViewById<TextView>(R.id.filter_state)
+            // Only a new text, or a screen reader would read it out each time.
+            if (view.text != getString(text)) view.setText(text)
+            val failing = state == VigilFilterState.STARTING || state == VigilFilterState.STUCK
+            findViewById<View>(R.id.try_again).visibility = if (failing) View.VISIBLE else View.GONE
+            window.decorView.postDelayed(this, 1_000L)
+        }
     }
 
     private fun openSettings() {

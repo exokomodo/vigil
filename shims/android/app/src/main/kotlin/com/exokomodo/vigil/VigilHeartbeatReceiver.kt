@@ -29,6 +29,7 @@ class VigilHeartbeatReceiver : BroadcastReceiver() {
         schedule(app, VigilDeviceClient.DEFAULT_INTERVAL_SECS)
         // In case Android did not start it again. See VigilKeepRunningService.
         VigilVpnService.startIfMissing(app)
+        VigilFilterNotice.check(app)
         val pending = goAsync()
         worker.execute {
             try {
