@@ -4,6 +4,7 @@
 mod common;
 
 use std::path::Path;
+use std::time::Instant;
 
 use common::{Link, T0, UPTIME, World};
 use vigil_core::{
@@ -117,13 +118,21 @@ async fn a_restart_with_a_fast_clock_is_set_right_by_the_server_and_lengthens_no
         world.clock.set(T0 + 70);
         // The server refuses a request that is hours off, so that clock has to be set right first.
         let wall = if ahead == 30 { wall + 10 } else { T0 + 70 };
+        let asked = Instant::now();
         agent.send_heartbeat(10, wall).await.expect("answer");
+        let waited = asked.elapsed().as_secs();
         let state = vigil_state(tmp.path());
         assert_eq!(state["clock_high_water"], T0 + 70);
         assert_eq!(state["clock_confirmed"], T0 + 70);
-        // The use is as far from its end as it was by the fast clock.
+        // The use is as far from its end as it was by the fast clock when the answer came. That clock went on during
+        // the wait, and the server's stands still here. So a slow computer shortens the use by the wait, and nothing
+        // may lengthen it.
         let ends_at = state["grant_uses"]["grt_once"].as_u64().expect("number");
-        assert_eq!(ends_at, end.as_u64().expect("number") - ahead);
+        let latest = end.as_u64().expect("number") - ahead;
+        assert!(
+            (latest - waited..=latest).contains(&ends_at),
+            "{ends_at} is not {latest}, or up to {waited} s sooner"
+        );
         assert_eq!(opens(&agent, SITE).await, ahead == 30);
 
         // Nothing is wrong from now on.

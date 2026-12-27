@@ -6,6 +6,7 @@ mod common;
 
 use std::path::Path;
 use std::process::Stdio;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use common::{T0, UPTIME, World};
@@ -26,7 +27,16 @@ use vigil_daemon::{DaemonAgent, browser_link};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
+/// Held while a helper is started. A program that is being started has every socket of this process open for a
+/// moment. On macOS it can even keep one that was just opened, because marking a socket as not to be passed on is a
+/// step of its own there.
+fn no_other_start() -> MutexGuard<'static, ()> {
+    static STARTS: Mutex<()> = Mutex::new(());
+    STARTS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
 fn start_helper(socket: &Path) -> (Child, ChildStdout) {
+    let _alone = no_other_start();
     let mut helper = Command::new(env!("CARGO_BIN_EXE_vigil-browser-helper"))
         // Browsers pass the caller. It changes nothing.
         .arg("chrome-extension://abcdefghijklmnopabcdefghijklmnop/")
@@ -415,9 +425,12 @@ async fn the_socket_replaces_only_one_that_was_left_behind() {
     let status = timeout(PATIENCE, helper.wait()).await.expect("ends");
     assert!(!status.expect("status").success(), "no daemon");
 
+    // Otherwise the helper of a test beside this one could still have the first socket open.
+    let alone = no_other_start();
     drop(browser_link::listen(&socket).expect("listen"));
     assert!(socket.exists());
     let _listener = browser_link::listen(&socket).expect("listen again");
+    drop(alone);
     browser_link::listen(&socket).expect_err("another daemon uses it");
     let mode = std::fs::metadata(&socket)
         .expect("socket")
