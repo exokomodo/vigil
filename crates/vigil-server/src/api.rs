@@ -218,6 +218,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/tabs.js", get(web::tabs_js))
         .route("/assets/held-passcodes.js", get(web::held_passcodes_js))
         .route("/assets/key-checks.js", get(web::key_checks_js))
+        .route("/assets/last-backup.js", get(web::last_backup_js))
         .route("/assets/failure-messages.js", get(web::failure_messages_js))
         .route("/assets/answer-request.js", get(web::answer_request_js))
         .route("/assets/close-setup.js", get(web::close_setup_js))
@@ -415,6 +416,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(crate::policy_history::routes())
         .merge(held_passcodes::routes())
         .merge(key_checks::routes())
+        .merge(crate::backups::routes())
         .merge(release::routes())
         .merge(crate::request_page::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
@@ -469,7 +471,7 @@ async fn metrics(
             "missing or invalid metrics token in the Authorization header".to_owned(),
         ));
     }
-    let body = metrics::render_metrics(&state)?;
+    let body = metrics::render_metrics(&state, state.last_backup().await)?;
     Ok((
         [(
             header::CONTENT_TYPE,

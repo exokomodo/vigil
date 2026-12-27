@@ -155,6 +155,7 @@ All routes are registered in `build_router` in `api.rs`.
 | Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
+| Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -1515,6 +1516,7 @@ memory and start again at 0 when the server starts.
 | `vigil_alert_deliveries_total{result}` | Alert deliveries that were `delivered`, `failed`, or `dropped` because too many waited for the channel |
 | `vigil_alert_deliveries_waiting` | Alerts waiting for a channel or being delivered now |
 | `vigil_dns_queries_rate_limited_total` | DNS queries refused by [the query limit](#query-limit) |
+| `vigil_last_backup_timestamp_seconds` | When [the newest copy of the database](#age-of-the-last-backup) was made. Absent if none is known |
 
 ## Audit log
 
@@ -1618,6 +1620,34 @@ server was away is recorded in the [gap ledger](#gap-ledger). What happened afte
 `crates/vigil-daemon/tests/restart_survival.rs` restarts the server and the daemon, and restores a backup taken
 while a device is enrolled. `a_backup_of_a_running_server_restores_a_log_that_verifies` in
 `crates/vigil-cli/tests/verify_log.rs` runs `verify-log` on a restored copy.
+
+### Age of the last backup
+
+`--backup-dir` names the directory in which `vigil-backup` keeps its copies. `backups.rs` reads the names, sizes and times
+in it and never opens a copy, so **a recent copy says nothing about whether it can be restored**. The server looks each time
+that someone asks.
+
+- **A copy counts** if it is a file with a name such as `vigil-20260101T000000Z.db` and is not empty. The script gives
+  that name only to a copy that it finished and checked. Before that the name ends in `.partial`.
+- **Its time** is the one in the name or that of the file, whichever is earlier, because copying a file again makes it look
+  new. A copy more than five minutes ahead of the server's clock is left out.
+
+`GET /api/v1/mod/last-backup` returns `state`, `server_unix_ts` and, for the first two states, `made_at`:
+
+| `state` | Meaning |
+| --- | --- |
+| `recent` | The newest copy is at most two days old |
+| `old` | It is older than that. The timer makes one a day |
+| `none_found` | The directory has no copy that counts |
+| `unreadable` | The directory could not be read, or did not answer within three seconds |
+| `not_set_up` | The server was started without `--backup-dir` |
+
+Only the first is not a warning in the console. The server's log says why no copy is known, once for each reason. The path of
+the directory is there and in no answer.
+
+**Moderators see this, and users do not.** A user can do nothing about a backup, while a moderator can speak to whoever runs the
+server. It would also tell a user who is under pressure when the record could be lost for good. The health routes need no
+session, so they leave it out too, and an old backup does not make the server unready.
 
 ### Repeated refusals
 

@@ -15,6 +15,7 @@ import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } f
 import { type RunningApproval, runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
+import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
@@ -466,6 +467,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
     addDevice.show(data.moderator_id, users, data.devices);
     void alertChannels.show(data.moderator_id);
+    void loadLastBackup();
     void keyChecks.show();
     void suggestionAnswers.show(users);
     void heldPasscodes.load(data.moderator_id, users, distinct);
@@ -499,6 +501,17 @@ async function loadDashboard(notice?: string): Promise<void> {
   }
 }
 
+async function loadLastBackup(): Promise<void> {
+  const load = ++latestBackupLoad;
+  let html: string;
+  try {
+    html = lastBackupHtml(await apiFetch<LastBackup>("/api/v1/mod/last-backup"));
+  } catch (err) {
+    html = escapeHtml(reportFailure("load_last_backup", err));
+  }
+  if (load === latestBackupLoad) byId<HTMLParagraphElement>("last-backup").innerHTML = html;
+}
+
 function renderModeratorKpis(data: DashboardResponse): void {
   const digests = data.digests ?? [];
   const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
@@ -521,6 +534,8 @@ function renderModeratorUnavailable(): void {
     byId<HTMLElement>(`mod-kpi-${id}`).textContent = UNKNOWN;
   }
   renderTriage(byId<HTMLDivElement>("triage-list"), undefined, []);
+  latestBackupLoad++;
+  byId<HTMLParagraphElement>("last-backup").textContent = "Not loaded, so it is not known when the last backup was made.";
   renderCheckIns(byId<HTMLDivElement>("mod-checkins-list"), undefined);
   latestModTimeUse++;
   latestModKeyHolders++;
@@ -660,6 +675,7 @@ function renderTimeUse(view: "mod" | "user", week: WeeklyTimeUse | undefined, re
   notes.innerHTML = timeUseNotesHtml(week, formatDuration, escapeHtml, label);
 }
 
+let latestBackupLoad = 0;
 let latestModTimeUse = 0;
 
 async function loadModeratorTimeUse(userId: string): Promise<void> {

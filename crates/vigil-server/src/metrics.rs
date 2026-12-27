@@ -12,6 +12,7 @@ use std::time::Duration;
 use serde::Serialize;
 
 use crate::AppState;
+use crate::backups::LastBackup;
 use crate::bootstrap::{BootstrapToken, BootstrapTokenError, MIN_BOOTSTRAP_TOKEN_LEN};
 use crate::db::{DbError, ServerKeyStatus};
 use crate::deadman::sweep_overdue_after_secs;
@@ -253,12 +254,12 @@ pub fn readiness(state: &AppState) -> Readiness {
     }
 }
 
-/// The metrics in the Prometheus text format, at the server clock's current time.
+/// The metrics in the Prometheus text format, at the server clock's current time, with `last_backup`.
 ///
 /// # Errors
 ///
 /// Returns [`DbError`] if the devices cannot be counted.
-pub fn render_metrics(state: &AppState) -> Result<String, DbError> {
+pub fn render_metrics(state: &AppState, last_backup: LastBackup) -> Result<String, DbError> {
     let now = state.clock.now_unix_ts();
     let metrics = &state.metrics;
     let counted = state.db.count_devices_by_deadman_state()?;
@@ -353,7 +354,21 @@ pub fn render_metrics(state: &AppState) -> Result<String, DbError> {
         "DNS queries refused since the server started because their source address sent too many.",
         &one(load(&metrics.dns_rate_limited)),
     );
+    metric(
+        "vigil_last_backup_timestamp_seconds",
+        "gauge",
+        "Unix time of the newest finished copy of the database. Absent if none is known.",
+        &backup_samples(last_backup),
+    );
     Ok(out)
+}
+
+/// The time of the last backup, or no sample if none is known: 0 would look like a time.
+fn backup_samples(last_backup: LastBackup) -> Vec<(String, u64)> {
+    match last_backup {
+        LastBackup::MadeAt(at) => vec![(String::new(), at)],
+        LastBackup::NotSetUp | LastBackup::Unreadable | LastBackup::NoneFound => Vec::new(),
+    }
 }
 
 /// One sample for each readiness check: 1 if it is `ok`, else 0.

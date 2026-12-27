@@ -79,7 +79,7 @@ yourself if nobody needs them any more. Files that you put into `/etc/vigil-serv
 
 **Moving from an installation by hand.** Install the package. The server keeps running with the old program. Put the options of
 `/etc/systemd/system/vigil-server.service` into `/etc/vigil-server/server.env`, except for `--listen 127.0.0.1:8080`,
-`--db` and the two tokens, which the package sets. Then delete what the package replaces, and start its server:
+`--db`, `--backup-dir` and the two tokens, which the package sets. Then delete what the package replaces, and start its server:
 
 ```sh
 sudo rm /etc/systemd/system/vigil-server.service /usr/local/bin/vigil-server
@@ -169,7 +169,8 @@ ExecStart=/usr/local/bin/vigil-server \
   --public-address https://vigil.example.org \
   --db /var/lib/vigil-server/vigil.db \
   --bootstrap-token-file /etc/vigil-server/bootstrap-token \
-  --metrics-token-file /etc/vigil-server/metrics-token
+  --metrics-token-file /etc/vigil-server/metrics-token \
+  --backup-dir /var/backups/vigil-server
 Restart=on-failure
 RestartSec=5
 NoNewPrivileges=true
@@ -714,7 +715,15 @@ sudo journalctl -u vigil-backup -n 5 --no-pager
 sudo ls -l /var/backups/vigil-server
 ```
 
-Nobody is told when a backup fails, so look at these lines once a month.
+The console tells every moderator when the last backup was made, under **Backup of the Server**. It warns when that is
+more than two days ago, or when the server knows of none. Nobody gets an alert about it, so look there once a month. For
+this, the service file has the line `--backup-dir /var/backups/vigil-server`. An installation from before that option
+needs it added, on a line before the last option, with a `\` at the end. Then run `sudo systemctl daemon-reload` and
+`sudo systemctl restart vigil-server`.
+
+The server looks only at the names, sizes and times of the files. If the console does not know of a backup that is there,
+`sudo journalctl -u vigil-server | grep backup` says why. **A recent copy can still be one that does not work**, so
+[practise a restore](#6-practise-a-restore).
 
 ### Keep a copy somewhere else
 
@@ -1083,6 +1092,8 @@ Look at these first:
 - `vigil_alert_deliveries_total` with `failed` or `dropped` above 0: moderators missed alerts.
 - `vigil_devices` with `missing` or `tamper_suspected` above 0: a moderator should be dealing with it.
 - `vigil_deadman_sweep_failures_total` above 0: the check for silent devices failed.
+- `vigil_last_backup_timestamp_seconds` more than two days ago, or absent: the [backup](#5-back-up) does not run, or the
+  server cannot see it.
 
 Once a month: look at the [backup](#5-back-up), at free disk space with `df -h`, and ask each moderator whether they
 still get alerts and have saved a checkpoint.
