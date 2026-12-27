@@ -154,7 +154,7 @@ fn ask_window(mut stream: impl Read + Write, window: u32, owner: u32) -> io::Res
     stream.write_all(&query)?;
     let head = reply(stream)?;
     let known = rest_of(&head, MAX_ANSWER, stream)?;
-    if head[1] != 32 || !known.chunks_exact(4).any(|a| a == delete.to_le_bytes()) {
+    if head[1] != 32 || !known.as_chunks().0.contains(&delete.to_le_bytes()) {
         return Err(refused("the window does not know the request to close"));
     }
 

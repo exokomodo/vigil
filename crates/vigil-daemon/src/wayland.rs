@@ -147,7 +147,7 @@ fn ask_hyprland(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWi
     // It becomes part of a command, so nothing but a number passes.
     let handle = window.address.filter(|address| {
         let digits = address.strip_prefix("0x").unwrap_or_default();
-        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+        (1..=16).contains(&digits.len()) && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
     });
     focused_window(window.pid, window.class, handle).map(Some)
 }
@@ -434,7 +434,7 @@ mod tests {
         let answer = r#"{"address": "0x1", "pid": 42, "class": "foot", "title": "My diary"}"#;
         let found = Some(window(42, Some("foot"), Some("0x1")));
         assert_eq!(ask(answer).expect("answer"), found);
-        for address in ["", "0x", "42", "0x1;exec", "0x1\\\""] {
+        for address in ["", "0x", "42", "0x11112222333344445", "0x1;exec", "0x1\\\""] {
             let answer = format!(r#"{{"address": "{address}", "pid": 42, "class": ""}}"#);
             let found = ask(&answer).expect("answer");
             assert_eq!(found, Some(window(42, None, None)), "{address}");

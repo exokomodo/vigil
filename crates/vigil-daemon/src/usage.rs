@@ -134,6 +134,7 @@ impl SessionReports {
     /// Keep `report`, which the process `reader` of `account` sent at `now`. Returns whether the session shall ask the
     /// window in it to close.
     #[allow(clippy::missing_panics_doc)]
+    #[must_use]
     pub fn note(
         &self,
         account: u32,
@@ -183,6 +184,7 @@ impl SessionReports {
     /// happens at once, and in a Wayland session with its next report until `until`. Returns whether anybody could be
     /// asked. This blocks.
     #[allow(clippy::missing_panics_doc)]
+    #[must_use]
     pub fn ask_to_close(&self, process: &FrontProcess, pid: u32, until: Instant) -> bool {
         match &process.window {
             Some(FrontWindow::X11 { display, window }) => {
@@ -508,7 +510,9 @@ mod tests {
         let at = |secs| start + Duration::from_secs(secs);
         let note = |account, session: &str, front: &SessionFront, secs| {
             let (session, front) = (session.to_owned(), front.clone());
-            reports.note(account, None, SessionReport { session, front }, at(secs));
+            let report = SessionReport { session, front };
+            let close = reports.note(account, None, report, at(secs));
+            assert!(!close, "nobody asked");
         };
         let latest = |account, session, secs| reports.latest(account, session, at(secs));
         let window = SessionFront::Window {
@@ -545,7 +549,7 @@ mod tests {
         let note = |front| {
             let session = "1".to_owned();
             let reader = Some(std::process::id());
-            reports.note(
+            let _ = reports.note(
                 account,
                 reader,
                 SessionReport { session, front },

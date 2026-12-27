@@ -707,6 +707,7 @@ field HeldPasscodeRecord.kind: String
 field HeldPasscodeView.holder_name: String
 field HoldersRecord.holders: Vec<String>
 field HostAnswer.host: &'a str
+field HyprlandWindow.address: Option<String>
 field HyprlandWindow.class: Option<String>
 field JournalUpload.body_b64: String
 field JournalUpload.path: &'static str
