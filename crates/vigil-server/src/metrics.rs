@@ -133,6 +133,16 @@ impl ServerMetrics {
         }
     }
 
+    /// When the server started.
+    pub(crate) const fn started_at(&self) -> u64 {
+        self.started_at
+    }
+
+    /// When the last sweep ended, or `None` before the first.
+    pub(crate) fn last_sweep_at(&self) -> Option<u64> {
+        Some(self.last_sweep_at.load(Ordering::Relaxed)).filter(|at| *at != 0)
+    }
+
     /// Record that the dead-man's-switch scheduler runs, sweeping every `interval`.
     pub fn scheduler_started(&self, interval: Duration) {
         self.sweep_interval_secs

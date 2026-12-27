@@ -246,6 +246,14 @@ column moderators.organization_id TEXT clear
 column moderators.password_hash TEXT clear
 column moderators.signing_key_id TEXT clear
 column moderators.signing_pk_b64 TEXT clear
+column operator_sessions.created_at INTEGER clear
+column operator_sessions.expires_at INTEGER clear
+column operator_sessions.operator_id TEXT clear
+column operator_sessions.token_hash TEXT clear
+column operators.created_at INTEGER clear
+column operators.id TEXT clear
+column operators.name TEXT clear
+column operators.password_hash TEXT clear
 column organizations.display_name TEXT clear
 column organizations.id TEXT clear
 column policies.created_at INTEGER clear
@@ -846,6 +854,9 @@ field OfflineCodeResp.device_id: String
 field OfflineCodeResp.response_code: String
 field OperationalStatus.dns_proxy_addr: Option<SocketAddr>
 field OperationalStatus.service_state: Option<String>
+field OperatorLoginReq.name: String
+field OperatorLoginReq.password: String
+field OperatorLoginResp.token: String
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
 field Outcome::Compared.not_compared: Vec<String>
 field ParsedUrl.host: String
@@ -950,6 +961,7 @@ field SafeSearchProvider.strict_cname: String
 field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
 field SendCodeReq.address: String
 field ServerEmailConfig.to: String
+field ServerStatusResp.version: &'static str
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
 field SetupClosure.closed_by: String

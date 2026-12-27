@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Server status · Vigil</title>
+  <link rel="icon" type="image/svg+xml" href="/assets/favicon.svg" />
+  <link rel="stylesheet" href="/assets/styles.css" />
+</head>
+<body>
+  <header class="topbar">
+    <div class="topbar-inner">
+      <div>
+        <h1>Vigil</h1>
+        <p class="subtitle">For whoever runs the server</p>
+      </div>
+      <a href="/">Open the console</a>
+    </div>
+  </header>
+
+  <main class="container container-narrow">
+    <div id="operator-status" class="banner banner-info">
+      <div role="status">Loading…</div>
+      <div role="alert"></div>
+    </div>
+    <noscript><p class="banner banner-error">This page needs JavaScript.</p></noscript>
+
+    <form id="operator-form" method="post" class="card form-stack">
+      <h2>Sign in</h2>
+      <p class="muted">This account is made on the server with <code>vigil-server create-operator</code>. A moderator signs in to the console instead.</p>
+      <label>Name <input id="operator-name" name="username" type="text" autocomplete="username" autocapitalize="none" spellcheck="false" required /></label>
+      <label>Password <input id="operator-password" name="password" type="password" autocomplete="current-password" required /></label>
+      <button type="submit" class="btn btn-primary">Sign In</button>
+    </form>
+
+    <div id="operator-session" hidden>
+      <section class="card request-card">
+        <h2>How the server is doing</h2>
+        <dl id="operator-fields" class="request-fields"></dl>
+      </section>
+      <div id="operator-actions" class="actions"></div>
+      <p class="muted">This account shows nobody's records. It cannot assign a moderator or change a password.</p>
+    </div>
+  </main>
+
+  <script type="module" src="/assets/operator.js"></script>
+</body>
+</html>

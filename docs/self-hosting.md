@@ -1093,7 +1093,27 @@ curl -fsS http://127.0.0.1:8080/api/v1/metrics \
   -H @<(printf 'Authorization: Bearer %s\n' "$(sudo cat /etc/vigil-server/metrics-token)")
 ```
 
-Look at these first:
+To see the main points on a page instead, create an account for yourself or for whoever looks after the server. The
+command writes the password to a new file, which only the server's account and `sudo` can read:
+
+```sh
+sudo -u vigil-server vigil-server create-operator --db /var/lib/vigil-server/vigil.db --name robin \
+  --password-file /var/lib/vigil-server/operator-password
+sudo cat /var/lib/vigil-server/operator-password
+```
+
+Save the password in a password manager, sign in, and delete the file:
+
+```sh
+sudo rm /var/lib/vigil-server/operator-password
+```
+
+Sign in at `https://vigil.example.org/operator`. The account [shows nobody's records](./architecture/server.md#operator-accounts)
+and cannot be used in the console. If the password is lost, run `remove-operator` with the same `--db` and `--name`, then
+create the account again. **Moderators and users should know** that whoever controls the machine can still
+[open the database](./architecture/private-data.md).
+
+In the metrics, look at these first:
 
 - `vigil_alert_deliveries_total` with `failed` or `dropped` above 0: moderators missed alerts.
 - `vigil_devices` with `missing` or `tamper_suspected` above 0: a moderator should be dealing with it.

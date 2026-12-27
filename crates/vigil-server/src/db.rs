@@ -39,6 +39,7 @@ mod held_passcodes;
 mod journal;
 mod key_checks;
 mod log_chain;
+mod operators;
 mod organizations;
 
 pub use alert_groups::{GROUP_WINDOW_SECS, HeldAlerts, SUMMARY_ATTEMPTS, SUMMARY_RETRY_SECS};
@@ -52,6 +53,7 @@ pub use held_passcodes::{HeldPasscodeRecord, OverduePasscode};
 pub use key_checks::{AssignedKey, OpenKeyCheck};
 pub use log_chain::CHECKPOINT_INTERVAL_SECS;
 use log_chain::NewAuditEntry;
+pub use operators::OperatorAccount;
 pub use organizations::DEFAULT_ORGANIZATION;
 pub use release::{
     CollectedSignatures, KEY_HOLDERS_ACTION, KeyRequest, KeyRequestState, RELEASE_ACTION,
@@ -1572,6 +1574,7 @@ impl Database {
         tx.execute_batch(journal::SCHEMA)?;
         tx.execute_batch(held_passcodes::SCHEMA)?;
         tx.execute_batch(key_checks::SCHEMA)?;
+        tx.execute_batch(operators::SCHEMA)?;
         tx.execute_batch(category_lists::SCHEMA)?;
         tx.execute_batch(closed_setups::SCHEMA)?;
         tx.execute_batch(record_views::SCHEMA)?;

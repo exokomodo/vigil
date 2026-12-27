@@ -57,6 +57,19 @@ const WORDINGS = {
       429: "Too many failed sign-ins for this email. Wait a few minutes, then try again.",
     },
   },
+  operator_sign_in: {
+    failed: "Could not sign in.",
+    secret: true,
+    byStatus: {
+      400: "Could not sign in. Check your name and password, then try again.",
+      401: "That name or password is not right. A moderator's account does not work here.",
+      429: "Too many failed sign-ins for this name. Wait a few minutes, then try again.",
+    },
+  },
+  load_server_status: {
+    failed: "How the server is doing is unknown, because it could not be loaded.",
+    byStatus: { 401: "Your session has ended. Sign in again." },
+  },
   sign_out: { failed: "Could not sign out, so you are still signed in." },
   user_sign_in: {
     failed: "Could not sign in.",
