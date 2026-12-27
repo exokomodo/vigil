@@ -23,6 +23,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     lateReleaseHtml,
     limitEnforcementHtml,
     unlistedSitesHtml,
+    hiddenPicturesHtml,
     deviceLabels,
     deviceStateHtml,
     localDay,
@@ -386,6 +387,37 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       assert.match(shown, />Unknown</);
       assert.match(shown, why);
       assert.doesNotMatch(shown, /badge-ok/);
+    }
+  });
+
+  test(`${name}: pictures count as hidden only if every browser said so`, () => {
+    const html = (pictures, { rules = {}, state = "healthy", not_covered = {} } = {}) => {
+      const latest = { policy_version: 2, in_use: true, names_list: true, list_uploaded_at: TS, ...rules };
+      const status = { device_id: "dev_1", enforces: false, rules: null, hidden_pictures: latest, rules_unreadable: false };
+      const coverage = { device_id: "dev_1", reported_at: TS, not_covered, unknown_sites: pictures };
+      return hiddenPicturesHtml(status, coverage, { deadman_state: state }, LONDON, TS);
+    };
+    const followed = { Brave: "followed" };
+    assert.match(html(followed), /badge-ok">Hidden<.*Brave:<\/strong> said when it ran last.*Version 2.*list was uploaded/);
+    assert.match(html(followed, { rules: { names_list: false } }), /name no list of known sites, so pictures stay only/);
+    const older = html({ ...followed, Chrome: "not_followed" });
+    assert.match(older, /badge-warn">Not in every browser<.*Chrome:<\/strong> does not hide them/);
+    assert.match(html(followed, { rules: { in_use: false } }), /badge-warn">Older rules</);
+    for (const shown of [
+      html({ ...followed, Chrome: "unknown" }),
+      html({ Brave: "<img src=x>" }),
+      html(followed, { not_covered: { Falkon: "not_supported" } }),
+      html({}),
+      html(null),
+      html(undefined),
+      html(followed, { state: "missing" }),
+      html(followed, { rules: { in_use: null } }),
+    ]) {
+      assert.match(shown, /badge-warn">Unknown</);
+      assert.doesNotMatch(shown, /badge-ok|<img/);
+    }
+    for (const status of [undefined, { hidden_pictures: null }, {}]) {
+      assert.equal(hiddenPicturesHtml(status, undefined, { deadman_state: "healthy" }), "");
     }
   });
 

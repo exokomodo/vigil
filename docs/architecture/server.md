@@ -698,10 +698,12 @@ nor closed:
 | `rules` | `null` if the latest rules for the device do not have it. Otherwise their version, `mode` and `starts_at` |
 | `rules.in_use` | Whether the last heartbeat named the digest of exactly these rules. `null` if it named none. Text that is no digest is not stored |
 | `rules.list_uploaded_at` | When the list of known sites was uploaded. `null` if the server does not have it |
+| `hidden_pictures` | `null` if the latest rules do not [hide pictures on unknown sites](./protocol.md#hiding-pictures-on-unknown-sites). Otherwise their version, `in_use` and `list_uploaded_at` as above, and `names_list`, which is whether they name a list of known sites |
 | `rules_unreadable` | Whether the server could not read the latest rules |
 
 The console shows "Blocked", "Learning", "Older rules" or "Unknown" from it. It cannot say "Blocked" for a device that is
-missing. Whoever runs the server can read the approved sites, which are in `domains.allow`. `vigilctl sign-policy` and
+missing. For pictures it shows "Hidden" only if every browser in the [last report](./protocol.md#browsers) said that it
+follows the rule. A browser that said nothing is unknown, and so is a device without such a report. Whoever runs the server can read the approved sites, which are in `domains.allow`. `vigilctl sign-policy` and
 the console say so before the policy is signed and published.
 
 #### Who is there for a user

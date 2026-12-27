@@ -4,13 +4,16 @@
 //! ways, so the daemon speaks the browsers' own format for this: each message is JSON after its length, in four
 //! bytes of the machine's byte order. The extension checks every signature itself, because
 //! somebody can take the place of the daemon or of the helper. A signature does not say that a time is recent.
-//! The extension says four things. One is that the use of a single-use grant has begun. Somebody else who says so only
+//! The extension says six things. One is that the use of a single-use grant has begun. Somebody else who says so only
 //! ends that grant sooner. Another is whether the user looks at the browser, and what the page is for, such as
 //! video. `usage_today`, the usage report and the limits that include websites use that. It does not say which page.
 //! The third is the host of a page that somebody opens, and only under a policy that blocks unlisted sites. The daemon
 //! answers with [`PageHost`](vigil_core::PageHost), and does not count, log or send the host. It keeps the host only in
 //! a learning week, on this device and for its user, if it would be blocked afterwards
 //! ([`learning_week`](crate::learning_week)).
+//! The fourth is the host of a document whose pictures may have to be hidden, and only under a policy that hides pictures.
+//! The daemon answers with [`PictureHost`](vigil_core::PictureHost), and does not count, log, keep or send the host. The
+//! fifth is whether the extension follows that rule, for the report about browsers.
 //! It can also ask that the ally gets in touch ([`ally_requests`](crate::ally_requests)).
 //! Nothing here is secret from the people who use the computer: any local account can connect.
 
@@ -138,7 +141,9 @@ impl BrowserState {
             /// How long ago the daemon got it. This is not signed.
             age_secs: u64,
         }
+        // Each is a field of its own in the message, so that an extension reads only the ones that it knows.
         #[derive(Serialize)]
+        #[allow(clippy::struct_excessive_bools)]
         struct BrowserMessage<'a> {
             time: Option<BrowserTime<'a>>,
             grants: Vec<&'a SignedEnvelope>,
@@ -151,6 +156,9 @@ impl BrowserState {
             answers_hosts: bool,
             /// That this device can ask the ally to get in touch. An older daemon ends the connection over it.
             asks_ally: bool,
+            /// That this daemon answers whether a host keeps its pictures, and reads whether the extension hides them.
+            /// An older one ends the connection over either.
+            answers_pictures: bool,
         }
         let time = self.time.as_ref().map(|time| BrowserTime {
             server_unix_ts: time.server_unix_ts,
@@ -175,6 +183,7 @@ impl BrowserState {
                 reads_front: true,
                 answers_hosts: true,
                 asks_ally: self.asks_ally,
+                answers_pictures: true,
             },
         )?;
         Ok(with_length(message))
@@ -204,7 +213,7 @@ mod socket {
     use tokio::net::{UnixListener, UnixStream};
     use tokio::sync::{mpsc, watch};
     use tokio::task::JoinSet;
-    use vigil_core::{AppCategory, PageHost};
+    use vigil_core::{AppCategory, PageHost, PictureHost};
 
     use super::{BrowserState, with_length};
     use crate::ally_requests::{AllyAnswer, AllyCall, AllyQuestion, call};
@@ -387,6 +396,14 @@ mod socket {
             /// Whether to ask the ally to get in touch, or only what became of that.
             ally: AllyQuestion,
         },
+        Pictures {
+            /// The host of a document that somebody opens, also in a frame. It is answered and then forgotten.
+            document: String,
+        },
+        HidesPictures {
+            /// Whether this browser hides pictures on unknown sites, because the policy in force says so.
+            hides_pictures: bool,
+        },
     }
 
     /// What became of the request to the ally.
@@ -403,7 +420,15 @@ mod socket {
         page: Option<PageHost>,
     }
 
-    /// `answer` as a message with its length before it.
+    /// Whether a document at `host` keeps its pictures. This is not signed either.
+    #[derive(Serialize)]
+    struct PictureAnswer<'a> {
+        host: &'a str,
+        /// `None` if the policy hides no pictures.
+        pictures: Option<PictureHost>,
+    }
+
+    /// `answer` with its length before it.
     fn to_message(answer: &impl Serialize) -> serde_json::Result<Vec<u8>> {
         let mut message = vec![0; 4];
         serde_json::to_writer(&mut message, answer)?;
@@ -427,22 +452,29 @@ mod socket {
             }
             let mut json = vec![0; length as usize];
             requests.read_exact(&mut json).await?;
-            match serde_json::from_slice(&json)? {
+            let answer = match serde_json::from_slice(&json)? {
                 BrowserRequest::Use { begun, until } => {
                     if !proxy.begun_in_browser(&begun, until) {
                         tracing::debug!("the use of a grant in a browser was not recorded");
                     }
+                    continue;
                 }
-                BrowserRequest::Front { front } => link.set_front(front, Instant::now()),
-                BrowserRequest::Host { host } if host.len() > MAX_HOST_BYTES => {
+                BrowserRequest::Front { front } => {
+                    link.set_front(front, Instant::now());
+                    continue;
+                }
+                BrowserRequest::HidesPictures { hides_pictures } => {
+                    link.set_hides_pictures(hides_pictures);
+                    continue;
+                }
+                BrowserRequest::Host { host } | BrowserRequest::Pictures { document: host }
+                    if host.len() > MAX_HOST_BYTES =>
+                {
                     return Err(io::Error::other("the name of the host is too long"));
                 }
                 BrowserRequest::Host { host } => {
                     let page = proxy.page_host(&host);
-                    let answer = to_message(&HostAnswer { host: &host, page })?;
-                    if answers.send(answer).await.is_err() {
-                        return Ok(());
-                    }
+                    to_message(&HostAnswer { host: &host, page })?
                 }
                 BrowserRequest::Ally { ally } => {
                     let Ok(room) = answers.clone().reserve_owned().await else {
@@ -455,7 +487,18 @@ mod socket {
                             room.send(message);
                         }
                     });
+                    continue;
                 }
+                BrowserRequest::Pictures { document: host } => {
+                    let pictures = proxy.pictures_at(&host);
+                    to_message(&PictureAnswer {
+                        host: &host,
+                        pictures,
+                    })?
+                }
+            };
+            if answers.send(answer).await.is_err() {
+                return Ok(());
             }
         }
     }

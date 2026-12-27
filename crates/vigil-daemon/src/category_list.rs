@@ -9,7 +9,7 @@ use std::sync::Arc;
 use uuid::Uuid;
 use vigil_core::{
     Blocklist, BlocklistError, CategoryReport, DecisionReason, PolicyBundle, TelemetryEvent,
-    validate_sha256_hex,
+    is_list_digest, validate_sha256_hex,
 };
 
 use crate::state::StateStore;
@@ -74,7 +74,7 @@ fn check_category_list(
 pub enum ListKind {
     /// The sites of the denied categories.
     Categories,
-    /// The known sites and helper hosts of `unlisted_sites`.
+    /// The known sites and helper hosts, for `unlisted_sites` or for hiding pictures.
     KnownSites,
 }
 
@@ -85,10 +85,7 @@ impl ListKind {
     fn digest_in(self, policy: &PolicyBundle) -> Option<&str> {
         match self {
             Self::Categories => policy.categories.required_list(),
-            Self::KnownSites => policy
-                .unlisted_sites
-                .as_ref()
-                .map(|section| section.list_sha256.as_str()),
+            Self::KnownSites => policy.known_sites_list(),
         }
     }
 
@@ -96,8 +93,10 @@ impl ListKind {
     fn digest_to_fetch(self, policy: &PolicyBundle) -> Option<String> {
         match self {
             Self::Categories => policy.categories.list_to_fetch(),
-            // Verifying the policy checked its form.
-            Self::KnownSites => self.digest_in(policy).map(str::to_owned),
+            Self::KnownSites => {
+                let digest = self.digest_in(policy)?;
+                is_list_digest(digest).then(|| digest.to_owned())
+            }
         }
     }
 
@@ -132,7 +131,7 @@ impl ListKind {
 pub struct PolicyLists {
     /// The sites of the denied categories.
     pub categories: Option<Arc<Blocklist>>,
-    /// The known sites and helper hosts of `unlisted_sites`.
+    /// The known sites and helper hosts, for `unlisted_sites` or for hiding pictures.
     pub known_sites: Option<Arc<Blocklist>>,
 }
 
@@ -491,6 +490,30 @@ mod tests {
         let (lists, events) = files.load(&named, None, 3);
         assert!(lists.categories.is_some() && lists.known_sites.is_some());
         assert_eq!(events, []);
+    }
+
+    #[test]
+    fn a_policy_that_only_hides_pictures_waits_for_its_list_too() {
+        let (sites, digest) = list("a.test");
+        let mut files = ListFiles::new(PathBuf::new());
+        let mut hiding = policy(None);
+        hiding.safesearch.known_sites_sha256 = Some(digest.clone());
+        assert!(files.is_ready_for(&hiding, None), "nothing uses it");
+        hiding.safesearch.hide_unknown_site_images = true;
+        let wanted = Some((ListKind::KnownSites, digest.clone()));
+        assert_eq!(files.next_to_fetch(&hiding, None), wanted);
+        assert!(files.can_wait_for(&hiding, None));
+        files.deliver(sites, &digest).expect("deliver");
+        let (lists, events) = files.load(&hiding, None, 1);
+        assert!(lists.known_sites.is_some() && events.is_empty());
+
+        // Nothing can have this one, so the policy does not wait for it.
+        hiding.safesearch.known_sites_sha256 = Some("A".repeat(64));
+        assert!(!files.can_wait_for(&hiding, None));
+        assert_eq!(files.next_to_fetch(&hiding, None), None);
+        let (lists, events) = files.load(&hiding, None, 2);
+        assert!(lists.known_sites.is_none());
+        assert_eq!(events[0].metadata["reason"], "known_sites_missing");
     }
 
     #[test]

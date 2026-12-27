@@ -165,8 +165,9 @@ pub fn check_unlisted_sites(
     Ok(())
 }
 
-/// Whether `text` is a SHA-256 digest as 64 hex characters in lowercase.
-pub(crate) fn is_list_digest(text: &str) -> bool {
+/// Whether `text` is a SHA-256 digest as 64 hex characters in lowercase, so that a list of known sites can have it.
+#[must_use]
+pub fn is_list_digest(text: &str) -> bool {
     let is_lowercase_hex = |b: u8| b.is_ascii_digit() || (b'a'..=b'f').contains(&b);
     text.len() == 64 && text.bytes().all(is_lowercase_hex)
 }

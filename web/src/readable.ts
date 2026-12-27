@@ -82,6 +82,8 @@ export interface BrowserCoverage {
   not_covered: Record<string, string> | null;
   resolved?: Record<string, string>;
   extension?: Record<string, string> | null;
+  // Missing or `null` if the device did not say whether they hide pictures.
+  unknown_sites?: Record<string, string> | null;
 }
 
 export interface CategoryCoverage {
@@ -105,6 +107,13 @@ export interface UnlistedSitesStatus {
     // `null` if the last heartbeat did not say which rules are in use.
     in_use: boolean | null;
     // `null` if the server does not have the list of known sites.
+    list_uploaded_at: number | null;
+  } | null;
+  // `null` if the latest rules hide no pictures. An older server does not say.
+  hidden_pictures?: {
+    policy_version: number;
+    in_use: boolean | null;
+    names_list: boolean;
     list_uploaded_at: number | null;
   } | null;
   rules_unreadable: boolean;
@@ -554,6 +563,56 @@ export function unlistedSitesHtml(
     return say("badge-info", "Learning", `They open until ${timeHtml(rules.starts_at, format)}, when blocking starts.`);
   }
   return say("badge-ok", "Blocked", "The device uses the latest rules.");
+}
+
+const PICTURE_RULES: Record<string, string> = {
+  followed: "said when it ran last that it hides them",
+  not_followed: "does not hide them. Update Vigil's extension in it",
+};
+
+/**
+ * Whether the browsers of the device hide pictures on sites that are neither known nor approved. Empty if the rules do
+ * not say so. A browser that was not seen to follow the rule is unknown.
+ */
+export function hiddenPicturesHtml(
+  status: UnlistedSitesStatus | undefined,
+  coverage: BrowserCoverage | undefined,
+  device: { deadman_state: string },
+  format: TimeFormat = {},
+  nowSecs = Date.now() / 1000
+): string {
+  const rules = status?.hidden_pictures;
+  if (!rules) return "";
+  const list = rules.names_list
+    ? listAgeHtml(rules.list_uploaded_at, nowSecs, format)
+    : "<div>The rules name no list of known sites, so pictures stay only on sites that the ally approved and on places to get help.</div>";
+  const say = (badge: string, word: string, text: string): string =>
+    `<div>Pictures on unknown sites <span class="badge ${badge}">${word}</span> ${text} Version ${rules.policy_version} of the rules hides them.${list}</div>`;
+  if (rules.in_use === false) {
+    return say("badge-warn", "Older rules", "This device still uses other rules than the latest ones.");
+  }
+  if (rules.in_use === null) return say("badge-warn", "Unknown", "The device has not said which rules it uses.");
+  if (device.deadman_state === "missing") return say("badge-warn", "Unknown", "The device is silent.");
+  if (!coverage?.unknown_sites) {
+    return say(
+      "badge-warn",
+      "Unknown",
+      "The device has not said whether its browsers do so. Only Vigil's extension can, in a browser that is connected to the Linux daemon."
+    );
+  }
+  const { unknown_sites: pictures } = coverage;
+  // Vigil's extension cannot be in every browser that is not covered.
+  const names = [...new Set([...Object.keys(pictures), ...Object.keys(coverage.not_covered ?? {})])].sort();
+  const stateOf = (name: string): string => (Object.hasOwn(pictures, name) ? pictures[name] : "unknown");
+  const items = names.map((name) => {
+    const state = stateOf(name);
+    const text = Object.hasOwn(PICTURE_RULES, state) ? PICTURE_RULES[state] : "unknown whether it hides them";
+    return `<li><strong>${escapeHtml(name)}:</strong> ${text}.</li>`;
+  });
+  const browsers = `<ul>${items.join("")}</ul>`;
+  if (names.some((name) => stateOf(name) === "not_followed")) return say("badge-warn", "Not in every browser", browsers);
+  const allSaidSo = names.length > 0 && names.every((name) => stateOf(name) === "followed");
+  return allSaidSo ? say("badge-ok", "Hidden", browsers) : say("badge-warn", "Unknown", browsers);
 }
 
 /**

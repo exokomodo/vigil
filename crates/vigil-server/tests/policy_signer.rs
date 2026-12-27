@@ -765,6 +765,36 @@ async fn rules_about_unlisted_sites_are_only_for_devices_that_can_enforce_them()
 }
 
 #[tokio::test]
+async fn the_console_learns_whether_the_rules_that_hide_pictures_are_in_use() {
+    let h = harness().await;
+    assert!(h.unlisted_status().await["hidden_pictures"].is_null());
+    let mut policy = listed(1, None);
+    let section = policy.unlisted_sites.take().expect("section");
+    policy.safesearch.hide_unknown_site_images = true;
+    // Any device can get these rules, because one that ignores them shows more pictures and opens the same sites.
+    assert_eq!(h.publish(true, &policy).await, StatusCode::CREATED);
+    let mut expected = json!({
+        "policy_version": 1, "in_use": null, "names_list": false, "list_uploaded_at": null,
+    });
+    let state = h.unlisted_status().await;
+    assert_eq!(state["hidden_pictures"], expected);
+    assert!(state["rules"].is_null());
+
+    h.has_known_sites();
+    policy.policy_version = 2;
+    policy.policy_id = "pol_with_list".to_owned();
+    policy.safesearch.known_sites_sha256 = Some(section.list_sha256);
+    assert_eq!(h.publish(true, &policy).await, StatusCode::CREATED);
+    let latest = h.state.db.get_latest_policy(SAM, None).expect("db");
+    let digest = latest.expect("policy").payload_sha256;
+    assert_eq!(h.heartbeat_from("0.2.0", &digest, 1).await, StatusCode::OK);
+    expected = json!({
+        "policy_version": 2, "in_use": true, "names_list": true, "list_uploaded_at": T0,
+    });
+    assert_eq!(h.unlisted_status().await["hidden_pictures"], expected);
+}
+
+#[tokio::test]
 async fn rules_about_unlisted_sites_need_the_right_signature_and_role() {
     let h = harness().await;
     assert_eq!(h.heartbeat_from("0.3.0", "", 1).await, StatusCode::OK);

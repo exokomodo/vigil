@@ -96,7 +96,7 @@ pub use blocklist::{
     BlocklistError, BlocklistRef, ENTRY_KIND_EXACT, ENTRY_KIND_WILDCARD, MAX_BLOCKLIST_CATEGORIES,
     reverse_domain_into_buf,
 };
-pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution, ExtensionState};
+pub use browsers::{BrowserProblem, BrowserReport, BrowserResolution, ExtensionState, PictureRule};
 pub use categories::{CategoryListState, CategoryReport};
 pub use clock::{ClockGuard, ClockHealth, ClockTamperReason, DEFAULT_MAX_WALL_DRIFT_SECS};
 pub use close_order::{
@@ -253,7 +253,7 @@ pub use tcp_relay::{
 pub use unlisted_sites::{
     CATEGORY_KNOWN_SITE, CATEGORY_PAGE_PART, CATEGORY_PAGE_STEP, CATEGORY_SYSTEM, MAX_HELPER_HOSTS,
     MAX_LEARNING_SECS, MAX_UNLISTED_SITES_POLICY_BYTES, PageHost, UnlistedSites,
-    UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites,
+    UnlistedSitesError, UnlistedSitesMode, check_unlisted_sites, is_list_digest,
 };
 pub use unnamed_connections::{UnnamedConnections, UnnamedConnectionsReport};
 pub use url_filter::{

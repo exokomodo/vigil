@@ -38,6 +38,18 @@ pub enum ExtensionState {
     Unknown,
 }
 
+/// What a device knows about a browser and [the rule that hides pictures](crate::hidden_pictures).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum PictureRule {
+    /// The extension in it said that it follows the rule, when the browser ran last. That is a sign and not proof.
+    Followed,
+    /// The extension in it is connected and does not say so. It may be too old.
+    NotFollowed,
+    /// Nobody has seen either.
+    Unknown,
+}
+
 /// Why a browser that was not covered no longer counts as such.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -66,4 +78,8 @@ pub struct BrowserReport {
     /// look for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension: Option<BTreeMap<String, ExtensionState>>,
+    /// The same browsers, and whether they hide pictures on unknown sites. `None` if the policy in force does not hide
+    /// any, or if the device does not look for the extension.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_sites: Option<BTreeMap<String, PictureRule>>,
 }

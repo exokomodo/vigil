@@ -40,6 +40,8 @@ pub struct UnlistedSitesStatus {
     pub enforces: bool,
     /// What the latest rules for it say. `None` if they do not block sites that nobody listed.
     pub rules: Option<UnlistedSitesRules>,
+    /// What the latest rules say about hiding pictures. `None` if they hide none.
+    pub hidden_pictures: Option<HiddenPicturesRules>,
     /// Whether this server cannot read the latest rules, so that nobody knows what they say.
     pub rules_unreadable: bool,
 }
@@ -56,6 +58,19 @@ pub struct UnlistedSitesRules {
     /// Whether the last heartbeat named exactly these rules. `None` if it named none.
     pub in_use: Option<bool>,
     /// When the list of known sites was uploaded. `None` if this server does not have it.
+    pub list_uploaded_at: Option<u64>,
+}
+
+/// What the latest rules for a device say about hiding pictures on unknown sites.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct HiddenPicturesRules {
+    /// Version of the rules.
+    pub policy_version: u64,
+    /// Whether the last heartbeat named exactly these rules. `None` if it named none.
+    pub in_use: Option<bool>,
+    /// Whether they name a list of known sites. Without one, pictures stay only on sites that the ally approved.
+    pub names_list: bool,
+    /// When that list was uploaded. `None` if this server does not have it.
     pub list_uploaded_at: Option<u64>,
 }
 
@@ -134,22 +149,34 @@ impl Database {
                     .map(|latest| serde_json::from_str::<PolicyBundle>(&latest.payload_jcs))
                     .transpose();
                 let rules_unreadable = read.is_err();
-                let section = read.ok().flatten().and_then(|policy| policy.unlisted_sites);
-                let rules = match latest.zip(section) {
-                    Some((latest, section)) => Some(UnlistedSitesRules {
+                let (mut rules, mut hidden_pictures) = (None, None);
+                if let Some((latest, policy)) = latest.zip(read.ok().flatten()) {
+                    let in_use = in_use.map(|digest| digest == latest.payload_sha256);
+                    let list = policy.known_sites_list();
+                    let list_uploaded_at = match list {
+                        Some(list) => self.list_uploaded_at(&device.user_id, list)?,
+                        None => None,
+                    };
+                    let hides = policy.safesearch.hide_unknown_site_images;
+                    hidden_pictures = hides.then(|| HiddenPicturesRules {
+                        policy_version: latest.version,
+                        in_use,
+                        names_list: list.is_some(),
+                        list_uploaded_at,
+                    });
+                    rules = policy.unlisted_sites.map(|section| UnlistedSitesRules {
                         policy_version: latest.version,
                         mode: section.mode,
                         starts_at: section.starts_at,
-                        in_use: in_use.map(|digest| digest == latest.payload_sha256),
-                        list_uploaded_at: self
-                            .list_uploaded_at(&device.user_id, &section.list_sha256)?,
-                    }),
-                    None => None,
-                };
+                        in_use,
+                        list_uploaded_at,
+                    });
+                }
                 Ok(UnlistedSitesStatus {
                     device_id: device.id.clone(),
                     enforces,
                     rules,
+                    hidden_pictures,
                     rules_unreadable,
                 })
             })

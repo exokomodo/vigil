@@ -30,7 +30,8 @@ use sha2::{Digest, Sha256};
 use vigil_core::{
     AppBlockReport, AppLimitReport, BrowserProblem, BrowserReport, BrowserResolution,
     CategoryReport, ExtensionState, GrantScope, LogChainError, MAX_HEARTBEAT_GRACE_SECS,
-    OfflineSecret, SignedEnvelope, SignedLogCheckpoint, TamperEventKind, TelemetrySeverity,
+    OfflineSecret, PictureRule, SignedEnvelope, SignedLogCheckpoint, TamperEventKind,
+    TelemetrySeverity,
 };
 
 use crate::gaps::{GapPage, SilenceSummary};
@@ -77,7 +78,7 @@ mod user_sign_in;
 mod weekly_reviews;
 
 pub use unlisted_sites::{
-    UnlistedSitesRules, UnlistedSitesStatus, version_enforces_unlisted_sites,
+    HiddenPicturesRules, UnlistedSitesRules, UnlistedSitesStatus, version_enforces_unlisted_sites,
 };
 
 pub use usage::{
@@ -477,6 +478,9 @@ pub struct BrowserCoverage {
     pub resolved: BTreeMap<String, BrowserResolution>,
     /// The Vigil extension in each browser that it can be set up in. `None` if the device does not look for it.
     pub extension: Option<BTreeMap<String, ExtensionState>>,
+    /// Whether each of them hides pictures on unknown sites. `None` if the policy in force hides none, or if the device
+    /// did not say.
+    pub unknown_sites: Option<BTreeMap<String, PictureRule>>,
 }
 
 /// What a device last reported about the categories that its policy denies.
@@ -4299,6 +4303,7 @@ impl Database {
                     not_covered,
                     resolved,
                     extension,
+                    unknown_sites,
                 } = report.unwrap_or_default();
                 BrowserCoverage {
                     device_id: latest.device_id,
@@ -4306,6 +4311,7 @@ impl Database {
                     not_covered: is_readable.then_some(not_covered),
                     resolved,
                     extension,
+                    unknown_sites,
                 }
             })
             .collect())

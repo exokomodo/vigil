@@ -6,7 +6,7 @@ mod common;
 
 use std::path::Path;
 use std::process::Stdio;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use common::{T0, UPTIME, World};
@@ -17,9 +17,9 @@ use tokio::process::{Child, ChildStdin, ChildStdout, Command};
 use tokio::task::JoinHandle;
 use tokio::time::timeout;
 use vigil_core::{
-    GrantScope, ModeratorKeypair, ModeratorPublicKey, SINGLE_USE_SECS, SignedEnvelope,
-    StarterProfileKind, UnlistedSites, UnlistedSitesMode, UnlockGrant, build_starter_policy,
-    sign_grant, verify_grant, verify_policy, verify_server_time,
+    Blocklist, BlocklistBuilder, GrantScope, ModeratorKeypair, ModeratorPublicKey, SINGLE_USE_SECS,
+    SignedEnvelope, StarterProfileKind, UnlistedSites, UnlistedSitesMode, UnlockGrant,
+    build_starter_policy, sign_grant, verify_grant, verify_policy, verify_server_time,
 };
 use vigil_daemon::category_list::PolicyLists;
 use vigil_daemon::extension_watch::BrowserLinks;
@@ -128,6 +128,7 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
         json!({
             "time": null, "grants": [], "policy": null, "uses": {}, "reads_front": true, "answers_hosts": true,
             "asks_ally": false,
+            "answers_pictures": true,
         })
     );
 
@@ -336,6 +337,66 @@ async fn the_extension_is_told_what_a_host_is_and_other_browsers_are_not() {
     let ended = timeout(PATIENCE, other_messages.read_to_end(&mut rest)).await;
     ended.expect("the end in time").expect("read");
     assert_eq!(rest.len(), 0);
+}
+
+#[tokio::test]
+async fn the_extension_is_told_whether_a_host_keeps_its_pictures() {
+    let world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let agent = world.enroll(&tmp.path().join("state")).await;
+    let socket = tmp.path().join("browser.sock");
+    let link = serve(browser_link::listen(&socket).expect("listen"), &agent);
+    let (mut helper, mut messages) = start_helper(&socket);
+    assert_eq!(next_message(&mut messages).await["answers_pictures"], true);
+    let to_daemon = helper.stdin.as_mut().expect("standard input");
+    send(to_daemon, &json!({ "document": "docs.example.test" })).await;
+    let none = json!({ "host": "docs.example.test", "pictures": null });
+    assert_eq!(next_message(&mut messages).await, none, "no such rule");
+
+    let mut builder = BlocklistBuilder::new();
+    builder
+        .add_rule("known.test", "known-site")
+        .expect("a rule");
+    let list = Blocklist::parse(builder.build().expect("list")).expect("list");
+    let kind = StarterProfileKind::Standard;
+    let mut policy = build_starter_policy(kind, "pol", "usr", None, T0, 30);
+    policy.categories.deny.clear();
+    policy.domains.allow = vec!["approved.test".to_owned()];
+    policy.safesearch.hide_unknown_site_images = true;
+    policy.safesearch.known_sites_sha256 = Some(list.view().payload_sha256_hex());
+    let with_list = PolicyLists {
+        known_sites: Some(Arc::new(list)),
+        ..PolicyLists::default()
+    };
+    // Only what depends on the list changes with it.
+    for (lists, known, other) in [
+        (with_list, "known", "unknown"),
+        (PolicyLists::default(), "list_missing", "list_missing"),
+    ] {
+        let policy = policy.clone();
+        agent.dns_proxy().update_policy(policy, Vec::new(), lists);
+        for (host, pictures) in [
+            ("approved.test", "approved"),
+            ("988lifeline.org", "known"),
+            ("known.test", known),
+            ("docs.example.test", other),
+            ("192.0.2.1", other),
+        ] {
+            send(to_daemon, &json!({ "document": host })).await;
+            let answer = json!({ "host": host, "pictures": pictures });
+            assert_eq!(next_message(&mut messages).await, answer);
+        }
+    }
+    // A page may open, whatever becomes of its pictures.
+    send(to_daemon, &json!({ "host": "docs.example.test" })).await;
+    assert_eq!(next_message(&mut messages).await["page"], Value::Null);
+
+    send(to_daemon, &json!({ "document": "a".repeat(254) })).await;
+    let mut rest = Vec::new();
+    let ended = timeout(PATIENCE, messages.read_to_end(&mut rest)).await;
+    ended.expect("the end in time").expect("read");
+    assert_eq!(rest.len(), 0);
+    link.abort();
 }
 
 #[tokio::test]
