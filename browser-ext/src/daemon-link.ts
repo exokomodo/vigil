@@ -15,6 +15,7 @@ import {
   type SignedRules,
   type VerifiedGrant,
 } from "./grants.js";
+import { isInterrupts } from "./interrupts.js";
 
 /** The name in the file that tells the browser about `vigil-browser-helper`. */
 const NATIVE_HOST = "org.exokomodo.vigil";
@@ -132,13 +133,17 @@ function readRules(stored: unknown, keys: Keys): SignedRules | null {
   if (typeof block_unlisted_sites !== "boolean") {
     throw new TypeError("these are not the rules of an ally");
   }
-  // Rules from before this extension knew the field. The next copy of the policy says which sites it has.
+  // Rules from before this extension knew the next two. The next copy of the policy says what it has.
   const excluded_sites = rules.excluded_sites ?? null;
   if (excluded_sites !== null && !isTextList(excluded_sites)) {
     throw new TypeError("these are not the rules of an ally");
   }
+  const interrupts = rules.interrupts ?? null;
+  if (interrupts !== null && !isInterrupts(interrupts)) {
+    throw new TypeError("these are not the rules of an ally");
+  }
   const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules as StoredRules, keys);
-  return isForKeys ? { ...(rules as StoredRules), block_unlisted_sites, excluded_sites } : null;
+  return isForKeys ? { ...(rules as StoredRules), block_unlisted_sites, excluded_sites, interrupts } : null;
 }
 
 export class DaemonLink {
@@ -440,7 +445,8 @@ function isAnswer(message: unknown): message is { host: string; page?: unknown }
  */
 function isNewer(rules: SignedRules, known: SignedRules | null): boolean {
   if (!known) return true;
-  const isFuller = rules.policy_version === known.policy_version && known.excluded_sites === null;
+  const isFuller =
+    rules.policy_version === known.policy_version && (known.excluded_sites === null || known.interrupts === null);
   return rules.user_id === known.user_id && (isFuller || rules.policy_version > known.policy_version);
 }
 

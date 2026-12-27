@@ -18,6 +18,7 @@ import {
 import { helpFor } from "./help.js";
 import { areImageResults, areVideoResults, type PagePictures } from "./media-results.js";
 import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
+import { DEFAULT_INTERRUPTS, type Interrupts } from "./interrupts.js";
 import { Moments } from "./moments.js";
 import { pageAddress } from "./page-address.js";
 import { judgePage } from "./page-exclusions.js";
@@ -229,13 +230,22 @@ const moments = new Moments({
   save: (times) => chrome.storage.local.set({ [MOMENTS_KEY]: times }),
 });
 
-/** `page` with which moment it is, if the search in `detail` is one that people get help for. */
-async function withMoment(page: string, reason: string, detail: string): Promise<string> {
+/** The prompts of the block page: those that the ally signed, or the ones that everybody else has. */
+async function interrupts(): Promise<Interrupts> {
+  // What was stored is enough. A search was judged before this, and that waits for the daemon.
+  return (await linkFor(await policy)?.signedRules(false))?.interrupts ?? DEFAULT_INTERRUPTS;
+}
+
+/** `page` with the prompt that is next, if the search in `detail` is one that people get help for. */
+async function withPrompt(page: string, reason: string, detail: string): Promise<string> {
   if (helpFor(reason, detail).length === 0) {
     return page;
   }
   const url = new URL(page);
-  url.searchParams.set("moment", String(await moments.count()));
+  const { prompts, window_minutes, delay_seconds } = await interrupts();
+  const prompt = prompts[(await moments.count(window_minutes)) - 1] ?? "block";
+  url.searchParams.set("prompt", prompt);
+  if (prompt === "delay") url.searchParams.set("wait", String(delay_seconds));
   return url.toString();
 }
 
@@ -318,7 +328,7 @@ async function blockedUrlFor(shown: string, wait: boolean, tabId?: number): Prom
   if (blocked.reason === "domain_deny" && isSearchEngine(decision.host)) {
     page.searchParams.set("engines", usableEngines((engine) => evaluateUrl(engine, current).allowed));
   }
-  return withMoment(page.toString(), blocked.reason, blocked.detail);
+  return withPrompt(page.toString(), blocked.reason, blocked.detail);
 }
 
 /**
@@ -340,7 +350,7 @@ async function blockedUrlForSearch(url: string, searches: readonly string[]): Pr
 
 function blockPageForSearch(host: string, denied: { list: string; term: string }): Promise<string> {
   const [reason, detail] = ["search_query_keyword_deny", `${denied.list}:form:${denied.term}`];
-  return withMoment(blockPage(host, reason, detail), reason, detail);
+  return withPrompt(blockPage(host, reason, detail), reason, detail);
 }
 
 /**
@@ -741,7 +751,7 @@ void chrome.alarms.get(USAGE_ALARM).then((alarm) => {
 chrome.alarms.onAlarm.addListener(({ name }) => {
   if (name !== USAGE_ALARM) return;
   recordUsage();
-  void moments.forget();
+  void interrupts().then(({ window_minutes }) => moments.forget(window_minutes));
   void link?.saveTime();
   // The daemon may have started since.
   connectDaemon();

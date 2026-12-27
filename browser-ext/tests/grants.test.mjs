@@ -7,8 +7,11 @@ import fs from "node:fs";
 
 import * as distGrants from "../dist/grants.js";
 import { evaluateUrl } from "../src/filter.ts";
-import * as tsGrants from "../src/grants.ts";
 import { newSigner } from "./signing.mjs";
+import { importSource } from "./sources.mjs";
+
+const tsGrants = await importSource("grants.ts");
+const DEFAULTS = { prompts: ["pause", "delay", "ally_prompt", "block"], window_minutes: 30, delay_seconds: 60 };
 
 const readExamples = (name) =>
   JSON.parse(fs.readFileSync(new URL(`../../crates/vigil-core/testdata/${name}`, import.meta.url), "utf8"));
@@ -72,6 +75,16 @@ for (const [label, mod] of [
       assert.equal(rules.block_video_search, name.startsWith("video search"), name);
       const excluded = name === "sites that content analysis leaves out" ? ["forum.example.com", "example.org"] : [];
       assert.deepEqual(rules.excluded_sites, excluded, name);
+      const interrupts =
+        {
+          "prompts on a blocked page": {
+            prompts: ["pause", "ally_prompt", "ally_prompt", "ally_prompt"],
+            window_minutes: 1_440,
+            delay_seconds: 10,
+          },
+          "prompts of which one is from a later version": { ...DEFAULTS, prompts: ["pause", "block", "block", "block"] },
+        }[name] ?? DEFAULTS;
+      assert.deepEqual(rules.interrupts, interrupts, name);
     }
     for (const [name, envelope] of Object.entries(examples.policy_refused)) {
       assert.equal(await mod.verifyPolicy(envelope, ally, device), null, name);
@@ -90,6 +103,7 @@ for (const [label, mod] of [
       block_image_search: true,
       block_video_search: false,
       excluded_sites: [],
+      interrupts: DEFAULTS,
     };
     assert.deepEqual(await verify(unlisted.plain), { ...rules, block_unlisted_sites: false });
     assert.ok(Object.keys(unlisted.readable).length >= 5);

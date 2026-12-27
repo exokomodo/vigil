@@ -1401,11 +1401,15 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   [misses some pages](https://github.com/exokomodo/vigil/issues/492). In a small sample, 1 of 20 adult front pages had
   the label only there.
 - `kind-words.ts` holds the words of the block page for searches on those two lists. The rule that matched is under
-  "Details", and the page offers a message to copy to the clipboard. The words change with the second and the third such
-  search within 30 minutes, and start over after 30 minutes without one. The search stays blocked either way. For that,
-  `moments.ts` keeps the times of up to three searches in local storage, without the search or the website, and deletes
-  them after those 30 minutes, or when the browser starts next. What is blocked within 10 seconds of the last one counts
-  as the same search. If the times cannot be read or saved, the page has the first words. Nothing is reported.
+  "Details", and the page offers a message to copy to the clipboard. The page has four prompts, one for each such search
+  within 30 minutes: a pause, a wait of one minute, the message to somebody they trust, and plain words that the
+  search stays closed. The fourth stays, and after 30 minutes without such a search the first is next. An ally can set the prompts, the
+  30 minutes and the wait in the [signed policy](./protocol.md#prompts-on-a-blocked-page), which `interrupts.ts` reads. The
+  search stays blocked either way, also after the wait, and every prompt has "Go Back" and the places to get help. For that,
+  `moments.ts` keeps in local storage when the last such search was and how many there were, up to four, without the search or
+  the website. It deletes that after those 30 minutes, or as long as the ally set, which is a day at most, or when the
+  browser starts next. What is blocked within 10 seconds of the last one counts
+  as the same search. If that cannot be read or saved, the page has the first prompt. Nothing is reported.
 - "Go Back" on the block page opens the page that the tab showed before, or a new tab if that was no web page. The history
   of the tab would often lead to the blocked page again. For that, `background.ts` keeps the addresses of the last two
   pages in each tab in the session storage of the extension, which is in memory only, until the tab is closed. An address
@@ -1417,7 +1421,7 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   `allow_domain` opens a site with its paths, searches and pictures, and `pause_filtering` opens everything. Grants
   are never stored, and none counts when the daemon is gone, when the last signed time is over an hour old, or when
   the clock of the computer is more than 5 minutes off. Of the policy it applies the two switches for image and
-  video search, and [blocks unlisted sites](#unlisted-sites-in-the-browser). It stores that with the
+  video search and the prompts of the block page, and [blocks unlisted sites](#unlisted-sites-in-the-browser). It stores that with the
   version, so it stays when the daemon is gone and when the policy has expired. Only a higher version for the same user replaces them. That is the `user_id` of the
   managed settings, or without one the user of the first policy that arrived. The daemon leaves out a policy that
   takes more than 500,000 bytes in the message, and logs that. The extension then keeps the rules it had.
@@ -1430,12 +1434,14 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
 `crates/vigil-core/src/url_filter.rs`, `usage.ts` reimplements `RegistrableDomain::from_host`, and `grants.ts`
-reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_server_time`, so a change to one needs the same change in the other.
+reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_server_time`, and `interrupts.ts` reads the
+prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to one needs the same change in the other.
 
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
-  and video search come from the signed policy too, and so does the rule about unlisted sites. The extension does not contact the server or report events. The names of websites, and the time on each,
+  and video search come from the signed policy too, and so does the rule about unlisted sites. The prompts of the block
+  page come only from there. The extension does not contact the server or report events. The names of websites, and the time on each,
   never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit

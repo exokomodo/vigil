@@ -549,7 +549,8 @@ pub struct PolicyBundle {
     )]
     pub unlisted_sites: Option<UnlistedSites>,
     /// Which prompts a blocked page goes through. Left out when it is not set, so that a policy without it keeps its
-    /// bytes, and then [`Interrupts::default`] applies. No client follows it yet.
+    /// bytes, and then [`Interrupts::default`] applies. Only the browser extension follows
+    /// it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub interrupts: Option<Interrupts>,
 }

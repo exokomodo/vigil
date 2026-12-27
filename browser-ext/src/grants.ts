@@ -6,6 +6,7 @@
 // crates/vigil-core/testdata/browser_grants_kat.json and unlisted_sites_kat.json.
 
 import type { UnlockGrant, UnlockGrantScope } from "./filter.js";
+import { readInterrupts, type Interrupts } from "./interrupts.js";
 
 const GRANT_DOMAIN_PREFIX = "exokomodo-vigil:grant:v1\n";
 const POLICY_DOMAIN_PREFIX = "exokomodo-vigil:policy:v1\n";
@@ -21,9 +22,6 @@ const MAX_DRIFT_SECS = 300;
 const MAX_LEARNING_SECS = 14 * 86_400;
 const MAX_HELPER_HOSTS = 500;
 const MAX_POLICY_BYTES = 400_000;
-
-/** The prompts of `interrupts` in crates/vigil-core/src/interrupts.rs, from gentle to firm. */
-const PROMPTS: readonly unknown[] = ["pause", "delay", "ally_prompt", "block"];
 
 const SCOPES_WITH_VALUE: ReadonlySet<unknown> = new Set(["allow_domain", "allow_app"]);
 const SCOPES_WITHOUT_VALUE: ReadonlySet<unknown> = new Set([
@@ -51,6 +49,8 @@ export interface SignedRules {
    * extension from before the field stored these rules. Nothing uses them yet.
    */
   excluded_sites: readonly string[] | null;
+  /** The prompts of the block page. `null` if nobody knows them, for the same reason. */
+  interrupts: Interrupts | null;
 }
 
 type JsonObject = Record<string, unknown>;
@@ -204,26 +204,6 @@ function isUnlistedSites(section: unknown, notBefore: unknown, policyBytes: numb
   return areHosts && new Set(hosts).size === hosts.length;
 }
 
-function isWithin(value: unknown, least: number, most: number): boolean {
-  return isCount(value) && value >= least && value <= most;
-}
-
-/**
- * `check_interrupts` in crates/vigil-core/src/interrupts.rs: whether a device accepts this `section` of a policy. Nothing
- * here follows the section yet. A prompt from a later version is no reason to refuse the policy.
- */
-function isInterrupts(section: unknown): boolean {
-  if (!isObject(section)) return false;
-  const { steps = PROMPTS, window_minutes = 30, delay_seconds = 60 } = section;
-  if (!isTextList(steps) || !isWithin(steps.length, 1, 4)) return false;
-  const known = steps.map((step) => PROMPTS.indexOf(step)).filter((firmness) => firmness >= 0);
-  return (
-    known.every((firmness, index) => firmness >= (known[index - 1] ?? 0)) &&
-    isWithin(window_minutes, 5, 1_440) &&
-    isWithin(delay_seconds, 10, 300)
-  );
-}
-
 /** `null` is a section too, which no device accepts. */
 function hasUnlistedSites(policy: unknown): boolean {
   return isObject(policy) && "unlisted_sites" in policy;
@@ -238,8 +218,8 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
   if (block_unlisted_sites && !isUnlistedSites(policy.unlisted_sites, policy.not_before, policyBytes)) {
     return null;
   }
-  // `null` is no section here, as in Rust.
-  if ((policy.interrupts ?? null) !== null && !isInterrupts(policy.interrupts)) {
+  const interrupts = readInterrupts(policy.interrupts);
+  if (!interrupts) {
     return null;
   }
   const { user_id, policy_version, safesearch = {}, local_ai = {} } = policy;
@@ -258,7 +238,15 @@ function parsePolicy(policy: unknown, deviceId: string): SignedRules | null {
   if (!isTextList(excluded_sites)) {
     return null;
   }
-  return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites, excluded_sites };
+  return {
+    user_id,
+    policy_version,
+    block_image_search,
+    block_video_search,
+    block_unlisted_sites,
+    excluded_sites,
+    interrupts,
+  };
 }
 
 /**

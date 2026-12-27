@@ -58,6 +58,7 @@ browser_ext: &browser_ext
   - crates/vigil-core/testdata/gambling_searches.json
   - crates/vigil-core/testdata/search_addresses.json
   - crates/vigil-core/testdata/browser_grants_kat.json
+  - crates/vigil-core/testdata/interrupts_kat.json
   - crates/vigil-core/testdata/page_exclusions_kat.json
   - crates/vigil-core/testdata/unlisted_sites_kat.json
 web:

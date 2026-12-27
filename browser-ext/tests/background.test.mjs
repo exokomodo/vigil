@@ -231,26 +231,31 @@ test("a tab is checked again only when a redirect gave it another address", asyn
   assert.deepEqual(browser.redirects, []);
 });
 
-test("the block page learns which moment it is, for a search that people get help for only", async (t) => {
+test("the block page learns which prompt is next, for a search that people get help for only", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
   const browser = await startBackground();
   await browser.answer({ custom_search_terms: ["forbidden words"] });
-  const moment = async (words, kind = "vigil:check_document") => {
+  const prompt = async (words, kind = "vigil:check_document") => {
     const url = `https://find.example.test/?q=${words}`;
     const { blockedUrl } = await browser.ask({ type: kind, searches: [words] }, { url });
-    return new URL(blockedUrl).searchParams.get("moment");
+    const { searchParams } = new URL(blockedUrl);
+    return [searchParams.get("prompt"), searchParams.get("wait")].filter((part) => part !== null).join(" ");
   };
   await browser.navigate("https://find.example.test/?q=porn");
-  assert.equal(browser.redirects[0].url.searchParams.get("moment"), "1");
-  assert.equal(await moment("porn"), "1", "the document of the same page");
+  assert.equal(browser.redirects[0].url.searchParams.get("prompt"), "pause");
+  assert.equal(await prompt("porn"), "pause", "the document of the same page");
   t.mock.timers.setTime(Date.now() + 60_000);
-  assert.equal(await moment("xxx", "vigil:check_search"), "2");
-  assert.equal(await moment("forbidden words"), null);
+  assert.equal(await prompt("xxx", "vigil:check_search"), "delay 60");
+  assert.equal(await prompt("forbidden words"), "");
   t.mock.timers.setTime(Date.now() + 60_000);
-  assert.equal(await moment("porn"), "3");
+  assert.equal(await prompt("porn"), "ally_prompt");
+  for (let search = 0; search < 2; search++) {
+    t.mock.timers.setTime(Date.now() + 60_000);
+    assert.equal(await prompt("porn"), "block");
+  }
 
   const { vigil_blocked_searches: stored, ...others } = browser.local;
-  assert.equal(stored.length, 3);
+  assert.equal(stored.length, 4);
   assert.ok(stored.every(Number.isFinite));
   assert.doesNotMatch(JSON.stringify(others), /porn|xxx|find/);
 
@@ -389,7 +394,7 @@ test("a search stays blocked when the times cannot be read", async (t) => {
   };
   await browser.navigate("https://find.example.test/?q=porn");
   assert.deepEqual(reasons(browser), ["search_query_keyword_deny"]);
-  assert.equal(browser.redirects[0].url.searchParams.get("moment"), "1");
+  assert.equal(browser.redirects[0].url.searchParams.get("prompt"), "pause");
 });
 
 test("an embedded frame is blocked on its own and leaves the tab alone", async () => {
@@ -768,6 +773,77 @@ test("rules from before the extension knew excluded sites get them from the same
   assert.deepEqual(browser.local.vigil_signed_rules.excluded_sites, ["example.org"]);
   await sendPolicy(browser, ally.signRules({ version: 5, block_image_search: true }));
   assert.deepEqual(browser.local.vigil_signed_rules.excluded_sites, ["example.org"]);
+});
+
+/** The prompts that the block page shows when somebody searches after each of `minutes`. */
+async function promptsAfter(t, browser, minutes, { isGone = false } = {}) {
+  const shown = [];
+  for (const pause of minutes) {
+    t.mock.timers.setTime(Date.now() + pause * 60_000);
+    browser.redirects.length = 0;
+    await browser.navigate("https://find.example.test/?q=porn");
+    if (isGone) {
+      assert.deepEqual(browser.redirects, [], "the page waits for the daemon");
+      browser.endWait();
+      await settled();
+    }
+    const { searchParams } = browser.redirects[0].url;
+    assert.equal(searchParams.get("reason"), "search_query_keyword_deny");
+    shown.push(searchParams.get("wait") ?? searchParams.get("prompt"));
+  }
+  return shown;
+}
+
+test("the ally sets the prompts of the block page, which stay when the daemon is gone", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const interrupts = { delay_seconds: 90, steps: ["delay", "block"], window_minutes: 120 };
+  const browser = await startBackground();
+  await browser.answer(KEYS);
+  await sendPolicy(browser, ally.signRules({ version: 5, interrupts }));
+  assert.deepEqual(await promptsAfter(t, browser, [0, 119, 1, 120]), ["90", "block", "block", "90"]);
+
+  // An older policy, one that somebody else signed and one outside the bounds change nothing.
+  for (const policy of [
+    ally.signRules({ version: 4 }),
+    newSigner().signRules({ version: 6 }),
+    ally.signRules({ version: 6, interrupts: { ...interrupts, delay_seconds: 9 } }),
+  ]) {
+    await sendPolicy(browser, policy);
+    assert.deepEqual(await promptsAfter(t, browser, [120]), ["90"]);
+  }
+
+  browser.ports.at(-1).onDisconnect.fire();
+  const second = await startBackground({ local: browser.local });
+  await second.answer(KEYS);
+  // The alarm keeps the times for as long as the ally said.
+  t.mock.timers.setTime(Date.now() + 60 * 60_000);
+  second.chrome.alarms.onAlarm.fire({ name: "vigil:usage" });
+  await settled();
+  assert.equal(second.local.vigil_blocked_searches.length, 1);
+  assert.deepEqual(await promptsAfter(t, second, [1], { isGone: true }), ["block"]);
+
+  const third = await startBackground({ local: second.local });
+  await third.answer(KEYS);
+  await sendPolicy(third, ally.signRules({ version: 7 }));
+  assert.deepEqual(await promptsAfter(t, third, [30, 1]), ["pause", "60"], "without the section, the defaults");
+});
+
+test("rules from before the extension knew the prompts get them from the same version", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const signed = ally.signRules({ version: 5, block_image_search: true, interrupts: { steps: ["block"] } });
+  const first = await startBackground();
+  await first.answer(KEYS);
+  await sendPolicy(first, signed);
+  const { interrupts, ...older } = first.local.vigil_signed_rules;
+  assert.deepEqual(interrupts.prompts, ["block", "block", "block", "block"]);
+
+  const browser = await startBackground({ local: { vigil_signed_rules: older } });
+  await browser.answer(KEYS);
+  await sendPolicy(browser, null);
+  assert.deepEqual(await promptsAfter(t, browser, [0]), ["pause"]);
+  assert.equal(await judge(browser, IMAGES), "image_search_deny");
+  await sendPolicy(browser, signed);
+  assert.deepEqual(await promptsAfter(t, browser, [30]), ["block"]);
 });
 
 test("with a user in the managed settings, only a policy for them counts", async () => {

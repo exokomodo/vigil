@@ -3,7 +3,7 @@
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 import { enginesIn } from "./engines.js";
 import { helpFor } from "./help.js";
-import { kindWords } from "./kind-words.js";
+import { kindWords, timeLeft } from "./kind-words.js";
 import { describeReason } from "./reason.js";
 const params = new URLSearchParams(window.location.search);
 const hostEl = document.getElementById("blocked-host");
@@ -47,7 +47,7 @@ function showList(section, list, items) {
 const places = helpFor(params.get("reason"), params.get("detail"));
 showList(helpEl, helpListEl, places.map((place) => [linkTo(place), `: ${place.about}`]));
 showList(enginesEl, engineListEl, enginesIn(params.get("engines")).map((engine) => [linkTo(engine)]));
-const words = kindWords(params.get("reason"), params.get("detail"), params.get("moment"));
+const words = kindWords(params);
 if (words) {
     showKindly(words);
 }
@@ -70,7 +70,7 @@ async function goBack() {
     window.history.back();
 }
 /** Puts `words` first, then what can help, and the rule that matched last. */
-function showKindly({ title, text, messageFirst }) {
+function showKindly({ title, text, messageFirst, waitSecs }) {
     const part = (id) => {
         const element = document.getElementById(id);
         return element ? [element] : [];
@@ -95,7 +95,32 @@ function showKindly({ title, text, messageFirst }) {
         ?.append(...(messageFirst ? [...message, ...actions] : [...actions, ...message]), ...part("blocked-help"), ...part("blocked-exception"), ...part("blocked-details"));
     for (const section of message)
         section.hidden = false;
+    if (waitSecs !== null)
+        startWait(waitSecs);
     document.getElementById("copy-message")?.addEventListener("click", () => void copyMessage());
+}
+/** Shows how much of `secs` is left. Everything on the page works meanwhile, and nothing opens afterwards. */
+function startWait(secs) {
+    const section = document.getElementById("blocked-wait");
+    const left = document.getElementById("wait-left");
+    const status = document.getElementById("wait-status");
+    if (!section || !left || !status) {
+        return;
+    }
+    // The clock of the computer may be changed meanwhile, and this one not.
+    const end = performance.now() + secs * 1_000;
+    const show = () => {
+        const rest = Math.ceil((end - performance.now()) / 1_000);
+        left.textContent = `Left to wait: ${timeLeft(Math.max(rest, 0))}`;
+        if (rest > 0)
+            return;
+        clearInterval(timer);
+        left.hidden = true;
+        status.textContent = "The wait is over. This search stays closed. What would help now?";
+    };
+    const timer = setInterval(show, 1_000);
+    show();
+    section.hidden = false;
 }
 /** Puts the message on the clipboard, and nowhere else. */
 async function copyMessage() {

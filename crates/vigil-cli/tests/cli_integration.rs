@@ -1338,7 +1338,7 @@ enabled = true
 }
 
 #[test]
-fn cli_signs_the_prompts_on_a_blocked_page_and_says_that_nothing_follows_them_yet() {
+fn cli_signs_the_prompts_on_a_blocked_page_and_says_what_follows_them() {
     let dir = unique_temp_dir("interrupts");
     let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
     let [key, plain, adding] = ["key.json", "plain.toml", "adding.toml"].map(path);
@@ -1350,7 +1350,7 @@ fn cli_signs_the_prompts_on_a_blocked_page_and_says_that_nothing_follows_them_ye
     };
     fs::write(&plain, base).expect("write policy");
     let sign = |policy: &str| run_shown(&["sign-policy", "--policy", policy, "--key", &key]);
-    let notice = "no Vigil client follows interrupts yet";
+    let notice = "only the browser extension follows interrupts";
     let (signed, shown) = sign(&plain);
     assert!(!signed.contains("interrupts") && !shown.contains(notice));
 
@@ -1364,7 +1364,7 @@ fn cli_signs_the_prompts_on_a_blocked_page_and_says_that_nothing_follows_them_ye
     let changes = run_ok(&["compare-policies", "--old", &plain, "--new", &adding]);
     let loosened = changes.split("loosens:").nth(1).expect("loosens");
     assert!(
-        loosened.contains("(which no Vigil client follows yet) gentler: pause, then delay, was"),
+        loosened.contains("gambling lists) gentler: pause, then delay, was"),
         "{changes}"
     );
 
