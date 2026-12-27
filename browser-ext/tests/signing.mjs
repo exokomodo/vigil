@@ -21,11 +21,17 @@ export function newSigner() {
     /** Signs what the extension reads of a policy. A real one has more. */
     signRules: ({ version = 1, user_id = "usr_test", ...safesearch }) =>
       signEnvelope("policy", JSON.stringify({ policy_version: version, safesearch, user_id })),
-    /** A policy with rules for unlisted sites, signed as `v2` or as `v1`. */
-    signListed: (format) =>
+    /** A policy that blocks every site that nobody listed. Only `v2` is right for it. */
+    signListed: ({ version = 1, format = "v2", ...safesearch } = {}) =>
       signEnvelope(
         "policy",
-        JSON.stringify({ policy_version: 6, unlisted_sites: { list_sha256: "a".repeat(64), mode: "known_sites" }, user_id: "usr_test" }),
+        JSON.stringify({
+          not_before: 1_797_533_700,
+          policy_version: version,
+          safesearch,
+          unlisted_sites: { list_sha256: "a".repeat(64), mode: "known_sites" },
+          user_id: "usr_test",
+        }),
         format,
       ),
     signTime: (device, server_unix_ts, age_secs = 0) => ({

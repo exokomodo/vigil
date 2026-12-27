@@ -212,7 +212,7 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |
 | `apps` | Measured and reported in X11, Hyprland, sway, KDE Plasma 6 and GNOME sessions, not enforced. [Websites](#linux) are measured in every session, and so are browsers taken together | Android: [apps that are blocked at every hour](#blocked-apps-on-android), with Device Owner. Apple: no | No |
-| `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). Nobody can publish one yet | No. Refused | No. Refused |
+| `unlisted_sites` | [In DNS](#unlisted-sites), on Linux only. The daemon on macOS and Windows [refuses a policy with it](./protocol.md#unlisted-sites). Nobody can publish one yet | No. Refused | [For pages](#unlisted-sites-in-the-browser), where it is connected to the Linux daemon |
 
 - A policy that denies categories without naming a compiled blocklist blocks nothing by category on any
   client. The Linux daemon [reports that](./protocol.md#denied-categories), and no other client does. The starter
@@ -223,8 +223,8 @@ UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 
   [report about that](./protocol.md#whether-app-limits-are-enforced) yet, so the console shows "Unknown". [App limits on Linux](#linux) has the details. The Android app blocks
   [what is blocked at every hour](#blocked-apps-on-android) and nothing else of this section. The Apple shims do not evaluate it.
 - "Yes" for a shim means its code asks Rust for that decision, not that a complete app exists.
-- The extension takes its settings from managed browser storage. Only the switches in `safesearch` come from the signed
-  policy.
+- The extension takes its settings from managed browser storage. Only the switches in `safesearch` and `unlisted_sites`
+  come from the signed policy.
 
 ## Linux
 
@@ -496,9 +496,30 @@ heartbeats name the version and the digest of the policy in force, as for every 
   [may open as a page](./protocol.md#what-a-page-may-do). It does not keep, count, log or send the host, and an answer
   begins no use of a grant.
 
-It covers names that go through the DNS proxy, and not pages. A host that only delivers parts of other sites can be opened
-as a page, because the browser extension does not know this section yet and does not ask. It keeps the image and video
-switches that it had.
+The proxy sees names and not pages. A host that only delivers parts of other sites gets its answer, so a browser without
+the connected extension can open it as a page.
+
+#### Unlisted sites in the browser
+
+With such a policy, the extension asks the daemon about the host of every page before it shows it:
+
+- **A site** opens. **A part** never does. **A step**, such as a sign-in page, opens in a tab that shows a site that may
+  open or another step, or did so in the last 10 minutes, and in a tab that such a tab opened. The extension keeps the
+  numbers of the tabs and the times for that until the browser closes, and no website (`step-tabs.ts`).
+- **Everything else is blocked**, also an address made of numbers, and `localhost`, unless the ally approved it. The block
+  page says why.
+- **Without an answer the page is blocked**: if the daemon does not run, is silent for 2 seconds, is older than the
+  question, or answers something that the extension does not know. The block page then says that Vigil on this computer
+  did not say whether the website may open. That holds in the learning week too, and after a restart of the browser,
+  because the extension keeps the policy.
+- **The answer only blocks.** What the managed settings or the switches of the policy block stays blocked. A grant that the
+  extension checked itself opens a page, whatever the daemon says about its host.
+- **What a web page embeds** is left to the DNS proxy. A frame in something else, such as a file on this computer, counts as
+  a page.
+- **A page that is open** stays when the policy changes, until it is loaded again. A new address that it gives itself is
+  on the same host and is not asked about.
+
+After a [release](../linux-hardening.md#7-after-a-release) the extension stops asking once its settings are removed.
 
 ### What blocking gambling covers
 
@@ -1068,10 +1089,10 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   `allow_domain` opens a site with its paths, searches and pictures, and `pause_filtering` opens everything. Grants
   are never stored, and none counts when the daemon is gone, when the last signed time is over an hour old, or when
   the clock of the computer is more than 5 minutes off. Of the policy it applies the two switches for image and
-  video search, and nothing else yet. It stores those with the version, so they stay when the daemon is gone and
-  when the policy has expired. Only a higher version for the same user replaces them. That is the `user_id` of the
+  video search, and [blocks unlisted sites](#unlisted-sites-in-the-browser). It stores that with the
+  version, so it stays when the daemon is gone and when the policy has expired. Only a higher version for the same user replaces them. That is the `user_id` of the
   managed settings, or without one the user of the first policy that arrived. The daemon leaves out a policy that
-  takes more than 500,000 bytes in the message, and logs that. The extension then keeps the switches it had.
+  takes more than 500,000 bytes in the message, and logs that. The extension then keeps the rules it had.
 - `usage.ts` adds up the time that the active tab of a focused window had the user, per registrable domain and
   local hour, in the record shape of `crates/vigil-core/src/usage.rs`. `background.ts` takes a checkpoint when the
   tab, the window focus or the idle state changes, and once a minute. A longer gap between checkpoints counts for
@@ -1081,12 +1102,12 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
 
 This is the one client that does not call Rust. `filter.ts` reimplements the logic of
 `crates/vigil-core/src/url_filter.rs`, `usage.ts` reimplements `RegistrableDomain::from_host`, and `grants.ts`
-reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a change to one needs the same change in the other.
+reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_server_time`, so a change to one needs the same change in the other.
 
 **Known limits today.**
 
 - Settings come from managed browser storage (`managed_schema.json`), and nobody signs those. Only the switches for image
-  and video search come from the signed policy too. The extension does not contact the server or report events. The names of websites, and the time on each,
+  and video search come from the signed policy too, and the rule about unlisted sites only from there. The extension does not contact the server or report events. The names of websites, and the time on each,
   never leave the browser (#32) until usage is encrypted so that the operator cannot read it (#38). The Linux daemon
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit

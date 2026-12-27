@@ -45,6 +45,20 @@ export interface LinkHost {
   saveRules(rules: StoredRules): Promise<void>;
 }
 
+/** `MAX_HOST_BYTES` in crates/vigil-daemon/src/browser_link.rs. The daemon ends the connection over a longer one. */
+const MAX_HOST_LENGTH = 253;
+
+/** `PageHost` in crates/vigil-core/src/unlisted_sites.rs: whether a host may be the address of a page. */
+export type PageHost = "site" | "step" | "part" | "denied" | "not_listed" | "list_missing";
+const PAGE_HOSTS: ReadonlySet<unknown> = new Set<PageHost>([
+  "site",
+  "step",
+  "part",
+  "denied",
+  "not_listed",
+  "list_missing",
+]);
+
 /** Rules, and for which keys they were checked. */
 interface StoredRules extends SignedRules {
   ally: string;
@@ -112,8 +126,13 @@ function readRules(stored: unknown, keys: Keys): SignedRules | null {
   ) {
     throw new TypeError("these are not the rules of an ally");
   }
+  // Rules from before this extension knew the field had no such section.
+  const { block_unlisted_sites = false } = rules;
+  if (typeof block_unlisted_sites !== "boolean") {
+    throw new TypeError("these are not the rules of an ally");
+  }
   const isForKeys = rules.ally === keys.ally && rules.device === keys.device && isForUser(rules as StoredRules, keys);
-  return isForKeys ? (rules as StoredRules) : null;
+  return isForKeys ? { ...(rules as StoredRules), block_unlisted_sites } : null;
 }
 
 export class DaemonLink {
@@ -134,6 +153,10 @@ export class DaemonLink {
   #front: SiteCategory | null = null;
   /** An older daemon ends the connection over a message that it does not know. */
   #readsFront = false;
+  /** The same goes for a question about a host. */
+  #answersHosts = false;
+  /** Who waits for the answer about a host. */
+  readonly #questions = new Map<string, ((page: PageHost | null) => void)[]>();
 
   /** `null` unless an administrator set the keys that grants are checked with. */
   static forPolicy(policy: ExtensionPolicy | null, host: LinkHost): DaemonLink | null {
@@ -191,6 +214,10 @@ export class DaemonLink {
       // One after the other, so that an old message never replaces a newer one.
       let work = Promise.resolve();
       port.onMessage.addListener((message) => {
+        if (isAnswer(message)) {
+          if (this.#port === port) this.#settle(message.host, message.page);
+          return;
+        }
         work = work.then(() => this.#take(port, message)).then(resolve, resolve);
       });
       port.onDisconnect.addListener(() => {
@@ -219,6 +246,37 @@ export class DaemonLink {
       // The daemon counts the time as unknown.
       console.error("vigil: use of the browser not reported", error);
     }
+  }
+
+  /**
+   * What the daemon says about the host of a page, or `null` if it does not say in time, is too old to know, or does
+   * not block unlisted sites itself. This is not signed: it can be a reason to block the page and never one to open it.
+   */
+  async pageHost(host: string): Promise<PageHost | null> {
+    // No website has such a name.
+    if (host.length > MAX_HOST_LENGTH) return "not_listed";
+    const late = new Promise<null>((resolve) => setTimeout(() => resolve(null), ANSWER_TIMEOUT_MS));
+    return Promise.race([this.#ask(host), late]);
+  }
+
+  async #ask(host: string): Promise<PageHost | null> {
+    await this.#answered;
+    const port = this.#port;
+    if (!port || !this.#answersHosts) return null;
+    return new Promise((resolve) => {
+      this.#questions.set(host, [...(this.#questions.get(host) ?? []), resolve]);
+      try {
+        port.postMessage({ host });
+      } catch {
+        resolve(null);
+      }
+    });
+  }
+
+  #settle(host: string, page: unknown): void {
+    const waiting = this.#questions.get(host) ?? [];
+    this.#questions.delete(host);
+    for (const resolve of waiting) resolve(PAGE_HOSTS.has(page) ? (page as PageHost) : null);
   }
 
   /**
@@ -314,15 +372,18 @@ export class DaemonLink {
     this.#port = null;
     this.#grants = [];
     this.#readsFront = false;
+    this.#answersHosts = false;
+    for (const host of [...this.#questions.keys()]) this.#settle(host, null);
   }
 
   async #take(port: NativePort, message: unknown): Promise<void> {
-    const { time, grants, policy, uses, reads_front } = (message ?? {}) as {
+    const { time, grants, policy, uses, reads_front, answers_hosts } = (message ?? {}) as {
       time?: { age_secs?: unknown } | null;
       grants?: unknown;
       policy?: unknown;
       uses?: unknown;
       reads_front?: unknown;
+      answers_hosts?: unknown;
     };
     const { ally, server, device } = this.#keys;
     const signedTime = await verifyServerTime(time, server, device);
@@ -344,6 +405,7 @@ export class DaemonLink {
     const usable = verified.filter((grant) => grant !== null && opensPages(grant)) as VerifiedGrant[];
     if (knownUses) this.#syncUses(knownUses, usable, uses);
     this.#grants = usable;
+    this.#answersHosts = answers_hosts === true;
     if (reads_front === true && !this.#readsFront) {
       this.#readsFront = true;
       this.tellFront(this.#front);
@@ -360,6 +422,10 @@ export class DaemonLink {
       await this.#host.saveTime(reached).catch((error: unknown) => console.error("vigil: time not saved", error));
     }
   }
+}
+
+function isAnswer(message: unknown): message is { host: string; page?: unknown } {
+  return typeof (message as { host?: unknown } | null)?.host === "string";
 }
 
 /** Whether `rules` replace `known`. An ally may sign for several people, each with versions of their own. */

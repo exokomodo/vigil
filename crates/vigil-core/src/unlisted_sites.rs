@@ -1,7 +1,7 @@
 //! The section of a policy that blocks every site that is neither known nor approved: its fields, their bounds, and
 //! what it decides.
 //!
-//! Only the Linux daemon enforces it. A policy that has it is signed under
+//! Only the Linux daemon enforces it, and the browser extension for pages. A policy that has it is signed under
 //! [`POLICY_V2_DOMAIN_PREFIX`](crate::POLICY_V2_DOMAIN_PREFIX), which a client from before the section refuses, so
 //! that none can apply the policy and leave the section out.
 
@@ -476,8 +476,8 @@ mod tests {
         assert!(matches!(apply(&old), Err(CryptoError::PolicyRollback(_))));
     }
 
-    // `browser-ext/tests/grants.test.mjs` reads the same file. The extension accepts no policy with the section yet, so
-    // there each of `readable` and `refused` is refused, and `plain` shows that the key and the device are right.
+    // `browser-ext/tests/grants.test.mjs` reads the same file. It has to judge each policy as this
+    // side does.
     // To write the file again after adding a case, take what the test below prints when it fails.
     fn shared_examples(ally: &ModeratorKeypair) -> Value {
         let stranger = ModeratorKeypair::from_secret_bytes(&[0x12; 32]);

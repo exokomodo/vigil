@@ -1,0 +1,28 @@
+// Stands in for `vigil-browser-helper` and the daemon behind it, under a policy that blocks every site that nobody
+// listed: sends the message in FILE, and then answers what a host is from the table in it.
+//
+//   node extension.helper.mjs FILE
+
+import { readFile } from "node:fs/promises";
+
+const { message, hosts } = JSON.parse(await readFile(process.argv[2], "utf8"));
+
+function send(value) {
+  const json = Buffer.from(JSON.stringify(value));
+  // Browsers use the byte order of the machine.
+  process.stdout.write(Buffer.concat([Buffer.from(new Uint32Array([json.length]).buffer), json]));
+}
+
+send(message);
+let received = Buffer.alloc(0);
+for await (const chunk of process.stdin) {
+  received = Buffer.concat([received, chunk]);
+  while (received.length >= 4) {
+    const end = 4 + new Uint32Array(Uint8Array.from(received.subarray(0, 4)).buffer)[0];
+    if (received.length < end) break;
+    const { host } = JSON.parse(received.subarray(4, end));
+    received = received.subarray(end);
+    // It never answers about a host that is not in the table.
+    if (Object.hasOwn(hosts, host)) send({ host, page: hosts[host] });
+  }
+}

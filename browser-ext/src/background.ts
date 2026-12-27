@@ -6,7 +6,7 @@
 // Zero page content or screenshots are ever captured.
 
 import { isBlockedForLabel } from "./adult-label.js";
-import { DaemonLink, type Exceptions, type LinkHost, type NativePort } from "./daemon-link.js";
+import { DaemonLink, type Exceptions, type LinkHost, type NativePort, type PageHost } from "./daemon-link.js";
 import { usableEngines } from "./engines.js";
 import {
   collectSafeModeSelectors,
@@ -19,7 +19,9 @@ import { areImageResults, areVideoResults, type PagePictures } from "./media-res
 import { hidesPictures, isSearchEngine, judgeMediaSearch, type MediaSearchPolicy } from "./media-search.js";
 import { pageAddress } from "./page-address.js";
 import { DEFAULT_POLICY, readPolicy } from "./policy.js";
+import type { UnlistedReason } from "./reason.js";
 import { type SiteCategory, categoryOfSite } from "./site-categories.js";
+import { StepTabs } from "./step-tabs.js";
 import { readUsageState, subjectOf, switchTo, type UsageAttributes } from "./usage.js";
 
 /** What content.ts of one frame is told. */
@@ -49,8 +51,8 @@ declare const chrome: {
     onMessage: {
       addListener(
         cb: (
-          message: { type?: string; host?: string; searches?: string[]; page?: PagePictures },
-          sender: { url?: string },
+          message: { type?: string; embedded?: boolean; host?: string; searches?: string[]; page?: PagePictures },
+          sender: { url?: string; tab?: { id?: number; url?: string } },
           sendResponse: (resp: unknown) => void,
         ) => boolean | void,
       ): void;
@@ -59,6 +61,10 @@ declare const chrome: {
   storage: {
     managed?: { get(keys: null, cb: (items?: Record<string, unknown>) => void): void };
     local: {
+      get(key: string): Promise<Record<string, unknown>>;
+      set(items: Record<string, unknown>): Promise<void>;
+    };
+    session: {
       get(key: string): Promise<Record<string, unknown>>;
       set(items: Record<string, unknown>): Promise<void>;
     };
@@ -80,6 +86,7 @@ declare const chrome: {
   };
   tabs: {
     onActivated: BrowserEvent;
+    onRemoved: { addListener(cb: (tabId: number) => void): void };
     onUpdated: { addListener(cb: (tabId: number, change: { url?: string }) => void): void };
     update(tabId: number, props: { url: string }): void;
     sendMessage(
@@ -92,6 +99,7 @@ declare const chrome: {
   webNavigation: {
     onBeforeNavigate: NavigationEvent;
     onCommitted: NavigationEvent;
+    onCreatedNavigationTarget: { addListener(cb: (details: { sourceTabId: number; tabId: number }) => void): void };
     onHistoryStateUpdated: NavigationEvent;
     onReferenceFragmentUpdated: NavigationEvent;
   };
@@ -209,8 +217,62 @@ async function searchSwitches(current: ExtensionPolicy, wait: boolean): Promise<
   };
 }
 
-/** The address of the page to show in place of `shown`, or null when that is allowed. For `wait`, see `exceptions`. */
-async function blockedUrlFor(shown: string, wait: boolean): Promise<string | null> {
+const STEP_TABS_KEY = "vigil_step_tabs";
+const stepTabs = new StepTabs({
+  load: async () => (await chrome.storage.session.get(STEP_TABS_KEY))[STEP_TABS_KEY],
+  save: (tabs) => chrome.storage.session.set({ [STEP_TABS_KEY]: tabs }),
+});
+
+const UNLISTED_REASONS: Readonly<Record<Exclude<PageHost, "site">, UnlistedReason>> = {
+  step: "page_step",
+  part: "page_part",
+  denied: "signed_policy_deny",
+  not_listed: "not_listed",
+  list_missing: "list_missing",
+};
+
+/** Stands for a page outside of tabs, such as one in a side panel. No step opens there. */
+const NO_TAB = -1;
+
+/** Whether the ally signed that only sites open that somebody listed or approved. */
+async function blocksUnlisted(current: ExtensionPolicy): Promise<boolean> {
+  return (await linkFor(current)?.signedRules(true))?.block_unlisted_sites === true;
+}
+
+/**
+ * Why `url` may not be the page of the tab `tabId`, under a policy that blocks unlisted sites, or null if it may.
+ * Without an answer of the daemon it may not. What a page embeds is not asked about: the DNS filter decides that.
+ */
+async function judgeHost(
+  url: string,
+  tabId: number,
+  current: ExtensionPolicy,
+): Promise<{ reason: UnlistedReason; detail: string } | null> {
+  if (!(await blocksUnlisted(current))) {
+    return null;
+  }
+  const page = (await linkFor(current)?.pageHost(new URL(url).hostname)) ?? null;
+  if (page === "site" || (page === "step" && (await stepTabs.allows(tabId)))) {
+    return null;
+  }
+  return { reason: page ? UNLISTED_REASONS[page] : "daemon_silent", detail: "unlisted_sites" };
+}
+
+/** The same as `blockedUrlFor`, for a page that opens in the tab `tabId`. It remembers whether a step may follow. */
+async function blockedUrlForPage(url: string, tabId: number): Promise<string | null> {
+  const blockedUrl = await blockedUrlFor(url, true, tabId);
+  const current = await policy;
+  if (tabId !== NO_TAB && current && (await blocksUnlisted(current))) {
+    await stepTabs.show(tabId, blockedUrl === null && pageAddress(url) !== null);
+  }
+  return blockedUrl;
+}
+
+/**
+ * The address of the page to show in place of `shown`, or null when that is allowed. For `wait`, see `exceptions`.
+ * `tabId` is the tab in which it opens as a page, and is left out for a frame and for a page that is open already.
+ */
+async function blockedUrlFor(shown: string, wait: boolean, tabId?: number): Promise<string | null> {
   const url = pageAddress(shown);
   if (url === null) {
     return null;
@@ -220,9 +282,12 @@ async function blockedUrlFor(shown: string, wait: boolean): Promise<string | nul
     return blockPage(new URL(url).hostname, "policy_unreadable", "managed settings");
   }
   const decision = evaluateUrl(url, current);
-  const blocked = decision.allowed
+  let blocked: { reason: string; detail: string } | null = decision.allowed
     ? judgeMediaSearch(parseUrlComponents(url), await mediaSearchRules(url, current, wait))
     : decision;
+  if (!blocked && tabId !== undefined) {
+    blocked = await judgeHost(url, tabId, current);
+  }
   if (!blocked || (await isExcepted(url, current, wait))) {
     return null;
   }
@@ -315,8 +380,13 @@ function blockPage(host: string, reason: string, detail: string): string {
 }
 
 /** What a document that asks for itself is told: the page to show in its place, or how to show it. */
-async function checkDocument(url: string): Promise<{ blockedUrl: string | null; hidePictures: boolean }> {
-  return { blockedUrl: await blockedUrlFor(url, true), hidePictures: await mustHidePictures(url, true) };
+async function checkDocument(
+  url: string,
+  isEmbedded: boolean,
+  tabId = NO_TAB,
+): Promise<{ blockedUrl: string | null; hidePictures: boolean }> {
+  const blockedUrl = await (isEmbedded ? blockedUrlFor(url, true) : blockedUrlForPage(url, tabId));
+  return { blockedUrl, hidePictures: await mustHidePictures(url, true) };
 }
 
 /** The address each tab is being judged for. A tab may go elsewhere before the policy is loaded. */
@@ -329,7 +399,8 @@ async function blockTab({ tabId, frameId, url }: NavigationDetails, wait: boolea
     return;
   }
   judging.set(tabId, url);
-  const blockedUrl = await blockedUrlFor(url, wait);
+  // A page that changes its own address stays on its host.
+  const blockedUrl = await (wait ? blockedUrlForPage(url, tabId) : blockedUrlFor(url, false));
   if (judging.get(tabId) !== url) {
     return;
   }
@@ -384,6 +455,14 @@ async function updatePictures(details: NavigationDetails): Promise<void> {
   }
 }
 
+/**
+ * Whether a document is part of a web page. A frame in anything else, such as a file on this computer, counts as a page
+ * of its own, because nothing decided about the page around it.
+ */
+function isEmbedded(message: { embedded?: boolean }, tab: { url?: string } | undefined): boolean {
+  return message.embedded === true && pageAddress(tab?.url ?? "") !== null;
+}
+
 function tellFrame({ tabId, frameId }: NavigationDetails, message: FrameMessage): void {
   // Reading the error marks it as handled. The frame is gone when there is one.
   chrome.tabs.sendMessage(tabId, message, { frameId }, () => void chrome.runtime.lastError);
@@ -398,6 +477,10 @@ connectDaemon();
 
 chrome.webNavigation.onBeforeNavigate.addListener(beginNavigation);
 chrome.webNavigation.onCommitted.addListener(commitNavigation);
+chrome.webNavigation.onCreatedNavigationTarget.addListener(({ sourceTabId, tabId }) => {
+  void stepTabs.follow(sourceTabId, tabId);
+});
+chrome.tabs.onRemoved.addListener((tabId) => void stepTabs.close(tabId));
 chrome.webNavigation.onHistoryStateUpdated.addListener((details) => {
   void blockRouteChange(details);
   void updatePictures(details);
@@ -408,7 +491,7 @@ chrome.webNavigation.onReferenceFragmentUpdated.addListener((details) => void bl
 chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   switch (message?.type) {
     case "vigil:check_document":
-      void checkDocument(sender.url ?? "").then(sendResponse);
+      void checkDocument(sender.url ?? "", isEmbedded(message, sender.tab), sender.tab?.id).then(sendResponse);
       return true;
     case "vigil:check_search":
       void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {
