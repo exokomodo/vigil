@@ -38,7 +38,7 @@ done
 work=$(mktemp -d "${TMPDIR:-/var/tmp}/vigil-e2e-android.XXXXXX")
 # An adb server of its own, so that this neither finds nor stops anything else on this computer.
 export ANDROID_ADB_SERVER_PORT=15037 ANDROID_AVD_HOME="${work}/avd"
-serial=emulator-5582
+serial="emulator-5582"
 adb() { timeout 60 "${sdk}/platform-tools/adb" -s "${serial}" "$@"; }
 
 finish() {
@@ -94,7 +94,7 @@ step "Start the server and publish a signed policy"
 cd "${work}"
 PATH="${binaries}:${PATH}"
 umask 077
-port=$(node -e 'const s = require("net").listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
+port=$(node -e 'const s = require("net").createServer().listen(0, "127.0.0.1", () => { console.log(s.address().port); s.close(); })')
 echo "${port}" >server.port
 server="http://127.0.0.1:${port}"
 api() { curl -fsS --max-time 10 -H "Authorization: Bearer ${token}" -H 'Content-Type: application/json' "${server}/api/v1/$1" "${@:2}"; }
@@ -163,8 +163,10 @@ adb root >/dev/null
 is_root() { [[ $(adb shell id -u) == 0 ]]; }
 wait_for "the test is root on it" 60 is_root
 
-# Trust the certificate authority. The apps get what the process that starts them sees.
+# Trust the certificate authority. The apps get what the process that starts them sees. Its number is from init, because
+# an app that has just started has the same name for a moment.
 adb push ca.crt "/data/local/tmp/$(openssl x509 -in ca.crt -noout -subject_hash_old).0" >/dev/null
+# shellcheck disable=SC2016 # The phone expands it.
 adb shell '
   set -e
   store=/apex/com.android.conscrypt/cacerts
@@ -173,7 +175,7 @@ adb shell '
   chmod 755 /data/local/tmp/cacerts
   chmod 644 /data/local/tmp/cacerts/*
   chcon -R u:object_r:system_security_cacerts_file:s0 /data/local/tmp/cacerts
-  nsenter --mount=/proc/$(pidof zygote64)/ns/mnt -- mount --bind /data/local/tmp/cacerts $store'
+  nsenter --mount=/proc/$(getprop init.svc_debug_pid.zygote)/ns/mnt -- mount --bind /data/local/tmp/cacerts $store'
 
 # The newest report, if it is from after round $1.
 report_after() { jq -ec --argjson after "$1" 'select(.round > $after)' reports.jsonl | tail -n 1; }
@@ -206,15 +208,15 @@ mapfile -t settings < <(jq -r '.["android.app.extra.PROVISIONING_ADMIN_EXTRAS_BU
   | select(.value != "") | "-e", .key, (.value | tostring | @sh)' qr.json)
 [[ ${#settings[@]} -ge 9 ]] || fail "the QR code has no settings for the app"
 before=$(newest_round)
+adb_is_off() { ! "${sdk}/platform-tools/adb" devices | grep -q "^${serial}[[:space:]]*device$"; }
+! adb_is_off || fail "adb was off before the locks"
 adb shell am instrument "${settings[@]}" com.exokomodo.vigil.test/com.exokomodo.vigil.e2e.HandOver >/dev/null
 
 device() { api mod/devices | jq -e ".[0] | $1"; }
 wait_for "the server accepted a heartbeat with policy version 1" 180 \
   device '.last_heartbeat_seq > 0 and .active_policy_version == 1'
-# All locks, the VPN lock among them.
-healthy() { api mod/dashboard | jq -e '.devices[0] | tostring | test("TIER_2_HARDENED")'; }
-wait_for "it reports that Android hardens it" 90 healthy
-adb_is_off() { [[ $("${sdk}/platform-tools/adb" devices | grep -c "^${serial}[[:space:]]*device$") == 0 ]]; }
+wait_for "it reports that Android keeps the VPN on and blocks traffic outside of it" 90 \
+  device '.protection_tier == "TIER_2_HARDENED"'
 wait_for "its locks switched adb off" 60 adb_is_off
 wait_for "with policy 1 both names resolve through the VPN, and UDP gets an answer" 120 \
   reported "${before}" '.vpn and .allowed == "resolved" and .denied == "resolved" and .udp'
@@ -250,10 +252,16 @@ done
 ok "the relay carries TLS connections to the allowed site only"
 
 step "Look at what the phone reported"
-events=$(api mod/events)
-lost=$(jq -r '[.[] | select(.kind == "VPN_LOCKDOWN_REVOKED" or .kind == "CLOCK_TAMPER" or .kind == "POLICY_ROLLBACK_ATTEMPT")] | length' <<<"${events}")
-[[ ${lost} == 0 ]] || fail "the phone reported a lost protection"
-! grep -q "locks are not in place\|no longer in place" <<<"${events}" || fail "a lock could not be set"
+# The heartbeats after the enrollment follow each other for 15 seconds at most. Only an alarm brings one after that.
+wait_for "an alarm brought another heartbeat" 240 device ".last_heartbeat_at > $(($(date +%s) + 30))"
+api mod/events >events.log
+has_event() { jq -e "any(.[]; $1)" events.log >/dev/null; }
+# From the moment between Device Owner and the settings. It shows that reports about the locks do arrive.
+has_event '.metadata_json | contains("no moderator key is pinned")' || fail "the reports about locks do not arrive"
+! has_event '.metadata_json | contains("locks are not in place") or contains("no longer in place")' ||
+  fail "a lock could not be set or was removed"
+! has_event '.kind == "VPN_LOCKDOWN_REVOKED" or .kind == "CLOCK_TAMPER" or .kind == "POLICY_ROLLBACK_ATTEMPT"' ||
+  fail "the phone reported a lost protection"
 ok "no lock is missing and no protection was lost"
 
 printf '\nAll checks passed in %s s.\n' "${SECONDS}"

@@ -108,11 +108,12 @@ Change them together.
 ```sh
 make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the Rust targets; the wrapper downloads Gradle
 make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
+make test/e2e/android          # the app in an emulator; needs Linux with KVM, and the SDK's emulator and image
 ```
 
 - **Keep Android out of `VigilDeviceClient.kt`, `VigilAppBlocks.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilFilterWatch.kt`, `VigilOtherProfiles.kt`, `VigilRelay.kt`, `VigilStatus.kt`, `VigilUnnamedConnections.kt`, `VigilUsage.kt`, `VigilJournal.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
-  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which no test covers.
+  `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt`, `VigilAndroidApps.kt`, `VigilFilterNotice.kt`, `VigilAndroidRelease.kt` or one of the services, which only `make test/e2e/android` runs, and only [in part](../docs/architecture/platforms.md#the-android-app-in-an-emulator).
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a
   heartbeat is under way, and `change` lets neither undo the other.
 - **Only `VigilStateStore` holds what the device pinned at enrollment.** A file that cannot be read is an error, never an
@@ -130,6 +131,8 @@ make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 - **`make check` does not build this module.** The "Android Shim Build" job assembles the debug app and runs the
   unit tests on every pull request to `main` that touches `shims/android/`, `crates/vigil-ffi/`, `crates/vigil-relay/` or `crates/vigil-core/`. If you cannot build it yourself, say in the
   pull request that only CI has compiled the change.
+- **What is in `src/androidTest` is an app of its own** for `make test/e2e/android`, and nothing of it gets into the Vigil app. Never change
+  the app under test for that test, such as by leaving out a lock.
 - **To change the Gradle version**, run the wrapper task with `--gradle-version` and `--gradle-distribution-sha256-sum`,
   and commit everything it rewrites. Never edit the wrapper files by hand. CI rejects a wrapper jar that Gradle did
   not publish.

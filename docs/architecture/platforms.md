@@ -22,7 +22,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 | Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
-| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service, Android's own events about apps |
+| Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups, TCP connections and UDP to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server. The debug app [in an emulator](#the-android-app-in-an-emulator) with the real server | Release build, lint, a phone, setup from a QR code, blocked apps, grants, a release, Android's own events about apps |
 | iOS and iPadOS | Shim library | Nothing | Any device or simulator, calls into Rust, an app |
 | Browser extension | Scripts, a Chrome package | Filter rules, navigation handling with a stand-in for the browser, `web-ext lint`, and the extension running in Chromium and Firefox | The extension installed from a package, or running in another browser |
 
@@ -49,6 +49,29 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   settings that cannot be read, or the extension together with the real daemon.
 - The network extension and Screen Time code needs entitlements and, for some of it, a supervised device, so a
   CI runner cannot exercise it.
+
+### The Android app in an emulator
+
+`make test/e2e/android` starts a new Android 14 in an emulator and installs the debug app as it is built, with a small test app beside it. A
+run proves this, with the real `vigil-server` and `vigilctl`:
+
+- `adb` can make the app Device Owner. With the settings from `vigilctl android-qr`, the app makes a key in the Android Keystore, enrolls over HTTPS
+  and sends heartbeats that the server accepts. The last one that the test waits for comes from an alarm.
+- The app reports no lock that Android did not keep, and the one on debugging really switches `adb` off. From then on, only the server and the test app can say
+  what happens on the phone.
+- The app takes a signed policy and fetches the next one with a later heartbeat.
+- Two names resolve for the test app before that, through the VPN. When a new policy blocks one of them, only the other one still resolves.
+- The relay carries TCP connections and UDP of the test app. A TLS connection that names the blocked site does not arrive any more, on
+  a port that is not 443. One that names the other site does.
+
+It does not prove these, which only a real phone shows:
+
+- The setup from a QR code after a factory reset. The test gives the settings to the app's own setup screen itself.
+- A Keystore in hardware, alarms while a phone sleeps for hours, what a manufacturer changes in Android, and what a battery saver does.
+- Mobile data, changes of the network, networks with IPv6, and enough traffic to see how fast it is.
+- Another version than Android 14, and a restart of the phone.
+
+The image is a small one that Google makes for tests. The phone is told to trust a certificate authority that is made for the run. The two names are `example.com` and `example.net`, so the test needs the internet.
 
 ## Protection tiers
 
