@@ -32,6 +32,8 @@ pub struct FocusedWindow {
     pub pid: u32,
     /// The class or app ID that it gives itself.
     pub class: Option<String>,
+    /// What the compositor calls the window, if that can be read.
+    pub handle: Option<String>,
 }
 
 /// A compositor that says which window has the input focus, and the socket where it does.
@@ -61,20 +63,74 @@ impl Compositor {
     ///
     /// Returns [`io::Error`] if the compositor does not answer in time, or not as expected.
     pub fn focused(&self) -> io::Result<Option<FocusedWindow>> {
-        let (Self::Hyprland(path) | Self::Sway(path)) = self;
-        let mut stream = UnixStream::connect(path)?;
-        stream.set_read_timeout(Some(PATIENCE))?;
-        stream.set_write_timeout(Some(PATIENCE))?;
+        let mut stream = self.connect()?;
         match self {
             Self::Hyprland(_) => ask_hyprland(&mut stream),
             Self::Sway(_) => ask_sway(&mut stream),
         }
+    }
+
+    /// Ask the window that [`Self::focused`] gave `handle` for to close, as its close button does. The program decides
+    /// what it does then.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] if the compositor does not do it, for example because the window is gone.
+    pub fn ask_to_close(&self, handle: &str) -> io::Result<()> {
+        match self {
+            Self::Hyprland(_) => {
+                // Which of the two it understands depends on the language of its configuration.
+                let new = format!("hl.dsp.window.close({{window=\"address:{handle}\"}})");
+                let old = format!("closewindow address:{handle}");
+                close_in_hyprland(&mut self.connect()?, &new)
+                    .or_else(|_| close_in_hyprland(&mut self.connect()?, &old))
+            }
+            Self::Sway(_) => close_in_sway(&mut self.connect()?, handle),
+        }
+    }
+
+    fn connect(&self) -> io::Result<UnixStream> {
+        let (Self::Hyprland(path) | Self::Sway(path)) = self;
+        let stream = UnixStream::connect(path)?;
+        stream.set_read_timeout(Some(PATIENCE))?;
+        stream.set_write_timeout(Some(PATIENCE))?;
+        Ok(stream)
+    }
+}
+
+fn close_in_hyprland(stream: &mut (impl Read + Write), dispatch: &str) -> io::Result<()> {
+    stream.write_all(format!("dispatch {dispatch}").as_bytes())?;
+    let mut answer = Vec::new();
+    stream
+        .take(u64::from(MAX_ANSWER_BYTES))
+        .read_to_end(&mut answer)?;
+    if answer.trim_ascii() == b"ok" {
+        Ok(())
+    } else {
+        Err(unexpected("Hyprland did not close the window"))
+    }
+}
+
+fn close_in_sway(stream: &mut (impl Read + Write), handle: &str) -> io::Result<()> {
+    #[derive(Deserialize)]
+    struct Done {
+        success: bool,
+    }
+    const RUN_COMMAND: u32 = 0;
+    // Sway calls it `kill`, and asks the window.
+    let command = format!("[con_id={handle}] kill");
+    let done: Vec<Done> = serde_json::from_slice(&ask_i3(stream, RUN_COMMAND, &command)?)?;
+    if !done.is_empty() && done.iter().all(|done| done.success) {
+        Ok(())
+    } else {
+        Err(unexpected("sway did not close the window"))
     }
 }
 
 fn ask_hyprland(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWindow>> {
     #[derive(Deserialize)]
     struct HyprlandWindow {
+        address: Option<String>,
         pid: Option<u32>,
         class: Option<String>,
     }
@@ -88,7 +144,12 @@ fn ask_hyprland(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWi
         return Ok(None);
     }
     let window: HyprlandWindow = serde_json::from_slice(&json)?;
-    focused_window(window.pid, window.class).map(Some)
+    // It becomes part of a command, so nothing but a number passes.
+    let handle = window.address.filter(|address| {
+        let digits = address.strip_prefix("0x").unwrap_or_default();
+        !digits.is_empty() && digits.bytes().all(|byte| byte.is_ascii_hexdigit())
+    });
+    focused_window(window.pid, window.class, handle).map(Some)
 }
 
 fn ask_sway(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWindow>> {
@@ -101,6 +162,7 @@ fn ask_sway(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWindow
     struct SwayNode {
         #[serde(rename = "type")]
         kind: String,
+        id: Option<u64>,
         focused: bool,
         pid: Option<u32>,
         app_id: Option<String>,
@@ -115,12 +177,25 @@ fn ask_sway(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWindow
         let inside = node.nodes.into_iter().chain(node.floating_nodes);
         inside.into_iter().find_map(find)
     }
-    const MAGIC: &[u8; 6] = b"i3-ipc";
     const GET_TREE: u32 = 4;
+    let focused = find(serde_json::from_slice(&ask_i3(stream, GET_TREE, "")?)?);
+    // An empty workspace can have the focus as well.
+    let Some(window) = focused.filter(|node| node.kind.ends_with("con")) else {
+        return Ok(None);
+    };
+    let class = window.window_properties.and_then(|known| known.class);
+    let handle = window.id.map(|id| id.to_string());
+    focused_window(window.pid, window.app_id.or(class), handle).map(Some)
+}
 
+/// The answer of sway to a message of `kind`, in the protocol that it has from i3.
+fn ask_i3(stream: &mut (impl Read + Write), kind: u32, text: &str) -> io::Result<Vec<u8>> {
+    const MAGIC: &[u8; 6] = b"i3-ipc";
+    let length = u32::try_from(text.len()).map_err(|_| unexpected("a long command"))?;
     let mut question = MAGIC.to_vec();
-    question.extend(0u32.to_ne_bytes());
-    question.extend(GET_TREE.to_ne_bytes());
+    question.extend(length.to_ne_bytes());
+    question.extend(kind.to_ne_bytes());
+    question.extend(text.bytes());
     stream.write_all(&question)?;
     let mut head = [0; 14];
     stream.read_exact(&mut head)?;
@@ -130,20 +205,18 @@ fn ask_sway(stream: &mut (impl Read + Write)) -> io::Result<Option<FocusedWindow
     }
     let mut json = vec![0; length as usize];
     stream.read_exact(&mut json)?;
-    let focused = find(serde_json::from_slice(&json)?);
-    // An empty workspace can have the focus as well.
-    let Some(window) = focused.filter(|node| node.kind.ends_with("con")) else {
-        return Ok(None);
-    };
-    let class = window.window_properties.and_then(|known| known.class);
-    focused_window(window.pid, window.app_id.or(class)).map(Some)
+    Ok(json)
 }
 
-fn focused_window(pid: Option<u32>, class: Option<String>) -> io::Result<FocusedWindow> {
+fn focused_window(
+    pid: Option<u32>,
+    class: Option<String>,
+    handle: Option<String>,
+) -> io::Result<FocusedWindow> {
     let pid = pid.filter(|pid| *pid > 0);
     let pid = pid.ok_or_else(|| unexpected("the process of the window is not known"))?;
     let class = class.filter(|class| !class.is_empty());
-    Ok(FocusedWindow { pid, class })
+    Ok(FocusedWindow { pid, class, handle })
 }
 
 /// Follows whether the session is idle, for as long as the compositor runs.
@@ -323,9 +396,9 @@ mod tests {
         }
     }
 
-    fn window(pid: u32, class: Option<&str>) -> FocusedWindow {
-        let class = class.map(str::to_owned);
-        FocusedWindow { pid, class }
+    fn window(pid: u32, class: Option<&str>, handle: Option<&str>) -> FocusedWindow {
+        let [class, handle] = [class, handle].map(|text| text.map(str::to_owned));
+        FocusedWindow { pid, class, handle }
     }
 
     #[test]
@@ -359,9 +432,13 @@ mod tests {
             found
         };
         let answer = r#"{"address": "0x1", "pid": 42, "class": "foot", "title": "My diary"}"#;
-        assert_eq!(ask(answer).expect("answer"), Some(window(42, Some("foot"))));
-        let without_class = ask(r#"{"pid": 42, "class": ""}"#);
-        assert_eq!(without_class.expect("answer"), Some(window(42, None)));
+        let found = Some(window(42, Some("foot"), Some("0x1")));
+        assert_eq!(ask(answer).expect("answer"), found);
+        for address in ["", "0x", "42", "0x1;exec", "0x1\\\""] {
+            let answer = format!(r#"{{"address": "{address}", "pid": 42, "class": ""}}"#);
+            let found = ask(&answer).expect("answer");
+            assert_eq!(found, Some(window(42, None, None)), "{address}");
+        }
         assert_eq!(ask("{}\n").expect("answer"), None);
         for bad in ["", "unknown request", r#"{"pid": -1}"#, r#"{"class": "a"}"#] {
             assert!(ask(bad).is_err(), "{bad}");
@@ -387,20 +464,52 @@ mod tests {
                 ]}}"#
             )
         };
-        let native =
-            r#"{"type": "con", "focused": true, "pid": 42, "app_id": "foot", "name": "My diary"}"#;
-        let found = ask("i3-ipc", &tree(native));
-        assert_eq!(found.expect("answer"), Some(window(42, Some("foot"))));
+        let native = r#"{"type": "con", "id": 7, "focused": true, "pid": 42, "app_id": "foot", "name": "My diary"}"#;
+        let found = ask("i3-ipc", &tree(native)).expect("answer");
+        assert_eq!(found, Some(window(42, Some("foot"), Some("7"))));
         let x11 = r#"{"type": "floating_con", "focused": true, "pid": 43, "app_id": null,
             "window_properties": {"class": "Steam", "title": "My diary"}}"#;
         let found = ask("i3-ipc", &tree(x11));
-        assert_eq!(found.expect("answer"), Some(window(43, Some("Steam"))));
+        assert_eq!(
+            found.expect("answer"),
+            Some(window(43, Some("Steam"), None))
+        );
         for nothing in [r#"{"type": "workspace", "focused": true}"#, ""] {
             assert_eq!(ask("i3-ipc", &tree(nothing)).expect("answer"), None);
         }
         assert!(ask("i3-ipc", r#"{"type": "con", "focused": true}"#).is_err());
         assert!(ask("i3-ipx", &tree(native)).is_err());
         assert!(ask("i3-ipc", "no json").is_err());
+    }
+
+    #[test]
+    fn a_compositor_is_asked_to_close_the_window_that_it_named() {
+        let sway = |answer: &str| {
+            let length = u32::try_from(answer.len()).expect("length");
+            let head = [length, 0].map(u32::to_ne_bytes).concat();
+            let mut script = Script::new([b"i3-ipc", head.as_slice(), answer.as_bytes()].concat());
+            let done = close_in_sway(&mut script, "7");
+            let command = b"[con_id=7] kill";
+            let head = [15u32, 0].map(u32::to_ne_bytes).concat();
+            assert_eq!(script.asked, [b"i3-ipc", head.as_slice(), command].concat());
+            done
+        };
+        assert!(sway(r#"[{"success": true}]"#).is_ok());
+        for bad in [
+            r#"[{"success": false, "error": "No matching node."}]"#,
+            r#"[{"success": true}, {"success": false}]"#,
+            "[]",
+            "{}",
+        ] {
+            assert!(sway(bad).is_err(), "{bad}");
+        }
+
+        for (answer, is_done) in [("ok", true), ("Window not found", false), ("", false)] {
+            let mut script = Script::new(answer);
+            let done = close_in_hyprland(&mut script, "closewindow address:0x1");
+            assert_eq!(done.is_ok(), is_done, "{answer}");
+            assert_eq!(script.asked, b"dispatch closewindow address:0x1");
+        }
     }
 
     /// An event that lists the global `interface` as `name`.

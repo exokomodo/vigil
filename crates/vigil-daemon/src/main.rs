@@ -10,12 +10,14 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use clap::{Parser, Subcommand};
 use tokio::sync::watch;
-use tokio::task::{JoinError, JoinSet};
+use tokio::task::JoinSet;
 use vigil_core::{
     CloserAnswer, LimitProblemReason, MobileConfigOptions, ModeratorPublicKey, PolicyBundle,
     ProtectionTier, ReleaseKeyHolders, next_heartbeat_wait, refuse_unlisted_sites,
     render_mobileconfig,
 };
+#[cfg(target_os = "linux")]
+use vigil_daemon::app_closing::TIME_TO_CLOSE;
 use vigil_daemon::app_closing::{CloseJob, Look};
 #[cfg(unix)]
 use vigil_daemon::browser_link;
@@ -636,40 +638,76 @@ enum Ended {
 /// How soon to look at the screen again after an app was closed, because it may be back.
 const LOOK_AGAIN: Duration = Duration::from_secs(2);
 
-/// An order to the helper that ends programs, with its answer.
-type Answered = (CloseJob, Result<CloserAnswer, LimitProblemReason>);
+/// How often to look whether an app that was asked to close is gone.
+#[cfg(target_os = "linux")]
+const LOOK_WHETHER_GONE: Duration = Duration::from_millis(200);
+
+/// How far a job is.
+enum Progress {
+    /// The window was asked to close, and had its time for it. With it comes how many minutes local time is ahead of UTC.
+    Asked(CloseJob, Option<i32>),
+    /// The helper that ends programs answered to the order.
+    Answered(CloseJob, Result<CloserAnswer, LimitProblemReason>),
+}
 
 /// What the helper that ends programs was asked. It is asked beside everything else, because an answer may take a
 /// while.
 struct Closer {
     socket: PathBuf,
+    sessions: SessionReports,
     tests: JoinSet<Result<(), LimitProblemReason>>,
     /// Never more than one, so that nobody can start many helpers.
-    orders: JoinSet<Answered>,
+    orders: JoinSet<Progress>,
 }
 
 impl Closer {
-    fn new(socket: PathBuf) -> Self {
+    fn new(socket: PathBuf, sessions: SessionReports) -> Self {
         Self {
             socket,
+            sessions,
             tests: JoinSet::new(),
             orders: JoinSet::new(),
         }
     }
 
-    /// Give the order for what the agent has just found to close. Tell it whether the helper works if there is an
+    /// Begin with what the agent has just found to close. Tell it whether the helper works if there is an
     /// answer, and ask again if it is time to.
     fn continue_with(&mut self, agent: &mut DaemonAgent) {
         if self.orders.is_empty()
             && let Some(job) = agent.take_close_job()
         {
-            self.orders.spawn(close_app(self.socket.clone(), job));
+            if job.asks_first {
+                self.orders.spawn(ask_first(self.sessions.clone(), job));
+            } else {
+                self.order(job);
+            }
         }
         if let Some(answer) = self.tests.try_join_next() {
             agent.note_closer_test(answer.unwrap_or(Err(LimitProblemReason::NoAnswer)));
         }
         if self.tests.is_empty() && agent.is_closer_test_due() {
             self.tests.spawn(test_closer(self.socket.clone()));
+        }
+    }
+
+    fn order(&mut self, job: CloseJob) {
+        self.orders.spawn(close_app(self.socket.clone(), job));
+    }
+
+    /// Go on after `progress`, at `uptime` of the daemon. Returns whether to look at the screen again soon.
+    fn note(&mut self, agent: &mut DaemonAgent, progress: Progress, uptime: u64) -> bool {
+        match progress {
+            Progress::Asked(job, utc_offset_min) => {
+                let job = agent.close_after_asking(job, utc_offset_min, uptime, unix_now());
+                let is_done = job.is_none();
+                if let Some(job) = job {
+                    self.order(job);
+                }
+                is_done
+            }
+            Progress::Answered(job, answer) => {
+                uptime_ticks().is_some_and(|uptime| agent.note_close(&job, answer, uptime))
+            }
         }
     }
 }
@@ -742,7 +780,7 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     let mut checkpoints = tokio::time::interval(CHECKPOINT_INTERVAL);
     let mut next_heartbeat = tokio::time::Instant::now();
     let mut failures = 0u32;
-    let mut closer = Closer::new(options.closer_socket);
+    let mut closer = Closer::new(options.closer_socket, sessions.clone());
     loop {
         tokio::select! {
             () = &mut stop => break,
@@ -755,8 +793,9 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
                 closer.continue_with(&mut agent);
                 continue;
             }
-            Some(answered) = closer.orders.join_next() => {
-                if note_close(&mut agent, answered) {
+            Some(progress) = closer.orders.join_next() => {
+                let uptime = started.elapsed().as_secs();
+                if progress.is_ok_and(|progress| closer.note(&mut agent, progress, uptime)) {
                     checkpoints.reset_after(LOOK_AGAIN);
                 }
                 continue;
@@ -799,21 +838,42 @@ async fn run_daemon(options: RunOptions) -> Result<Ended, String> {
     Ok(Ended::Stopped)
 }
 
-/// Tell the agent what became of an order. Returns whether to look at the screen again soon.
-fn note_close(agent: &mut DaemonAgent, answered: Result<Answered, JoinError>) -> bool {
-    let answered = answered.ok().zip(uptime_ticks());
-    answered.is_some_and(|((job, answer), uptime)| agent.note_close(&job, answer, uptime))
+/// Ask the window of `job` to close, and give it the time to do so. That time runs whether the question arrives or not.
+#[cfg(target_os = "linux")]
+async fn ask_first(sessions: SessionReports, job: CloseJob) -> Progress {
+    let ask = job.clone();
+    let deadline = tokio::time::Instant::now() + TIME_TO_CLOSE;
+    // Not waited for, because an X server may not answer.
+    tokio::task::spawn_blocking(move || {
+        if !ask.ask_window(&sessions) {
+            tracing::info!(pid = ask.order.pid, "no window could be asked to close");
+        }
+    });
+    while tokio::time::Instant::now() < deadline {
+        if job.has_ended() {
+            return Progress::Answered(job, Ok(CloserAnswer::AlreadyGone));
+        }
+        tokio::time::sleep(LOOK_WHETHER_GONE).await;
+    }
+    let offset = tokio::task::spawn_blocking(local_utc_offset).await;
+    Progress::Asked(job, offset.ok().flatten())
+}
+
+#[cfg(not(target_os = "linux"))]
+async fn ask_first(_: SessionReports, job: CloseJob) -> Progress {
+    std::future::ready(Progress::Asked(job, None)).await
 }
 
 #[cfg(unix)]
-async fn close_app(socket: PathBuf, job: CloseJob) -> Answered {
+async fn close_app(socket: PathBuf, job: CloseJob) -> Progress {
     let answer = vigil_daemon::closer_link::close(&socket, job.order.clone()).await;
-    (job, answer)
+    Progress::Answered(job, answer)
 }
 
 #[cfg(not(unix))]
-async fn close_app(_: PathBuf, job: CloseJob) -> Answered {
-    std::future::ready((job, Err(LimitProblemReason::HelperMissing))).await
+async fn close_app(_: PathBuf, job: CloseJob) -> Progress {
+    let answer = Err(LimitProblemReason::HelperMissing);
+    std::future::ready(Progress::Answered(job, answer)).await
 }
 
 #[cfg(unix)]

@@ -174,6 +174,12 @@ impl LimitWatch {
         });
     }
 
+    /// Whether the helper worked when it was last asked.
+    #[must_use]
+    pub fn helper_works(&self) -> bool {
+        self.test.as_ref().is_some_and(|test| test.result.is_ok())
+    }
+
     /// Whether the server was ever told something.
     #[must_use]
     pub const fn has_reported(&self) -> bool {

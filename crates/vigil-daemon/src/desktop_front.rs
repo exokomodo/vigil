@@ -9,10 +9,11 @@ use std::io;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use crate::session_bus::{Method, SessionBus};
-use crate::usage::SessionFront;
+use crate::session_bus::{Call, Method, SessionBus};
+use crate::usage::{CLOSE_WINDOW, SessionFront};
 
-/// What the scripts call, with a [`SessionFront`] as JSON.
+/// What the scripts call, with a [`SessionFront`] as JSON. If the answer is [`CLOSE_WINDOW`], they ask the window that
+/// they named to close.
 pub const REPORT: Method<'static> = Method {
     service: "com.exokomodo.vigil.Foreground",
     path: "/com/exokomodo/vigil/Foreground",
@@ -99,16 +100,26 @@ impl DesktopWatch {
         Ok(watch)
     }
 
-    /// What the script says next, or `None` if it says nothing for a while. What cannot be read is unknown.
+    /// What the script says next, or `None` if it says nothing for a while. What cannot be read is unknown. The call
+    /// has to be answered with [`Self::answer`].
     ///
     /// # Errors
     ///
     /// Returns [`io::Error`] once the session bus has hung up, or another program like this one has taken over.
-    pub fn hear(&mut self) -> io::Result<Option<SessionFront>> {
+    pub fn hear(&mut self) -> io::Result<Option<(SessionFront, Call)>> {
         self.hear_within(SILENCE)
     }
 
-    fn hear_within(&mut self, silence: Duration) -> io::Result<Option<SessionFront>> {
+    /// Answer the `call` of the script. `close` is whether to ask the window that it named to close.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] if the session bus has hung up.
+    pub fn answer(&mut self, call: &Call, close: bool) -> io::Result<()> {
+        self.bus.answer(call, if close { CLOSE_WINDOW } else { "" })
+    }
+
+    fn hear_within(&mut self, silence: Duration) -> io::Result<Option<(SessionFront, Call)>> {
         let Some(call) = self.bus.next_call(silence)? else {
             if self.desktop == Desktop::Plasma {
                 self.load_or_warn();
@@ -119,11 +130,13 @@ impl DesktopWatch {
         };
         // Any program of the session can call. Only the desktop itself knows.
         if !self.bus.has_name(&call.sender, self.desktop.bus_name())? {
+            self.answer(&call, false)?;
             return Ok(None);
         }
         self.warned = false;
-        let front = call.text.and_then(|json| serde_json::from_str(&json).ok());
-        Ok(Some(front.unwrap_or(SessionFront::Unknown)))
+        let json = call.text.as_deref();
+        let front = json.and_then(|json| serde_json::from_str(json).ok());
+        Ok(Some((front.unwrap_or(SessionFront::Unknown), call)))
     }
 
     fn load_or_warn(&mut self) {
@@ -178,12 +191,16 @@ mod tests {
         (watch, peer)
     }
 
-    /// What is made of `text` from the connection `:1.7`, while `owner` has the name of the desktop.
+    /// What is made of `text` from the connection `:1.7`, while `owner` has the name of the desktop. Only the desktop is
+    /// told to close a window.
     fn heard(desktop: Desktop, text: &str, owner: Option<&str>) -> Option<SessionFront> {
         let (mut watch, mut peer) = watch(desktop);
         peer.call(":1.7", &REPORT, text);
-        let next = std::thread::spawn(move || watch.hear().expect("bus"));
-        assert_eq!(peer.answered(), (true, Some(77)));
+        let next = std::thread::spawn(move || {
+            let (front, call) = watch.hear().expect("bus")?;
+            watch.answer(&call, true).expect("bus");
+            Some(front)
+        });
         let (serial, member, names) = peer.asked();
         assert_eq!(member, "GetNameOwner");
         assert_eq!(names, [desktop.bus_name()]);
@@ -191,7 +208,10 @@ mod tests {
             Some(owner) => peer.answer(serial, owner),
             None => peer.refuse(serial),
         }
-        next.join().expect("thread")
+        let heard = next.join().expect("thread");
+        let answer = if heard.is_some() { "close" } else { "" };
+        assert_eq!(peer.answered(), (Some(answer.to_owned()), Some(77)));
+        heard
     }
 
     #[test]

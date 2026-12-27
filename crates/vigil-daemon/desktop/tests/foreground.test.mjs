@@ -11,7 +11,7 @@ const NAME = "com.exokomodo.vigil.Foreground";
 const PATH = "/com/exokomodo/vigil/Foreground";
 const MINUTE = 60 * 1000;
 
-/** Load the KWin script, and return what it says each time that its timer fires. */
+/** Load the KWin script, and return what it says each time that its timer fires. Then it gets the answer. */
 function kwin(workspace) {
   const said = [];
   let timer;
@@ -25,12 +25,14 @@ function kwin(workspace) {
   const source = readFileSync(new URL("../kwin-foreground.js", import.meta.url), "utf8");
   vm.runInNewContext(source, { workspace, QTimer, callDBus });
   assert.equal(timer.interval, 5000);
-  return () => {
+  return (beforeAnswer = () => {}, ...answer) => {
     said.length = 0;
     timer.fire();
     assert.equal(said.length, 1);
-    const [service, path, iface, method, text, ...rest] = said[0];
+    const [service, path, iface, method, text, then, ...rest] = said[0];
     assert.deepEqual([service, path, iface, method, rest.length], [NAME, PATH, NAME, "Report", 0]);
+    beforeAnswer();
+    then(...answer);
     return text;
   };
 }
@@ -57,6 +59,29 @@ test("KWin says unknown if it cannot tell", () => {
     },
   };
   assert.equal(kwin(broken)(), '"unknown"');
+});
+
+/** A window that notes how often it was asked to close, by the method that the desktop has for it. */
+function closable(method, about) {
+  const window = { ...about, asked: 0 };
+  window[method] = () => window.asked++;
+  return window;
+}
+
+test("KWin asks a window to close only if it was told to and that window is still in front", () => {
+  const window = closable("closeWindow", { pid: 42, resourceClass: "supertux" });
+  const other = closable("closeWindow", { pid: 42, resourceClass: "supertux" });
+  const workspace = { activeWindow: window };
+  const next = kwin(workspace);
+  next(undefined);
+  next(undefined, "");
+  next(() => (workspace.activeWindow = other), "close");
+  assert.deepEqual([window.asked, other.asked], [0, 0]);
+  workspace.activeWindow = null;
+  next(undefined, "close");
+  workspace.activeWindow = window;
+  next(undefined, "close");
+  assert.deepEqual([window.asked, other.asked], [1, 0]);
 });
 
 // Stand-ins for the modules of GNOME Shell. They use `globalThis.shell`, which each test sets.
@@ -103,6 +128,13 @@ shell.call = (service, path, iface, method, { type, value }, _reply, _flags, _ti
   }
   assert.deepEqual([service, path, iface, method, type], [NAME, PATH, NAME, "Report", "(s)"]);
   shell.said.push(value[0]);
+  shell.reply = (text) =>
+    done({
+      call_finish: () => {
+        if (text === null) throw new Error("nobody listens");
+        return { deepUnpack: () => text };
+      },
+    });
 };
 const { default: VigilForeground } = await import("../gnome/extension.js");
 const { front } = await import("../gnome/front.js");
@@ -139,6 +171,30 @@ test("GNOME names the process and the class, and never the title", () => {
   assert.equal(gnome({ window: { ...editor, get_wm_class: () => null } }), '{"window":{"pid":42,"class":null}}');
   assert.equal(gnome({ window: null }), '"nothing"');
   assert.equal(gnome({ window: editor, locked: true }), '"nothing"');
+});
+
+test("GNOME asks a window to close only if it was told to and that window is still in front", () => {
+  const window = closable("delete", editor);
+  const other = closable("delete", editor);
+  globalThis.global = {
+    backend: { get_core_idle_monitor: () => ({ get_idletime: () => 0 }) },
+    display: { focus_window: window },
+    get_current_time: () => 0,
+  };
+  const extension = new VigilForeground();
+  extension.enable();
+  for (const answer of [null, [], [""]]) shell.reply(answer);
+  global.display.focus_window = other;
+  shell.reply(["close"]);
+  assert.deepEqual([window.asked, other.asked], [0, 0]);
+  global.display.focus_window = window;
+  shell.reply(["close"]);
+  assert.deepEqual([window.asked, other.asked], [1, 0]);
+  global.display.focus_window = null;
+  shell.timer.fire();
+  shell.reply(["close"]);
+  assert.deepEqual([window.asked, other.asked], [1, 0]);
+  extension.disable();
 });
 
 test("GNOME is idle only if nothing keeps it awake and it says so", () => {

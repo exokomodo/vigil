@@ -2,6 +2,8 @@
 
 use vigil_core::CloseOrder;
 
+use crate::usage::FrontWindow;
+
 /// The process of the window in front, which nobody knows here.
 #[derive(Debug, Clone)]
 pub struct FrontProcess {
@@ -13,6 +15,8 @@ pub struct FrontProcess {
     pub order: Option<CloseOrder>,
     /// Whether it may have started Vigil's own reader of the foreground.
     pub is_above_reader: bool,
+    /// Where its window is.
+    pub window: Option<FrontWindow>,
 }
 
 /// Nothing is closed here, so nobody needs the clock.

@@ -17,7 +17,7 @@ use vigil_core::{
     LimitProblemReason, StarterProfileKind, Weekday, build_starter_policy, sign_grant,
 };
 use vigil_daemon::DaemonAgent;
-use vigil_daemon::app_closing::{CloseJob, Look};
+use vigil_daemon::app_closing::{CloseJob, Look, TIME_TO_CLOSE};
 use vigil_daemon::held_process::FrontProcess;
 use vigil_daemon::usage::ForegroundSample;
 use vigil_server::clock::ServerClock as _;
@@ -167,9 +167,18 @@ impl Device {
         self.agent.take_close_job().is_some()
     }
 
+    /// What the last look found to close, once its window was asked and had its time. `None` if no order follows.
+    fn job_after_asking(&mut self) -> Option<CloseJob> {
+        let job = self.agent.take_close_job().expect("something to close");
+        assert!(job.asks_first);
+        self.now += TIME_TO_CLOSE.as_secs();
+        let (uptime, now) = (UPTIME + self.now, T0 + self.now);
+        self.agent.close_after_asking(job, Some(0), uptime, now)
+    }
+
     /// The order of the last look, which the helper follows for `program`.
     fn close(&mut self, program: &mut Program) {
-        let job = self.agent.take_close_job().expect("something to close");
+        let job = self.job_after_asking().expect("an order");
         assert_eq!(job.order.pid, program.child.id());
         program.end();
         assert!(self.answer(&job, CloserAnswer::Closed), "look again soon");
@@ -491,18 +500,135 @@ async fn a_grant_for_one_use_begins_when_the_app_is_opened_and_not_when_vigil_lo
 }
 
 #[tokio::test]
-async fn a_program_that_only_has_the_window_of_the_app_stays_and_that_is_reported() {
+async fn only_the_window_is_asked_if_nothing_else_belongs_to_the_app() {
     let mut device = Device::new(vec![cool_down()], Vec::new()).await;
     device.look(None);
     let mut runtime = Program::start("python3", device.now + 1);
     device.look_with_class(Some(&runtime), Some(GAME));
     runtime.end();
     device.look(None);
+    let enforced = Some((None, None));
+    assert_eq!(device.shown().await, enforced);
+
+    // The window closes, and the program goes on.
     let runtime = Program::start("python3", device.now + 1);
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(device.job_after_asking().is_none(), "no order follows");
+    device.look_with_class(Some(&runtime), None);
+    assert!(!device.has_job());
+    assert_eq!(device.shown().await, enforced);
+
+    // It opens again and stays.
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(device.job_after_asking().is_none(), "no order follows");
     device.look_with_class(Some(&runtime), Some(GAME));
     assert!(!device.has_job(), "it may serve other windows too");
     let refused = Some(failed(LimitProblemReason::Refused));
     assert_eq!(device.shown().await, refused);
+}
+
+#[tokio::test]
+async fn an_attempt_with_a_window_that_closes_does_not_prolong_the_cool_down() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    let last_use = device.now;
+    game.end();
+    device.look(None);
+    device.looks(20, None);
+    let runtime = Program::start("python3", device.now + 1);
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(device.job_after_asking().is_none());
+    while device.now < last_use + 11 * 60 {
+        device.look_with_class(Some(&runtime), None);
+    }
+    let game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    assert!(!device.has_job(), "ten minutes after the last real use");
+}
+
+#[tokio::test]
+async fn whatever_changes_while_the_window_has_its_time_counts() {
+    for (scope, closes) in [
+        (Some(GrantScope::AllowApp(GAME.to_owned())), false),
+        (Some(GrantScope::AllowApp("chess".to_owned())), true),
+        (None, false),
+    ] {
+        let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+        device.look(None);
+        let mut game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        game.end();
+        device.look(None);
+        let game = Program::start(GAME, device.now + 1);
+        device.look(Some(&game));
+        let job = device.agent.take_close_job().expect("something to close");
+        let id = device.agent.device_id().to_owned();
+        match &scope {
+            Some(scope) => device.world.grant(&id, "grt_game", scope.clone()),
+            None => device.world.release(&id),
+        }
+        device.beat().await;
+        let (uptime, now) = (UPTIME + device.now, T0 + device.now);
+        let order = device.agent.close_after_asking(job, Some(0), uptime, now);
+        assert_eq!(order.is_some(), closes, "{scope:?}");
+        if scope.is_some() && !closes {
+            device.looks(3, Some(&game));
+            assert!(!device.has_job(), "it may run");
+        }
+    }
+}
+
+#[tokio::test]
+async fn a_window_that_stays_open_until_a_grant_arrives_is_used_like_any_other() {
+    let rule = AppLimit {
+        max_opens_per_day: Some(1),
+        ..limit()
+    };
+    let mut device = Device::new(vec![rule], Vec::new()).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    game.end();
+    device.look(None);
+    let runtime = Program::start("python3", device.now + 1);
+    device.look_with_class(Some(&runtime), Some(GAME));
+    assert!(device.job_after_asking().is_none());
+    let scope = GrantScope::AllowApp(GAME.to_owned());
+    let id = device.agent.device_id().to_owned();
+    device.world.grant(&id, "grt_game", scope);
+    device.beat().await;
+    for _ in 0..3 {
+        device.look_with_class(Some(&runtime), Some(GAME));
+        assert!(!device.has_job(), "it may run");
+    }
+    device.look(None);
+    assert_ne!(
+        device.shown().await,
+        Some(failed(LimitProblemReason::Refused)),
+        "an app that may run is no problem"
+    );
+}
+
+#[tokio::test]
+async fn no_window_is_asked_while_the_helper_does_not_work() {
+    let mut device = Device::new(vec![cool_down()], Vec::new()).await;
+    device
+        .agent
+        .note_closer_test(Err(LimitProblemReason::HelperMissing));
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    game.end();
+    device.look(None);
+    let game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    let job = device
+        .agent
+        .take_close_job()
+        .expect("an order all the same");
+    assert!(!job.asks_first);
 }
 
 #[tokio::test]

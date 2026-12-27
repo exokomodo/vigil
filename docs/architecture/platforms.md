@@ -417,7 +417,7 @@ enforced](./protocol.md#whether-app-limits-are-enforced) (`limit_watch.rs`):
 
 ### Closing apps on Linux
 
-If a strict limit or a curfew denies the app in front, the daemon orders
+If a strict limit or a curfew denies the app in front, the daemon asks its window to close, and 10 seconds later orders
 [the helper](#the-helper-that-ends-programs) to end its process (`app_closing.rs`). **It closes only an app that was opened
 although it was denied already.** Nothing can warn the user before an app closes yet (#262), so one that runs when its
 budget is used up or its curfew begins stays open, and the ally hears that it did.
@@ -430,17 +430,26 @@ budget is used up or its curfew begins stays open, and the ally hears that it di
   or the local time was unknown. The daemon also checks that the process in front has not ended meanwhile.
 - **Which process it is** comes from the X server or from the session, never from the window itself. The daemon takes hold of the
   process at once, and decides and orders by what it read then.
+- **The window is asked first**, as if the user had closed it, so that the program can ask about unsaved work. That is a
+  kindness and no condition: the 10 seconds run whether the question arrives or not. Then the daemon decides again. An app
+  that may run by now, for example because a grant arrived, stays. If the program has ended by itself, no order follows.
+- **How it is asked.** On X11 the daemon sends `WM_DELETE_WINDOW` to the window, if the window knows it and still belongs to the
+  process. In a Wayland session the answer to the next report of `report-foreground` is that the window in it shall close, and
+  that program passes it on to Hyprland, sway, KWin or GNOME Shell. A session hears that once for each time. A second question
+  could close the one about unsaved work.
 - **A process of another name stays.** If only the class of the window belongs to the limited app, the process may have other windows
-  too. The daemon refuses that, as it does for every program that `report-foreground` was started by, which can be the
-  desktop. Both are reported.
+  too. Then only the window is asked. If it is still in front afterwards, the ally hears `refused`. If it closed, that is an
+  attempt like any other, but it does not show that the helper works, so it ends no earlier report.
+- **Never asked** is a program that Vigil never closes, one that `report-foreground` was started by, which can be the desktop,
+  and any window while the helper does not work. The first two are reported as `refused`.
 - **An attempt counts as no open** and does not prolong the cool-down. Its time in front counts.
 - **An app that keeps coming back** is closed each time. From the fourth time within five minutes the ally hears that the limit
   is not enforced, and the use is reported as past the limit.
-- Orders run beside the heartbeats, one at a time, for up to 20 seconds. After one the daemon looks again within two
-  seconds. If the helper refused a process, it is left alone for five minutes.
+- Questions and orders run beside the heartbeats, one app at a time, for up to 30 seconds. After one the daemon looks again within
+  two seconds. If the helper refused a process, it is left alone for five minutes.
 - The log has the number of the process, the ID of the limit and the answer, never the app.
 
-**What it does not do:** it takes up to 15 seconds to notice an app, so one that is opened again is there for a moment. The user
+**What it does not do:** it takes up to 15 seconds to notice an app, and gives it 10 seconds to close, so one that is opened again is there for up to half a minute. The user
 is not told why it closed. Only the window with the focus counts, so an app on a second screen is neither measured nor closed
 while another one is in use. A program that runs as root is refused, and nothing closes a website. No soft limit closes
 anything, and an `allow_app` grant for the app or a pause keeps it open.

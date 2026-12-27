@@ -1146,6 +1146,33 @@ impl DaemonAgent {
         job.filter(|_| !self.released && !self.unenrolled)
     }
 
+    /// The window of `job` was asked to close, and its time for that is over. Returns the job if the order has to follow.
+    /// It does not if the app may run by now, or if its process also serves others.
+    pub fn close_after_asking(
+        &mut self,
+        mut job: CloseJob,
+        utc_offset_min: Option<i32>,
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) -> Option<CloseJob> {
+        if self.released || self.unenrolled {
+            return None;
+        }
+        let at = self.moment_of_look(utc_offset_min, monotonic_secs, wall_unix_ts);
+        let (evaluator, single_use) = self.app_evaluators();
+        let Some((_, limit_id)) = self.denied_when_opened(&evaluator, &single_use, &job.app, at)
+        else {
+            self.closing.let_go(&job.app);
+            return None;
+        };
+        job.limit_id = limit_id;
+        if job.only_window {
+            self.closing.note_window_asked(job);
+            return None;
+        }
+        Some(job)
+    }
+
     /// Note at `uptime`, on the clock of [`Look`], what the helper answered to the order of `job`. Returns whether to
     /// look at the screen again soon.
     pub fn note_close(
@@ -1439,6 +1466,15 @@ impl DaemonAgent {
         }
         let at = self.moment_of_look(Some(sample.utc_offset_min), monotonic_secs, wall_unix_ts);
         let (evaluator, single_use) = self.app_evaluators();
+        let in_front = sample.app.as_ref().filter(|_| !sample.idle).zip(front);
+        let is_certain = in_front.is_some() || (sample.app.is_none() && !sample.idle);
+        if is_certain
+            && let Some(job) = self
+                .closing
+                .take_closed_window(in_front.map(|(app, (front, _))| (front, app)))
+        {
+            self.app_limits.closed(&job.app);
+        }
         let ledger = self.dns_proxy.grant_ledger();
         let denied = app_sessions::follow(
             &mut self.app_limits,
@@ -1451,7 +1487,6 @@ impl DaemonAgent {
         self.follow_limits();
         self.note_denials(&evaluator, &single_use, at);
 
-        let in_front = sample.app.as_ref().filter(|_| !sample.idle).zip(front);
         let mut ran_on = Vec::new();
         for denied in &denied {
             let of_app = in_front.filter(|(app, _)| **app == denied.app);
@@ -1474,8 +1509,12 @@ impl DaemonAgent {
             return;
         };
         let is_denied = denied.iter().any(|denied| denied.app == *app);
-        if !is_denied && self.closing.opened_denied(front.0) {
+        if is_denied {
+            // Judged above.
+        } else if self.closing.opened_denied(front.0) {
             self.judge_open_again(&evaluator, &single_use, app, front, at);
+        } else {
+            self.closing.forget_asked(app);
         }
         self.closing.note_front(front.0, app, categorize_app(app).0);
     }
@@ -1489,18 +1528,30 @@ impl DaemonAgent {
         front: (&FrontProcess, bool),
         at: Moment,
     ) {
+        match self.denied_when_opened(evaluator, single_use, app, at) {
+            Some((decision, limit_id)) => {
+                self.judge(front, app, &decision, &limit_id, at);
+            }
+            None => self.closing.let_go(app),
+        }
+    }
+
+    /// Why `app` might still not open, and the limit or curfew that says so.
+    fn denied_when_opened(
+        &self,
+        evaluator: &PolicyEvaluator,
+        single_use: &PolicyEvaluator,
+        app: &AppId,
+        at: Moment,
+    ) -> Option<(Decision, String)> {
         let ledger = self.dns_proxy.grant_ledger();
         let grant = || first_permitted(single_use, ledger, app, at);
         let categories = [categorize_app(app).0.as_str()];
         let decision = self
             .app_limits
             .recheck_open(evaluator, grant, app, &categories, at);
-        match rule_that_denied(evaluator, app, &decision) {
-            Some(limit_id) => {
-                self.judge(front, app, &decision, &limit_id, at);
-            }
-            None => self.closing.let_go(),
-        }
+        let limit_id = rule_that_denied(evaluator, app, &decision)?;
+        Some((decision, limit_id))
     }
 
     /// Find out whether the process in front has to be closed because `decision` denies `app`, and note what already
@@ -1524,6 +1575,7 @@ impl DaemonAgent {
             decision,
             limit_id,
             apps: &policy.apps,
+            can_close: self.limit_watch.helper_works(),
         };
         let verdict = self.closing.judge(front, &denied);
         match verdict {

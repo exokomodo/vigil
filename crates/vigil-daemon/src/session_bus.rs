@@ -79,6 +79,8 @@ pub struct Call {
     pub sender: String,
     /// The argument, if it is one string.
     pub text: Option<String>,
+    /// The number of the call, if the caller waits for an answer.
+    pub serial: Option<u32>,
 }
 
 /// A connection to the session bus with a name of its own, on which others call one method.
@@ -108,7 +110,8 @@ impl SessionBus {
         Self::sign_in(stream, account, served)
     }
 
-    /// The next call of the method, or `None` if there is none for as long as `patience`.
+    /// The next call of the method, or `None` if there is none for as long as `patience`. Whoever gets it has to
+    /// [`answer`](Self::answer) it.
     ///
     /// # Errors
     ///
@@ -226,6 +229,24 @@ impl<S: Read + Write> SessionBus<S> {
         self.call(method, texts, None).map(|body| body.number())
     }
 
+    /// Answer `call` with `text`. Unanswered calls add up at the bus until it refuses the caller further ones.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`io::Error`] if the bus has hung up.
+    pub fn answer(&mut self, call: &Call, text: &str) -> io::Result<()> {
+        let Some(serial) = call.serial else {
+            return Ok(());
+        };
+        let mut body = Vec::new();
+        put_text(&mut body, text);
+        let fields = [
+            (DESTINATION, "s", call.sender.as_str()),
+            (SIGNATURE, "g", "s"),
+        ];
+        self.send(RETURN, &fields, Some(serial), &body).map(drop)
+    }
+
     /// Calls that arrive before the answer are answered and otherwise lost. The callers here call again soon.
     fn call(
         &mut self,
@@ -256,6 +277,7 @@ impl<S: Read + Write> SessionBus<S> {
             let first = first.ok_or(io::ErrorKind::TimedOut)?;
             match self.read_message(first)? {
                 Some(Incoming::Answer(to, answer)) if to == serial => return answer,
+                Some(Incoming::Call(call)) => self.answer(&call, "")?,
                 _ => {}
             }
         }
@@ -296,7 +318,8 @@ impl<S: Read + Write> SessionBus<S> {
         }
     }
 
-    /// Read the message that begins with `first`, and answer it if it is a call. `None` if it means nothing here.
+    /// Read the message that begins with `first`. `None` if it means nothing here. A call of anything but the served
+    /// method is refused.
     fn read_message(&mut self, first: u8) -> io::Result<Option<Incoming>> {
         let mut message = vec![first];
         message.resize(16, 0);
@@ -324,23 +347,21 @@ impl<S: Read + Write> SessionBus<S> {
                 let served = fields.path == self.served.path
                     && fields.member == self.served.member
                     && [self.served.interface, ""].contains(&fields.interface.as_str());
-                // Unanswered calls add up at the bus until it refuses the caller further ones.
-                if flags & NO_ANSWER == 0 {
+                let serial = (flags & NO_ANSWER == 0).then_some(serial);
+                if !served && serial.is_some() {
                     let unknown = "org.freedesktop.DBus.Error.UnknownMethod";
                     let answer = [
                         (DESTINATION, "s", fields.sender.as_str()),
                         (ERROR_NAME, "s", unknown),
                     ];
-                    let (kind, answer) = if served {
-                        (RETURN, &answer[..1])
-                    } else {
-                        (ERROR, &answer[..])
-                    };
-                    self.send(kind, answer, Some(serial), &[])?;
+                    self.send(ERROR, &answer, serial, &[])?;
                 }
-                let text = body.text();
-                let sender = fields.sender;
-                Ok(served.then_some(Incoming::Call(Call { sender, text })))
+                let call = Call {
+                    sender: fields.sender,
+                    text: body.text(),
+                    serial,
+                };
+                Ok(served.then_some(Incoming::Call(call)))
             }
             RETURN => Ok(fields.answer_to.map(|to| Incoming::Answer(to, Ok(body)))),
             ERROR => {
@@ -572,11 +593,12 @@ pub(crate) mod testing {
             (serial, fields.member, texts)
         }
 
-        /// The next answer: whether it is one without an error, and the call that it is for.
-        pub fn answered(&mut self) -> (bool, Option<u32>) {
-            let (kind, _, fields, _) = self.read();
+        /// The next answer: its text, or `None` if it is an error, and the call that it is for.
+        pub fn answered(&mut self) -> (Option<String>, Option<u32>) {
+            let (kind, _, fields, body) = self.read();
             assert!([RETURN, ERROR].contains(&kind));
-            (kind == RETURN, fields.answer_to)
+            let text = (kind == RETURN).then(|| Reader::new(&body).text().expect("text"));
+            (text, fields.answer_to)
         }
 
         pub fn answer(&mut self, to: u32, text: &str) {
@@ -687,6 +709,7 @@ mod tests {
         Call {
             sender: ":1.7".to_owned(),
             text: text.map(str::to_owned),
+            serial: Some(77),
         }
     }
 
@@ -739,7 +762,13 @@ mod tests {
         peer.call(":1.7", &SERVED, "hello");
         let got = bus.next_call(LONG).expect("bus");
         assert_eq!(got, Some(call(Some("hello"))));
-        assert_eq!(peer.answered(), (true, Some(77)));
+        bus.answer(&call(None), "good day").expect("answered");
+        assert_eq!(peer.answered(), (Some("good day".to_owned()), Some(77)));
+        let unasked = Call {
+            serial: None,
+            ..call(None)
+        };
+        bus.answer(&unasked, "good day").expect("nothing sent");
 
         // Another method, then one string too few, one too many, a number, and a string that ends too early.
         peer.call(
@@ -762,8 +791,7 @@ mod tests {
             let got = bus.next_call(LONG).expect("bus");
             assert_eq!(got, Some(call(None)), "{signature}");
         }
-        assert_eq!(peer.answered(), (false, Some(77)));
-        assert_eq!(peer.answered(), (true, Some(77)));
+        assert_eq!(peer.answered(), (None, Some(77)));
         assert_eq!(bus.next_call(Duration::from_millis(20)).expect("bus"), None);
     }
 
@@ -796,7 +824,7 @@ mod tests {
         peer.call(":1.9", &SERVED, "hello");
         peer.answer(serial + 100, ":1.9");
         peer.answer(serial, ":1.7");
-        assert_eq!(peer.answered(), (true, Some(77)));
+        assert_eq!(peer.answered(), (Some(String::new()), Some(77)));
         let (serial, ..) = peer.asked();
         peer.answer(serial, ":1.70");
         let (serial, ..) = peer.asked();

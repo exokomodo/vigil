@@ -73,6 +73,30 @@ pub struct SessionReport {
     pub front: SessionFront,
 }
 
+/// What the daemon answers to a report whose window is to be asked to close. To the others it answers nothing.
+pub const CLOSE_WINDOW: &str = "close";
+
+/// Where the window in front is, so that it can be asked to close.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FrontWindow {
+    /// On an X server.
+    X11 {
+        /// The address of the server.
+        display: String,
+        /// The number of the window.
+        window: u32,
+    },
+    /// In a Wayland session.
+    Session {
+        /// The account that the session belongs to.
+        account: u32,
+        /// The ID that `loginctl` has for it.
+        session: String,
+        /// The class that the window gives itself.
+        class: Option<String>,
+    },
+}
+
 /// The account that sent a report, and the ID of its session.
 type SessionKey = (u32, String);
 
@@ -86,32 +110,100 @@ struct Arrived {
     at: Instant,
 }
 
-/// The latest report of each session.
+/// A window that is to be asked to close.
+#[derive(Debug)]
+struct Ask {
+    pid: u32,
+    /// Held, so that the number stands for no later process.
+    process: FrontProcess,
+    class: Option<String>,
+    until: Instant,
+}
+
+#[derive(Debug, Default)]
+struct Sessions {
+    reports: HashMap<SessionKey, Arrived>,
+    asks: HashMap<SessionKey, Ask>,
+}
+
+/// The latest report of each session, and what to answer to the next one.
 #[derive(Debug, Clone, Default)]
-pub struct SessionReports(Arc<Mutex<HashMap<SessionKey, Arrived>>>);
+pub struct SessionReports(Arc<Mutex<Sessions>>);
 
 impl SessionReports {
-    /// Keep `report`, which the process `reader` of `account` sent at `now`.
+    /// Keep `report`, which the process `reader` of `account` sent at `now`. Returns whether the session shall ask the
+    /// window in it to close.
     #[allow(clippy::missing_panics_doc)]
-    pub fn note(&self, account: u32, reader: Option<u32>, report: SessionReport, now: Instant) {
-        let process = match report.front {
-            SessionFront::Window { pid, .. } => FrontProcess::open(pid).map(|mut process| {
-                process.is_above_reader = reader.is_none_or(|reader| may_have_started(pid, reader));
+    pub fn note(
+        &self,
+        account: u32,
+        reader: Option<u32>,
+        report: SessionReport,
+        now: Instant,
+    ) -> bool {
+        let process = match &report.front {
+            SessionFront::Window { pid, class } => FrontProcess::open(*pid).map(|mut process| {
+                process.is_above_reader =
+                    reader.is_none_or(|reader| may_have_started(*pid, reader));
+                process.window = Some(FrontWindow::Session {
+                    account,
+                    session: report.session.clone(),
+                    class: class.clone(),
+                });
                 process
             }),
             SessionFront::Nothing | SessionFront::Idle | SessionFront::Unknown => None,
         };
-        let mut reports = self.0.lock().expect("session reports lock");
+        let mut sessions = self.0.lock().expect("session reports lock");
+        let Sessions { reports, asks } = &mut *sessions;
         reports.retain(|_, r| now.saturating_duration_since(r.at) <= SESSION_REPORT_MAX_AGE);
-        let sessions = reports.keys().filter(|(of, _)| *of == account).count();
+        let known = reports.keys().filter(|(of, _)| *of == account).count();
         let key = (account, report.session);
-        if sessions < MAX_SESSIONS_PER_ACCOUNT || reports.contains_key(&key) {
+        asks.retain(|_, ask| now < ask.until && !ask.process.has_ended());
+        let is_asked = asks.get(&key).is_some_and(|ask| match &report.front {
+            SessionFront::Window { pid, class } => *pid == ask.pid && *class == ask.class,
+            _ => false,
+        });
+        if is_asked {
+            // Once only. A second time could close the question about unsaved work.
+            asks.remove(&key);
+        }
+        if known < MAX_SESSIONS_PER_ACCOUNT || reports.contains_key(&key) {
             let arrived = Arrived {
                 front: report.front,
                 process,
                 at: now,
             };
             reports.insert(key, arrived);
+        }
+        is_asked
+    }
+
+    /// Ask the window of `process`, which has the number `pid`, to close, as if the user had closed it. On X11 that
+    /// happens at once, and in a Wayland session with its next report until `until`. Returns whether anybody could be
+    /// asked. This blocks.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn ask_to_close(&self, process: &FrontProcess, pid: u32, until: Instant) -> bool {
+        match &process.window {
+            Some(FrontWindow::X11 { display, window }) => {
+                ask_x11_to_close(display, *window, pid).is_some()
+            }
+            Some(FrontWindow::Session {
+                account,
+                session,
+                class,
+            }) => {
+                let ask = Ask {
+                    pid,
+                    process: process.clone(),
+                    class: class.clone(),
+                    until,
+                };
+                let mut sessions = self.0.lock().expect("session reports lock");
+                sessions.asks.insert((*account, session.clone()), ask);
+                true
+            }
+            None => false,
         }
     }
 
@@ -122,8 +214,8 @@ impl SessionReports {
     }
 
     fn arrived(&self, account: u32, session: &str, now: Instant) -> Option<Arrived> {
-        let reports = self.0.lock().expect("session reports lock");
-        let report = reports.get(&(account, session.to_owned()))?;
+        let sessions = self.0.lock().expect("session reports lock");
+        let report = sessions.reports.get(&(account, session.to_owned()))?;
         let recent = now.saturating_duration_since(report.at) <= SESSION_REPORT_MAX_AGE;
         recent.then(|| report.clone())
     }
@@ -208,7 +300,7 @@ pub fn sample_foreground(
     let about = xprop(&["-id", &window, "_NET_WM_PID", "WM_CLASS"])?;
     let owner = window_owner(display, &window);
     let said = || about.lines().find_map(parse_window_pid);
-    let process = FrontProcess::open(owner.or_else(said)?)?;
+    let mut process = FrontProcess::open(owner.or_else(said)?)?;
     if owner.is_none() && process.account != account {
         // Only the window says that this process is its own, and it cannot be.
         return None;
@@ -219,6 +311,10 @@ pub fn sample_foreground(
         idle: false,
         utc_offset_min,
     };
+    process.window = window_number(&window).map(|window| FrontWindow::X11 {
+        display: display.to_owned(),
+        window,
+    });
     Some((sample, owner.map(|_| process)))
 }
 
@@ -265,7 +361,9 @@ pub fn local_utc_offset() -> Option<i32> {
 }
 
 #[cfg(target_os = "linux")]
-use crate::x_server::{time_since_input, window_owner};
+use crate::x_server::{
+    ask_to_close as ask_x11_to_close, time_since_input, window_number, window_owner,
+};
 
 #[cfg(not(target_os = "linux"))]
 const fn time_since_input(_display: &str) -> Option<Duration> {
@@ -274,6 +372,16 @@ const fn time_since_input(_display: &str) -> Option<Duration> {
 
 #[cfg(not(target_os = "linux"))]
 const fn window_owner(_display: &str, _window: &str) -> Option<u32> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn window_number(_window: &str) -> Option<u32> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn ask_x11_to_close(_display: &str, _window: u32, _owner: u32) -> Option<()> {
     None
 }
 
@@ -497,6 +605,51 @@ mod tests {
         assert_eq!(sample(account), expected(None, None, true));
         note(SessionFront::Unknown);
         assert_eq!(sample(account), None);
+    }
+
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_session_is_told_once_to_close_the_window_that_was_meant() {
+        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let (pid, own) = (child.id(), std::process::id());
+        let reports = SessionReports::default();
+        let start = Instant::now();
+        let report = |account, session: &str, front: SessionFront, secs| {
+            let session = session.to_owned();
+            let report = SessionReport { session, front };
+            reports.note(account, None, report, start + Duration::from_secs(secs))
+        };
+        let window = |pid, class: &str| SessionFront::Window {
+            pid,
+            class: Some(class.to_owned()),
+        };
+        let ask = |pid| {
+            let mut process = FrontProcess::open(pid).expect("it runs");
+            process.window = Some(FrontWindow::Session {
+                account: 1000,
+                session: "1".to_owned(),
+                class: Some("game".to_owned()),
+            });
+            assert!(reports.ask_to_close(&process, pid, start + Duration::from_secs(10)));
+        };
+        assert!(!report(1000, "1", window(pid, "game"), 0), "nobody asked");
+        ask(pid);
+        assert!(!report(1001, "1", window(pid, "game"), 1));
+        assert!(!report(1000, "2", window(pid, "game"), 1));
+        assert!(!report(1000, "1", window(own, "game"), 1));
+        assert!(!report(1000, "1", window(pid, "editor"), 1));
+        assert!(!report(1000, "1", SessionFront::Idle, 1));
+        assert!(report(1000, "1", window(pid, "game"), 9));
+        assert!(!report(1000, "1", window(pid, "game"), 9), "once only");
+        ask(pid);
+        assert!(!report(1000, "1", window(pid, "game"), 10), "too late");
+        ask(pid);
+        child.kill().expect("our own process");
+        child.wait().expect("it ends");
+        assert!(!report(1000, "1", window(pid, "game"), 1), "it has ended");
+
+        let unknown = FrontProcess::open(own).expect("it runs");
+        assert!(!reports.ask_to_close(&unknown, own, start), "no window");
     }
 
     #[test]

@@ -4,10 +4,16 @@
 //! denied already. One that ran before goes on, and is reported as not enforced ([`crate::limit_watch`]), because
 //! closing it could lose work.
 //!
+//! Before a process is ended, its window is asked to close, as if the user had closed it ([`CloseJob::ask_window`]). That
+//! is a kindness, so that the program can ask about unsaved work. Whether it helps or not, [`TIME_TO_CLOSE`] later the
+//! daemon decides again and gives the order. If only the window belongs to the app, and the process may serve others,
+//! the window is asked and the process stays.
+//!
 //! Times are hundredths of a second since the computer started, with the time that it was asleep. The kernel gives the
 //! start of a process in them, and no change of the date moves them.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::time::{Duration, Instant};
 
 use vigil_core::{
     AppCategory, AppId, AppLimit, AppsConfig, CloseOrder, CloserAnswer, Decision, DecisionReason,
@@ -15,6 +21,10 @@ use vigil_core::{
 };
 
 use crate::held_process::FrontProcess;
+use crate::usage::SessionReports;
+
+/// How long an app that was asked to close has for it. A Wayland session hears of it within half of that.
+pub const TIME_TO_CLOSE: Duration = Duration::from_secs(10);
 
 const SECOND: u64 = 100;
 
@@ -54,6 +64,25 @@ pub struct CloseJob {
     pub app: AppId,
     /// The ID of the limit or curfew, as the ally wrote it.
     pub limit_id: String,
+    /// Whether only the window belongs to the app. The process stays then.
+    pub only_window: bool,
+    /// Whether to ask the window before the order.
+    pub asks_first: bool,
+}
+
+impl CloseJob {
+    /// Ask the window to close within [`TIME_TO_CLOSE`]. Returns whether there was a way to ask it. This blocks.
+    #[must_use]
+    pub fn ask_window(&self, sessions: &SessionReports) -> bool {
+        let until = Instant::now() + TIME_TO_CLOSE;
+        sessions.ask_to_close(&self.process, self.order.pid, until)
+    }
+
+    /// Whether the process has ended.
+    #[must_use]
+    pub fn has_ended(&self) -> bool {
+        self.process.has_ended()
+    }
 }
 
 /// What denies the app in front.
@@ -71,6 +100,8 @@ pub struct Denied<'a> {
     pub limit_id: &'a str,
     /// The apps and limits of the policy.
     pub apps: &'a AppsConfig,
+    /// Whether the helper that ends programs works. Without it no window is asked either.
+    pub can_close: bool,
 }
 
 /// What follows from a denial.
@@ -123,10 +154,12 @@ pub struct AppClosing {
     seen_in_front: BTreeMap<String, (AppCategory, u64)>,
     /// The processes that were in front, by number, start and app, and when each last was.
     known: BTreeMap<(u32, u64, String), u64>,
-    /// A process that opened although the opens were used up or in the cool-down. Those are not looked at again while
-    /// it runs.
-    opened_denied: Option<CloseOrder>,
+    /// A process that opened as this app although the opens were used up or in the cool-down. Those are not looked at
+    /// again while it runs.
+    opened_denied: Option<(CloseOrder, AppId)>,
     next: Option<CloseJob>,
+    /// The last job for a window only, once its time to close is over.
+    asked: Option<CloseJob>,
     /// The last process that the helper did not end, and until when it is left alone.
     left_alone: Option<(CloseOrder, u64)>,
     /// The last process that had another name than in the order, and how often in a row.
@@ -206,12 +239,18 @@ impl AppClosing {
     #[must_use]
     pub fn opened_denied(&self, front: &FrontProcess) -> bool {
         let order = front.order.as_ref().zip(self.opened_denied.as_ref());
-        order.is_some_and(|(order, opened)| is_same_process(order, opened))
+        order.is_some_and(|(order, (opened, _))| is_same_process(order, opened))
     }
 
-    /// The process that [`Self::opened_denied`] is about may run now, so from here on it is one that ran before.
-    pub fn let_go(&mut self) {
-        self.opened_denied = None;
+    /// The process that [`Self::opened_denied`] is about may run as `app` now, so from here on it is one that ran before.
+    pub fn let_go(&mut self, app: &AppId) {
+        self.opened_denied.take_if(|(_, opened)| opened == app);
+        self.forget_asked(app);
+    }
+
+    /// `app` may run now, so its window need not close any more.
+    pub fn forget_asked(&mut self, app: &AppId) {
+        self.asked.take_if(|job| job.app == *app);
     }
 
     /// What to do about the process in front, which `denied` is about.
@@ -220,7 +259,7 @@ impl AppClosing {
             return Verdict::RanBefore;
         };
         if self.opened_denied(front) || self.opened_too_often_or_too_soon(&order, denied) {
-            self.opened_denied = Some(order.clone());
+            self.opened_denied = Some((order.clone(), denied.app.clone()));
         } else if self
             .denied_since(denied.app, denied.category)
             .is_none_or(|since| order.start_time <= since)
@@ -238,16 +277,26 @@ impl AppClosing {
         if is_left_alone || front.has_ended() {
             return Verdict::Wait;
         }
-        if !denied.by_name || front.is_above_reader {
+        let stays_open =
+            |job: &CloseJob| is_same_process(&job.order, &order) && job.app == *denied.app;
+        if front.is_above_reader
+            || vigil_core::is_never_closed(&front.name)
+            || (!denied.by_name
+                && (!denied.can_close || self.asked.as_ref().is_some_and(stays_open)))
+        {
             return Verdict::Refused;
         }
         let key = (denied.limit_id.to_owned(), denied.app.as_str().to_owned());
+        let changed = self.changed.as_ref();
+        let has_changed = changed.is_some_and(|(before, _)| is_same_process(before, &order));
         let is_back = self.recent_closes(&key, now) >= MOST_CLOSES;
         self.next = Some(CloseJob {
             process: front.clone(),
             order,
             app: denied.app.clone(),
             limit_id: denied.limit_id.to_owned(),
+            only_window: !denied.by_name,
+            asks_first: denied.can_close && !has_changed,
         });
         if !is_back {
             self.back_too_often.remove(&key);
@@ -260,6 +309,30 @@ impl AppClosing {
     /// The process that the last look found to close. Whoever takes it has to give the order.
     pub const fn take_job(&mut self) -> Option<CloseJob> {
         self.next.take()
+    }
+
+    /// The window of `job`, whose process stays, has had its time to close. The next look shows whether it did.
+    pub fn note_window_asked(&mut self, job: CloseJob) {
+        self.asked = Some(job);
+    }
+
+    /// Take the job for a window if this look shows that it is not in front any more. `front` is what is in front instead.
+    /// Coming back counts against it as with an app that was closed.
+    pub fn take_closed_window(
+        &mut self,
+        front: Option<(&FrontProcess, &AppId)>,
+    ) -> Option<CloseJob> {
+        let now = self.looked_at?;
+        let is_there = |job: &mut CloseJob| {
+            front.is_some_and(|(front, app)| {
+                let order = front.order.as_ref();
+                *app == job.app && order.is_none_or(|order| is_same_process(order, &job.order))
+            })
+        };
+        let job = self.asked.take_if(|job| !is_there(job))?;
+        let key = (job.limit_id.clone(), job.app.as_str().to_owned());
+        self.closes.entry(key).or_default().push(now);
+        Some(job)
     }
 
     /// Note at `now` what the helper answered to the order of `job`, or why it did not.
@@ -506,6 +579,7 @@ mod tests {
             decision: &denial("games", kind),
             limit_id: "games",
             apps: &rules(),
+            can_close: true,
         };
         closing.judge(front, &denied)
     }
@@ -588,6 +662,7 @@ mod tests {
                 decision: &decision,
                 limit_id: "web",
                 apps: &apps,
+                can_close: true,
             };
             closing.judge(&program.started_at(start), &denied)
         };
@@ -599,6 +674,86 @@ mod tests {
         look(&mut closing, 5_500, &[], &[]);
         assert_eq!(judge(&mut closing, 3_000), Verdict::FirstInFront);
         assert_eq!(judge(&mut closing, 5_600), Verdict::Close);
+    }
+
+    #[test]
+    fn a_window_whose_process_stays_is_asked_and_then_looked_for() {
+        let mut closing = AppClosing::default();
+        let (mut runtime, other) = (Program::start(), Program::start());
+        look(&mut closing, 10_000, &[GAME]);
+        look(&mut closing, 11_500, &[GAME]);
+        let front = runtime.started_at(10_500);
+        let other = other.started_at(500);
+        let (game, editor) = (app(GAME), app("editor"));
+        let kind = LimitKind::DailyBudget;
+        let judge = |closing: &mut AppClosing| judge_as(closing, &front, kind, false);
+        for time in 1..=MOST_CLOSES + 1 {
+            let expected = if time > MOST_CLOSES {
+                Verdict::CloseAgain
+            } else {
+                Verdict::Close
+            };
+            assert_eq!(judge(&mut closing), expected, "{time}");
+            let job = closing.take_job().expect("a job");
+            assert!(job.only_window && job.asks_first);
+            closing.note_window_asked(job);
+            let still_there = Some((&front, &game));
+            assert!(closing.take_closed_window(still_there).is_none());
+            assert_eq!(judge(&mut closing), Verdict::Refused, "it stays open");
+            assert!(closing.take_job().is_none(), "never twice for one window");
+            // The same process, but not this window, or another process.
+            let instead = [(&front, &editor), (&other, &game)][time % 2];
+            assert!(closing.take_closed_window(Some(instead)).is_some());
+            assert!(closing.take_closed_window(None).is_none(), "said once");
+        }
+        judge(&mut closing);
+        closing.note_window_asked(closing.next.clone().expect("a job"));
+        runtime.end();
+        assert!(closing.take_closed_window(None).is_some());
+    }
+
+    #[test]
+    fn whatever_must_not_be_closed_is_not_asked_either() {
+        let mut closing = AppClosing::default();
+        let program = Program::start();
+        look(&mut closing, 10_000, &[GAME]);
+        look(&mut closing, 11_500, &[GAME]);
+        let denied = Denied {
+            app: &app(GAME),
+            category: PLAIN,
+            by_name: true,
+            decision: &denial("games", LimitKind::DailyBudget),
+            limit_id: "games",
+            apps: &rules(),
+            can_close: true,
+        };
+        let front = program.started_at(10_500);
+        let mut desktop = front.clone();
+        desktop.is_above_reader = true;
+        let mut terminal = front.clone();
+        "foot".clone_into(&mut terminal.name);
+        for by_name in [true, false] {
+            for front in [&desktop, &terminal] {
+                let denied = Denied { by_name, ..denied };
+                assert_eq!(closing.judge(front, &denied), Verdict::Refused);
+                assert!(closing.take_job().is_none());
+            }
+        }
+        // Without the helper nothing is asked. The order still goes out, and its failure is reported.
+        let can_close = false;
+        let of_window = Denied {
+            by_name: false,
+            can_close,
+            ..denied
+        };
+        assert_eq!(closing.judge(&front, &of_window), Verdict::Refused);
+        assert!(closing.take_job().is_none());
+        let denied = Denied {
+            can_close,
+            ..denied
+        };
+        assert_eq!(closing.judge(&front, &denied), Verdict::Close);
+        assert!(!closing.take_job().expect("a job").asks_first);
     }
 
     #[test]
@@ -623,7 +778,9 @@ mod tests {
             look(&mut closing, 16_000, &[]);
             assert!(closing.opened_denied(&opened_again));
             assert_eq!(judge(&mut closing, &opened_again, kind), Verdict::Close);
-            closing.let_go();
+            closing.let_go(&app("editor"));
+            assert!(closing.opened_denied(&opened_again), "not as this app");
+            closing.let_go(&app(GAME));
             assert_eq!(judge(&mut closing, &opened_again, kind), Verdict::RanBefore);
         }
     }
@@ -760,7 +917,9 @@ mod tests {
         let front = program.started_at(10_100);
         let kind = LimitKind::DailyBudget;
         let by_window_only = judge_as(&mut closing, &front, kind, false);
-        assert_eq!(by_window_only, Verdict::Refused);
+        assert_eq!(by_window_only, Verdict::Close);
+        let job = closing.take_job().expect("a job");
+        assert!(job.only_window, "the process gets no order");
         let mut desktop = front.clone();
         desktop.is_above_reader = true;
         assert_eq!(judge(&mut closing, &desktop, kind), Verdict::Refused);

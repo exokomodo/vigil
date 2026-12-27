@@ -275,7 +275,10 @@ cp /bin/bash "${work}/bin/quiet-editor"
 as_person=(setpriv --reuid 65534 --regid 65534 --clear-groups)
 in_front() { echo "$1" >"${work}/front"; }
 in_front ""
-"${as_person[@]}" node "${work}/session.mjs" report "${work}/run/foreground.sock" "${work}/front" &
+touch "${work}/asked.log"
+chmod 666 "${work}/asked.log"
+"${as_person[@]}" node "${work}/session.mjs" report "${work}/run/foreground.sock" "${work}/front" "${work}/asked.log" \
+  "${work}/obeys" &
 is_running() { [[ $(cut -d " " -f 3 "/proc/$1/stat" 2>/dev/null) == [^Z] ]]; }
 is_closed() { ! is_running "$1"; }
 "${as_person[@]}" quiet-editor "${work}/wait.bash" &
@@ -303,9 +306,21 @@ is_running "${editor}" || fail "another app was closed too"
 is_logged() { grep '"close"' orders.log; }
 wait_for "the helper wrote the order down" 10 is_logged
 [[ $(grep -c '"close"' orders.log) == 1 ]] || fail "there was not exactly one order: $(cat orders.log)"
+[[ $(cat asked.log) == "${game}" ]] || fail "its window was not asked to close just once: $(cat asked.log)"
 wait_for "the device still says that it enforces the limit" 5 enforced
+in_front "${editor}"
+sleep 25
+touch "${work}/obeys"
+"${as_person[@]}" quiet-game "${work}/wait.bash" &
+game=$!
+in_front "${game}"
+wait_for "the app closes itself when its window is asked to" 90 is_closed "${game}"
+sleep 12 # longer than a program has before the order
+[[ $(grep -c '"close"' orders.log) == 1 && $(tail -n 1 asked.log) == "${game}" ]] ||
+  fail "there was an order for an app that had closed: $(cat orders.log)"
+enforced >/dev/null || fail "the device no longer says that it enforces the limit"
 ! grep -E 'quiet-(game|editor)' daemon.log || fail "the log names an app"
-ok "there was one order, and the log names no app"
+ok "there was no order for it, and the log names no app"
 rm "${work}/bin/loginctl"
 
 step "Survive a killed daemon"

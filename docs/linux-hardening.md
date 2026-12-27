@@ -525,7 +525,7 @@ On Wayland the daemon cannot see which app is in front. On Hyprland, sway, KDE P
 
 On KDE Plasma the program loads a small script into the window manager, KWin. There is nothing to turn on. Nobody has tried the script or the GNOME extension on a real desktop yet, so check step 3 with care. The script ran against stand-ins only, and the extension also in GNOME Shell 48 in a container.
 
-The program sends the process and the class of the focused window, never its title. When it does not run, or the GNOME extension is off, the time is unknown, and the weekly report says for how long.
+The program sends the process and the class of the focused window, never its title. If [a strict limit denies that app](./architecture/platforms.md#closing-apps-on-linux), the daemon answers that its window shall close, and the program asks it to, as a click on the close button does. When it does not run, or the GNOME extension is off, the time is unknown, and the weekly report says for how long.
 
 On other Wayland desktops, and on Plasma 5, this does not work. There, only the time in a browser with the [connected extension](#exceptions-in-the-browser-extension) is known, by category and without the website. The user's own numbers and the reports both have it. All other time is unknown.
 
