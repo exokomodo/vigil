@@ -341,7 +341,9 @@ an hour, counted together over the console and all their devices. Each one alert
 the reason.
 
 The user reads the state of their latest 25 requests in the summary, each with its grant and
-[whether the device has it](#whether-the-device-has-the-grant). There is no other route for it.
+[whether the device has it](#whether-the-device-has-the-grant). There is no other route for it. If the ally approved
+another scope or a shorter time than was asked for, the console says what was approved. A scope that the server cannot
+read is shown as unknown.
 
 #### Suggesting what to block
 

@@ -226,6 +226,7 @@ async fn an_approval_for_less_than_was_asked_shows_what_it_allowed() {
         opened["granted"],
         json!({
             "scope": { "type": "allow_domain", "value": "example.com" },
+            "not_before": T0,
             "expires_at": T0 + 600,
             "fetched_at": null,
             "refused_at": null,

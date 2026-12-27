@@ -150,7 +150,7 @@ test("each request shows its state in words", () => {
 });
 
 test("an approval says whether the device has it, in words for the user", () => {
-  const granted = { scope: null, expires_at: NOW + 600, fetched_at: null, refused_at: null };
+  const granted = { scope: { type: "allow_domain", value: "forum.example.com" }, not_before: NOW - 3000, expires_at: NOW + 600, fetched_at: null, refused_at: null };
   const show = (changes, devices = [LAPTOP], request = {}) =>
     requestsHtml([{ ...REQUEST, status: "approved", granted: changes && { ...granted, ...changes }, ...request }], devices, NOW);
   assert.match(show({}), /badge-info">Not picked up yet<[^]*Approved until <time[^]*Your device has not picked this up yet, as far as Vigil knows[^]*keep it switched on[^]*Your device last checked in on/);
@@ -166,6 +166,41 @@ test("an approval says whether the device has it, in words for the user", () => 
   for (const status of ["pending", "denied"]) {
     assert.doesNotMatch(show(null, [LAPTOP], { status }), /your device/i);
   }
+});
+
+test("the user sees what was approved when it is not what they asked for", () => {
+  const show = (asked, scope, seconds = 3600) => {
+    const granted = { scope, not_before: NOW, expires_at: NOW + seconds, fetched_at: null, refused_at: null };
+    return requestsHtml([{ ...REQUEST, requested_scope: asked, status: "approved", granted }], [LAPTOP], NOW);
+  };
+  const domain = (value) => ({ type: "allow_domain", value });
+  const differs = /Your ally approved|unknown what your ally|cannot tell/;
+  const site = "domain:*.example.com";
+  for (const [asked, scope] of [
+    [site, domain("*.example.com")],
+    ["domain:example.com", domain("Example.com")],
+    ["allow_app:com.example.chat", { type: "allow_app", value: "com.example.chat" }],
+    ["pause_all", { type: "pause_filtering" }],
+  ]) {
+    assert.doesNotMatch(show(asked, scope), differs, asked);
+    assert.doesNotMatch(show(asked, scope, 7200), differs, asked);
+  }
+  assert.match(show(site, domain("example.com")), /less than you asked for: <strong>Allow example\.com \(only this name\)</);
+  assert.match(show(site, domain("*.forum.example.com")), /less than you asked for: <strong>Allow forum\.example\.com and everything under it</);
+  for (const [asked, scope] of [
+    ["domain:example.com", domain("*.example.com")],
+    [site, domain("notexample.com")],
+    ["pause_filtering", domain("example.com")],
+  ]) {
+    assert.match(show(asked, scope), /something else than you asked for: <strong>Allow /, asked);
+  }
+  assert.match(show("mystery", domain("example.com")), /cannot tell whether this is what you asked for[^]*Allow example\.com/);
+  assert.match(show(site, null), /unknown what your ally approved/);
+  const shorter = show(site, domain("*.example.com"), 1800);
+  assert.match(shorter, /shorter time than you asked for: <strong>30m</);
+  assert.doesNotMatch(shorter, /less than you asked|something else/);
+  assert.match(show(site, domain("example.com"), 1800), /less than[^]*shorter time/);
+  assert.doesNotMatch(show(site, domain("<img src=x>")), /<img/);
 });
 
 test("codes appear only in the details of a request", () => {

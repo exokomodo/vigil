@@ -24,6 +24,7 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 struct GrantedAccess {
     /// `None` if this server cannot read the stored scope.
     scope: Option<GrantScope>,
+    not_before: u64,
     expires_at: u64,
     /// When the device first fetched the grant. `None` means that this server has not seen it happen.
     fetched_at: Option<u64>,
@@ -36,6 +37,7 @@ impl From<StoredApproval> for GrantedAccess {
     fn from(stored: StoredApproval) -> Self {
         Self {
             scope: serde_json::from_str(&stored.scope_json).ok(),
+            not_before: stored.not_before,
             expires_at: stored.expires_at,
             fetched_at: stored.fetched_at,
             refused_at: stored.refused_at,

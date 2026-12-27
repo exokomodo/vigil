@@ -407,6 +407,7 @@ async fn the_user_sees_their_own_pickups_and_nobody_elses() {
         granted,
         json!({
             "scope": { "type": "allow_domain", "value": "example.com" },
+            "not_before": T0,
             "expires_at": T0 + GRANT_SECS,
             "fetched_at": null,
             "refused_at": null,

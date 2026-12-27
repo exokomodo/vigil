@@ -1,6 +1,10 @@
 // Says whether a device has the grant that approved a request. The server knows only what the device did with its own
 // signed requests, so a missing record is shown as "not yet" or as unknown, and never as done.
 import { escapeHtml, localTime, scopeWordsHtml, timeHtml } from "./readable.js";
+/** The scope as the functions that put it into words take it. */
+export function scopeCode({ type, value }) {
+    return value === undefined ? type : `${type}:${value}`;
+}
 const TONES = {
     refused: "badge-bad",
     fetched: "badge-ok",
@@ -59,7 +63,7 @@ export function runningApprovalsHtml(approvals, devices, nowSecs) {
         const { scope } = granted;
         const allowed = scope === null
             ? "<strong>It is unknown what was allowed</strong>"
-            : scopeWordsHtml(scope.value === undefined ? scope.type : `${scope.type}:${scope.value}`);
+            : scopeWordsHtml(scopeCode(scope));
         return `
       <div class="card-row">
         <div>
