@@ -10,7 +10,7 @@ use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{OfflineSecret, ServerKeypair};
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice};
+use vigil_server::db::{Database, DbError, NewDevice};
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -442,4 +442,17 @@ async fn the_cookie_alone_reads_no_user_record() {
         assert_eq!(status, StatusCode::UNAUTHORIZED, "{path}");
     }
     assert_eq!(h.state.db.list_audit_log(100).expect("audit").len(), 0);
+}
+
+#[test]
+fn a_sign_in_code_is_stored_only_while_its_moderator_may_act() {
+    let h = harness();
+    let db = &h.state.db;
+    let store = || db.create_user_login_code("code", SAM, ALLY, T0, T0 + 900);
+    db.assign_moderator(ALLY, SAM, "viewer", T0)
+        .expect("viewer");
+    assert!(matches!(store(), Err(DbError::IssuerMayNotAct)));
+    db.assign_moderator(ALLY, SAM, "primary", T0)
+        .expect("primary");
+    store().expect("stored now, so not before");
 }

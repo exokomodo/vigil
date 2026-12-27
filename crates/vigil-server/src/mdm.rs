@@ -201,6 +201,9 @@ fn find_linked_enrollment(
     Ok((enrollment, device.user_id))
 }
 
+/// Reason recorded when the moderator who issued an unused secret may not act for the device's user any more.
+const ISSUER_ROLE_ENDED: &str = "issuer_role_ended";
+
 /// Find the enrollment secret presented by an MDM request.
 ///
 /// Refusals are `403`. A device removes its own MDM profile when the server answers `401`, so a `401` here
@@ -266,9 +269,15 @@ fn ensure_mdm_signer(
     now: u64,
 ) -> Result<(), ApiError> {
     let pinned =
-        state
+        match state
             .db
-            .pin_mdm_signing_certificate(&secret.secret_hash, certificate_sha256, now)?;
+            .pin_mdm_signing_certificate(&secret.secret_hash, certificate_sha256, now)
+        {
+            Err(DbError::IssuerMayNotAct) => {
+                return Err(refuse_mdm_request(state, secret, ISSUER_ROLE_ENDED, now)?);
+            }
+            other => other?,
+        };
     if pinned == certificate_sha256 {
         note_contact(state, &secret.device_id, now)?;
         return Ok(());
@@ -313,7 +322,8 @@ fn audited_udid(udid: &str) -> Option<&str> {
 ///
 /// # Errors
 ///
-/// Returns [`ApiError`] if the enrollment secret is missing, invalid or bound to another UDID, the
+/// Returns [`ApiError`] if the enrollment secret is missing, invalid, bound to another UDID or not bound yet and
+/// issued by a moderator who may not act for the user, the
 /// `Mdm-Signature` is missing, invalid or made with another certificate than the one pinned to the secret, the
 /// XML plist is malformed or missing required keys, or DB operations fail.
 #[allow(clippy::too_many_lines)]
@@ -363,6 +373,9 @@ pub async fn mdm_checkin(
             {
                 Err(DbError::Conflict(_)) => {
                     return Err(refuse_mdm_request(&state, &secret, "udid_mismatch", now)?);
+                }
+                Err(DbError::IssuerMayNotAct) => {
+                    return Err(refuse_mdm_request(&state, &secret, ISSUER_ROLE_ENDED, now)?);
                 }
                 other => other?,
             };
