@@ -545,7 +545,7 @@ With a strict daily budget, blocked hours or a curfew, an app can be denied whil
 
 3. Sign in again. The desktop needs something that shows notifications. GNOME, KDE Plasma, Cinnamon and Xfce have it. On Hyprland and sway it is a program of its own, such as `mako` or `dunst`.
 
-The notice names the app and the seconds that are left. Each account sees only what is about its own session.
+The notice names the app and the seconds that are left. The same program shows a warning about five minutes before, if the time that is left is certain, and says when Vigil has closed an app. Each account sees only what is about its own session.
 
 ---
 

@@ -1223,6 +1223,7 @@ field VerifySummary.payload_sha256: String
 field VerifySummary.policy_id: String
 field VerifySummary.user_id: String
 field VersionComparison.device_ids: Vec<String>
+field Warned.rule: String
 field WebsiteSession.denied_by: Option<String>
 field WebsiteSession.overridden: BTreeSet<String>
 field WeeklyReview.from: String

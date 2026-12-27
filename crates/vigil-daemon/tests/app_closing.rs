@@ -29,6 +29,13 @@ const GAME: &str = "supertux";
 /// What the user sees without a notice.
 const NO_NOTICE: [u64; 0] = [];
 
+/// What the user hears before the last minute, and after an app was closed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Heard {
+    Ending(u64),
+    Closed,
+}
+
 /// The account that uses the computer.
 const PERSON: u32 = 1_000;
 
@@ -140,7 +147,12 @@ fn curfew() -> AppSchedule {
 
 /// As [`curfew`], but it begins a minute or two after `T0` and lasts six hours.
 fn curfew_that_begins() -> AppSchedule {
-    let minute = (T0 / 60 + 2) % (24 * 60);
+    curfew_after(2)
+}
+
+/// As [`curfew`], but it begins at the full minute `minutes` after that of `T0` and lasts six hours.
+fn curfew_after(minutes: u64) -> AppSchedule {
+    let minute = (T0 / 60 + minutes) % (24 * 60);
     AppSchedule {
         block_start_local: format!("{:02}:{:02}", minute / 60, minute % 60),
         block_end_local: format!("{:02}:{:02}", (minute / 60 + 6) % 24, minute % 60),
@@ -200,13 +212,56 @@ impl Device {
         let all = self.agent.notices();
         let own = notices_of(&all, PERSON, START + self.now * 100);
         assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
-        own.into_iter()
-            .map(|notice| {
-                let News::Closing { app, secs_left } = notice.news;
+        let closing = own.into_iter().filter_map(|notice| match notice.news {
+            News::Closing { app, secs_left } => {
                 assert_eq!(app.as_str(), GAME);
-                secs_left
-            })
-            .collect()
+                Some(secs_left)
+            }
+            News::Ending { .. } | News::Closed { .. } => None,
+        });
+        closing.collect()
+    }
+
+    /// What the user can see now besides the notices, with the seconds that a warning says are left.
+    fn news(&self) -> Vec<Heard> {
+        let all = self.agent.notices();
+        let own = notices_of(&all, PERSON, START + self.now * 100);
+        assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
+        let news = own.into_iter().filter_map(|notice| match notice.news {
+            News::Ending { app, secs_left } => Some((app, Heard::Ending(secs_left))),
+            News::Closed { app } => Some((app, Heard::Closed)),
+            News::Closing { .. } => None,
+        });
+        let news = news.map(|(app, heard)| {
+            assert_eq!(app.as_str(), GAME);
+            heard
+        });
+        news.collect()
+    }
+
+    /// The warnings that looks at `program` bring until `until`, each when it is new.
+    fn warnings_until(&mut self, until: u64, program: Option<&Program>) -> Vec<u64> {
+        let mut found = Vec::new();
+        let mut before = self.news().len();
+        while self.now < until {
+            self.look(program);
+            let news = self.news();
+            if let (true, Some(Heard::Ending(left))) = (news.len() > before, news.last()) {
+                found.push(*left);
+            }
+            before = news.len();
+        }
+        found
+    }
+
+    /// The moderator allows the game until `until`, in seconds after `T0`.
+    async fn allow_game(&mut self, until: u64) {
+        let scope = GrantScope::AllowApp(GAME.to_owned());
+        let mut grant = World::unsigned_grant(self.agent.device_id(), "grt_game", scope);
+        grant.expires_at = T0 + until;
+        let envelope = sign_grant(&grant, &self.world.moderator).expect("sign");
+        self.world.store_grant(grant, envelope);
+        self.beat().await;
     }
 
     async fn beat(&mut self) {
@@ -1247,4 +1302,146 @@ async fn an_app_that_is_only_denied_by_name_is_not_closed_and_counts_for_no_limi
     let (events, secs) = device.usage().await;
     assert_eq!(events, Vec::<String>::new());
     assert!(secs >= 7 * 15, "the time counts");
+}
+
+fn budget_of(minutes: u32) -> AppLimit {
+    AppLimit {
+        daily_budget_minutes: Some(minutes),
+        ..limit()
+    }
+}
+
+/// Seconds after `T0` at which [`curfew_after`] begins.
+const fn begins(minutes: u64) -> u64 {
+    minutes * 60 - T0 % 60
+}
+
+#[tokio::test]
+async fn the_user_hears_five_minutes_before_a_budget_is_used_up_and_only_once() {
+    let mut game = Program::start(GAME, 5);
+    let mut device = Device::with_notices(vec![budget_of(7)], Vec::new()).await;
+    assert_eq!(device.warnings_until(200, Some(&game)), [299]);
+    device.restart().await;
+    device.beat().await;
+    assert_eq!(device.warnings_until(300, Some(&game)), [0; 0]);
+    while device.notices().is_empty() {
+        assert!(device.now < 600, "no notice");
+        assert_eq!(device.news(), []);
+        device.look(Some(&game));
+    }
+    device.looks(4, Some(&game));
+    device.close(&mut game);
+    assert_eq!(device.news(), [Heard::Closed]);
+    device.looks(3, None);
+    assert_eq!(device.news(), [Heard::Closed]);
+    device.looks(2, None);
+    assert_eq!(device.news(), [], "a minute is enough");
+}
+
+#[tokio::test]
+async fn the_user_hears_before_a_curfew_begins_wherever_the_app_is() {
+    for is_in_front in [true, false] {
+        let game = Program::start(GAME, 5);
+        let mut device = Device::with_notices(Vec::new(), vec![curfew_after(9)]).await;
+        device.look(Some(&game));
+        let program = is_in_front.then_some(&game);
+        let warnings = device.warnings_until(begins(9) - 60, program);
+        assert_eq!(warnings.len(), 1, "{warnings:?}");
+        assert!((286..=300).contains(&warnings[0]), "{warnings:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_user_hears_before_a_grant_ends_that_lets_the_app_run() {
+    let mut game = Program::start(GAME, 5);
+    let mut device = with_a_notice_for(&game).await;
+    device.allow_game(900).await;
+    let warnings = device.warnings_until(900 - 60, Some(&game));
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!((286..=301).contains(&warnings[0]), "{warnings:?}");
+    // The trusted time of the device is a little behind that of the test.
+    while device.now <= 905 {
+        device.look(Some(&game));
+    }
+    device.close(&mut game);
+    assert_eq!(device.news(), [Heard::Closed]);
+}
+
+#[tokio::test]
+async fn a_warning_goes_away_when_the_app_may_run_on() {
+    let game = Program::start(GAME, 5);
+    let mut device = Device::with_notices(vec![budget_of(7)], Vec::new()).await;
+    while device.news().is_empty() {
+        assert!(device.now < 300, "no warning");
+        device.look(Some(&game));
+    }
+    device.allow_game(80_000).await;
+    device.look(Some(&game));
+    assert_eq!(device.news(), []);
+}
+
+#[tokio::test]
+async fn there_is_no_warning_if_the_time_that_is_left_is_not_certain() {
+    for case in ["not measured", "behind", "idle", "unknown", "not confirmed"] {
+        let game = Program::start(GAME, 5);
+        let rules = if ["idle", "unknown"].contains(&case) {
+            (Vec::new(), vec![curfew_after(9)])
+        } else {
+            (vec![budget_of(7)], Vec::new())
+        };
+        let mut device = Device::with_notices(rules.0, rules.1).await;
+        device.look(Some(&game));
+        for _ in 0..30 {
+            match case {
+                "not measured" if device.now < 90 => device.look_at_nothing(),
+                "not measured" => device.look(Some(&game)),
+                "behind" if device.now < 100 => device.look(Some(&game)),
+                "behind" => device.look(None),
+                "idle" => device.look_at_idle(),
+                "unknown" => device.look_at_nothing(),
+                _ => {
+                    if device.now < 30 {
+                        device.restart().await;
+                    }
+                    device.look(Some(&game));
+                }
+            }
+            assert_eq!(device.news(), [], "{case}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn there_is_no_warning_for_what_would_not_be_closed() {
+    let soft = AppLimit {
+        mode: LimitMode::Soft,
+        ..budget_of(7)
+    };
+    for (limit, is_set_up, helper) in [
+        (soft, true, Ok(())),
+        (budget_of(7), false, Ok(())),
+        (budget_of(7), true, Err(LimitProblemReason::HelperMissing)),
+    ] {
+        let game = Program::start(GAME, 5);
+        let mut device = Device::new(vec![limit], Vec::new()).await;
+        if is_set_up {
+            device.agent.give_notices();
+        }
+        device.agent.note_closer_test(helper);
+        for _ in 0..24 {
+            device.look(Some(&game));
+            assert_eq!(device.news(), []);
+        }
+    }
+}
+
+#[tokio::test]
+async fn the_user_hears_that_an_app_was_closed_which_was_opened_while_denied() {
+    let mut device = Device::with_notices(Vec::new(), vec![curfew()]).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    assert_eq!(device.news(), []);
+    device.close(&mut game);
+    assert_eq!(device.news(), [Heard::Closed]);
 }

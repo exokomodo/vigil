@@ -149,7 +149,7 @@ impl Moment {
     }
 
     /// The offset, if it is one that exists.
-    fn offset(self) -> Option<i32> {
+    pub(crate) fn offset(self) -> Option<i32> {
         self.utc_offset_min
             .filter(|min| (-720..=LATEST_OFFSET_MIN).contains(min) && min % 15 == 0)
     }
@@ -489,6 +489,12 @@ impl AppLimitTracker {
             Some(day) if day == today => Some(self.today.counted_secs(limit)),
             _ => at.confirmed.then_some(0),
         }
+    }
+
+    /// What an app that runs has used of `limit`, or `None` if the local day is unknown.
+    #[must_use]
+    pub fn usage_while_running(&self, limit: &AppLimit, at: Moment) -> Option<LimitUsage> {
+        self.today.usage(limit, at, Check::Running)
     }
 
     /// Seconds of the day in a browser that nobody could name and that may be the one that `limit` names. Nothing

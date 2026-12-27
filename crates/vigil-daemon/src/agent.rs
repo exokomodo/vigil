@@ -21,18 +21,18 @@ use uuid::Uuid;
 use vigil_core::usage::{MAX_USAGE_AGE_DAYS, local_day};
 use vigil_core::usage_collect::{categorize_app, identify_app};
 use vigil_core::{
-    Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppsConfig, BrowserProblem,
-    CategoryReport, Challenge, ClockHealth, CloserAnswer, ContentAnalysisState, CryptoError,
-    Decision, DecisionReason, DeviceClock, DeviceKeypair, EnrollmentAnswer, EnrollmentError,
-    EnrollmentRequest, GrantRefusal, GrantScope, GrantUse, GrantUses, HealthFlags,
-    HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitProblemReason, ModeratorPublicKey,
-    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
-    PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
-    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
-    UnlockGrant, UsageAggregator, UsageReport, UseReports, VerifiedHeartbeatAnswer, VerifiedPolicy,
-    check_device_grant, check_release_holders, device_short_id, heartbeat_may_be_recorded,
-    records_use, sign_device_request, sign_heartbeat, verify_heartbeat_answer, verify_policy,
-    verify_policy_with_unlisted_sites,
+    Anchored, AnswerRecord, AnswerTaken, AppCategory, AppId, AppLimit, AppTimeLeft, AppsConfig,
+    BrowserProblem, CategoryReport, Challenge, ClockHealth, CloserAnswer, ContentAnalysisState,
+    CryptoError, Decision, DecisionReason, DeviceClock, DeviceKeypair, EnrollmentAnswer,
+    EnrollmentError, EnrollmentRequest, GrantRefusal, GrantScope, GrantUse, GrantUses, HealthFlags,
+    HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitKind, LimitProblemReason,
+    ModeratorPublicKey, OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle,
+    PolicyEvaluator, PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders,
+    ServerPublicKey, SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent,
+    TelemetrySeverity, UnlockGrant, UsageAggregator, UsageReport, UseReports,
+    VerifiedHeartbeatAnswer, VerifiedPolicy, check_device_grant, check_release_holders,
+    device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
+    verify_heartbeat_answer, verify_policy, verify_policy_with_unlisted_sites,
 };
 
 use crate::ally_requests::AllyRequests;
@@ -59,6 +59,7 @@ use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
 use crate::usage_today::{BudgetToday, MAX_UNSAVED_SECS, UsageDay, UsageToday};
+use crate::warnings::{Ending, Warned, Warnings};
 
 /// How long looks at the foreground that found nothing to save may go without a save.
 const QUIET_SAVE_SECS: u64 = 5 * 60;
@@ -425,6 +426,8 @@ pub struct DaemonAgent {
     closing: AppClosing,
     /// Whether a way to show notices was set up.
     gives_notice: bool,
+    /// What the user hears before the last minute of an app, and after it was closed.
+    warnings: Warnings,
     /// The look at the screen that the next sample belongs to.
     look: Option<Look>,
     /// Whether the server's last answer said that it reads reports about that.
@@ -568,6 +571,7 @@ impl DaemonAgent {
         agent.limit_watch.start(agent.usage_sampled_at);
         agent.closing = AppClosing::with_notices(state.notices);
         agent.ally_requests = state.ally_requests;
+        agent.warnings = Warnings::new(state.warned);
         agent.released = released;
         agent.release_not_counted = state.release_not_counted;
         if released {
@@ -835,6 +839,7 @@ impl DaemonAgent {
             limit_watch,
             closing: AppClosing::default(),
             gives_notice: false,
+            warnings: Warnings::default(),
             look: None,
             server_reads_limits: false,
             journal: None,
@@ -1088,6 +1093,7 @@ impl DaemonAgent {
         state.limit_watch.clone_from(&self.limit_watch);
         state.notices.clone_from(self.closing.notices());
         state.ally_requests.clone_from(&self.ally_requests);
+        state.warned.clone_from(self.warnings.given());
         state.released = self.released;
         state.release_not_counted = self.release_not_counted;
         state.stopped_cleanly = stopped_cleanly;
@@ -1212,7 +1218,10 @@ impl DaemonAgent {
         if self.released || self.unenrolled {
             return Vec::new();
         }
-        self.closing.notices().to_show()
+        let notices = self.closing.notices();
+        let mut all = notices.to_show();
+        all.extend(self.warnings.to_show(notices.account_in_front()));
+        all
     }
 
     /// How long after `uptime`, on the clock of [`Look`], the next notice will be over.
@@ -1280,6 +1289,7 @@ impl DaemonAgent {
             Outcome::Closed { is_enforced } => {
                 self.app_limits.closed(&job.app);
                 self.usage_unsaved = true;
+                self.tell_closed(job, uptime);
                 if is_enforced {
                     self.limit_watch.note_enforced(&job.limit_id);
                 }
@@ -1290,6 +1300,13 @@ impl DaemonAgent {
                 self.limit_watch.note_failed(&job.limit_id, problem);
                 false
             }
+        }
+    }
+
+    /// Tell whoever used the app of `job` that it was closed at `uptime`, on the clock of [`Look`].
+    fn tell_closed(&mut self, job: &CloseJob, uptime: u64) {
+        if let Some(account) = job.account().filter(|_| self.gives_notice) {
+            self.warnings.note_closed(&job.app, account, uptime);
         }
     }
 
@@ -1418,6 +1435,7 @@ impl DaemonAgent {
         }
         let Some(sample) = sample else {
             self.count_without_sample(browsing, utc_offset_min, elapsed, wall_unix_ts);
+            self.warnings.take_back();
             if utc_offset_min.is_some() {
                 let (evaluator, single_use) = self.app_evaluators();
                 let at = self.moment_of_look(utc_offset_min, monotonic_secs, wall_unix_ts);
@@ -1571,23 +1589,27 @@ impl DaemonAgent {
         // they may still be at yesterday.
         let same_day = local_day(at.clock.trusted_now(), offset) == local_day(wall_unix_ts, offset);
         let limits = self.active_policy.iter().flat_map(|p| &p.apps.limits);
-        let budgets = limits.filter_map(|limit| {
-            let budget_secs = u64::from(limit.daily_budget_minutes?) * 60;
-            let counted = self.app_limits.used_on_day(limit, at);
-            Some(BudgetToday::new(
-                limit.id.clone(),
-                budget_secs,
-                counted.filter(|_| same_day),
-                self.usage_day.not_measured_secs() + self.app_limits.uncounted_browser_secs(limit),
-                self.usage_day.foreground_read(),
-            ))
-        });
+        let budgets = limits.filter_map(|limit| self.budget_today(limit, same_day, at));
         Some(UsageToday {
             budgets: budgets.collect(),
             firewall_enforced: self.last_firewall_check(),
             last_heartbeat_ack_at: self.last_heartbeat_ack_at,
             ..self.usage_day.totals(wall_unix_ts, offset)
         })
+    }
+
+    /// What is known of the daily budget of `limit`, if it has one. `same_day` is whether the limits are at the day that
+    /// the usage is counted for.
+    fn budget_today(&self, limit: &AppLimit, same_day: bool, at: Moment) -> Option<BudgetToday> {
+        let budget_secs = u64::from(limit.daily_budget_minutes?) * 60;
+        let counted = self.app_limits.used_on_day(limit, at);
+        Some(BudgetToday::new(
+            limit.id.clone(),
+            budget_secs,
+            counted.filter(|_| same_day),
+            self.usage_day.not_measured_secs() + self.app_limits.uncounted_browser_secs(limit),
+            self.usage_day.foreground_read(),
+        ))
     }
 
     /// Tell the app limits what `sample` found after `elapsed_secs`, and find out whether that has to be closed. `front`
@@ -1613,6 +1635,9 @@ impl DaemonAgent {
                 .take_closed_window(in_front.map(|(app, (front, _))| (front, app)))
         {
             self.app_limits.closed(&job.app);
+            if let Some(uptime) = self.closing.looked_at() {
+                self.tell_closed(&job, uptime);
+            }
         }
         self.app_limits
             .set_with_notice(self.closing.apps_with_notice());
@@ -1658,6 +1683,12 @@ impl DaemonAgent {
         self.limit_watch
             .note_denied(ran_on.iter().map(String::as_str));
         self.follow_notices(&evaluator, &single_use, in_front, !sample.idle, at);
+        self.follow_warnings(
+            in_front.filter(|_| is_certain),
+            is_certain,
+            at,
+            wall_unix_ts,
+        );
 
         let Some((app, front)) = in_front else {
             return;
@@ -1711,6 +1742,104 @@ impl DaemonAgent {
             .follow_notices(front, can_close, is_in_use, denied_by);
         // A notice that was given has to outlive the daemon.
         self.usage_unsaved |= self.closing.take_unsaved();
+    }
+
+    /// Warn about the apps that run and will be closed in some minutes. `is_certain` is whether the user is there and
+    /// this look could tell what is in front. If anything else that the time depends on is not certain, this says nothing.
+    fn follow_warnings(
+        &mut self,
+        in_front: Option<(&AppId, (&FrontProcess, bool))>,
+        is_certain: bool,
+        at: Moment,
+        wall_unix_ts: u64,
+    ) {
+        let is_certain = is_certain
+            && self.gives_notice
+            && self.limit_watch.helper_works()
+            && at.confirmed
+            && matches!(at.clock, ClockHealth::Verified { .. });
+        let account = self.closing.notices().account_in_front();
+        let (Some(now), Some(offset), Some(account), Some(policy), true) = (
+            self.closing.looked_at(),
+            at.offset(),
+            account,
+            self.active_policy.as_ref(),
+            is_certain,
+        ) else {
+            self.warnings.take_back();
+            return;
+        };
+        let trusted_now = at.clock.trusted_now();
+        let today = local_day(trusted_now, offset);
+        let same_day = today == local_day(wall_unix_ts, offset);
+        let mut policy = policy.clone();
+        // Nothing closes an app for that, so it ends no time.
+        policy.apps.deny.clear();
+        let evaluator = PolicyEvaluator::new(policy).with_grants(self.active_grants.clone());
+        let uses = self.dns_proxy.grant_ledger().uses().borrow().clone();
+
+        let front = in_front.map(|(_, (front, _))| front);
+        let behind = self.closing.notices().running_behind(front);
+        let in_front = in_front.map(|(app, _)| app);
+        let can_be_closed = front.is_some_and(|front| {
+            !front.is_above_reader
+                && !vigil_core::is_never_closed(&front.name)
+                && !self.closing.opened_denied(front)
+        });
+        let behind = behind.iter().filter(|app| Some(*app) != in_front);
+        let apps = in_front.filter(|_| can_be_closed).into_iter().chain(behind);
+        let endings = apps.filter_map(|app| {
+            let categories = [categorize_app(app).0.as_str()];
+            let usage = |limit: &AppLimit| self.app_limits.usage_while_running(limit, at);
+            let left = evaluator.app_time_left(
+                app.as_str(),
+                &categories,
+                at.clock,
+                Some(offset),
+                &uses,
+                usage,
+            );
+            let AppTimeLeft::Until {
+                ends_at,
+                reason,
+                grant_id,
+            } = left
+            else {
+                return None;
+            };
+            if let DecisionReason::LimitReached { limit_id, kind } = &reason
+                && *kind == LimitKind::DailyBudget
+            {
+                let mut limits = evaluator.policy().apps.limits.iter();
+                let limit = limits.find(|limit| limit.id == *limit_id)?;
+                let budget = self.budget_today(limit, same_day, at)?;
+                let is_used_up = budget.used_secs? >= budget.budget_secs;
+                // Only the app in front uses it up.
+                if !is_used_up && Some(app) != in_front {
+                    return None;
+                }
+            }
+            let rule = match (grant_id, reason) {
+                (Some(grant_id), _) => format!("{grant_id}:grant"),
+                (None, DecisionReason::LimitReached { limit_id, .. }) => limit_id,
+                (None, DecisionReason::ScheduleCurfew { schedule_id }) => {
+                    format!("{schedule_id}:curfew")
+                }
+                _ => return None,
+            };
+            Some(Ending {
+                warned: Warned {
+                    day: local_day(ends_at, offset),
+                    app: app.clone(),
+                    rule,
+                },
+                account,
+                secs_left: ends_at.saturating_sub(trusted_now),
+            })
+        });
+        let endings: Vec<Ending> = endings.collect();
+        // A warning that was given has to outlive the daemon.
+        self.usage_unsaved |= self.warnings.follow(endings, today, now);
     }
 
     /// Why `app` may not go on, if it runs already, and the limit or curfew that says so. A grant whose use has not begun

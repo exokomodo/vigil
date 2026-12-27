@@ -21,6 +21,7 @@ use crate::limit_watch::LimitWatch;
 use crate::notices::Notices;
 use crate::outbox::Outbox;
 use crate::usage_today::UsageDay;
+use crate::warnings::Warned;
 
 /// Version of the file layout. A daemon refuses a file with a number it does not know, and says so apart
 /// when the file is from a newer daemon.
@@ -199,6 +200,9 @@ pub struct DaemonState {
     /// What the people here asked of their ally.
     #[serde(default)]
     pub ally_requests: AllyRequests,
+    /// The warnings of today that an app will be closed, so that none is repeated.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub warned: Vec<Warned>,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the server answered that the report of that release does not count.
@@ -252,6 +256,7 @@ impl DaemonState {
             limit_watch: LimitWatch::default(),
             notices: Notices::default(),
             ally_requests: AllyRequests::default(),
+            warned: Vec::new(),
             released: false,
             release_not_counted: false,
             stopped_cleanly: false,

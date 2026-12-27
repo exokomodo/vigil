@@ -329,7 +329,7 @@ notices_of() { setpriv --reuid "$1" --regid 65534 --clear-groups node "${work}/s
 "${as_person[@]}" quiet-reader "${work}/wait.bash" &
 reader=$!
 in_front "${reader}"
-has_notice() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closing" and .[0].app == "quiet-reader" and .[0].secs_left <= 60'; }
+has_notice() { notices_of 65534 | jq -e 'any(.[]; .kind == "closing" and .app == "quiet-reader" and .secs_left <= 60)'; }
 wait_for "the user gets a notice" 150 has_notice
 for other in 65533 0; do
   [[ $(notices_of "${other}") == "[]" ]] || fail "another account got the notice too"
@@ -341,7 +341,9 @@ sleep 25
 is_running "${reader}" || fail "the app was closed before its notice was over"
 wait_for "the app closes after its notice, behind another window" 90 is_closed "${reader}"
 is_running "${editor}" || fail "another app was closed too"
-[[ $(notices_of 65534) == "[]" ]] || fail "the notice is still there"
+is_told() { notices_of 65534 | jq -e 'length == 1 and .[0].kind == "closed" and .[0].app == "quiet-reader"'; }
+wait_for "the user hears that it was closed" 30 is_told
+[[ $(notices_of 65533) == "[]" ]] || fail "another account heard that an app was closed"
 two_orders() { [[ $(grep -c '"close"' orders.log) == 2 ]]; }
 wait_for "the helper wrote the order down" 10 two_orders
 wait_for "the device still says that it enforces the limits" 5 enforced
