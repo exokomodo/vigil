@@ -59,8 +59,18 @@ if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; the
     say "  systemctl daemon-reload && systemctl reenable $unit && systemctl restart $unit"
 fi
 
-# Whether something listens on 127.0.0.1:8080, as the kernel writes it.
-listens() { grep -q '^ *[0-9]*: 0100007F:1F90 00000000:0000 0A ' /proc/net/tcp; }
+# Whether the server's own process listens, at whatever address the settings name. 0A is the kernel's word for that, and
+# the socket's number is the sixth field after it. What cannot be read counts as not listening.
+listens() {
+    pid=$(systemctl show --property MainPID --value "$unit") || return 1
+    for fd in "/proc/${pid:-0}/fd/"*; do
+        socket=$(readlink "$fd") || continue
+        case $socket in "socket:["*) ;; *) continue ;; esac
+        socket=${socket#"socket:["}
+        ! grep -qsE "^ *[0-9]+: [^ ]+ [^ ]+ 0A +([^ ]+ +){5}${socket%]} " /proc/net/tcp /proc/net/tcp6 || return 0
+    done
+    return 1
+}
 
 running=
 if [ -d /run/systemd/system ] && [ -z "$overridden" ]; then
@@ -71,7 +81,7 @@ if [ -d /run/systemd/system ] && [ -z "$overridden" ]; then
     if systemctl --quiet is-enabled "$unit" || systemctl --quiet is-active "$unit"; then
         deb-systemd-invoke restart "$unit" || true
         # A server that refuses its database or its keys ends before it listens. On a slow computer, or with a large
-        # database to upgrade, that takes a while. The first seconds show whether something else has its port.
+        # database to upgrade, that takes a while.
         sleep 3
         seconds=57
         while systemctl --quiet is-active "$unit" && ! listens && [ "$seconds" -gt 0 ]; do

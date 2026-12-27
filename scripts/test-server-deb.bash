@@ -186,7 +186,7 @@ remove_without_purge() {
 }
 
 inside() {
-  local password pid token before kept count
+  local password pid token before kept count started
   finish() {
     local status=$?
     ((status == 0)) || journalctl --no-pager --lines 40 --unit "${unit}" --unit vigil-backup
@@ -326,7 +326,11 @@ inside() {
 ExecStart=
 ExecStart=/bin/sh -c 'sleep 8; exec /usr/bin/vigil-server --db ${db}'
 EOF
+  # Another program on its port is no answer.
+  systemd-run --quiet --unit other-program systemd-socket-activate --listen 127.0.0.1:8080 /bin/true
+  wait_for "another program has the port" 10 grep -q ' 0100007F:1F90 .* 0A ' /proc/net/tcp
   packages install /test/next.deb
+  systemctl stop other-program
   said "THE SERVER DOES NOT RUN"
   # Not a pipe: grep -q stops at the first match, and journalctl then fails while it still writes.
   grep -q "did not store its keys" <(journalctl --no-pager --unit "${unit}") || fail "it does not say why"
@@ -342,6 +346,18 @@ EOF
   [[ -n ${before} && -z $(comm -23 <(sort <<<"${before}") <(record "${db}" | sort)) ]] || fail "records of 0.2.0 were lost"
   [[ $(query "${db}" 'PRAGMA user_version') -gt 0 ]] || fail "the database was not upgraded"
   ok "the database is upgraded and has every record"
+
+  step "Upgrade a server that listens on another port"
+  packages remove vigil-server
+  sed -i '/^VIGIL_SERVER_OPTIONS=/s/"$/ --listen 127.0.0.1:8099"/' "${settings}/server.env"
+  packages install /test/first.deb
+  started=${SECONDS}
+  packages install /test/next.deb
+  # The package gives up after a minute.
+  ((SECONDS - started < 45)) || fail "the upgrade took $((SECONDS - started)) s"
+  ! grep -qE "DOES NOT RUN|does not answer" /test/output || fail "it does not notice that the server runs"
+  server=http://127.0.0.1:8099
+  wait_for "the server answers there, and the package did not wait in vain" 5 ready
 
   step "Look for people's data in the log"
   journalctl --no-pager --unit "${unit}" --unit vigil-backup >/test/journal
