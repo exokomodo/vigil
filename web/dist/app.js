@@ -14,7 +14,7 @@ import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
-import { looksLikeVigilKey } from "./key-text.js";
+import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
@@ -1016,6 +1016,11 @@ async function restoreUserView(requestedUser) {
 }
 async function handleUserLogin() {
     const codeEl = byId("user-login-code");
+    if (looksLikeVigilKey(codeEl.value)) {
+        codeEl.value = "";
+        setUserStatus("That is a signing key, not a sign-in code. It was not sent.", true);
+        return;
+    }
     try {
         const res = await apiFetch("/api/v1/user/login", {
             method: "POST",
@@ -1211,6 +1216,7 @@ window.addEventListener("DOMContentLoaded", () => {
             setViewStatus(view, notice);
         }
     }
+    keepKeysOut(loginEmail, loginPassword, () => setStatus("Your signing key was in the sign-in form. It was taken out and not sent. Use your email address and password.", true));
     void loadProfiles();
     // The dashboard and the summary use the plain words, so they come after them.
     const choicesLoaded = loadBlockChoices();

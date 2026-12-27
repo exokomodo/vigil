@@ -6,7 +6,7 @@ const CONSOLE_PAGE: &str = include_str!("../../../web/dist/index.html");
 
 fn offered_actions() -> Vec<&'static str> {
     let (_, form) = CONSOLE_PAGE
-        .split_once(r#"<select id="offline-action">"#)
+        .split_once(r#"<select id="offline-action" name="action">"#)
         .expect("offline action list");
     let (options, _) = form.split_once("</select>").expect("end of the list");
     options

@@ -161,6 +161,13 @@ test("an address gets a code, and only the right code starts the alerts", async 
   assert.match(wrong.said[0][0], /code is not right/);
 });
 
+test("a signing key is not sent as the code from the email", async () => {
+  const pasted = page({});
+  assert.equal(await confirmEmail("vigil_mod_v1_0123456789", pasted), false);
+  assert.deepEqual(pasted.calls, []);
+  assert.match(pasted.said[0][0], /signing key.*not sent/);
+});
+
 test("the page says whether the server can send email, and never guesses", async () => {
   assert.equal(await emailNote(page({ available: true })), null);
   assert.match(await emailNote(page({ available: false })), /not set up to send email/);

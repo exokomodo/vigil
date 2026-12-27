@@ -15,7 +15,7 @@ import { type CrossCheckFinding, evidenceLines, findingText, unavailableText } f
 import { type RunningApproval, runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
-import { looksLikeVigilKey } from "./key-text.js";
+import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { type ModeratorViews, recordViewText } from "./record-views.js";
 import { setupPublishRules } from "./publish-rules.js";
@@ -1394,6 +1394,11 @@ async function restoreUserView(requestedUser: string | null): Promise<void> {
 
 async function handleUserLogin(): Promise<void> {
   const codeEl = byId<HTMLInputElement>("user-login-code");
+  if (looksLikeVigilKey(codeEl.value)) {
+    codeEl.value = "";
+    setUserStatus("That is a signing key, not a sign-in code. It was not sent.", true);
+    return;
+  }
   try {
     const res = await apiFetch<{ token: string; user_id: string }>(
       "/api/v1/user/login",
@@ -1609,6 +1614,9 @@ window.addEventListener("DOMContentLoaded", () => {
       setViewStatus(view, notice);
     }
   }
+  keepKeysOut(loginEmail, loginPassword, () =>
+    setStatus("Your signing key was in the sign-in form. It was taken out and not sent. Use your email address and password.", true)
+  );
 
   void loadProfiles();
   // The dashboard and the summary use the plain words, so they come after them.

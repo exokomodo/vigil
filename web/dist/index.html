@@ -74,7 +74,7 @@
             <label>Device ID <input id="offline-device-id" name="device_id" type="text" autocomplete="off" required placeholder="dev_..." /></label>
             <label>Challenge <input id="offline-challenge" name="challenge" type="text" autocomplete="off" required placeholder="XXXX-XXXX-XXXX-XXXX-XXXX" /></label>
             <label>Action
-              <select id="offline-action">
+              <select id="offline-action" name="action">
                 <option value="captive_15m">Pause filtering for 15 minutes (Wi-Fi sign-in)</option>
                 <option value="pause_1h">Pause filtering for 1 hour</option>
                 <option value="pause_24h">Pause filtering for 24 hours</option>
@@ -97,19 +97,19 @@
           <h2>Daily Ally Check-In &amp; Encouragement</h2>
           <form id="mod-checkin-form" method="post" class="form-stack">
             <label>Protected User
-              <select id="mod-checkin-user" required>
+              <select id="mod-checkin-user" name="user" required>
                 <option value="">Sign in to load users…</option>
               </select>
             </label>
             <p id="mod-user-role" class="muted" hidden></p>
             <label>Tag
-              <select id="mod-checkin-mood">
+              <select id="mod-checkin-mood" name="mood">
                 <option value="note">Encouragement / Note</option>
                 <option value="strong">Celebrate Win (Strong)</option>
               </select>
             </label>
             <label>Note
-              <textarea id="mod-checkin-note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
+              <textarea id="mod-checkin-note" name="note" rows="3" required placeholder="Checking in — how is your week going?"></textarea>
             </label>
             <button id="mod-checkin-submit-btn" type="submit" class="btn btn-primary">Send Ally Note</button>
           </form>
@@ -132,7 +132,7 @@
         <p class="muted">This uses ntfy, a free app for notifications. The people who run the ntfy server can see what kind of alert was sent, when, and the IDs of the device and the person, but no names, sites or notes. If you choose everything, they can also read the weekly summary: hours by category, unusual days, limits reached, silent periods, pauses and findings. Matrix, Signal, webhooks and email from an account of your own are set up on the command line.</p>
         <form id="alerts-form" method="post" class="form-stack">
           <label>What to be told about
-            <select id="alerts-level">
+            <select id="alerts-level" name="min_severity">
               <option value="WARN">Problems only, without check-ins, access requests or the weekly summary</option>
               <option value="INFO">Everything, with difficult check-ins, access requests and the weekly summary</option>
             </select>
@@ -148,7 +148,7 @@
         <p id="alerts-email-unavailable" class="muted" hidden></p>
         <form id="alerts-email-form" method="post" class="form-stack">
           <label>What to be told about
-            <select id="alerts-email-level">
+            <select id="alerts-email-level" name="min_severity">
               <option value="WARN">Problems only, without check-ins, access requests or the weekly summary</option>
               <option value="INFO">Everything, with difficult check-ins, access requests and the weekly summary</option>
             </select>
@@ -198,7 +198,7 @@
         <p class="muted">This writes the settings with which the computer joins Vigil. It then trusts rules signed with your key and no other. The guide for Linux says how to install Vigil.</p>
         <form id="device-form" method="post" class="form-stack">
           <label>Whose computer
-            <select id="device-person" required>
+            <select id="device-person" name="person" required>
               <option value="">Sign in to load users…</option>
             </select>
           </label>
@@ -210,7 +210,7 @@
             <input id="device-own-key" name="public_key" type="text" autocomplete="off" spellcheck="false" required>
           </label>
           <label>Public keys of others who can help to release this computer, one on each line
-            <textarea id="device-other-keys" rows="3" autocomplete="off" spellcheck="false"></textarea>
+            <textarea id="device-other-keys" name="other_public_keys" rows="3" autocomplete="off" spellcheck="false"></textarea>
           </label>
           <p class="muted field-note">A release takes two people. Name at least two others, so that a lost key does not make it impossible. Each of them <a href="/key-setup">creates a key</a> on their own device and sends you only the public key.</p>
           <button id="device-submit-btn" type="submit" class="btn btn-primary" disabled>Make the Settings</button>
@@ -292,7 +292,7 @@
         <h3>Ask for a Release</h3>
         <form id="release-form" method="post" class="form-stack">
           <label>Device
-            <select id="release-device" required><option value="">Sign in to load devices…</option></select>
+            <select id="release-device" name="device" required><option value="">Sign in to load devices…</option></select>
           </label>
           <p id="release-problem" class="field-note" hidden></p>
           <div id="release-steps" class="form-stack" hidden>
@@ -302,7 +302,7 @@
             <p class="muted field-note">The person's other allies read it before they sign. The person sees that you asked and when, but not this reason, so tell them yourself. Write nothing private.</p>
             <div id="release-command"></div>
             <label>Signed release
-              <textarea id="release-signed" rows="6" autocomplete="off" spellcheck="false" required></textarea>
+              <textarea id="release-signed" name="signed_release" rows="6" autocomplete="off" spellcheck="false" required></textarea>
             </label>
             <div class="actions"><button type="submit" class="btn btn-primary">Ask for This Release</button></div>
           </div>
@@ -321,7 +321,7 @@
         <div id="held-list"><p class="muted">Sign in to see who holds passcodes.</p></div>
         <form id="held-form" method="post" class="form-stack held-start">
           <label>Device
-            <select id="held-device" required>
+            <select id="held-device" name="device" required>
               <option value="">Sign in to load devices…</option>
             </select>
           </label>
@@ -445,7 +445,7 @@
           <h2>Post Daily Check-In</h2>
           <form id="user-checkin-form" method="post" class="form-stack">
             <label>How are you doing today?
-              <select id="user-checkin-mood">
+              <select id="user-checkin-mood" name="mood">
                 <option value="strong">Strong — steady today</option>
                 <option value="tempted">Tempted — could use encouragement</option>
                 <option value="struggled">Struggled — resetting honestly</option>
@@ -453,7 +453,7 @@
               </select>
             </label>
             <label>Reflection or Request for Support
-              <textarea id="user-checkin-note" rows="3" required placeholder="Share a quick check-in with your accountability ally..."></textarea>
+              <textarea id="user-checkin-note" name="note" rows="3" required placeholder="Share a quick check-in with your accountability ally..."></textarea>
             </label>
             <button type="submit" class="btn btn-primary">Save Daily Check-In</button>
           </form>

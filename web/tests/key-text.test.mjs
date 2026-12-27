@@ -58,6 +58,35 @@ for (const [label, keyText] of [
     assert.ok(keyText.looksLikeVigilKey(vectors.keys[0].text));
     assert.ok(keyText.looksLikeVigilKey(` ${vectors.keys[0].text.toUpperCase()}`));
     assert.ok(!keyText.looksLikeVigilKey("vigil-demo-password"));
+    assert.ok(keyText.looksLikeVigilKey(`vigil-demo-password${vectors.keys[0].text}`));
     assert.ok(!keyText.looksLikeVigilKey("vigil_demo_password"));
+    assert.ok(!keyText.looksLikeVigilKey("my vigil_home_v2 password"));
+  });
+
+  const key = vectors.keys[0].text;
+  const field = (value) => ({
+    value,
+    addEventListener(type, listener) {
+      this[type] = listener;
+    },
+  });
+
+  test(`[${label}] a key that was filled in before the page was ready is taken out of the sign-in form`, () => {
+    const [username, password, said] = [field("Vigil signing key, Sam"), field(key), []];
+    keyText.keepKeysOut(username, password, () => said.push("explained"));
+    assert.deepEqual([username.value, password.value, said], ["", "", ["explained"]]);
+  });
+
+  test(`[${label}] a key that is filled in later is taken out, and a typed address stays`, () => {
+    const [username, password, said] = [field(""), field(""), []];
+    keyText.keepKeysOut(username, password, () => said.push("explained"));
+    assert.deepEqual(said, []);
+    username.value = "ally@example.org";
+    password.value = key;
+    password.change();
+    assert.deepEqual([username.value, password.value, said], ["ally@example.org", "", ["explained"]]);
+    password.value = "vigil-demo-password";
+    password.change();
+    assert.deepEqual([password.value, said], ["vigil-demo-password", ["explained"]]);
   });
 }

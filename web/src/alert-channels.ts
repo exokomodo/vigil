@@ -2,6 +2,7 @@
 // the server's own mail account. Other kinds of channel need a password, which this page never takes.
 
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
+import { looksLikeVigilKey } from "./key-text.js";
 import { escapeHtml } from "./readable.js";
 
 export interface AlertChannel {
@@ -199,6 +200,10 @@ export async function sendEmailCode(address: string, minSeverity: string, page: 
 
 /** Whether the alerts by email are set up. */
 export async function confirmEmail(code: string, page: AlertsConsole): Promise<boolean> {
+  if (looksLikeVigilKey(code)) {
+    page.setStatus("That is a signing key, not the code from the email. It was not sent.", true);
+    return false;
+  }
   try {
     await page.request(`${EMAIL}/confirm`, { method: "POST", body: JSON.stringify({ code }) });
   } catch (err) {
@@ -380,7 +385,9 @@ export function setupAlertChannels(page: AlertsConsole) {
   async function submitCode(): Promise<void> {
     const askedIn = session;
     const confirmed = await confirmEmail(code.value, thisSession());
-    if (askedIn !== session || !confirmed) return;
+    if (askedIn !== session) return;
+    if (looksLikeVigilKey(code.value)) code.value = "";
+    if (!confirmed) return;
     hideCode();
     emailForm.reset();
     await reload();
