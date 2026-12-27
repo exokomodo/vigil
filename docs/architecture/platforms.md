@@ -1293,6 +1293,22 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   not wait: the search is judged on Enter and when the user leaves the field, and the block page then replaces the
   page. The words go to `background.ts` in the same browser and are not stored, logged or sent. The block page names
   the blocked term, not the search.
+- On the search engines of `media-search.ts`, `content.ts` also judges a search before somebody sends it, by the same
+  terms and with the same block page. **The word at the cursor never counts then**, because it may be half typed.
+  - **After a pause of one second in typing:** what is before that word, and what is after it. A term counts once
+    something other than a letter or a number follows it, such as a space. Typing on cannot make such a search an
+    allowed one. A term at the end waits for Enter, as before. What the browser or the page has completed is selected, and
+    does not count.
+  - **When somebody clicks on a suggestion** and the page puts it in the search box: all of it.
+  - **When a page has loaded with a search in its box**, because not every engine has it in the address: all of it.
+
+  This happens in the page of a tab only, and not in frames. Nothing is read early while the page shows a field for a
+  password, a payment or a one-time code, on [pages that are never looked at](../local-ai-privacy.md#21-web-pages-that-are-never-looked-at),
+  such as web mail, and on `local_ai.excluded_sites` of the signed policy. An ally's approval for the engine keeps it
+  open, and typing does not begin the use of one for a single use. It works without the daemon. If the managed settings have the
+  keys for it and no signed policy has ever arrived, those sites are not known, and only Enter and the other rules above count.
+  Nothing of what is typed is stored, counted, logged or sent, not even its length. As for every blocked search on the two lists
+  of `help.ts`, `moments.ts` keeps the time of the block.
 - `media-search.ts` holds the addresses of image and video search for Google, DuckDuckGo, Bing, Brave Search, Yahoo,
   Yandex, Startpage and Ecosia. `block_image_search` and `block_video_search` block them, each if the managed
   settings or the [signed policy](./protocol.md#image-and-video-search) turn it on. Both are off otherwise. With
@@ -1360,6 +1376,10 @@ reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_ser
   learns only whether the user looks at the browser, and what the website is for by `data/site-categories.toml`, such as
   video. It counts time in the browser for that category, `browsers` if the website is not in the list. A limit
   counts that time if it [includes websites](./protocol.md#app-limits).
+- Search engines that `media-search.ts` does not have are judged on submit, on Enter and when the field is left, and not
+  while somebody types. An engine gets each letter as it is typed, for its suggestions, before anything is judged. The
+  extension cannot see the address bar of the browser: a search from there is judged by its address. Judging while typing was tried
+  with pages made for the tests, in Chromium and Firefox, and not with the real engines.
 - Without managed settings it falls back to a few built-in path rules and search terms.
 - An exception that a moderator approves reaches it only after a
   [setup by hand](../linux-hardening.md#exceptions-in-the-browser-extension) for each browser, on Linux. The files of

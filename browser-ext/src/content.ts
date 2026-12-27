@@ -23,6 +23,7 @@ declare const chrome: {
         hidePictures?: boolean;
         hidePlayers?: boolean;
         watchPictures?: boolean;
+        judgesTyping?: boolean;
       }) => void,
     ): void;
     onMessage: {
@@ -66,6 +67,7 @@ function guardDocument(): void {
       root?.style.removeProperty("visibility");
       guardLabel();
       watchPictures();
+      if (window === window.top) guardTyping();
     } else {
       block(resp.blockedUrl);
     }
@@ -191,8 +193,13 @@ function isSearchBox(target: unknown): target is TextBox {
 }
 
 /** Shows the block page if one of `searches` is blocked. Calls `allowed` only after the answer that none is. */
-function judgeSearches(searches: string[], allowed?: () => void, answered?: () => void): void {
-  chrome.runtime.sendMessage({ type: "vigil:check_search", searches }, (resp) => {
+function judgeSearches(
+  searches: string[],
+  allowed?: () => void,
+  answered?: () => void,
+  type: "vigil:check_search" | "vigil:check_typed" = "vigil:check_search",
+): void {
+  chrome.runtime.sendMessage({ type, searches }, (resp) => {
     answered?.();
     if (chrome.runtime.lastError || resp?.blockedUrl === undefined) return;
     if (resp.blockedUrl === null) {
@@ -259,6 +266,96 @@ function guardSearches(): void {
   );
   // Somebody typed and then went on to something else, such as a button that searches.
   window.addEventListener("change", judgeBox, true);
+}
+
+/** Somebody who types does not stop this long within a word, as a rule. If they do, `finishedParts` leaves it out. */
+const PAUSE_MS = 1000;
+/** A page puts a chosen suggestion in its search box within this time. */
+const CHOICE_MS = 50;
+const WORD_BEFORE = /[\p{Alphabetic}\p{N}\p{M}]*$/u;
+const WORD_AFTER = /^[\p{Alphabetic}\p{N}\p{M}]*/u;
+
+/**
+ * What is before and after the word at the cursor, which may be half typed. Two parts, because the words on both sides
+ * of it are not one phrase. What a browser or page has completed is selected, and is left out too.
+ */
+function finishedParts(text: string, from: number, to: number): string[] {
+  return [text.slice(0, from).replace(WORD_BEFORE, ""), text.slice(to).replace(WORD_AFTER, "")];
+}
+
+const SECRET_FIELD = 'input[type="password" i], [autocomplete*="cc-" i], [autocomplete*="one-time-code" i]';
+
+/** Whether the page asks for a password, a payment or a code. Nothing is looked at early on such a page. */
+function showsSecretField(): boolean {
+  return Array.from(document.querySelectorAll(SECRET_FIELD)).some((field) => field.getClientRects().length > 0);
+}
+
+/**
+ * On a search engine, judge a search before it is sent off: the finished words when somebody pauses, and all of a
+ * suggestion that they chose. Also the search that a page was loaded with, which may not be in its address.
+ *
+ * `guardSearches` does the rest. Nothing here is read unless background.ts says that the page is one to look at.
+ */
+function guardTyping(): void {
+  chrome.runtime.sendMessage({ type: "vigil:judges_typing" }, (resp) => {
+    if (chrome.runtime.lastError || resp?.judgesTyping !== true) return;
+    const judge = (searches: string[]): void => {
+      const words = searches.filter((text) => text.trim() !== "");
+      if (words.length > 0) judgeSearches(words, undefined, undefined, "vigil:check_typed");
+    };
+
+    let pause: number | undefined;
+    const waitForPause = (event: Event): void => {
+      window.clearTimeout(pause);
+      const [box] = event.composedPath();
+      // Several keys can make up one character. `compositionend` comes after the last.
+      if ((event as InputEvent).isComposing || !isSearchBox(box)) return;
+      pause = window.setTimeout(() => {
+        if (!box.isConnected || showsSecretField()) return;
+        const { value, selectionStart, selectionEnd } = box;
+        judge(finishedParts(value, selectionStart ?? value.length, selectionEnd ?? value.length));
+      }, PAUSE_MS);
+    };
+    window.addEventListener("input", waitForPause, true);
+    window.addEventListener("compositionend", waitForPause, true);
+
+    // A script fills the box with a chosen suggestion, and no event says so.
+    let pressed: { box: TextBox; before: string } | null = null;
+    window.addEventListener(
+      "pointerdown",
+      (event) => {
+        const box = document.activeElement;
+        const isElsewhere = event.button === 0 && event.composedPath()[0] !== box;
+        pressed = isElsewhere && isSearchBox(box) && !showsSecretField() ? { box, before: box.value } : null;
+      },
+      true,
+    );
+    window.addEventListener(
+      "pointerup",
+      () => {
+        const press = pressed;
+        pressed = null;
+        if (!press) return;
+        window.setTimeout(() => {
+          if (press.box.value !== press.before) judge([press.box.value]);
+        }, CHOICE_MS);
+      },
+      true,
+    );
+    window.addEventListener("pointercancel", () => (pressed = null), true);
+
+    const judgeLoaded = (): void => {
+      if (showsSecretField()) return;
+      const boxes = Array.from(document.querySelectorAll("input, textarea")).filter(isSearchBox);
+      // Not `value`: the browser may have put back there what somebody had half typed.
+      judge(boxes.map((box) => box.defaultValue));
+    };
+    if (document.readyState === "loading") {
+      document.addEventListener("DOMContentLoaded", judgeLoaded);
+    } else {
+      judgeLoaded();
+    }
+  });
 }
 
 const PICTURES = 'img, [style*="url("]';

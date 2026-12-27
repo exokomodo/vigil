@@ -48,11 +48,11 @@ Before any screen frame is captured or passed to a `VisionClassifier`, `Sensitiv
 4. **Healthcare & Medical Apps (hardcoded baseline):** MyChart, Apple Health, telehealth/pharmacy apps, and any app categorized as `healthcare`, `medical`, or `health`.
 5. **OS Lock Screens & Authentication Prompts (hardcoded baseline):** `loginwindow`, `LocalAuthentication`, `keyguard`, `swaylock`, `hyprlock`, `gnome-screensaver`, `winlogon`, `logonui`, `credentialui`.
 6. **Policy-Extensible Exclusions (`local_ai.extra_excluded_apps`):** Merged **additively** on top of the hardcoded baseline. No Moderator policy can disable or remove baseline exclusions.
-7. **Sites that an ally adds (`local_ai.excluded_sites`):** The signed policy can hold them, and [their format and bounds](./architecture/protocol.md#sites-that-content-analysis-leaves-out) are fixed. No client analyses pages yet, so nothing uses them.
+7. **Sites that an ally adds (`local_ai.excluded_sites`):** The signed policy can hold them, and [their format and bounds](./architecture/protocol.md#sites-that-content-analysis-leaves-out) are fixed. No client analyses pages yet. The browser extension uses them only to [leave out search engines while somebody types](./architecture/platforms.md#browser-extension).
 
 ### 2.1 Web pages that are never looked at
 
-One rule says whether a page may be analysed at all, before anything of it is read. **No client uses it yet**, because none analyses pages. It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
+One rule says whether a page may be analysed at all, before anything of it is read. **No client analyses pages yet.** The browser extension asks the rule only about the address of a search engine, before it judges [what somebody types there](./architecture/platforms.md#browser-extension). It is `check_may_analyse` in `crates/vigil-core/src/page_exclusions.rs` and `judgePage` in `browser-ext/src/page-exclusions.ts`, and both are tested with the same examples. When the rule cannot decide, the answer is no.
 
 | Left out | How it is recognised |
 | --- | --- |

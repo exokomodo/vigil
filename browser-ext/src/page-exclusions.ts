@@ -2,7 +2,8 @@
 //
 // Whether content analysis may look at a web page at all. It is asked before anything of the page is read. This is
 // crates/vigil-core/src/page_exclusions.rs, and both are tested with
-// crates/vigil-core/testdata/page_exclusions_kat.json. Nothing calls it yet.
+// crates/vigil-core/testdata/page_exclusions_kat.json. No content analysis calls it yet. background.ts asks it which
+// search engines to leave out while somebody types.
 
 import { AUTOCOMPLETE, FIELD_PARTS, FIELD_WORDS, HOST_LABELS, NETWORK_NAMES, SITES } from "./private-sites.js";
 import { HELP_SITES, PRIVATE_TOP_LEVELS, SHARED_SECOND_LEVELS } from "./usage.js";

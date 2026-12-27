@@ -235,6 +235,43 @@ const CHECKS = {
     await (await search("forbidden words", enter)).assertBlocked("search_query_keyword_deny");
   },
 
+  async "a finished term is judged while somebody types on a search engine, and the word at the cursor is not"(browser) {
+    const engine = "http://search.yahoo.co.jp/with-suggestions";
+    const open = async (page) => {
+      const tab = await browser.open(page);
+      await tab.assertShown(page);
+      await tab.eval("void document.querySelector('[name=p]').focus()");
+      return tab;
+    };
+    // The browser treats this as typing.
+    const type = (tab, text) => tab.eval(`document.execCommand("insertText", false, ${JSON.stringify(text)})`);
+    const tab = await open(engine);
+    await type(tab, "forbidden words");
+    await sleep(2000);
+    await tab.assertShown(engine);
+    await type(tab, " ");
+    await tab.assertBlocked("search_query_keyword_deny");
+
+    const other = await open("http://search.test/with-suggestions");
+    await type(other, "forbidden words ");
+    await sleep(2000);
+    await other.assertShown("http://search.test/with-suggestions");
+  },
+
+  async "a chosen suggestion is judged on a search engine, and so is the search that a page was loaded with"(browser) {
+    const engine = "http://search.yahoo.co.jp/with-suggestions";
+    const tab = await browser.open(engine);
+    await tab.assertShown(engine);
+    const press = `for (const type of ["pointerdown", "pointerup"]) {
+      document.getElementById("suggestion").dispatchEvent(new PointerEvent(type, { bubbles: true, composed: true }));
+    }`;
+    // The script of the page takes the suggestion on the press, without an event for it.
+    await tab.eval(`(() => { document.querySelector("[name=p]").focus(); ${press} })()`);
+    await tab.assertBlocked("search_query_keyword_deny");
+
+    await (await browser.open("http://search.yahoo.co.jp/with-results")).assertBlocked("search_query_keyword_deny");
+  },
+
   async "a search after the # of an address is judged"(browser) {
     const tab = await browser.open("http://search.test/");
     await tab.assertShown("http://search.test/");
@@ -589,6 +626,12 @@ const CONTENTS = new Map([
     "/with-search-form",
     '<form method="post" action="/found"><input name="q"><button name="go" value="1">Go</button></form>',
   ],
+  [
+    "/with-suggestions",
+    `<input name="p" type="search"><p id="suggestion">forbidden words</p>
+     <script>suggestion.onpointerdown = () => (document.querySelector("[name=p]").value = suggestion.textContent);</script>`,
+  ],
+  ["/with-results", '<input name="p" type="search" value="forbidden words">'],
   [
     "/with-fields",
     `<input type="password" id="seen"><div style="display:none"><input type="password" name="left-out"></div>

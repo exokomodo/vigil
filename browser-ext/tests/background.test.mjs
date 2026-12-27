@@ -603,6 +603,82 @@ test("a search in a page is open on a site that the ally allows, and nowhere els
   assert.ok(await judgeSearch(browser, ["porn"]));
 });
 
+const ENGINE = "https://www.google.com/";
+
+/** The same as `judgeSearch`, for what somebody has typed and not sent. */
+async function judgeTyped(browser, text, url = ENGINE) {
+  const { blockedUrl } = await browser.ask({ type: "vigil:check_typed", searches: [text] }, { url });
+  return blockedUrl && new URL(blockedUrl).searchParams;
+}
+
+const judgesTyping = async (browser, url) =>
+  (await browser.ask({ type: "vigil:judges_typing" }, { url })).judgesTyping;
+
+test("what somebody types is judged on search engines only, by the same terms, and is not kept", async () => {
+  const browser = await startBackground();
+  await browser.answer({ custom_search_terms: ["forbidden words"] });
+  for (const url of [ENGINE, "https://duckduckgo.com/", "https://search.yahoo.co.jp/search?p=x"]) {
+    assert.equal(await judgesTyping(browser, url), true, url);
+    assert.equal(await judgeTyped(browser, "private lighthouse", url), null);
+    assert.equal((await judgeTyped(browser, "private porn ", url)).get("detail"), "cc0-explicit-terms-v1:form:porn", url);
+  }
+  assert.equal((await judgeTyped(browser, "Forbidden words ")).get("reason"), "search_query_keyword_deny");
+  for (const url of ["https://find.example.test/", "https://mail.google.com/", "https://mail.yandex.ru/", "about:blank", ""]) {
+    assert.equal(await judgesTyping(browser, url), false, url);
+    assert.equal(await judgeTyped(browser, "porn ", url), null, url);
+  }
+  assert.doesNotMatch(JSON.stringify([browser.local, browser.session]), /private|porn|forbidden|google/i);
+  assert.equal(browser.ports.length, 0);
+});
+
+test("what somebody types is not judged where an approval applies, and one for a single use does not begin", async () => {
+  const google = { type: "allow_domain", value: "www.google.com" };
+  const browser = await startBackground();
+  await browser.answer({ ...KEYS, search_query_deny_lists: ["cc0-explicit-terms-v1"] });
+  await sendPolicy(browser, ally.signRules({}));
+  assert.ok(await judgeTyped(browser, "porn "));
+  await sendFromDaemon(browser, [signedGrant(google)]);
+  assert.equal(await judgeTyped(browser, "porn "), null);
+
+  await sendFromDaemon(browser, [signedGrant(google, { single_use: true })]);
+  assert.equal(await judgeTyped(browser, "porn "), null);
+  assert.ok(await judgeTyped(browser, "porn ", "https://duckduckgo.com/"));
+  assert.ok(!browser.ports.at(-1).sent.some((message) => "use" in message));
+  assert.equal(browser.local.vigil_grant_uses, undefined);
+});
+
+test("what somebody types is not judged on a site that the ally excluded, or when those are not known", async () => {
+  const browser = await startBackground();
+  await browser.answer({ ...KEYS, search_query_deny_lists: ["cc0-explicit-terms-v1"] });
+  await sendPolicy(browser, null);
+  assert.equal(await judgesTyping(browser, ENGINE), false, "no policy has arrived");
+  assert.equal(await judgeTyped(browser, "porn "), null);
+
+  await sendPolicy(browser, ally.signRules({}, ["google.com"]));
+  assert.equal(await judgesTyping(browser, ENGINE), false);
+  assert.equal(await judgeTyped(browser, "porn "), null);
+  assert.equal(await judgesTyping(browser, "https://duckduckgo.com/"), true);
+
+  // The rules stay when the daemon is gone.
+  const second = await startBackground({ local: browser.local });
+  await second.answer({ ...KEYS, search_query_deny_lists: ["cc0-explicit-terms-v1"] });
+  second.ports[0].onDisconnect.fire();
+  const judgeAlone = async (url) => {
+    const answer = judgeTyped(second, "porn ", url);
+    await settled();
+    second.endWait();
+    return answer;
+  };
+  assert.equal(await judgeAlone(ENGINE), null);
+  assert.ok(await judgeAlone("https://duckduckgo.com/"));
+});
+
+test("nothing that somebody types is judged when the managed settings cannot be read", async () => {
+  const browser = await startBackground();
+  await browser.answer(undefined, "storage is corrupted");
+  assert.equal(await judgesTyping(browser, ENGINE), false);
+});
+
 test("the daemon cannot allow anything by itself", async () => {
   const browser = await startBackground();
   await browser.answer(RULES);
@@ -1040,6 +1116,17 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
   Object.assign(frame, {
     read: [],
     submitted: 0,
+    timers: new Map(),
+    /** What the page has: its search boxes, and whether it shows a field for a password. */
+    boxes: [],
+    secretFields: [],
+    activeElement: null,
+    /** Lets every wait that began before this end. */
+    endWaits() {
+      const waits = [...frame.timers.values()];
+      frame.timers.clear();
+      for (const cb of waits) cb();
+    },
     field: (attributes, value) => new Field(attributes, value),
     form: (...fields) => new HTMLFormElement(fields),
     /** Fires an event. A form that nobody holds back is submitted. */
@@ -1057,8 +1144,14 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
   class Field {
     constructor(attributes, value) {
       Object.assign(this, { attributes, type: attributes.type ?? "text" });
-      Object.defineProperty(this, "value", { get: () => (frame.read.push(attributes.name), value) });
+      Object.defineProperty(this, "value", {
+        get: () => (frame.read.push(attributes.name), value),
+        set: (text) => (value = text),
+      });
+      this.selectionStart = this.selectionEnd = value.length;
     }
+    isConnected = true;
+    defaultValue = "";
     getAttribute = (name) => this.attributes[name] ?? null;
     closest = () => null;
   }
@@ -1074,9 +1167,12 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
     }
   }
   const listeners = {};
+  let timer = 0;
   const window = {
     addEventListener: (type, cb) => (listeners[type] = cb),
     stop() {},
+    setTimeout: (cb, ms) => (frame.timers.set(++timer, cb), assert.ok(ms > 0), timer),
+    clearTimeout: (id) => frame.timers.delete(id),
     location: { replace: (url) => (frame.replacedBy = url) },
   };
   window.top = isTop ? window : {};
@@ -1103,7 +1199,17 @@ function startDocument({ isTop = false, readyState = "loading", labels = [] } = 
   frame.script = {
     URL,
     window,
-    document: { documentElement: new HTMLElement(), head, readyState, addEventListener() {}, removeEventListener() {} },
+    document: {
+      documentElement: new HTMLElement(),
+      head,
+      readyState,
+      get activeElement() {
+        return frame.activeElement;
+      },
+      querySelectorAll: (selector) => (selector.includes("password") ? frame.secretFields : frame.boxes),
+      addEventListener() {},
+      removeEventListener() {},
+    },
     MutationObserver,
     HTMLElement,
     HTMLFormElement,
@@ -1260,6 +1366,146 @@ test("a search without a form is judged on Enter and when the field is left", ()
   assert.equal(page.sent.length, 3);
   page.sent[2].cb({ blockedUrl: "blocked" });
   assert.equal(page.replacedBy, "blocked");
+});
+
+const typedSearches = (page) =>
+  page.sent.filter(({ message }) => message.type === "vigil:check_typed").map(({ message }) => [...message.searches]);
+
+/** A page that is shown, of a search engine unless `judgesTyping` says otherwise. */
+function startEngine({ judgesTyping = true, ...options } = {}) {
+  const page = startDocument({ isTop: true, readyState: "complete", ...options });
+  return Object.assign(page, {
+    show() {
+      page.sent[0].cb({ blockedUrl: null });
+      page.sent.find(({ message }) => message.type === "vigil:judges_typing")?.cb({ judgesTyping });
+      return page;
+    },
+    /** Types into `box`, so that it holds `text` with the cursor at the `|`. */
+    type(box, text, { from, ...details } = {}) {
+      const [before, after] = text.split("|");
+      box.value = before + after;
+      Object.assign(box, { selectionStart: from ?? before.length, selectionEnd: before.length });
+      page.fire("input", { target: box, isComposing: false, ...details });
+    },
+  });
+}
+
+test("the word at the cursor is never judged while somebody types", () => {
+  for (const [text, judged] of [
+    ["porn|", []],
+    ["free por|", ["free "]],
+    ["free bet|", ["free "]],
+    ["free bet |", ["free bet "]],
+    ["free bet, |", ["free bet, "]],
+    ["po|rn", []],
+    ["|porn star", [" star"]],
+    ["free |x bet", ["free ", " bet"]],
+    ["free x| bet", ["free ", " bet"]],
+    ["порно|", []],
+    ["porno\u0302|", []],
+    [" |", []],
+  ]) {
+    const page = startEngine().show();
+    page.type(page.field({ name: "q" }, ""), text);
+    assert.deepEqual(typedSearches(page), [], `${text} before the pause`);
+    page.endWaits();
+    assert.deepEqual(typedSearches(page), judged.length > 0 ? [judged] : [], text);
+  }
+});
+
+test("what the browser completes counts as half typed", () => {
+  const page = startEngine().show();
+  page.type(page.field({ name: "q" }, ""), "my pornhub videos|", { from: 6 });
+  page.endWaits();
+  assert.deepEqual(typedSearches(page), [["my "]]);
+});
+
+test("typing on starts the pause again, and a character that takes several keys is waited for", () => {
+  const page = startEngine().show();
+  const box = page.field({ name: "q" }, "");
+  page.type(box, "one |");
+  page.type(box, "one two |");
+  assert.equal(page.timers.size, 1);
+  page.type(box, "one two three |", { isComposing: true });
+  assert.equal(page.timers.size, 0);
+  assert.deepEqual(page.read, []);
+  page.fire("compositionend", { target: box });
+  page.endWaits();
+  assert.deepEqual(typedSearches(page), [["one two three "]]);
+  page.sent.at(-1).cb({ blockedUrl: "blocked" });
+  assert.equal(page.replacedBy, "blocked");
+});
+
+test("a chosen suggestion is judged as a whole", () => {
+  const page = startEngine().show();
+  const box = page.field({ name: "q" }, "free b");
+  page.activeElement = box;
+  const press = (chosen, details = {}) => {
+    page.fire("pointerdown", { target: {}, button: 0, ...details });
+    if (chosen) box.value = chosen;
+    page.fire("pointerup", {});
+    page.endWaits();
+    return typedSearches(page).at(-1);
+  };
+  assert.equal(press(null), undefined, "a click that chooses nothing leaves a half-typed word alone");
+  assert.equal(press("free x", { target: box }), undefined, "a click into the box");
+  assert.equal(press("free y", { button: 2 }), undefined, "another button");
+  assert.deepEqual(press("free bet"), ["free bet"]);
+
+  page.fire("pointerdown", { target: {}, button: 0 });
+  page.fire("pointercancel", {});
+  box.value = "free betting";
+  page.fire("pointerup", {});
+  page.endWaits();
+  assert.equal(typedSearches(page).length, 1, "a page that was moved by hand");
+});
+
+test("the search that a page was loaded with is judged, and not what the browser put back", () => {
+  const page = startEngine();
+  const box = page.field({ name: "q" }, "half typed por");
+  page.boxes = [box, page.field({ name: "comment" }, "")];
+  box.defaultValue = "a search";
+  page.boxes[1].defaultValue = "a comment";
+  page.show();
+  assert.deepEqual(typedSearches(page), [["a search"]]);
+  assert.deepEqual(page.read, []);
+});
+
+test("nothing is read while somebody types on another page, in a frame, or beside a field for a password", () => {
+  const visible = (count) => ({ getClientRects: () => ({ length: count }) });
+  for (const [name, options, secretFields, isRead] of [
+    ["another page", { judgesTyping: false }, [], false],
+    ["a frame", { isTop: false }, [], false],
+    ["a password", {}, [visible(1)], false],
+    ["a hidden password", {}, [visible(0)], true],
+  ]) {
+    const page = startEngine(options);
+    page.secretFields = secretFields;
+    const box = page.field({ name: "q" }, "");
+    box.defaultValue = "porn";
+    page.boxes = [box];
+    page.show();
+    page.activeElement = box;
+    // Without `guardTyping`, nobody listens to these.
+    if (isRead || secretFields.length > 0) {
+      page.type(box, "porn |");
+      page.fire("pointerdown", { target: {}, button: 0 });
+      box.value = "porn videos";
+      page.fire("pointerup", {});
+      page.endWaits();
+    } else {
+      assert.throws(() => page.type(box, "porn |"), TypeError);
+    }
+    assert.equal(page.read.length > 0, isRead, name);
+    assert.equal(typedSearches(page).length > 0, isRead, name);
+  }
+
+  const page = startEngine().show();
+  for (const attributes of [{ name: "q", type: "password" }, { name: "query", placeholder: "Card number" }, { name: "comment" }]) {
+    page.type(page.field(attributes, ""), "secret |");
+    page.endWaits();
+  }
+  assert.deepEqual(page.read, []);
 });
 
 test("password, payment and other fields are never read", () => {
