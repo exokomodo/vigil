@@ -802,7 +802,8 @@ fn the_relay_rests_while_nobody_takes_its_packets() {
 
     // The connection without a greeting ended meanwhile.
     phone.until_reset(app);
-    assert_eq!(relay.status().open, 0);
+    // The reset is on its way before the relay counts again.
+    phone.until("no connection", |phone| phone.relay.status().open == 0);
 }
 
 #[test]
