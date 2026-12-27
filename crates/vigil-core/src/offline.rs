@@ -332,8 +332,7 @@ impl Challenge {
         let counter = last_issued
             .checked_add(1)
             .ok_or(OfflineError::NoCounterLeft)?;
-        let mut nonce = [0; 4];
-        UnwrapErr(SysRng).fill_bytes(&mut nonce);
+        let nonce = UnwrapErr(SysRng).next_u32().to_be_bytes();
         Ok(Self::new(device_short_id(device_id), counter, nonce))
     }
 
