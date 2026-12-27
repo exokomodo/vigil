@@ -23,6 +23,7 @@ const EVENT_LABELS: Record<string, string> = {
   last_heartbeat_seq: "Last heartbeat number",
   last_ts: "Last",
   not_blocked: "Not blocked",
+  incomplete: "List lacks well-known sites",
   not_covered: "Not covered",
   reapplied: "Rules put back",
   reapply_error: "Error putting rules back",
@@ -89,7 +90,8 @@ export interface BrowserCoverage {
 export interface CategoryCoverage {
   device_id: string;
   reported_at: number;
-  report: { policy_version: number; list: string; not_blocked: string[] } | null;
+  // `incomplete` is missing if the device did not check whether the list has the well-known sites.
+  report: { policy_version: number; list: string; not_blocked: string[]; incomplete?: string[] } | null;
   // When the list that the policy names was uploaded, or the server fetched its oldest part. `null` if the server does not have it.
   list_uploaded_at: number | null;
 }
@@ -199,7 +201,7 @@ const EVENT_KIND_LABELS: Record<string, string> = {
   POLICY_ROLLBACK_ATTEMPT: "Older policy rejected",
   BROWSER_NOT_COVERED: "Browser not covered or not checked",
   BROWSERS_COVERED: "Browsers covered, or fewer problems with them",
-  CATEGORY_NOT_BLOCKED: "Denied category not blocked",
+  CATEGORY_NOT_BLOCKED: "Denied category not blocked, or not completely",
   CATEGORIES_CHECKED: "Denied categories checked",
   APP_LIMIT_NOT_ENFORCED: "Strict app limit not enforced",
   APP_LIMITS_ENFORCED: "Strict app limits can be enforced",
@@ -514,17 +516,25 @@ export function categoryCoverageHtml(
     return `<div>Denied categories: unknown for the policy in force, because the last report was about version ${report.policy_version}, ${when}</div>`;
   }
   const age = report.list === "in_use" ? listAgeHtml(coverage.list_uploaded_at, nowSecs, format) : "";
+  const strong = (names: string[]) => names.map((name) => `<strong>${escapeHtml(name)}</strong>`).join(", ");
+  const lacking =
+    report.incomplete && report.incomplete.length > 0
+      ? `<div><span class="badge badge-warn">List incomplete</span> It lacks well-known sites for ${strong(report.incomplete)}. The device blocks only what is on the list. The ally can publish a complete one.</div>`
+      : "";
   if (report.not_blocked.length > 0) {
-    const names = report.not_blocked.map((name) => `<strong>${escapeHtml(name)}</strong>`).join(", ");
+    const names = strong(report.not_blocked);
     const advice =
       report.list === "not_named"
         ? "The policy names no list of sites for its categories. The ally has to make a list, name it in the policy and sign that."
         : report.list === "in_use"
           ? "The list of sites on this device has none for them. The ally has to add some to the list, or take the category out of the policy."
           : "";
-    return `<div>Denied categories <span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div>${age}</div>`;
+    return `<div>Denied categories <span class="badge badge-warn">Not blocked</span> ${names}, ${when}<div>${advice} The hardening guide says how.</div>${lacking}${age}</div>`;
   }
-  if (report.list === "in_use") return `<div>Denied categories: all have sites in the list, ${when}${age}</div>`;
+  if (report.list === "in_use") {
+    const unchecked = report.incomplete ? "" : "<div>This device did not check whether the list has the well-known sites.</div>";
+    return `<div>Denied categories: all have sites in the list, ${when}${lacking}${unchecked}${age}</div>`;
+  }
   if (report.list === "not_named") return `<div>Denied categories: the policy denies none, ${when}</div>`;
   if (report.list === "unusable") {
     return `<div>Denied categories: unknown, because the device cannot use the list that the policy names. Until it can, it blocks every site that no other rule allows, except places to get help, ${when}</div>`;

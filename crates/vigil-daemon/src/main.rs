@@ -1510,6 +1510,9 @@ fn handle_status(
     if let Some(version) = saved.as_ref().and_then(saved_policy_version) {
         report.policy_version = Some(version);
     }
+    report.operational.denied_categories = saved
+        .as_ref()
+        .and_then(|state| state.categories_reported.clone());
     let acked = saved
         .and_then(|state| state.last_heartbeat_ack_at)
         .or(report.operational.last_heartbeat_ack_at);

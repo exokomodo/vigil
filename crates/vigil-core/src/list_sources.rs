@@ -18,12 +18,20 @@ const MAX_VERSION_CHARS: usize = 64;
 /// Lines per thousand that may be unreadable before a list is refused.
 pub(crate) const MAX_UNREADABLE_PER_THOUSAND: usize = 10;
 
-/// The places to get help that Vigil knows.
-static HELP_SITES: LazyLock<Vec<String>> = LazyLock::new(|| {
-    ListSources::bundled()
-        .expect("bundled data/list-sources.toml must be valid")
-        .help_sites
-});
+/// The sources and the places to get help that Vigil knows.
+static BUNDLED: LazyLock<ListSources> =
+    LazyLock::new(|| ListSources::bundled().expect("bundled data/list-sources.toml must be valid"));
+
+/// Whether `list` lacks one of the well-known sites of `category`, which every recommended list for it has. False for
+/// a category that no recommended list has, because nothing is known about its sites.
+pub(crate) fn lacks_well_known_site(list: &BlocklistRef<'_>, category: &str) -> bool {
+    let mask = list.category_bitmask(category);
+    let sources = BUNDLED.sources.iter();
+    sources
+        .filter(|source| source.categories.iter().any(|name| name == category))
+        .flat_map(|source| &source.must_have)
+        .any(|site| list.lookup_mask(site) & mask == 0)
+}
 
 /// Whether `domain` is a place to get help that Vigil knows, or a name below one.
 ///
@@ -31,7 +39,7 @@ static HELP_SITES: LazyLock<Vec<String>> = LazyLock::new(|| {
 /// filter.
 #[must_use]
 pub fn is_help_site(domain: &str) -> bool {
-    is_one_of(&normalize_domain(domain), &HELP_SITES)
+    is_one_of(&normalize_domain(domain), &BUNDLED.help_sites)
 }
 
 fn is_one_of(name: &str, help_sites: &[String]) -> bool {
@@ -57,7 +65,8 @@ pub fn keep_help_sites_open(list: &mut BlocklistBuilder) -> Vec<String> {
 /// whole ending such as `*.org` does that.
 #[must_use]
 pub fn blocked_help_site(list: &BlocklistRef<'_>) -> Option<&'static str> {
-    HELP_SITES
+    BUNDLED
+        .help_sites
         .iter()
         .map(String::as_str)
         .find(|site| list.lookup_mask(site) != 0)
@@ -70,7 +79,8 @@ pub fn denied_help_sites(policy: &PolicyBundle) -> Vec<String> {
     let blocks_one = |entry: &&String| {
         let pattern = normalize_rule_pattern(entry);
         is_help_site(pattern.strip_prefix("*.").unwrap_or(&pattern))
-            || HELP_SITES
+            || BUNDLED
+                .help_sites
                 .iter()
                 .any(|site| domain_matches_pattern(site, &pattern))
     };
@@ -304,7 +314,8 @@ impl ListSources {
         }
         // Places to get help come first and whole: no exception reaches them.
         let ordinary_sites = self.ordinary_sites.iter();
-        let mut stay_open = HELP_SITES
+        let mut stay_open = BUNDLED
+            .help_sites
             .iter()
             .chain(&self.help_sites)
             .chain(ordinary_sites.filter(|site| !source.blocks_ordinary_sites.contains(site)));

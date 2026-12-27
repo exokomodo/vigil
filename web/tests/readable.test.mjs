@@ -318,6 +318,14 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     assert.match(uncovered, /Not blocked<.*&lt;img.*has none for them/);
     assert.doesNotMatch(uncovered, /<img/);
 
+    assert.match(html(report("in_use")), /did not check whether the list has the well-known sites/);
+    const complete = html({ ...report("in_use"), incomplete: [] });
+    assert.doesNotMatch(complete, /did not check|incomplete/);
+    const lacking = html({ ...report("in_use"), incomplete: ["<img src=x>"] });
+    assert.match(lacking, /List incomplete<.*lacks well-known sites for .*&lt;img/);
+    assert.doesNotMatch(lacking, /<img|did not check/);
+    assert.match(html({ ...report("in_use", ["dating"]), incomplete: ["adult"] }), /Not blocked<.*dating<.*List incomplete<.*adult</);
+
     const aged = (list_uploaded_at, days) =>
       categoryCoverageHtml(
         { device_id: "dev_1", reported_at: TS, report: report("in_use"), list_uploaded_at },

@@ -879,10 +879,10 @@ fn cmd_key_text(key_path: &Path) -> Result<(), String> {
 }
 
 /// What the moderator should know about the denied categories before the policy is in force.
-fn category_warning(
+fn category_warnings(
     policy: &PolicyBundle,
     list_path: Option<&Path>,
-) -> Result<Option<String>, String> {
+) -> Result<Vec<String>, String> {
     let bytes = list_path
         .map(|path| fs::read(path).map_err(|e| format!("failed to read {}: {e}", path.display())))
         .transpose()?;
@@ -894,35 +894,44 @@ fn category_warning(
     if let (Some(expected), Some(list)) = (policy.categories.required_list(), &list)
         && list.verify_expected_sha256(expected).is_err()
     {
-        return Ok(Some(format!(
+        return Ok(vec![format!(
             "the policy names another category list than the one given, whose payload_sha256 is {}. A \
              device without the list that the policy names blocks every site that no other rule allows, \
              except places to get help",
             list.payload_sha256_hex()
-        )));
+        )]);
     }
     let report = CategoryReport::new(policy, list.as_ref());
     if report.list == CategoryListState::Unusable {
-        return Ok(Some(
+        return Ok(vec![
             "nobody checked that the list has sites for every denied category. Pass it with --category-list"
                 .to_owned(),
+        ]);
+    }
+    let mut warnings = Vec::new();
+    if !report.not_blocked.is_empty() {
+        let names = Vec::from_iter(report.not_blocked).join(", ");
+        warnings.push(if report.list == CategoryListState::NotNamed {
+            format!(
+                "nothing will block these denied categories, because the policy names no category list: \
+                 {names}. Get one with fetch-lists and set categories.list_bundle_sha256"
+            )
+        } else {
+            format!(
+                "nothing will block these denied categories, because the category list has no sites for \
+                 them: {names}"
+            )
+        });
+    }
+    let incomplete = report.incomplete.unwrap_or_default();
+    if !incomplete.is_empty() {
+        let names = Vec::from_iter(incomplete).join(", ");
+        warnings.push(format!(
+            "the category list lacks well-known sites for these denied categories: {names}. A device uses \
+             the list all the same, and reports this"
         ));
     }
-    if report.not_blocked.is_empty() {
-        return Ok(None);
-    }
-    let names = Vec::from_iter(report.not_blocked).join(", ");
-    Ok(Some(if report.list == CategoryListState::NotNamed {
-        format!(
-            "nothing will block these denied categories, because the policy names no category list: \
-             {names}. Get one with fetch-lists and set categories.list_bundle_sha256"
-        )
-    } else {
-        format!(
-            "nothing will block these denied categories, because the category list has no sites for \
-             them: {names}"
-        )
-    }))
+    Ok(warnings)
 }
 
 fn cmd_sign_policy(
@@ -962,7 +971,7 @@ fn cmd_sign_policy(
         };
         format!("the server will not accept this policy: {e}{hint}")
     })?;
-    if let Some(warning) = category_warning(policy, category_list)? {
+    for warning in category_warnings(policy, category_list)? {
         eprintln!("warning: {warning}");
     }
     for warning in known_sites::warnings(policy, known_sites)? {
