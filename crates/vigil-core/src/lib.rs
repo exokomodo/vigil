@@ -34,6 +34,7 @@ pub mod mobileconfig;
 pub mod never_closed;
 pub mod offline;
 pub mod other_profiles;
+pub mod page_exclusions;
 pub mod policy;
 pub mod policy_changes;
 pub mod policy_version;

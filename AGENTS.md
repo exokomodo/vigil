@@ -203,13 +203,15 @@ same change that alters the behaviour.
 
 In code, when every branch of an `if` or `match` ends with the same statements, move them after the branch.
 
-Three known duplicates exist, because the extension does not call Rust. `browser-ext/src/filter.ts` reimplements
+These known duplicates exist, because the extension does not call Rust. `browser-ext/src/filter.ts` reimplements
 `crates/vigil-core/src/url_filter.rs` and copies the terms in `data/explicit-terms.toml`. `browser-ext/src/usage.ts`
 reimplements `RegistrableDomain::from_host` in `crates/vigil-core/src/content.rs` and the record shape in
 `crates/vigil-core/src/usage.rs`. `browser-ext/src/grants.ts` reimplements `verify_grant` and
 `verify_policy` in `crates/vigil-core/src/crypto.rs` and `verify_server_time` in `protocol.rs`, and both sides are tested with
 `browser_grants_kat.json` and `unlisted_sites_kat.json` in `crates/vigil-core/testdata/`. `browser-ext/src/daemon-link.ts`
-has the rules of `crates/vigil-core/src/grant_use.rs`. Change each pair together.
+has the rules of `crates/vigil-core/src/grant_use.rs`. `browser-ext/src/page-exclusions.ts` reimplements
+`crates/vigil-core/src/page_exclusions.rs`, both are tested with `page_exclusions_kat.json` there, and
+`browser-ext/src/private-sites.ts` is a copy of `data/page-exclusions.toml`. Change each pair together.
 
 ### Verification before claiming done
 

@@ -133,7 +133,8 @@ const SHARED_SECOND_LEVELS: [&str; 18] = [
 ];
 
 /// Top-level names of home and company networks, where the next label often names a device or a person.
-const PRIVATE_TOP_LEVELS: [&str; 6] = ["arpa", "home", "internal", "lan", "local", "localhost"];
+pub(crate) const PRIVATE_TOP_LEVELS: [&str; 6] =
+    ["arpa", "home", "internal", "lan", "local", "localhost"];
 
 /// The text is not a domain that [`RegistrableDomain`] can hold. The error does not repeat it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]

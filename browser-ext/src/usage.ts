@@ -54,11 +54,11 @@ export interface UsageState {
 // Domain labels and site names, not words.
 // cspell:disable
 // `SHARED_SECOND_LEVELS` and `PRIVATE_TOP_LEVELS` in crates/vigil-core/src/content.rs.
-const SHARED_SECOND_LEVELS = new Set([
+export const SHARED_SECOND_LEVELS = new Set([
   "ac", "co", "com", "edu", "go", "gob", "gouv", "gov", "ltd", "me", "mil", "ne", "net", "nom", "or", "org",
   "plc", "sch",
 ]);
-const PRIVATE_TOP_LEVELS = new Set(["arpa", "home", "internal", "lan", "local", "localhost"]);
+export const PRIVATE_TOP_LEVELS = new Set(["arpa", "home", "internal", "lan", "local", "localhost"]);
 
 /** Sites whose name alone says too much. They are reported by category only. */
 const SENSITIVE_DOMAINS: Readonly<Record<string, UsageCategory>> = {
@@ -87,7 +87,7 @@ const SENSITIVE_DOMAINS: Readonly<Record<string, UsageCategory>> = {
 };
 
 /** `help_sites` in data/list-sources.toml: crisis lines, recovery groups, health and sex education. */
-const HELP_SITES: ReadonlySet<string> = new Set([
+export const HELP_SITES: ReadonlySet<string> = new Set([
   "1800gambler.net",
   "988lifeline.org",
   "aa.org",
