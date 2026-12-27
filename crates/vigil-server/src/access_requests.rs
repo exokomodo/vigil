@@ -9,7 +9,10 @@ use axum::routing::post;
 use axum::{Json, Router};
 use serde::Deserialize;
 use uuid::Uuid;
-use vigil_core::{SiteRequestError, TelemetrySeverity, exact_site, is_shared_domain, whole_site};
+use vigil_core::{
+    SiteRequestError, TelemetrySeverity, contains_signing_key, exact_site, is_shared_domain,
+    whole_site,
+};
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_user, enforce_user_rate_limit, refuse_binary_data};
@@ -74,6 +77,11 @@ impl CreateAccessRequestReq {
         }
         refuse_binary_data("requested_scope", &self.requested_scope)?;
         refuse_binary_data("user_reason", &user_reason)?;
+        if contains_signing_key(&user_reason) {
+            return Err(ApiError::BadRequest(
+                "user_reason must not contain a signing key".to_owned(),
+            ));
+        }
         Ok(Self {
             user_reason,
             ..self
@@ -174,7 +182,12 @@ pub(crate) async fn submit(
 #[derive(Debug, Deserialize)]
 struct UserAccessRequestReq {
     device_id: String,
-    domain: String,
+    /// The website, or left out to ask for an app.
+    #[serde(default)]
+    domain: Option<String>,
+    /// The app, which a policy of the device has to block or limit.
+    #[serde(default)]
+    app: Option<String>,
     /// Ask for the site with everything under it, and not only for the name in `domain`.
     #[serde(default)]
     include_subdomains: bool,
@@ -204,17 +217,46 @@ async fn user_create_access_request(
         .get_device(&req.device_id)?
         .filter(|device| device.user_id == session_user_id)
         .ok_or_else(|| ApiError::NotFound("you have no device with this ID".to_owned()))?;
-    let site = if req.include_subdomains {
-        whole_site(&req.domain)?
-    } else {
-        exact_site(&req.domain)?
+    let requested_scope = match (&req.domain, &req.app) {
+        (Some(domain), None) if req.include_subdomains => {
+            format!("domain:{}", whole_site(domain)?)
+        }
+        (Some(domain), None) => format!("domain:{}", exact_site(domain)?),
+        (None, Some(app)) if !req.include_subdomains => {
+            ensure_app_is_restricted(&state, &device, app)?;
+            format!("app:{app}")
+        }
+        _ => {
+            return Err(ApiError::BadRequest(
+                "ask for either a domain or an app".to_owned(),
+            ));
+        }
     };
     let asked = CreateAccessRequestReq {
-        requested_scope: format!("domain:{site}"),
+        requested_scope,
         requested_ttl_s: req.requested_ttl_s,
         user_reason: req.user_reason,
     };
     submit(&state, device, asked).await
+}
+
+/// Refuse to ask for an app that no rule of the device is about, because an approval would change nothing.
+fn ensure_app_is_restricted(
+    state: &AppState,
+    device: &DeviceRecord,
+    app: &str,
+) -> Result<(), ApiError> {
+    // `submit` has the answer for a device that was released.
+    if device.unenrolled_at.is_some() {
+        return Ok(());
+    }
+    let restricted = state.db.apps_to_ask_for(device)?.apps.unwrap_or_default();
+    if restricted.iter().any(|known| known.app == app) {
+        return Ok(());
+    }
+    Err(ApiError::Unprocessable(
+        "no rule of this device blocks or limits this app".to_owned(),
+    ))
 }
 
 #[cfg(test)]
@@ -224,8 +266,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_request_may_ask_for_as_long_as_a_grant_for_a_domain_may_last() {
+    fn a_request_may_ask_for_as_long_as_a_grant_for_a_domain_or_an_app_may_last() {
         let domain = GrantScope::AllowDomain("example.com".to_owned());
         assert_eq!(MAX_TTL_SECS, max_grant_lifetime_secs(&domain));
+        let app = GrantScope::AllowApp("org.example.game".to_owned());
+        assert_eq!(MAX_TTL_SECS, max_grant_lifetime_secs(&app));
     }
 }

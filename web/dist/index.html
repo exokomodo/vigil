@@ -672,10 +672,38 @@
         </div>
 
         <div class="card">
-          <h2>Your Requests</h2>
-          <p class="muted">The latest 25 requests from you and your devices. Your ally sees the same ones until they are answered.</p>
-          <div id="user-requests-list"><p class="muted">Sign in above to see your requests.</p></div>
+          <h2>Ask for Time in an App</h2>
+          <p class="muted">Ask your ally to open one app on one device for a while, although your rules block or limit it. Nothing changes until your ally signs an approval, and they can choose another length of time. Your ally sees the app, how long you ask for, and why. A limit on time on websites stays.</p>
+          <form id="user-app-form" method="post" class="form-stack">
+            <label>Device
+              <select id="user-app-device" name="device" required><option value="">Sign in above first</option></select>
+            </label>
+            <label>App
+              <select id="user-app-name" name="app" required aria-describedby="user-app-note"><option value="">Sign in above first</option></select>
+            </label>
+            <p id="user-app-note" class="muted field-note" aria-live="polite"></p>
+            <label>For how long
+              <select id="user-app-duration" name="duration">
+                <option value="900">15 minutes</option>
+                <option value="1800">30 minutes</option>
+                <option value="3600" selected>1 hour</option>
+                <option value="14400">4 hours</option>
+                <option value="86400">1 day</option>
+              </select>
+            </label>
+            <label>Why you need it
+              <textarea id="user-app-reason" name="reason" rows="3" maxlength="2000" required placeholder="Your ally reads this before deciding."></textarea>
+            </label>
+            <button id="user-app-btn" type="submit" class="btn btn-primary">Send Request</button>
+          </form>
+          <p id="user-app-result" class="saved-note" hidden></p>
         </div>
+      </div>
+
+      <div class="card">
+        <h2>Your Requests</h2>
+        <p class="muted">The latest 25 requests from you and your devices. Your ally sees the same ones until they are answered.</p>
+        <div id="user-requests-list"><p class="muted">Sign in above to see your requests.</p></div>
       </div>
 
       <div class="card">

@@ -5,6 +5,7 @@ import { setupAlertChannels } from "./alert-channels.js";
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { setupAskAccess } from "./ask-access.js";
+import { setupAskAppTime } from "./ask-app-time.js";
 import { blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
 import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
 import { renameDevice, renameFormHtml, sharedNameHtml, withDistinctNames } from "./device-names.js";
@@ -153,7 +154,7 @@ const modReviews = setupModeratorReviews({
 const userReviews = setupUserReviews(userFetch);
 const ownSuggestions = setupOwnSuggestions({ request: userFetch, setStatus: setUserStatus });
 const suggestionAnswers = setupSuggestionAnswers({ request: apiFetch, setStatus });
-const askAccess = setupAskAccess({
+const askConsole = {
     request: userFetch,
     setStatus: setUserStatus,
     reload: async (userId, notice) => {
@@ -164,7 +165,9 @@ const askAccess = setupAskAccess({
             setUserStatus(`${notice}. ${reportFailure("user_summary", err)}`, true);
         }
     },
-});
+};
+const askAccess = setupAskAccess(askConsole);
+const askAppTime = setupAskAppTime(askConsole);
 const organization = setupOrganization({
     box: byId("mod-organization"),
     text: byId("mod-organization-text"),
@@ -893,6 +896,7 @@ function renderUserSummary(summary) {
     renderTriage(byId("user-triage-list"), summary.triage, summary.devices, (item) => escapeHtml(`${label(item.device_id)} (${item.platform})`));
     renderCheckIns(byId("user-checkins-list"), summary.recent_check_ins);
     askAccess.show(summary);
+    askAppTime.show(summary);
     void ruleChanges.show(summary.user_id, label);
     void userReviews.show(summary.user_id);
     void ownSuggestions.show(summary.user_id);
@@ -939,6 +943,7 @@ function renderUserUnavailable() {
     renderTriage(byId("user-triage-list"), undefined, []);
     renderCheckIns(byId("user-checkins-list"), undefined);
     askAccess.showUnavailable();
+    askAppTime.showUnavailable();
     ruleChanges.showUnavailable();
     userReviews.showUnavailable();
     ownSuggestions.showUnavailable();
@@ -1108,6 +1113,7 @@ async function handleUserLogin() {
             byId("user-checkin-note").value = "";
             byId("user-checkin-saved").hidden = true;
             askAccess.clear();
+            askAppTime.clear();
             ownSuggestions.clear();
         }
         signedInUserId = res.user_id;
@@ -1255,6 +1261,7 @@ window.addEventListener("DOMContentLoaded", () => {
     onSubmit(byId("offline-form"), handleOfflineCalc);
     onSubmit(byId("user-login-form"), handleUserLogin);
     onSubmit(askAccess.form, askAccess.submit);
+    onSubmit(askAppTime.form, askAppTime.submit);
     onSubmit(ownSuggestions.form, ownSuggestions.submit);
     onSubmit(publishRules.form, publishRules.submit);
     onSubmit(limitsEditor.form, limitsEditor.submit);

@@ -4,6 +4,7 @@
 import { HttpError, reportFailure } from "./failure-messages.js";
 import { type GrantedAccess, oneUseText, pickup, scopeCode } from "./grant-pickup.js";
 import { compareWithAsked } from "./grant-text.js";
+import { looksLikeVigilKey } from "./key-text.js";
 import {
   deviceLabels,
   escapeHtml,
@@ -81,6 +82,8 @@ const STATUSES: Record<string, [string, string]> = {
 
 const NOT_A_SITE = "That is not the address of a website. Write it like example.com. Nothing was sent.";
 const NO_REASON = "Write why you need it, so that your ally can decide. Nothing was sent.";
+const KEY_IN_REASON =
+  "Your reason holds a signing key. Take it out: nobody but its owner should ever have it. Nothing was sent.";
 const NO_DEVICE = "Choose the device you need it on. Nothing was sent.";
 
 // People paste whole addresses. Everything but the host name is dropped here, before anything is sent.
@@ -170,14 +173,30 @@ export function requestsHtml(requests: AnsweredRequest[], devices: OwnDevice[], 
     .join("");
 }
 
-export async function askForAccess(
+export interface AskedRequest {
+  deviceId: string;
+  seconds: number;
+  reason: string;
+  /** What is asked for, as the server names it. */
+  asked: Record<string, unknown>;
+  /** What is wrong with that, or null. */
+  wrong: string | null;
+}
+
+function wrongReason(reason: string): string | null {
+  if (!reason) return NO_REASON;
+  return looksLikeVigilKey(reason) ? KEY_IN_REASON : null;
+}
+
+/** Checks a request, sends it and says what became of it. */
+export async function sendRequest(
   userId: string,
-  ask: Ask,
+  { deviceId, seconds, reason: typed, asked, wrong }: AskedRequest,
+  action: "ask_access" | "ask_app_time",
   page: AskConsole
 ): Promise<AskResult> {
-  const domain = readDomain(ask.site);
-  const reason = ask.reason.trim();
-  const problem = !ask.deviceId ? NO_DEVICE : domain === null ? NOT_A_SITE : !reason ? NO_REASON : null;
+  const reason = typed.trim();
+  const problem = deviceId ? (wrong ?? wrongReason(reason)) : NO_DEVICE;
   if (problem !== null) {
     page.setStatus(problem, true);
     return { sent: false, text: problem };
@@ -186,21 +205,23 @@ export async function askForAccess(
   try {
     created = await page.request<OwnRequest>(`/api/v1/user/${encodeURIComponent(userId)}/access-requests`, {
       method: "POST",
-      body: JSON.stringify({
-        device_id: ask.deviceId,
-        domain,
-        include_subdomains: ask.wholeSite,
-        requested_ttl_s: ask.seconds,
-        user_reason: reason,
-      }),
+      body: JSON.stringify({ device_id: deviceId, ...asked, requested_ttl_s: seconds, user_reason: reason }),
     });
   } catch (err) {
-    const text = reportFailure("ask_access", err);
+    const text = reportFailure(action, err);
     page.setStatus(text, true);
-    return { sent: false, text, exactOnly: err instanceof HttpError && err.status === 422 };
+    return { sent: false, text, exactOnly: action === "ask_access" && err instanceof HttpError && err.status === 422 };
   }
-  const asked = scopeText(created.requested_scope) ?? created.requested_scope;
-  return { sent: true, text: `Your request was saved, and your ally can answer it: ${asked}` };
+  const scope = scopeText(created.requested_scope) ?? created.requested_scope;
+  return { sent: true, text: `Your request was saved, and your ally can answer it: ${scope}` };
+}
+
+export async function askForAccess(userId: string, ask: Ask, page: AskConsole): Promise<AskResult> {
+  const { deviceId, seconds, reason } = ask;
+  const domain = readDomain(ask.site);
+  const asked = { domain, include_subdomains: ask.wholeSite };
+  const wrong = domain === null ? NOT_A_SITE : null;
+  return sendRequest(userId, { deviceId, seconds, reason, asked, wrong }, "ask_access", page);
 }
 
 function find<T extends HTMLElement>(id: string): T {

@@ -33,6 +33,7 @@ const ALERT_CHANNELS_JS: &str = include_str!("../../../web/dist/alert-channels.j
 const BLOCK_CHOICES_JS: &str = include_str!("../../../web/dist/block-choices.js");
 const BLOCK_SUGGESTIONS_JS: &str = include_str!("../../../web/dist/block-suggestions.js");
 const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
+const ASK_APP_TIME_JS: &str = include_str!("../../../web/dist/ask-app-time.js");
 const LIMIT_RULES_JS: &str = include_str!("../../../web/dist/limit-rules.js");
 const LIMITS_EDITOR_JS: &str = include_str!("../../../web/dist/limits-editor.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
@@ -192,6 +193,11 @@ pub async fn device_names_js() -> Response {
 /// Serve the module with which a user asks for access and sees their requests.
 pub async fn ask_access_js() -> Response {
     script(ASK_ACCESS_JS)
+}
+
+/// Serve the module with which a user asks for more time in an app.
+pub async fn ask_app_time_js() -> Response {
+    script(ASK_APP_TIME_JS)
 }
 
 /// Serve the module that adds a person and writes the settings of a new device.

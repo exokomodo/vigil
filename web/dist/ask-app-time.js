@@ -1,0 +1,147 @@
+// The part of the user view in which someone asks their ally for more time in an app that their rules block or limit.
+// The server says which apps those are, and refuses any other.
+import { deviceOptionsHtml, sendRequest, usableDevices } from "./ask-access.js";
+import { textEl } from "./elements.js";
+const NO_APP = "Choose the app you need. Nothing was sent.";
+const MAY_OPEN = "The app may open without an approval too.";
+/** Why no app can be chosen on a device, or null if one can. */
+export function whyNoApps(known) {
+    if (!known)
+        return "It is unknown which apps your rules limit on this device.";
+    if (known.policy_version === null)
+        return "There are no rules for this device yet, so no app is limited.";
+    if (known.apps === null) {
+        return "The rules for this device could not be read, so it is unknown which apps they limit. Tell your ally.";
+    }
+    if (known.apps.length > 0)
+        return null;
+    return "Vigil knows of no app that your rules limit on this device. If they limit a kind of app, such as browsers, an app of that kind is listed once this device has reported time in it.";
+}
+function limitText(summary, known, device) {
+    const report = summary.limit_enforcement?.find(({ device_id }) => device_id === device.id)?.report;
+    const isCurrent = report && report.policy_version === known.policy_version;
+    if (isCurrent && report.problem !== undefined) {
+        return `Your rules limit this app. This device last reported that it only measures the time and does not reliably close apps. ${MAY_OPEN}`;
+    }
+    if (isCurrent && device.deadman_state !== "missing") {
+        return "Your rules limit this app, and this device reported that it can close an app that is opened past its limit or in blocked hours.";
+    }
+    return `Your rules limit this app. It is unknown whether this device enforces that. ${MAY_OPEN}`;
+}
+function blockText(summary, known, device) {
+    if (device.platform === "linux") {
+        return "Your rules block this app, but Vigil does not close an app on Linux for that yet. It opens without an approval too.";
+    }
+    const report = summary.app_blocks?.find(({ device_id }) => device_id === device.id)?.report;
+    const isCurrent = report && report.policy_version === known.policy_version && device.deadman_state !== "missing";
+    if (isCurrent && report.blocked && report.not_blocked) {
+        if (report.not_blocked.length > 0) {
+            return `Your rules block this app. This device last reported that at least one blocked app can still be opened. ${MAY_OPEN}`;
+        }
+        if (report.blocked.length > 0)
+            return "Your rules block this app, and this device reported that it blocks such apps.";
+    }
+    return `Your rules block this app. It is unknown whether this device does. ${MAY_OPEN}`;
+}
+/** What the rules say about an app, and whether the device does it, as far as the server was told. */
+export function appNote(summary, known, device, app) {
+    const restrictions = known.apps?.find((candidate) => candidate.app === app)?.restrictions ?? [];
+    if (device.platform === "ios" && restrictions.some((restriction) => restriction !== "warned")) {
+        return "Your rules block or limit this app, but Vigil blocks no apps on an iPhone or iPad. It opens without an approval too.";
+    }
+    // For an app with both, the note is about the rule that the platform can enforce.
+    if (restrictions.includes("limited") && !(device.platform === "android" && restrictions.includes("blocked"))) {
+        return limitText(summary, known, device);
+    }
+    if (restrictions.includes("blocked"))
+        return blockText(summary, known, device);
+    return restrictions.includes("warned")
+        ? "Your rules only warn about this app, and it stays open. You do not need an approval to use it."
+        : "It is unknown what your rules say about this app.";
+}
+export async function askForApp(userId, ask, page) {
+    const { deviceId, app, seconds, reason } = ask;
+    const wrong = app ? null : NO_APP;
+    return sendRequest(userId, { deviceId, seconds, reason, asked: { app }, wrong }, "ask_app_time", page);
+}
+function find(id) {
+    const el = document.getElementById(id);
+    if (!el)
+        throw new Error(`Missing required element #${id}`);
+    return el;
+}
+export function setupAskAppTime(page) {
+    const form = find("user-app-form");
+    const device = find("user-app-device");
+    const app = find("user-app-name");
+    const note = find("user-app-note");
+    const duration = find("user-app-duration");
+    const reason = find("user-app-reason");
+    const result = find("user-app-result");
+    let summary = null;
+    function appsOf(id) {
+        return summary?.apps_to_ask_for?.find(({ device_id }) => device_id === id);
+    }
+    function showNote() {
+        const known = appsOf(device.value);
+        const chosen = summary?.devices.find(({ id }) => id === device.value);
+        note.textContent =
+            whyNoApps(known) ?? (summary && known && chosen ? appNote(summary, known, chosen, app.value) : "");
+    }
+    function showApps() {
+        const previous = app.value;
+        const apps = appsOf(device.value)?.apps ?? [];
+        app.replaceChildren(...(apps.length > 0
+            ? apps.map(({ app: name }) => {
+                const option = textEl("option", name);
+                option.value = name;
+                return option;
+            })
+            : [Object.assign(textEl("option", "No app to ask for"), { value: "" })]));
+        if (apps.some(({ app: name }) => name === previous))
+            app.value = previous;
+        showNote();
+    }
+    function setDevices(devices, whenNone) {
+        const previous = device.value;
+        device.innerHTML = deviceOptionsHtml(devices);
+        if (devices.length === 0)
+            device.append(Object.assign(textEl("option", whenNone), { value: "" }));
+        if (devices.some(({ id }) => id === previous))
+            device.value = previous;
+        showApps();
+        if (devices.length === 0)
+            note.textContent = `${whenNone}.`;
+    }
+    function show(loaded) {
+        summary = loaded;
+        setDevices(usableDevices(loaded.devices), "No device to ask for");
+    }
+    function showUnavailable() {
+        summary = null;
+        result.hidden = true;
+        setDevices([], "Devices not loaded");
+    }
+    function clear() {
+        form.reset();
+        result.hidden = true;
+    }
+    async function submit() {
+        if (summary === null)
+            return;
+        const asker = summary.user_id;
+        result.hidden = true;
+        const answer = await askForApp(asker, { deviceId: device.value, app: app.value, seconds: Number(duration.value), reason: reason.value }, page);
+        if (summary?.user_id !== asker)
+            return;
+        if (answer.sent)
+            reason.value = "";
+        result.textContent = answer.sent ? `${answer.text}.` : answer.text;
+        result.hidden = false;
+        if (answer.sent)
+            await page.reload(asker, answer.text);
+    }
+    device.addEventListener("change", showApps);
+    app.addEventListener("change", showNote);
+    return { form, show, showUnavailable, clear, submit };
+}

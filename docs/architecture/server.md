@@ -429,7 +429,7 @@ one in the console. The [first moderator](./trust-and-keys.md#first-moderator) i
 #### Asking for access
 
 A grant is signed for one device, so every request names one. A device asks for itself. A user asks from the console
-with `device_id`, `domain`, `requested_ttl_s` and `user_reason`, and the session alone decides who is asking. A device
+for a website with `device_id`, `domain`, `requested_ttl_s` and `user_reason`, and the session alone decides who is asking. A device
 of someone else gets the same 404 as one that does not exist, and a released device gets a 409. The domain has to be a
 full host name, and is stored as the scope `domain:<name>`. With `include_subdomains` the request is for the whole site:
 a leading `www.` is dropped and the scope is `domain:*.<name>`, which covers the name itself too.
@@ -438,8 +438,22 @@ A request for everything under a name where anybody can have a site gets a 422, 
 form then offers the exact name. `is_shared_domain` in `vigil-core` knows country suffixes such as `co.uk` and the
 hosting domains in `data/shared-domains.toml`. That list is not complete, so the ally still has to look at the name.
 
-`submit` in `access_requests.rs` handles both kinds alike: the reason has 1 to 2,000 characters, the scope at most 300,
-the time is at most 30 days, and neither text may hold [binary data](../no-image-data.md). One user may send 10 requests
+**For time in an app** the user sends `app` instead of `domain`. A body with both, with neither, or with `app` and
+`include_subdomains` is a 400. The server takes only an app that the latest policy of that device blocks, limits, puts
+under a curfew or warns about, and any other is a 422, because an approval would change nothing. The scope is
+`app:<ID>`. `apps_to_ask_for` in the summary has these apps for each enrolled device, with what the rules do about each:
+`blocked` for `apps.deny`, `limited` for a strict limit or a curfew, and `warned` for a soft limit. `apps` is `null` if
+there is no policy or the server cannot read it. `apps_to_ask_for` in `crates/vigil-core/src/app_requests.rs` decides.
+
+- **A grant names one app, never a category.** For a rule about a category, the list has the apps of that category in
+  which the device has reported time. One that was never used, or that the device sorts into no category, is missing.
+- **The form says whether the device enforces the rule**, from its latest reports about
+  [app limits](./protocol.md#whether-app-limits-are-enforced) and [blocked apps](./protocol.md#blocked-apps). Without a
+  report about the current policy it says that this is unknown.
+- **An approval for an app lifts no limit on time on websites.** The form says so.
+
+`submit` in `access_requests.rs` handles all kinds alike: the reason has 1 to 2,000 characters, the scope at most 300,
+the time is at most 30 days, neither text may hold [binary data](../no-image-data.md), and the reason no signing key. One user may send 10 requests
 an hour, counted together over the console and all their devices. Each one alerts the moderators and writes
 `ACCESS_REQUEST_SUBMITTED` with the user as the actor. The entry has the device and the length of time, not the scope or
 the reason.

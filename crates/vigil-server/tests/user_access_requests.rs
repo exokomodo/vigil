@@ -13,13 +13,14 @@ use test_log::TestLog;
 use tower::ServiceExt;
 use uuid::Uuid;
 use vigil_core::{
-    DeviceKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity, sign_device_request,
+    DeviceKeypair, GrantScope, ModeratorKeypair, OfflineSecret, ServerKeypair, TelemetrySeverity,
+    UnlockGrant, UsageReport, moderator_key_text, sign_device_request, sign_grant,
 };
 use vigil_server::access_requests::{
     ACCESS_REQUEST_LIMIT, MAX_REASON_CHARS, MAX_TTL_SECS, USER_BODY_LIMIT,
 };
 use vigil_server::clock::ManualServerClock;
-use vigil_server::db::{Database, NewDevice};
+use vigil_server::db::{DEFAULT_ORGANIZATION, Database, NewDevice, PolicyRecord};
 use vigil_server::notify::{AlertDispatcher, MemoryNotifier};
 use vigil_server::{AppState, build_app, generate_master_key};
 
@@ -149,7 +150,7 @@ impl Harness {
             .body(Body::empty())
             .expect("request");
         let (status, body) = self.send(request).await;
-        assert_eq!(status, StatusCode::OK, "{path}");
+        assert_eq!(status, StatusCode::OK);
         body
     }
 
@@ -424,4 +425,338 @@ async fn neither_the_log_the_audit_entries_nor_the_alert_repeat_what_was_asked()
     let audit = h.state.db.list_audit_log(100).expect("audit");
     assert!(!format!("{audit:?}").contains(&secret));
     assert!(!format!("{:?}", h.notifier.snapshot()).contains(&secret));
+}
+
+const GAME: &str = "org.example.game";
+const BROWSER: &str = "org.example.browser";
+
+fn ask_app(app: &str) -> Value {
+    json!({
+        "device_id": SAM_LAPTOP,
+        "app": app,
+        "requested_ttl_s": 1_800,
+        "user_reason": "Finish the level",
+    })
+}
+
+impl Harness {
+    /// Store a policy for all devices of `user_id`, with these rules for apps.
+    fn set_app_rules(&self, user_id: &str, version: u64, apps: &Value) {
+        let payload = json!({ "policy_id": "p", "policy_version": version, "user_id": user_id,
+                              "issued_at": T0, "not_before": T0, "expires_at": T0 + 1, "apps": apps });
+        self.store_policy(user_id, version, payload.to_string());
+    }
+
+    fn store_policy(&self, user_id: &str, version: u64, payload_jcs: String) {
+        self.state
+            .db
+            .insert_policy(&PolicyRecord {
+                id: format!("pol_{user_id}_{version}"),
+                user_id: user_id.to_owned(),
+                device_id: None,
+                version,
+                payload_jcs,
+                payload_sha256: String::new(),
+                moderator_key_id: "key".to_owned(),
+                signature_b64: String::new(),
+                created_at: T0,
+            })
+            .expect("policy");
+    }
+
+    /// Store an hour of time in the browser and in an editor on Sam's laptop.
+    fn use_apps(&self) {
+        let record = |app: &str, category: &str| {
+            json!({
+                "start_unix_ts": T0 - 3_600, "utc_offset_min": 0, "foreground_seconds": 60,
+                "attributes": { "vigil.app.id": app, "vigil.app.category": category },
+            })
+        };
+        let records = [record(BROWSER, "browsers"), record("editor", "development")];
+        let report: UsageReport =
+            serde_json::from_value(json!({ "records": records })).expect("report");
+        self.state
+            .db
+            .in_transaction(|tx| tx.store_usage(SAM_LAPTOP, &report, 0, T0))
+            .expect("usage");
+    }
+
+    async fn apps_in_summary(&self, user_id: &str) -> Value {
+        let path = format!("/api/v1/user/{user_id}/summary");
+        self.get(&path, &session(user_id)).await["apps_to_ask_for"].clone()
+    }
+
+    async fn resolve(&self, token: &str, request: &str, body: &Value) -> StatusCode {
+        let request = Request::post(format!("/api/v1/mod/requests/{request}/resolve"))
+            .header(header::AUTHORIZATION, format!("Bearer {token}"))
+            .header(header::CONTENT_TYPE, "application/json")
+            .body(Body::from(body.to_string()))
+            .expect("request");
+        self.send(request).await.0
+    }
+}
+
+fn game_limit() -> Value {
+    json!({ "limits": [{ "id": "games", "apps": [GAME], "daily_budget_minutes": 30 }] })
+}
+
+#[tokio::test]
+async fn a_user_asks_for_an_app_that_the_rules_name_or_that_is_in_a_limited_category() {
+    let h = harness();
+    h.set_app_rules(
+        SAM,
+        1,
+        &json!({
+            "deny": [GAME],
+            "limits": [{ "id": "web", "apps": ["category:browsers"], "daily_budget_minutes": 30 }],
+        }),
+    );
+    h.set_app_rules(ALEX, 1, &json!({ "deny": ["org.example.other"] }));
+    h.use_apps();
+
+    let apps = [
+        json!({ "app": BROWSER, "restrictions": ["limited"] }),
+        json!({ "app": GAME, "restrictions": ["blocked"] }),
+    ];
+    assert_eq!(
+        h.apps_in_summary(SAM).await,
+        json!([{ "device_id": SAM_LAPTOP, "policy_version": 1, "apps": apps }])
+    );
+    for app in [GAME, BROWSER] {
+        let (status, created) = h.post_as_sam(&ask_app(app)).await;
+        assert_eq!(status, StatusCode::CREATED, "{app}");
+        assert_eq!(created["requested_scope"], format!("app:{app}"));
+        assert_eq!(created["requested_ttl_s"], 1_800);
+        assert_eq!(created["user_reason"], "Finish the level");
+        assert_eq!(created["status"], "pending");
+        assert_eq!(created["granted"], Value::Null);
+        let waiting = h.get("/api/v1/mod/requests", &session(ALLY)).await;
+        assert!(waiting.as_array().expect("list").contains(&created));
+    }
+    let unassigned = h.get("/api/v1/mod/requests", &session(STRANGER)).await;
+    assert_eq!(unassigned, json!([]));
+    let grants = h.state.db.list_active_grants(SAM_LAPTOP, T0);
+    assert!(grants.expect("grants").is_empty());
+
+    let audit = h.state.db.list_audit_log(100).expect("audit");
+    assert!(!format!("{audit:?}").contains(GAME));
+    assert!(!format!("{:?}", h.notifier.snapshot()).contains(GAME));
+}
+
+#[tokio::test]
+async fn an_app_that_no_rule_is_about_cannot_be_asked_for() {
+    let h = harness();
+    assert_eq!(
+        h.apps_in_summary(SAM).await,
+        json!([{ "device_id": SAM_LAPTOP, "policy_version": null, "apps": null }])
+    );
+    let refused = async |app: &str| {
+        let (status, _) = h.post_as_sam(&ask_app(app)).await;
+        assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY, "{app}");
+    };
+    refused(GAME).await;
+
+    h.use_apps();
+    h.set_app_rules(ALEX, 1, &json!({ "deny": ["org.example.other"] }));
+    h.set_app_rules(SAM, 1, &json!({ "deny": [GAME, "category:games"] }));
+    for app in [
+        "org.example.other",
+        "editor",
+        BROWSER,
+        "category:games",
+        "Org.Example.Game",
+        "org.example.game\nunenroll",
+        "",
+    ] {
+        refused(app).await;
+    }
+
+    h.set_app_rules(SAM, 2, &json!({}));
+    refused(GAME).await;
+    h.store_policy(SAM, 3, "{}".to_owned());
+    refused(GAME).await;
+    assert_eq!(
+        h.apps_in_summary(SAM).await,
+        json!([{ "device_id": SAM_LAPTOP, "policy_version": 3, "apps": null }])
+    );
+    h.assert_nothing_happened();
+}
+
+#[tokio::test]
+async fn an_app_is_asked_for_only_by_the_user_of_the_device() {
+    let h = harness();
+    h.set_app_rules(SAM, 1, &game_limit());
+    h.set_app_rules(ALEX, 1, &game_limit());
+    let body = ask_app(GAME);
+    for token in [None, Some("unknown"), Some(&session(ALLY) as &str)] {
+        let (status, _) = h.post(SAM, token, &body).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED);
+    }
+    let (status, _) = h.post(SAM, Some(&session(ALEX)), &body).await;
+    assert_eq!(status, StatusCode::FORBIDDEN);
+    let path = format!("/api/v1/user/{SAM}/access-requests");
+    assert_eq!(
+        h.post_as_device(&path, &body).await,
+        StatusCode::UNAUTHORIZED
+    );
+
+    let on = |device: &str| {
+        let mut body = ask_app(GAME);
+        body["device_id"] = device.into();
+        body
+    };
+    let someone_elses = h.post_as_sam(&on(ALEX_LAPTOP)).await;
+    assert_eq!(someone_elses.0, StatusCode::NOT_FOUND);
+    assert_eq!(someone_elses, h.post_as_sam(&on("dev_unknown")).await);
+    let (status, _) = h.post_as_sam(&on(SAM_OLD_PHONE)).await;
+    assert_eq!(status, StatusCode::CONFLICT);
+
+    h.clock.advance(86_401);
+    assert_eq!(h.post_as_sam(&body).await.0, StatusCode::UNAUTHORIZED);
+    h.assert_nothing_happened();
+}
+
+#[tokio::test]
+async fn a_malformed_request_for_an_app_is_refused() {
+    let h = harness();
+    h.set_app_rules(SAM, 1, &game_limit());
+    let changed = |field: &str, value: Value| {
+        let mut body = ask_app(GAME);
+        body[field] = value;
+        body
+    };
+    let mut neither = ask_app(GAME);
+    neither.as_object_mut().expect("object").remove("app");
+    let key = moderator_key_text(&ModeratorKeypair::generate());
+    let picture = format!("data:image/png;base64,{}", "iVBORw0KGgo".repeat(20));
+    for (case, body) in [
+        ("neither", neither),
+        ("both", changed("domain", "example.com".into())),
+        ("whole site", changed("include_subdomains", true.into())),
+        ("no reason", changed("user_reason", " ".into())),
+        (
+            "long reason",
+            changed("user_reason", "a".repeat(MAX_REASON_CHARS + 1).into()),
+        ),
+        (
+            "a key",
+            changed("user_reason", format!("my {}", *key).into()),
+        ),
+        ("a picture", changed("user_reason", picture.into())),
+        ("no time", changed("requested_ttl_s", 0.into())),
+        (
+            "too long",
+            changed("requested_ttl_s", (MAX_TTL_SECS + 1).into()),
+        ),
+    ] {
+        let (status, _) = h.post_as_sam(&body).await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "{case}");
+    }
+    h.assert_nothing_happened();
+}
+
+#[tokio::test]
+async fn a_reason_with_a_signing_key_is_refused_for_every_request() {
+    let h = harness();
+    let key = moderator_key_text(&ModeratorKeypair::generate());
+    let (status, _) = h.post_as_sam(&with("user_reason", key.as_str())).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let body = json!({ "requested_scope": "domain:a.example", "requested_ttl_s": 60, "user_reason": key.as_str() });
+    let status = h.post_as_device("/api/v1/access-requests", &body).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    h.assert_nothing_happened();
+}
+
+#[tokio::test]
+async fn only_an_acting_ally_opens_an_app_and_only_with_a_signed_grant() {
+    const SIGNER: &str = "mod_signer";
+    const VIEWER: &str = "mod_viewer";
+    const FORMER: &str = "mod_former";
+    const ELSEWHERE: &str = "mod_elsewhere";
+    let h = harness();
+    let db = &h.state.db;
+    db.create_organization("org_other", "Other")
+        .expect("organization");
+    let mut keys = Vec::new();
+    for (id, organization) in [
+        (SIGNER, DEFAULT_ORGANIZATION),
+        (VIEWER, DEFAULT_ORGANIZATION),
+        (FORMER, DEFAULT_ORGANIZATION),
+        (ELSEWHERE, "org_other"),
+    ] {
+        let key = ModeratorKeypair::generate();
+        let public = key.public_key();
+        let password = Uuid::new_v4().simple().to_string();
+        db.create_moderator_in(
+            organization,
+            id,
+            id,
+            id,
+            &password,
+            &public.to_base64url(),
+            public.key_id(),
+            T0,
+        )
+        .expect("moderator");
+        db.create_moderator_session(&session(id), id, T0, T0 + 86_400)
+            .expect("session");
+        keys.push((id, key));
+    }
+    db.assign_moderator(SIGNER, SAM, "primary", T0)
+        .expect("assign");
+    db.assign_moderator(VIEWER, SAM, "viewer", T0)
+        .expect("assign");
+    db.assign_moderator(FORMER, SAM, "backup", T0)
+        .expect("assign");
+    h.set_app_rules(SAM, 1, &game_limit());
+    let (_, created) = h.post_as_sam(&ask_app(GAME)).await;
+    let id = created["id"].as_str().expect("id");
+    // This ends the session of the user too.
+    db.change_assignment(SIGNER, FORMER, SAM, "viewer", T0)
+        .expect("role");
+
+    let approval = |moderator: &str, lifetime: u64| {
+        let key = &keys.iter().find(|(id, _)| *id == moderator).expect("key").1;
+        let grant = UnlockGrant {
+            grant_id: format!("grt_{moderator}"),
+            device_id: SAM_LAPTOP.to_owned(),
+            issued_by_moderator_id: moderator.to_owned(),
+            scope: GrantScope::AllowApp(GAME.to_owned()),
+            reason: "test".to_owned(),
+            not_before: T0,
+            expires_at: T0 + lifetime,
+            single_use: false,
+        };
+        json!({ "approve": true, "grant_envelope": sign_grant(&grant, key).expect("sign") })
+    };
+    let is_open = || {
+        let grants = db.list_active_grants(SAM_LAPTOP, T0).expect("grants");
+        let request = db.get_access_request(id).expect("query").expect("request");
+        assert_eq!(grants.is_empty(), request.status == "pending");
+        !grants.is_empty()
+    };
+    for (moderator, expected) in [
+        (VIEWER, StatusCode::FORBIDDEN),
+        (FORMER, StatusCode::FORBIDDEN),
+        (ELSEWHERE, StatusCode::NOT_FOUND),
+    ] {
+        let body = approval(moderator, 600);
+        let status = h.resolve(&session(moderator), id, &body).await;
+        assert_eq!(status, expected, "{moderator}");
+        assert!(!is_open(), "{moderator}");
+    }
+    for (case, body) in [
+        ("no grant", json!({ "approve": true })),
+        ("signed by a viewer", approval(VIEWER, 600)),
+        ("longer than any grant", approval(SIGNER, MAX_TTL_SECS + 1)),
+    ] {
+        let status = h.resolve(&session(SIGNER), id, &body).await;
+        assert!(status.is_client_error(), "{case}: {status}");
+        assert!(!is_open(), "{case}");
+    }
+    let status = h
+        .resolve(&session(SIGNER), id, &approval(SIGNER, 600))
+        .await;
+    assert_eq!(status, StatusCode::OK);
+    assert!(is_open());
 }

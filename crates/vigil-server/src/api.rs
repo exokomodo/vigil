@@ -33,11 +33,11 @@ use crate::content_reports;
 use crate::db::{
     AccessRequestRecord, AccountabilityDigest, AlertChannelRecord, AppBlockStatus,
     AssignedUserRecord, AssignmentRefusal, AuditLogRecord, BrowserCoverage, CategoryCoverage,
-    CheckInRecord, DbError, DeviceEnroller, DeviceEventOutcome, DeviceRecord, LimitEnforcement,
-    ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice, NewHeartbeat, PolicyRecord,
-    RecordKind, RefusedGrant, TamperEventRecord, TriageItem, UnlistedSitesStatus,
-    UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction, is_acting_role,
-    version_enforces_unlisted_sites,
+    CheckInRecord, DbError, DeviceApps, DeviceEnroller, DeviceEventOutcome, DeviceRecord,
+    LimitEnforcement, ModeratorAssignment, ModeratorRecord, ModeratorViews, NewDevice,
+    NewHeartbeat, PolicyRecord, RecordKind, RefusedGrant, TamperEventRecord, TriageItem,
+    UnlistedSitesStatus, UnlockGrantRecord, UserRecord, WindowSummary, WriteTransaction,
+    is_acting_role, version_enforces_unlisted_sites,
 };
 use crate::deadman::state_for_travel_window;
 use crate::destination::DestinationError;
@@ -240,6 +240,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/assets/time-use.js", get(web::time_use_js))
         .route("/assets/weekly-reviews.js", get(web::weekly_reviews_js))
         .route("/assets/ask-access.js", get(web::ask_access_js))
+        .route("/assets/ask-app-time.js", get(web::ask_app_time_js))
         .route("/assets/add-device.js", get(web::add_device_js))
         .route("/assets/release-keys.js", get(web::release_keys_js))
         .route("/assets/alert-channels.js", get(web::alert_channels_js))
@@ -1951,6 +1952,8 @@ struct UserSummaryResp {
     app_blocks: Vec<AppBlockStatus>,
     /// Whether each device can block sites that nobody listed, and uses the rules that say so.
     unlisted_sites: Vec<UnlistedSitesStatus>,
+    /// The apps that the user can ask for on each device that is still enrolled.
+    apps_to_ask_for: Vec<DeviceApps>,
     active_policy_version: Option<u64>,
     active_policy_summary: Option<serde_json::Value>,
     recent_requests: Vec<OwnRequestItem>,
@@ -2261,6 +2264,11 @@ async fn user_summary(
         device_enrollers: state.db.device_enrollers(&devices)?,
         app_blocks: state.db.app_blocks(&devices)?,
         unlisted_sites: state.db.unlisted_sites_status(&devices)?,
+        apps_to_ask_for: devices
+            .iter()
+            .filter(|device| device.unenrolled_at.is_none())
+            .map(|device| state.db.apps_to_ask_for(device))
+            .collect::<Result<_, _>>()?,
         devices,
         active_policy_version,
         active_policy_summary,
