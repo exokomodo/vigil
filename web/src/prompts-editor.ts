@@ -22,7 +22,7 @@ import type { PublishConsole } from "./publish-rules.js";
 import { type OpenedRules, setupRulesFile } from "./rules-file.js";
 
 const NOT_CHANGED = "This is what your file says already, so there is nothing to sign.";
-const EDIT_ELSEWHERE = "They stay as they are and cannot be edited here. Change them with a text editor and vigilctl.";
+const EDIT_ELSEWHERE = "The prompts stay as they are and cannot be edited here. Change them with a text editor and vigilctl.";
 
 function find<T extends HTMLElement>(id: string): T {
   const el = document.getElementById(id);

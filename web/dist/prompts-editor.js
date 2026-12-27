@@ -5,7 +5,7 @@ import { nextVersion } from "./limit-rules.js";
 import { NOT_VALID, PROMPTS, USUAL, isSame, neverGentler, promptText, readPrompts, readTypedPrompts, typedPrompts, unknownPrompts, withPrompts, } from "./prompt-rules.js";
 import { setupRulesFile } from "./rules-file.js";
 const NOT_CHANGED = "This is what your file says already, so there is nothing to sign.";
-const EDIT_ELSEWHERE = "They stay as they are and cannot be edited here. Change them with a text editor and vigilctl.";
+const EDIT_ELSEWHERE = "The prompts stay as they are and cannot be edited here. Change them with a text editor and vigilctl.";
 function find(id) {
     const el = document.getElementById(id);
     if (!el)
