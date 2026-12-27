@@ -1,0 +1,629 @@
+//! The connections, and what happens to them. All of it runs on the relay's own thread.
+
+use std::collections::HashMap;
+use std::io::{self, ErrorKind, Read, Write};
+use std::net::{Ipv4Addr, Ipv6Addr, Shutdown, SocketAddr, UdpSocket};
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use mio::event::Event;
+use mio::net::TcpStream;
+use mio::{Events, Interest, Poll, Token};
+use smoltcp::iface::{Config, Interface, SocketHandle, SocketSet};
+use smoltcp::socket::tcp::{Socket, SocketBuffer, State};
+use smoltcp::wire::{HardwareAddress, IpListenEndpoint};
+
+use crate::packet::{Ends, Link, Segment, read_segment};
+use crate::shared::{Question, Shared};
+use crate::{Limits, WAKE};
+use vigil_core::{FirstStep, Greeting, MAX_GREETING_BYTES, first_step, read_greeting};
+
+/// The network outside the tunnel. A test has its own.
+pub struct Outside {
+    /// Opens a connection without waiting for it.
+    pub connect: Box<dyn Fn(SocketAddr) -> io::Result<TcpStream> + Send>,
+    /// Whether the network has a way to this address.
+    pub has_route: fn(SocketAddr) -> bool,
+}
+
+impl Outside {
+    pub fn real() -> Self {
+        Self {
+            connect: Box::new(TcpStream::connect),
+            has_route,
+        }
+    }
+}
+
+/// Bytes from the app that may wait for the server. It has to hold a whole greeting.
+const FROM_APP_BYTES: usize = 32 * 1_024;
+/// Bytes from the server that may wait for the app.
+const TO_APP_BYTES: usize = 64 * 1_024;
+const _: () = assert!(FROM_APP_BYTES > MAX_GREETING_BYTES);
+
+/// How long the app may leave data unanswered. An app that has stopped reading, such as a paused video, still answers,
+/// but `smoltcp` asks it only once a minute.
+const APP_TIMEOUT: smoltcp::time::Duration = smoltcp::time::Duration::from_secs(180);
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Stage {
+    /// Accepted from the app, which has not sent its whole TLS greeting. There is no connection to the server.
+    Greeting,
+    /// Waits for the first decision. There is no connection to the server.
+    Asking,
+    /// Allowed. The server has not answered yet.
+    Connecting,
+    /// Data flows.
+    Open,
+}
+
+#[allow(clippy::struct_excessive_bools)]
+struct Connection {
+    ends: Ends,
+    socket: SocketHandle,
+    stage: Stage,
+    since: Instant,
+    /// When the question about it was asked, if it is not answered yet.
+    asked: Option<Instant>,
+    /// Something changed after the question was asked, so its answer does not count.
+    ask_again: bool,
+    site_name: Option<String>,
+    server: Option<TcpStream>,
+    readable: bool,
+    writable: bool,
+    /// The server sent everything.
+    server_done: bool,
+    /// The app said that it sends nothing more. Some of what it sent may still wait here.
+    app_ended: bool,
+    /// The server got all of that, and was told.
+    app_done: bool,
+    last_data: Instant,
+    greeting_bytes: usize,
+}
+
+/// Why a connection ends with a reset.
+struct Failed;
+
+impl From<io::Error> for Failed {
+    fn from(_: io::Error) -> Self {
+        Self
+    }
+}
+
+pub struct Engine {
+    limits: Limits,
+    outside: Outside,
+    clock: Instant,
+    interface: Interface,
+    sockets: SocketSet<'static>,
+    connections: HashMap<usize, Connection>,
+    by_ends: HashMap<Ends, usize>,
+    next_id: usize,
+    recheck_at: Instant,
+}
+
+impl Engine {
+    pub fn new(limits: Limits, outside: Outside, shared: &Shared, next_id: usize) -> Self {
+        let now = Instant::now();
+        let mut link = Link {
+            shared,
+            received: None,
+            mtu: limits.mtu,
+        };
+        let mut config = Config::new(HardwareAddress::Ip);
+        // Sequence numbers must differ between starts.
+        config.random_seed = random_seed();
+        let mut interface = Interface::new(config, &mut link, smoltcp::time::Instant::ZERO);
+        // The apps' packets are for every address there is.
+        interface.set_any_ip(true);
+        Self {
+            recheck_at: now + limits.recheck_every,
+            limits,
+            outside,
+            clock: now,
+            interface,
+            sockets: SocketSet::new(Vec::new()),
+            connections: HashMap::new(),
+            by_ends: HashMap::new(),
+            next_id,
+        }
+    }
+
+    /// End all connections and give back what a new engine needs.
+    pub fn into_parts(self) -> (Limits, Outside, usize) {
+        (self.limits, self.outside, self.next_id)
+    }
+
+    /// Wait until there is something to do, and do it.
+    pub fn turn(
+        &mut self,
+        poll: &mut Poll,
+        events: &mut Events,
+        shared: &Shared,
+    ) -> io::Result<()> {
+        let timeout = self.time_to_next(shared);
+        match poll.poll(events, timeout) {
+            Err(error) if error.kind() == ErrorKind::Interrupted => return Ok(()),
+            other => other?,
+        }
+        #[cfg(test)]
+        shared.turns.fetch_add(1, Ordering::Relaxed);
+        #[cfg(test)]
+        assert!(
+            !shared.panic_next.swap(false, Ordering::Relaxed),
+            "asked for by a test"
+        );
+        for event in events.iter() {
+            self.note(event);
+        }
+        let mut link = Link {
+            shared,
+            received: None,
+            mtu: self.limits.mtu,
+        };
+        if shared.take_recheck() {
+            self.recheck(shared);
+        }
+        for (id, allowed) in shared.take_answers() {
+            self.answered(id, allowed, poll, shared);
+        }
+        self.receive(&mut link);
+        self.advance_all(shared);
+        self.send(&mut link);
+        self.clean_up(shared);
+        // A reset leaves the socket only when it is sent.
+        self.send(&mut link);
+        Ok(())
+    }
+
+    fn now(&self) -> smoltcp::time::Instant {
+        let since = self.clock.elapsed();
+        smoltcp::time::Instant::from_micros(i64::try_from(since.as_micros()).unwrap_or(i64::MAX))
+    }
+
+    fn time_to_next(&mut self, shared: &Shared) -> Option<Duration> {
+        if self.connections.is_empty() {
+            return None;
+        }
+        let now = Instant::now();
+        let mut next = self.recheck_at;
+        for connection in self.connections.values() {
+            // One that is over waits only for room in the queue.
+            if !self.is_over(connection) {
+                next = next.min(self.limits.end_of(connection));
+            }
+        }
+        let mut timeout = next.saturating_duration_since(now);
+        // With a full queue nothing can be sent. Taking a packet out of it ends the wait.
+        if shared.has_room_to_apps() {
+            let now = self.now();
+            if let Some(delay) = self.interface.poll_delay(now, &self.sockets) {
+                timeout = timeout.min(delay.into());
+            }
+        }
+        // `poll` rounds down to milliseconds on some systems.
+        Some(timeout + Duration::from_micros(u64::from(!timeout.is_zero()) * 999))
+    }
+
+    fn note(&mut self, event: &Event) {
+        if let Some(connection) = self.connections.get_mut(&event.token().0) {
+            connection.readable |=
+                event.is_readable() || event.is_read_closed() || event.is_error();
+            connection.writable |= event.is_writable() || event.is_error();
+        }
+    }
+
+    fn receive(&mut self, link: &mut Link<'_>) {
+        // Each packet can cause one answer.
+        while link.shared.has_room_to_apps()
+            && let Some(packet) = link.shared.take_for_relay()
+        {
+            let Some(segment) = read_segment(&packet) else {
+                continue;
+            };
+            let new = segment
+                .opens
+                .then(|| self.open(segment, link.shared))
+                .flatten();
+            link.received = Some(packet);
+            let now = self.now();
+            // Without a socket for it, `smoltcp` refuses the segment with a reset.
+            self.interface
+                .poll_ingress_single(now, link, &mut self.sockets);
+            link.received = None;
+            if let Some(id) = new
+                && self
+                    .connections
+                    .get(&id)
+                    .is_some_and(|c| self.sockets.get::<Socket>(c.socket).is_listening())
+            {
+                // `smoltcp` did not take the segment, for example because of its checksum.
+                self.remove(id, link.shared);
+            }
+        }
+    }
+
+    /// Make a connection for a segment that asks for one, unless it is refused.
+    fn open(&mut self, segment: Segment, shared: &Shared) -> Option<usize> {
+        let ends = segment.ends;
+        if let Some(&id) = self.by_ends.get(&ends) {
+            let known = self.connections.get(&id);
+            if known.is_some_and(|connection| !self.is_over(connection)) {
+                // Sent again, because the answer takes a while.
+                return None;
+            }
+            self.remove(id, shared);
+        }
+        let step = first_step(ends.destination);
+        if step == FirstStep::Refuse {
+            return None;
+        }
+        // The app would take the connection for made and not try its other addresses.
+        if step == FirstStep::ReadGreeting && !(self.outside.has_route)(ends.destination) {
+            return None;
+        }
+        if self.connections.len() >= self.limits.connections {
+            shared.counters.over_limit.fetch_add(1, Ordering::Relaxed);
+            return None;
+        }
+
+        let mut socket = Socket::new(
+            SocketBuffer::new(vec![0; FROM_APP_BYTES]),
+            SocketBuffer::new(vec![0; TO_APP_BYTES]),
+        );
+        socket.set_nagle_enabled(false);
+        socket.set_timeout(Some(APP_TIMEOUT));
+        // Without a greeting to wait for, the app learns whether the server answers.
+        socket.pause_synack(step == FirstStep::Decide);
+        socket
+            .listen(IpListenEndpoint {
+                addr: Some(ends.destination.ip().into()),
+                port: ends.destination.port(),
+            })
+            .ok()?;
+        let id = self.next_id;
+        self.next_id = self.next_id.checked_add(1).unwrap_or(WAKE.0 + 1);
+        let now = Instant::now();
+        let mut connection = Connection {
+            ends,
+            socket: self.sockets.add(socket),
+            stage: Stage::Greeting,
+            since: now,
+            asked: None,
+            ask_again: false,
+            site_name: None,
+            server: None,
+            readable: false,
+            writable: false,
+            server_done: false,
+            app_ended: false,
+            app_done: false,
+            last_data: now,
+            greeting_bytes: 0,
+        };
+        if step == FirstStep::Decide {
+            connection.enter(Stage::Asking);
+            connection.ask(id, shared);
+        }
+        self.connections.insert(id, connection);
+        self.by_ends.insert(ends, id);
+        Some(id)
+    }
+
+    /// Have every connection decided on again, with what applies now.
+    fn recheck(&mut self, shared: &Shared) {
+        self.recheck_at = Instant::now() + self.limits.recheck_every;
+        for (&id, connection) in &mut self.connections {
+            if connection.asked.is_some() {
+                connection.ask_again = true;
+            } else if connection.stage != Stage::Greeting {
+                connection.ask(id, shared);
+            }
+        }
+    }
+
+    fn answered(&mut self, id: usize, allowed: bool, poll: &Poll, shared: &Shared) {
+        let Some(connection) = self.connections.get_mut(&id) else {
+            return;
+        };
+        // It may have ended after the answer was given.
+        if connection.asked.take().is_none() {
+            return;
+        }
+        if std::mem::take(&mut connection.ask_again) {
+            connection.ask(id, shared);
+            return;
+        }
+        let going_on = allowed
+            && (connection.stage != Stage::Asking
+                || connection
+                    .connect_to_server(id, &self.outside, poll)
+                    .is_ok());
+        if !going_on {
+            self.reset(id, shared);
+        }
+    }
+
+    fn advance_all(&mut self, shared: &Shared) {
+        let now = Instant::now();
+        if now >= self.recheck_at {
+            self.recheck(shared);
+        }
+        let mut failed = Vec::new();
+        for (&id, connection) in &mut self.connections {
+            let socket = self.sockets.get_mut::<Socket>(connection.socket);
+            if connection
+                .asked
+                .is_some_and(|at| now >= at + self.limits.decision)
+            {
+                shared.counters.undecided.fetch_add(1, Ordering::Relaxed);
+                failed.push(id);
+            } else if now >= self.limits.end_of(connection)
+                || connection.advance(id, socket, shared).is_err()
+            {
+                failed.push(id);
+            }
+        }
+        for id in failed {
+            self.reset(id, shared);
+        }
+    }
+
+    fn send(&mut self, link: &mut Link<'_>) {
+        let now = self.now();
+        while link.shared.has_room_to_apps() {
+            let result = self.interface.poll_egress(now, link, &mut self.sockets);
+            if matches!(result, smoltcp::iface::PollResult::None) {
+                break;
+            }
+        }
+    }
+
+    /// End a connection at once: the app gets a reset, and the server is not connected any more.
+    fn reset(&mut self, id: usize, shared: &Shared) {
+        if let Some(connection) = self.connections.get_mut(&id) {
+            connection.server = None;
+            connection.asked = None;
+            shared.withdraw(id);
+            self.sockets.get_mut::<Socket>(connection.socket).abort();
+        }
+    }
+
+    /// Whether both sides are done with a connection. Its last segment may still wait to be sent.
+    fn is_over(&self, connection: &Connection) -> bool {
+        let state = self.sockets.get::<Socket>(connection.socket).state();
+        matches!(state, State::TimeWait | State::Closed) && connection.server.is_none()
+    }
+
+    /// Forget the connections that are over.
+    fn clean_up(&mut self, shared: &Shared) {
+        let over: Vec<usize> = self
+            .connections
+            .iter()
+            .filter(|(_, connection)| connection.server.is_none())
+            .filter(|(_, connection)| {
+                let socket = self.sockets.get::<Socket>(connection.socket);
+                match socket.state() {
+                    // The remote end is known until the reset is sent.
+                    State::Closed => socket.remote_endpoint().is_none(),
+                    // Nothing gets lost inside the phone, so the app has the last segment once it was sent.
+                    State::TimeWait => shared.has_room_to_apps(),
+                    _ => false,
+                }
+            })
+            .map(|(&id, _)| id)
+            .collect();
+        for id in over {
+            self.remove(id, shared);
+        }
+        let open = self.connections.len();
+        shared.counters.open.store(open, Ordering::Relaxed);
+    }
+
+    fn remove(&mut self, id: usize, shared: &Shared) {
+        if let Some(connection) = self.connections.remove(&id) {
+            self.sockets.remove(connection.socket);
+            self.by_ends.remove(&connection.ends);
+            shared.withdraw(id);
+        }
+    }
+}
+
+impl Limits {
+    /// When a connection ends if nothing more happens.
+    fn end_of(&self, connection: &Connection) -> Instant {
+        let end = match connection.stage {
+            Stage::Greeting => connection.since + self.greeting,
+            Stage::Asking => connection.since + self.decision * 2,
+            Stage::Connecting => connection.since + self.connect,
+            Stage::Open if connection.app_done || connection.server_done => {
+                connection.last_data + self.half_closed
+            }
+            Stage::Open => connection.last_data + self.idle,
+        };
+        connection
+            .asked
+            .map_or(end, |asked| end.min(asked + self.decision))
+    }
+}
+
+impl Connection {
+    fn enter(&mut self, stage: Stage) {
+        self.stage = stage;
+        self.since = Instant::now();
+    }
+
+    fn ask(&mut self, id: usize, shared: &Shared) {
+        self.asked = Some(Instant::now());
+        shared.ask(Question {
+            connection: id,
+            destination: self.ends.destination,
+            site_name: self.site_name.clone(),
+        });
+    }
+
+    fn connect_to_server(&mut self, id: usize, outside: &Outside, poll: &Poll) -> io::Result<()> {
+        let mut server = (outside.connect)(self.ends.destination)?;
+        poll.registry().register(
+            &mut server,
+            Token(id),
+            Interest::READABLE | Interest::WRITABLE,
+        )?;
+        self.server = Some(server);
+        self.enter(Stage::Connecting);
+        Ok(())
+    }
+
+    /// Do what can be done now.
+    fn advance(
+        &mut self,
+        id: usize,
+        socket: &mut Socket<'_>,
+        shared: &Shared,
+    ) -> Result<(), Failed> {
+        let state = socket.state();
+        self.app_ended |= matches!(
+            state,
+            State::CloseWait | State::LastAck | State::Closing | State::TimeWait
+        );
+        if matches!(state, State::Closed | State::TimeWait) {
+            // Done, reset by the app, or the app does not answer. Only after a proper end the server gets the rest.
+            if self.app_ended && !self.app_done && self.server.is_some() {
+                self.pass_on(socket)?;
+            }
+            if self.app_done || !self.app_ended {
+                self.server = None;
+            }
+            if self.asked.take().is_some() {
+                shared.withdraw(id);
+            }
+            return Ok(());
+        }
+        match self.stage {
+            Stage::Greeting => self.read_greeting(id, socket, shared),
+            Stage::Asking => Ok(()),
+            Stage::Connecting => self.finish_connecting(socket),
+            Stage::Open => self.pass_on(socket),
+        }
+    }
+
+    fn read_greeting(
+        &mut self,
+        id: usize,
+        socket: &mut Socket<'_>,
+        shared: &Shared,
+    ) -> Result<(), Failed> {
+        let received = socket.recv_queue();
+        if received > self.greeting_bytes {
+            self.greeting_bytes = received;
+            let mut bytes = vec![0; received.min(MAX_GREETING_BYTES)];
+            let length = socket.peek_slice(&mut bytes).map_err(|_| Failed)?;
+            match read_greeting(&bytes[..length]) {
+                Greeting::Complete(name) => {
+                    self.site_name = name;
+                    self.enter(Stage::Asking);
+                    self.ask(id, shared);
+                    return Ok(());
+                }
+                Greeting::Unreadable => return Err(Failed),
+                Greeting::Incomplete => {}
+            }
+        }
+        // The app is done, so the rest never comes.
+        if socket.state() == State::CloseWait {
+            return Err(Failed);
+        }
+        Ok(())
+    }
+
+    fn finish_connecting(&mut self, socket: &mut Socket<'_>) -> Result<(), Failed> {
+        let server = self.server.as_ref().ok_or(Failed)?;
+        if !self.writable {
+            return Ok(());
+        }
+        if server.take_error()?.is_some() {
+            return Err(Failed);
+        }
+        match server.peer_addr() {
+            Ok(_) => {}
+            Err(error) if error.kind() == ErrorKind::NotConnected => {
+                self.writable = false;
+                return Ok(());
+            }
+            Err(_) => return Err(Failed),
+        }
+        // Data waits in buffers here already.
+        let _ = server.set_nodelay(true);
+        socket.pause_synack(false);
+        self.enter(Stage::Open);
+        self.last_data = self.since;
+        self.pass_on(socket)
+    }
+
+    fn pass_on(&mut self, socket: &mut Socket<'_>) -> Result<(), Failed> {
+        let server = self.server.as_mut().ok_or(Failed)?;
+        while self.writable && socket.can_recv() {
+            let written = socket
+                .recv(|bytes| match retry(|| server.write(bytes)) {
+                    Ok(count) => (count, Ok(count)),
+                    Err(error) => (0, Err(error)),
+                })
+                .map_err(|_| Failed)?;
+            match written {
+                Ok(0) => return Err(Failed),
+                Ok(_) => self.last_data = Instant::now(),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => self.writable = false,
+                Err(_) => return Err(Failed),
+            }
+        }
+        if self.app_ended && !socket.can_recv() && !self.app_done {
+            self.app_done = true;
+            // The server may be gone already, which reading shows.
+            let _ = server.shutdown(Shutdown::Write);
+        }
+
+        while self.readable && !self.server_done && socket.can_send() {
+            let read = socket
+                .send(|space| match retry(|| server.read(space)) {
+                    Ok(count) => (count, Ok(count)),
+                    Err(error) => (0, Err(error)),
+                })
+                .map_err(|_| Failed)?;
+            match read {
+                Ok(0) => {
+                    self.server_done = true;
+                    // After what still waits for the app.
+                    socket.close();
+                }
+                Ok(_) => self.last_data = Instant::now(),
+                Err(error) if error.kind() == ErrorKind::WouldBlock => self.readable = false,
+                Err(_) => return Err(Failed),
+            }
+        }
+        Ok(())
+    }
+}
+
+fn retry<T>(mut call: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    loop {
+        match call() {
+            Err(error) if error.kind() == ErrorKind::Interrupted => {}
+            other => return other,
+        }
+    }
+}
+
+/// Whether the network has a way to this address. Asks the system and sends nothing.
+fn has_route(destination: SocketAddr) -> bool {
+    let any: SocketAddr = if destination.is_ipv4() {
+        (Ipv4Addr::UNSPECIFIED, 0).into()
+    } else {
+        (Ipv6Addr::UNSPECIFIED, 0).into()
+    };
+    UdpSocket::bind(any).is_ok_and(|socket| socket.connect(destination).is_ok())
+}
+
+fn random_seed() -> u64 {
+    use std::hash::{BuildHasher, Hasher, RandomState};
+    RandomState::new().build_hasher().finish()
+}

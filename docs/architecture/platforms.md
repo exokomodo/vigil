@@ -150,6 +150,36 @@ monotonic clock, and do not notice that the wall clock was changed.
 
 Fetching over the network, storing, and the time between two heartbeats are left to the client.
 
+### Carrying TCP connections
+
+A VPN tunnel gets the packets of every app. What is allowed has to reach the internet from there. `crates/vigil-relay`
+does that for TCP. **No client uses it yet** (#269). It is Rust without `unsafe` and without anything of Android, so
+the Apple tunnel could use it as well.
+
+The relay ends each connection of an app itself, with [`smoltcp`](https://github.com/smoltcp-rs/smoltcp), and opens its
+own to the server. It knows no policy: it asks its caller about each connection and does nothing without a yes. Which
+connections are asked about, and when, is in `crates/vigil-core/src/tcp_relay.rs`.
+
+| Connection | What happens |
+| --- | --- |
+| To port 443 | The app's connection is accepted. The relay waits for the whole TLS greeting and asks with the site name in it. Only a yes makes it connect to the server. A greeting that does not come within 10 seconds, is longer than 16 KiB or cannot be read ends the connection |
+| To another port, also 80 for plain HTTP | The relay asks with the address and the port. It reads no name from the data, so there the DNS check is what knows the site. The app's connection is accepted when the server accepts |
+| To port 53 | Refused, because nobody would check those DNS answers |
+| To the phone itself, link-local, multicast and other addresses that are no computer's | Refused |
+
+- **Open connections are decided on again** when the caller says that the policy, a grant or a pause changed, and once a
+  minute, because a grant or a quiet time can end by itself. A no ends the connection with a reset. Until the
+  answer comes, for 10 seconds at most, the connection goes on. An answer to a question from before the change does not
+  count.
+- **No answer is a no.** After 10 seconds without one, the connection ends.
+- **Limits.** 512 connections with buffers of 96 KiB each, so 48 MiB at most, and 1,024 packets waiting in each direction.
+  More connections are refused with a reset. A server has 20 seconds to accept. A connection without data ends after an
+  hour, or after 5 minutes when one side has stopped sending.
+- **An error inside** ends all connections and the relay starts afresh. It opens nothing in that case and counts it.
+- It logs nothing. Its status has numbers only, no names and no addresses.
+
+UDP, and with it QUIC, is not carried. Nor are fragments of IP packets and IPv6 packets with extension headers.
+
 ## Policy sections by client
 
 | Policy section | Linux daemon | Apple and Android shims | Browser extension |

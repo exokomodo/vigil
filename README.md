@@ -31,6 +31,7 @@ vigil/
 │   │                          # Layer 3 URL/keyword filter, Apple .mobileconfig & MDM plist builder,
 │   │                          # Layer 4 anti-bypass, offline break-glass & clock-tamper guard
 │   ├── vigil-ffi/             # Minimal JSON-envelope C ABI bridge for Apple Swift & Android Kotlin shims
+│   ├── vigil-relay/           # Carries allowed TCP connections from a VPN tunnel to the internet; no client uses it yet
 │   ├── vigil-ai/              # On-device classifier library with test scorers and no trained model; no client uses it
 │   ├── vigil-server/          # Single-binary self-hosted control plane (SQLite WAL, Axum REST API,
 │   │                          # built-in Apple MDM server, RFC 8484 DoH gateway, dead-man's-switch scheduler,
