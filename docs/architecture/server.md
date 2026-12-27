@@ -143,6 +143,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | `device_release_holders` | The [release key holders](./trust-and-keys.md#who-can-release-a-device) that each device last reported |
 | `device_release_handovers` | The release that each device was last handed, and when, until its next heartbeat. A [late report](./trust-and-keys.md#what-the-server-records) is checked against it |
 | `check_ins` | Notes and moods posted by the user or a moderator |
+| `check_in_asks` | For a check-in that [asks an ally to get in touch](./protocol.md#asking-an-ally-to-get-in-touch): the device, and when the button was pressed |
 | `block_suggestions` | [What a user asks to have blocked](#suggesting-what-to-block): the choice, a note, and the answer with its reason |
 | `server_key_identity` | One row: a check value for the master key and the public signing key the database belongs to |
 | `category_lists` | [Compiled lists of sites](#category-lists) that a moderator uploaded for a user, by digest |
@@ -879,7 +880,9 @@ session that lasts 30 days, or until the user [ends it](#ending-sessions).
 The summary and check-in routes accept either that session or a signed request from one of the user's
 own enrolled devices. Another user's ID returns 403, and an unenrolled device is refused. They are
 limited per user to 30 summary requests a minute and 10 check-ins an hour, and both write to the audit
-log. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
+log. A device can also send [a request to get in touch](./protocol.md#asking-an-ally-to-get-in-touch), which has a fixed text and the
+time of asking. It counts towards the 10 an hour. The list of check-ins then has `asked_at` beside `created_at`, and the console
+shows both if it arrived five minutes late or more. The gaps route accepts only the session, has a limit of 30 requests a minute and writes to the audit log
 too. The [access request](#asking-for-access) and [suggestion](#suggesting-what-to-block) routes accept only the session as well.
 
 ### Operator accounts
@@ -1418,8 +1421,9 @@ to `WARN`.
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
 reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`, [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), [a weekly review that was missed](#reminder-of-a-missed-review), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
-weekly digest are `INFO`, so they reach only channels set to that level.
+`tempted` or `struggled`, [requests to get in touch](./protocol.md#asking-an-ally-to-get-in-touch), [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), [a weekly review that was missed](#reminder-of-a-missed-review), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
+weekly digest are `INFO`, so they reach only channels set to that level. A request to get in touch is `WARN`, although it is
+stored as a check-in, so that it reaches a channel that nobody has changed.
 
 ### Email from the server's account
 
@@ -1474,7 +1478,7 @@ STARTTLS or TLS, and `smtp` for email without encryption. No route can change th
 ### What an alert says
 
 Channels are third-party services, so an alert only says that something happened. It carries the kind,
-the severity, the time, the device ID (`portal` for a check-in, `several-devices` for new rules, or for devices to check, that concern more than one), the user ID and a line telling the
+the severity, the time, the device ID (`portal` for a check-in and a request to get in touch, `several-devices` for new rules, or for devices to check, that concern more than one), the user ID and a line telling the
 moderator to sign in to the console. For an access request, the link to
 [its page](#the-page-for-one-request) follows, if the operator set `--public-address`. The link holds the request ID and
 gives no access. A webhook also gets it as `link`, and a tap on an ntfy push opens it. No other alert has a link. An alert never carries a name, anything a person typed, or metadata a device sent. That includes
@@ -1484,7 +1488,7 @@ findings with their evidence. A moderator asks for it by setting a channel to `I
 about devices to check, also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
-`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
+`ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `ASKED_TO_GET_IN_TOUCH`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
 `RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
@@ -1501,6 +1505,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |
+| Request to get in touch | `check_in_id`, `asked_at`. If it arrived five minutes late or more, the body says how late |
 | Enrolled devices to check | `moderator_id`, `device_ids` |
 | New rules | `moderator_id`, `version`, `loosened` as a number, `loosened_device_ids`, `unknown_device_ids` |
 | [Repeated alerts](#repeated-alerts) | `repeated`, `from`, `to`. Its body also says how many there were |
@@ -1558,13 +1563,15 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a missing device, and a home device that is silent on the DNS gateway,
 - a removed MDM profile, and an accepted release,
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
-- new rules that loosen something, or may do so.
+- new rules that loosen something, or may do so,
+- a request to get in touch.
 
 Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:
 
 - **Each channel for itself.** A row in `alert_retries` is stored before the first attempt and deleted when the channel has
-  the alert, so a channel does not get it twice, and a restart does not lose it. Only a crash between delivery and
+  the alert, so a channel does not get it twice, and a restart does not lose it. For a request to get in touch, the rows are stored in one
+  transaction with the request itself. Only a crash between delivery and
   deletion, or a destination that takes an alert without saying so, can lead to a second copy.
 - **The wait grows.** The first is a minute, and each further one is twice as long, up to an hour. If the destination
   sends `Retry-After` in seconds, the wait is at least that long, up to an hour. A date in it is not read. The scheduler

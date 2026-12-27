@@ -28,7 +28,7 @@ import { setupPromptsEditor } from "./prompts-editor.js";
 import { setupExcludedSites, setupSiteForm } from "./excluded-sites.js";
 import { setupPublishRules } from "./publish-rules.js";
 import { setupRuleChanges } from "./rule-changes.js";
-import { browserCoverageHtml, canModeratorAct, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, isSetupClosed, appBlocksHtml, unlistedSitesHtml, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
+import { browserCoverageHtml, canModeratorAct, checkInTimeHtml, categoryCoverageHtml, codeHtml, deviceLabels, deviceStateHtml, escapeHtml, eventFieldsHtml, lateReleaseHtml, eventKindHtml, formatDuration, isSetupClosed, appBlocksHtml, unlistedSitesHtml, limitEnforcementHtml, localTime, moodBadgeHtml, namedHtml, roleBadgeHtml, roleLabel, scopeHtml, supportCodesHtml, severityBadgeHtml, tierBadgeHtml, timeHtml, } from "./readable.js";
 import { setupReleaseDevice } from "./release-device.js";
 import { releaseKeysHtml } from "./release-keys.js";
 import { serverRequest } from "./server-request.js";
@@ -521,7 +521,7 @@ function renderCheckIns(container, items) {
             ${moodBadgeHtml(ci.mood)}
             <strong>${ci.author_role === "moderator" ? "Ally" : "User"}</strong>
           </span>
-          <span class="muted">${timeHtml(ci.created_at)}</span>
+          <span class="muted">${checkInTimeHtml(ci.created_at, ci.asked_at)}</span>
         </div>
         <p>${escapeHtml(ci.note)}</p>
       </div>`)

@@ -69,6 +69,8 @@ pub enum NoticeKind {
     AccessRequestSubmitted,
     /// A user posted a check-in that asks for attention.
     UserCheckInCreated,
+    /// A user pressed the button on a device that asks their allies to get in touch.
+    AskedToGetInTouch,
     /// A device reported an event of a kind this server does not know. The alert does not name the kind,
     /// because the device chose the text.
     UnknownEventKind,
@@ -112,6 +114,7 @@ impl NoticeKind {
         match self {
             Self::AccessRequestSubmitted => "Access request waiting",
             Self::UserCheckInCreated => "Check-in needs attention",
+            Self::AskedToGetInTouch => "Somebody asks you to get in touch",
             Self::UnknownEventKind => {
                 "Device reported something this server is too old to understand"
             }
@@ -147,6 +150,7 @@ impl AlertKind {
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "ACCESS_REQUEST_SUBMITTED",
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
+            Self::Notice(NoticeKind::AskedToGetInTouch) => "ASKED_TO_GET_IN_TOUCH",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
             Self::Notice(NoticeKind::ReleaseRequested) => "RELEASE_REQUESTED",
@@ -291,6 +295,15 @@ pub enum AlertDetails {
         /// Server-generated check-in ID.
         check_in_id: String,
     },
+    /// A user asked their allies to get in touch.
+    AskedToGetInTouch {
+        /// The check-in that says so.
+        check_in_id: String,
+        /// When the button was pressed.
+        asked_at: u64,
+        /// When the server got it.
+        received_at: u64,
+    },
     /// A held passcode was not confirmed for a long time.
     HeldPasscode {
         /// The moderator who holds it.
@@ -359,6 +372,20 @@ pub enum AlertDetails {
     },
 }
 
+/// From when on the alert about a request to get in touch says that it is late.
+const LATE_REQUEST_SECS: u64 = 5 * 60;
+
+/// The time from `from` to `to` in words.
+fn time_between(from: u64, to: u64) -> String {
+    let hours = to.saturating_sub(from) / 3_600;
+    match hours {
+        0 => "less than an hour".to_owned(),
+        1 => "1 hour".to_owned(),
+        2..48 => format!("{hours} hours"),
+        _ => format!("{} days", hours / 24),
+    }
+}
+
 impl AlertDetails {
     fn metadata(&self) -> serde_json::Value {
         match self {
@@ -404,6 +431,11 @@ impl AlertDetails {
                 serde_json::json!({ "request_id": request_id })
             }
             Self::CheckIn { check_in_id } => serde_json::json!({ "check_in_id": check_in_id }),
+            Self::AskedToGetInTouch {
+                check_in_id,
+                asked_at,
+                ..
+            } => serde_json::json!({ "check_in_id": check_in_id, "asked_at": asked_at }),
             Self::HeldPasscode {
                 holder_id,
                 confirmed_at,
@@ -484,17 +516,19 @@ impl AlertDetails {
                  still in use. This change does nothing to the devices.\n{SIGN_IN}",
                 short_list(device_ids)
             ),
+            Self::AskedToGetInTouch {
+                asked_at,
+                received_at,
+                ..
+            } if received_at.saturating_sub(*asked_at) >= LATE_REQUEST_SECS => format!(
+                "This was asked {} before it arrived here, because the device could not send it earlier. {SIGN_IN}",
+                time_between(*asked_at, *received_at)
+            ),
             Self::LateRelease {
                 handed_over_at,
                 received_at,
             } => {
-                let hours = received_at.saturating_sub(*handed_over_at) / 3_600;
-                let since = match hours {
-                    0 => "less than an hour".to_owned(),
-                    1 => "1 hour".to_owned(),
-                    2..48 => format!("{hours} hours"),
-                    _ => format!("{} days", hours / 24),
-                };
+                let since = time_between(*handed_over_at, *received_at);
                 format!(
                     "The device reported this late: the server gave it the release {since} before the report arrived. {SIGN_IN}"
                 )
@@ -2288,6 +2322,7 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::AskedToGetInTouch),
             AlertKind::Notice(NoticeKind::ReleaseRequested),
             AlertKind::Notice(NoticeKind::ReleaseSigned),
             AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),

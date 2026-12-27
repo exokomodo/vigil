@@ -1,10 +1,10 @@
 //! Alerts that a channel does not have yet, and when they are sent to it again.
 
-use rusqlite::{Row, params};
+use rusqlite::{OptionalExtension as _, Row, params};
 use vigil_core::{TamperEventKind, TelemetrySeverity};
 
 use super::{Database, DbError, WriteTransaction, channel_takes, from_i64, to_i64};
-use crate::notify::{ABOUT_NOTHING, AlertKind, AlertMessage};
+use crate::notify::{ABOUT_NOTHING, AlertKind, AlertMessage, NoticeKind};
 
 /// Longest wait between two attempts, also if the destination asks for a longer one.
 pub const LONGEST_RETRY_WAIT_SECS: u64 = 3_600;
@@ -118,11 +118,56 @@ impl WriteTransaction<'_> {
         }
         Ok(queued)
     }
+
+    /// Record that `channel_id` is about to get `alert` for the first time, and return the row.
+    pub(super) fn add_alert_retry(
+        &self,
+        channel_id: &str,
+        alert: &AlertMessage,
+    ) -> Result<i64, DbError> {
+        self.0.execute(
+            "INSERT INTO alert_retries
+                 (channel_id, user_id, device_id, kind, severity, raised_at, next_attempt_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+            params![
+                channel_id,
+                alert.user_id,
+                alert.device_id,
+                alert.kind.as_str(),
+                alert.severity.as_str(),
+                to_i64(alert.timestamp),
+                to_i64(alert.timestamp.saturating_add(wait_after(1))),
+            ],
+        )?;
+        Ok(self.0.last_insert_rowid())
+    }
+
+    /// The row that was stored for `alert` together with what it is about.
+    fn stored_alert_retry(
+        &self,
+        channel_id: &str,
+        alert: &AlertMessage,
+    ) -> Result<Option<i64>, DbError> {
+        let row = self.0.query_row(
+            "SELECT id FROM alert_retries
+              WHERE channel_id = ?1 AND user_id = ?2 AND kind = ?3 AND raised_at = ?4 AND attempts = 1
+              ORDER BY id LIMIT 1",
+            params![
+                channel_id,
+                alert.user_id,
+                alert.kind.as_str(),
+                to_i64(alert.timestamp)
+            ],
+            |row| row.get(0),
+        );
+        Ok(row.optional()?)
+    }
 }
 
 impl Database {
     /// Record that `channel_id` is about to get `alert` for the first time, and return the row. An earlier
-    /// alert about the same silence of a device is replaced.
+    /// alert about the same silence of a device is replaced. For a request to get in touch, the row is there
+    /// already, from [`Self::insert_asked_check_in`].
     ///
     /// # Errors
     ///
@@ -142,21 +187,12 @@ impl Database {
                     params![channel_id, alert.device_id, kind],
                 )?;
             }
-            tx.0.execute(
-                "INSERT INTO alert_retries
-                     (channel_id, user_id, device_id, kind, severity, raised_at, next_attempt_at)
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-                params![
-                    channel_id,
-                    alert.user_id,
-                    alert.device_id,
-                    kind,
-                    alert.severity.as_str(),
-                    to_i64(alert.timestamp),
-                    to_i64(alert.timestamp.saturating_add(wait_after(1))),
-                ],
-            )?;
-            Ok(tx.0.last_insert_rowid())
+            if alert.kind == AlertKind::Notice(NoticeKind::AskedToGetInTouch)
+                && let Some(id) = tx.stored_alert_retry(channel_id, alert)?
+            {
+                return Ok(id);
+            }
+            tx.add_alert_retry(channel_id, alert)
         })
     }
 

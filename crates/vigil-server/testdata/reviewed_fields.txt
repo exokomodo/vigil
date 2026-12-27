@@ -77,6 +77,9 @@ column category_lists.sha256 TEXT clear
 column category_lists.uploaded_at INTEGER clear
 column category_lists.uploaded_by TEXT clear
 column category_lists.user_id TEXT clear
+column check_in_asks.asked_at INTEGER clear
+column check_in_asks.check_in_id TEXT clear
+column check_in_asks.device_id TEXT clear
 column check_ins.author_id TEXT clear
 column check_ins.author_role TEXT clear
 column check_ins.created_at INTEGER clear
@@ -422,6 +425,8 @@ field AlertMessage.link: Option<String>
 field AlertMessage.metadata: serde_json::Value
 field AlertMessage.title: String
 field AlertMessage.user_id: String
+field AllyRequest.mood: String
+field AllyRequest.note: String
 field AnalysisGap.device_id: String
 field AnalysisGap.state: String
 field AndroidEvent.class: String
@@ -451,6 +456,7 @@ field AppSurfaceContext.app_category: Option<String>
 field AppSurfaceContext.app_id: String
 field AppSurfaceContext.domain_if_known: Option<String>
 field AppsConfig.deny: Vec<String>
+field AskedAt.id: String
 field AssignModeratorReq.moderator_id: String
 field AssignModeratorReq.role: String
 field AssignModeratorReq.user_id: String
@@ -726,6 +732,7 @@ field JournalUpload.path: &'static str
 field Kept.device_id: String
 field Kept.device_pk_b64: String
 field Kept.journal: Option<String>
+field KeptRequest.id: String
 field KeyHolderChange.device_id: String
 field KeyHolderChange.holders: Vec<String>
 field KeyHolderChange.reason: String

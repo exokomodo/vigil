@@ -75,6 +75,8 @@ pub enum Link {
     HidesBrowserVersions,
     /// The server is from before it read whether grants for one use were used.
     HidesGrantUses,
+    /// The server is from before it read requests to get in touch.
+    HidesAllyRequests,
     /// The server is from before it signed its whole answers.
     HidesAnswerSignature,
     /// Something in the server's answers is changed.
@@ -145,9 +147,15 @@ async fn forward(
                 if now == Link::HidesGrantUses {
                     rename_field(&mut answer[..n], b"reads_grant_uses", b"unknown_of_later");
                 }
+                if now == Link::HidesAllyRequests {
+                    rename_field(&mut answer[..n], b"reads_ally_requests", b"unknown_field_later");
+                }
                 if matches!(
                     now,
-                    Link::HidesBrowserVersions | Link::HidesGrantUses | Link::HidesAnswerSignature
+                    Link::HidesBrowserVersions
+                        | Link::HidesGrantUses
+                        | Link::HidesAllyRequests
+                        | Link::HidesAnswerSignature
                 ) {
                     rename_field(&mut answer[..n], b"answer_sig_ed25519", b"unknown_field_late");
                 }

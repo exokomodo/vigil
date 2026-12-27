@@ -14,13 +14,14 @@ use rand_core::{OsRng, RngCore};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 use vigil_core::{
-    BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope, HeartbeatResponse,
-    ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS, MobileConfigOptions,
-    ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia, ReportedAnalysisState,
-    SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent, TelemetrySeverity,
-    compute_response_code, contains_binary_data, derive_offline_secret, device_short_id,
-    render_mobileconfig, sign_heartbeat_answer, sign_server_time, starter_profile_catalog,
-    verify_device_request, verify_grant, verify_policy_with_unlisted_sites,
+    AllyRequest, AskedAt, BlockChoice, BlockChoices, Challenge, DevicePublicKey, GrantScope,
+    HeartbeatResponse, ListSources, MAX_HEARTBEAT_GRACE_SECS, MIN_ASKED_HEARTBEAT_SECS,
+    MobileConfigOptions, ModeratorPublicKey, OfflineAction, ProtectionTier, RemovedMedia,
+    ReportedAnalysisState, SignedEnvelope, StarterProfileMetadata, TamperEventKind, TelemetryEvent,
+    TelemetrySeverity, compute_response_code, contains_binary_data, derive_offline_secret,
+    device_short_id, render_mobileconfig, sign_heartbeat_answer, sign_server_time,
+    starter_profile_catalog, verify_device_request, verify_grant,
+    verify_policy_with_unlisted_sites,
 };
 
 use crate::AppState;
@@ -1278,6 +1279,9 @@ struct CreateCheckInReq {
     #[serde(default = "default_check_in_mood")]
     mood: String,
     note: String,
+    /// Set by a device for an [`AllyRequest`]. The mood and the note are fixed then.
+    #[serde(default)]
+    asked: Option<AskedAt>,
 }
 
 fn default_check_in_mood() -> String {
@@ -1356,6 +1360,7 @@ async fn mod_create_check_in(
         mood,
         note,
         created_at: state.clock.now_unix_ts(),
+        asked_at: None,
     };
     state.db.insert_check_in(&record)?;
     state.db.append_audit_log(
@@ -2304,8 +2309,16 @@ async fn user_create_check_in(
         .db
         .get_user(&user_id)?
         .ok_or_else(|| ApiError::NotFound(format!("user {user_id} not found")))?;
-    let (mood, note) = validate_check_in_input(&req.mood, &req.note)?;
     let now = state.clock.now_unix_ts();
+    if let Some(asked) = req.asked {
+        let request = AllyRequest {
+            mood: req.mood,
+            note: req.note,
+            asked,
+        };
+        return take_ally_request(&state, &actor, user.id, request, now).await;
+    }
+    let (mood, note) = validate_check_in_input(&req.mood, &req.note)?;
     let record = CheckInRecord {
         id: format!("chk_{}", Uuid::new_v4().simple()),
         user_id: user.id.clone(),
@@ -2314,6 +2327,7 @@ async fn user_create_check_in(
         mood: mood.clone(),
         note: note.clone(),
         created_at: now,
+        asked_at: None,
     };
     state.db.insert_check_in(&record)?;
     state.db.append_audit_log(
@@ -2345,6 +2359,66 @@ async fn user_create_check_in(
             .await;
     }
 
+    Ok((StatusCode::CREATED, Json(record)))
+}
+
+/// Take the request of a device that the allies of its user get in touch, once for each ID.
+async fn take_ally_request(
+    state: &AppState,
+    actor: &UserActor,
+    user_id: String,
+    request: AllyRequest,
+    now: u64,
+) -> Result<(StatusCode, Json<CheckInRecord>), ApiError> {
+    if actor.actor_type != "device" || !request.is_valid() {
+        return Err(ApiError::BadRequest(
+            "a request to get in touch comes from a device, and has a fixed text and an ID"
+                .to_owned(),
+        ));
+    }
+    // With the device in it, no device can find out or take the ID of another one's.
+    let own = crate::db::sha256_hex(format!("{}\n{}", actor.actor_id, request.asked.id).as_bytes());
+    // A clock that is ahead does not put it into the future.
+    let asked_at = request.asked.at.min(now);
+    let mut record = CheckInRecord {
+        id: format!("chk_{}", &own[..32]),
+        user_id: user_id.clone(),
+        author_role: "user".to_owned(),
+        author_id: user_id.clone(),
+        mood: request.mood,
+        note: request.note,
+        created_at: now,
+        asked_at: Some(asked_at),
+    };
+    // Channels take this level unless somebody chose a higher one. Other check-ins are `INFO`.
+    let alert = AlertMessage::new(
+        TelemetrySeverity::Warn,
+        NoticeKind::AskedToGetInTouch,
+        "portal",
+        user_id.clone(),
+        now,
+        &AlertDetails::AskedToGetInTouch {
+            check_in_id: record.id.clone(),
+            asked_at,
+            received_at: now,
+        },
+    );
+    // A list that cannot be read is logged. The alert then goes to the channels that are found when it is sent.
+    let (channels, _) = AlertDispatcher::user_channels(&state.db, &user_id, &alert);
+    let channel_ids: Vec<String> = channels.into_iter().map(|channel| channel.id).collect();
+    let known =
+        state
+            .db
+            .insert_asked_check_in(&record, &actor.actor_id, asked_at, &alert, &channel_ids)?;
+    if let Some(arrived_at) = known {
+        // The answer to it was lost. The alert was sent then, or waits.
+        record.created_at = arrived_at;
+        return Ok((StatusCode::OK, Json(record)));
+    }
+    let _ = state
+        .dispatcher
+        .dispatch_for_user(&state.db, &user_id, &alert)
+        .await;
     Ok((StatusCode::CREATED, Json(record)))
 }
 
@@ -2695,6 +2769,7 @@ async fn device_heartbeat(
         reads_category_reports: true,
         reads_limit_reports: true,
         reads_grant_uses: true,
+        reads_ally_requests: true,
         next_heartbeat_sec,
         answer_sig_ed25519: None,
     };

@@ -13,6 +13,7 @@ use vigil_core::{
     UsageAggregator, UseReports, verify_release,
 };
 
+use crate::ally_requests::AllyRequests;
 use crate::app_limits::AppLimitTracker;
 use crate::journal::{JOURNAL_FILE, Journal};
 use crate::learning_week::LearningWeek;
@@ -195,6 +196,9 @@ pub struct DaemonState {
     /// The notices that running programs got before they are closed.
     #[serde(default)]
     pub notices: Notices,
+    /// What the people here asked of their ally.
+    #[serde(default)]
+    pub ally_requests: AllyRequests,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the server answered that the report of that release does not count.
@@ -247,6 +251,7 @@ impl DaemonState {
             categories_reported: None,
             limit_watch: LimitWatch::default(),
             notices: Notices::default(),
+            ally_requests: AllyRequests::default(),
             released: false,
             release_not_counted: false,
             stopped_cleanly: false,

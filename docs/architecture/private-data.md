@@ -38,7 +38,7 @@ depend on a private column is something that #38 would have to undo.
 | Time in apps and on websites, limit events | `usage_records`, `usage_hours`, `usage_events`, `usage_status` | The device, the day and the hour, so that old usage can be deleted |
 | Details of events | `tamper_events` | Time, severity and kind, because alerts depend on them. The kind of a content finding is private, and the few details that the server acts on, such as the length of an offline pause, are clear |
 | Counters of lookups and blocks | `heartbeats` | Everything else in a heartbeat |
-| Mood and note of a check-in | `check_ins` | Who wrote it, and when |
+| Mood and note of a check-in | `check_ins` | Who wrote it, and when. For [a request to get in touch](./protocol.md#asking-an-ally-to-get-in-touch) also the device and when the button was pressed (`check_in_asks`) |
 | What an access request is for, and why | `access_requests` | Device, length, state and times |
 | Note of a weekly review, and how many days of usage there were | `weekly_reviews` | Whose week it was, who reviewed it and when, because missed weeks depend on it |
 | A suggestion of what to block, its note and the answer | `block_suggestions` | State and times |

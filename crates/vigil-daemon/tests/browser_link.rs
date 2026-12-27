@@ -23,7 +23,7 @@ use vigil_core::{
 };
 use vigil_daemon::category_list::PolicyLists;
 use vigil_daemon::extension_watch::BrowserLinks;
-use vigil_daemon::{DaemonAgent, browser_link};
+use vigil_daemon::{DaemonAgent, ally_requests, browser_link};
 
 const PATIENCE: Duration = Duration::from_secs(10);
 
@@ -61,6 +61,7 @@ fn serve_with(listener: UnixListener, agent: &DaemonAgent, links: BrowserLinks) 
         agent.browser_state(),
         agent.dns_proxy(),
         links,
+        ally_requests::ally_calls().0,
     ))
 }
 
@@ -126,6 +127,7 @@ async fn the_extension_gets_the_signed_grants_and_the_signed_time() {
         first,
         json!({
             "time": null, "grants": [], "policy": null, "uses": {}, "reads_front": true, "answers_hosts": true,
+            "asks_ally": false,
         })
     );
 

@@ -33,6 +33,7 @@
 //! - Hardened `systemd`, Polkit, and managed browser policy templates (`templates`).
 
 pub mod agent;
+pub mod ally_requests;
 pub mod app_closing;
 pub mod app_limits;
 pub mod app_sessions;

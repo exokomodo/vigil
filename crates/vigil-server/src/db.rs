@@ -7,6 +7,7 @@ mod assigned_request;
 mod backup_watch;
 mod block_suggestions;
 mod category_lists;
+mod check_in_asks;
 mod closed_setups;
 mod cross_check;
 mod device_enrollers;
@@ -544,6 +545,23 @@ pub struct TamperEventRecord {
     pub metadata_json: String,
 }
 
+fn insert_check_in(conn: &Connection, record: &CheckInRecord) -> Result<(), DbError> {
+    conn.execute(
+        "INSERT INTO check_ins (id, user_id, author_role, author_id, mood, note, created_at)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        params![
+            record.id,
+            record.user_id,
+            record.author_role,
+            record.author_id,
+            record.mood,
+            record.note,
+            to_i64(record.created_at),
+        ],
+    )?;
+    Ok(())
+}
+
 /// Mutual check-in / conversation note row (`check_ins`).
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CheckInRecord {
@@ -561,6 +579,10 @@ pub struct CheckInRecord {
     pub note: String,
     /// Creation timestamp (Unix seconds).
     pub created_at: u64,
+    /// When the user pressed the button on a device that asks an ally to get in touch, if the check-in came from that.
+    /// It can have arrived much later.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub asked_at: Option<u64>,
 }
 
 /// Plain-English triage item summarizing a device or compliance condition.
@@ -1595,6 +1617,7 @@ impl Database {
         tx.execute_batch(record_views::SCHEMA)?;
         tx.execute_batch(block_suggestions::SCHEMA)?;
         tx.execute_batch(grant_pickups::SCHEMA)?;
+        tx.execute_batch(check_in_asks::SCHEMA)?;
         tx.execute_batch(grant_uses::SCHEMA)?;
         tx.execute_batch(alert_groups::SCHEMA)?;
         tx.execute_batch(alert_retries::SCHEMA)?;
@@ -4143,20 +4166,7 @@ impl Database {
     /// Panics if the internal `SQLite` mutex is poisoned.
     pub fn insert_check_in(&self, record: &CheckInRecord) -> Result<(), DbError> {
         let conn = self.conn.lock().expect("db lock");
-        conn.execute(
-            "INSERT INTO check_ins (id, user_id, author_role, author_id, mood, note, created_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            params![
-                record.id,
-                record.user_id,
-                record.author_role,
-                record.author_id,
-                record.mood,
-                record.note,
-                to_i64(record.created_at),
-            ],
-        )?;
-        Ok(())
+        insert_check_in(&conn, record)
     }
 
     /// List recent check-ins for a protected user in reverse chronological order.
@@ -4173,10 +4183,11 @@ impl Database {
     ) -> Result<Vec<CheckInRecord>, DbError> {
         let conn = self.conn.lock().expect("db lock");
         let mut stmt = conn.prepare(
-            "SELECT id, user_id, author_role, author_id, mood, note, created_at
-             FROM check_ins
-             WHERE user_id = ?1
-             ORDER BY created_at DESC, rowid DESC
+            "SELECT c.id, c.user_id, c.author_role, c.author_id, c.mood, c.note, c.created_at, a.asked_at
+             FROM check_ins c
+             LEFT JOIN check_in_asks a ON a.check_in_id = c.id
+             WHERE c.user_id = ?1
+             ORDER BY c.created_at DESC, c.rowid DESC
              LIMIT ?2",
         )?;
         let rows = stmt.query_map(params![user_id, i64::try_from(limit).unwrap_or(100)], |r| {
@@ -4188,6 +4199,7 @@ impl Database {
                 mood: r.get(4)?,
                 note: r.get(5)?,
                 created_at: from_i64(r.get(6)?),
+                asked_at: r.get::<_, Option<i64>>(7)?.map(from_i64),
             })
         })?;
         rows.collect::<Result<Vec<_>, _>>().map_err(DbError::from)

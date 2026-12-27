@@ -12,6 +12,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
   const {
     browserCoverageHtml,
     canModeratorAct,
+    checkInTimeHtml,
     categoryCoverageHtml,
     codeHtml,
     eventFields,
@@ -70,6 +71,16 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     ]) {
       assert.equal(lateReleaseHtml({ ...late, ...other }), "");
     }
+  });
+
+  test(`${name}: a check-in says when a button was pressed and whether that arrived late`, () => {
+    const time = (ts) => timeHtml(ts, LONDON);
+    assert.equal(checkInTimeHtml(TS, undefined, LONDON), time(TS));
+    assert.equal(checkInTimeHtml(TS, TS - 299, LONDON), `Asked on a device ${time(TS - 299)}`);
+    assert.equal(
+      checkInTimeHtml(TS, TS - 300, LONDON),
+      `Asked on a device ${time(TS - 300)}, arrived later, ${time(TS)}`
+    );
   });
 
   test(`${name}: the full timestamp stays available`, () => {

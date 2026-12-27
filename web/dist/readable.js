@@ -186,6 +186,15 @@ export function timeHtml(ts, format = {}) {
         return text;
     return `<time datetime="${isoTime(ts)}" title="${timeTitle(ts)}">${text}</time>`;
 }
+/** From when on a request to get in touch counts as late, in seconds. The alert goes by the same time. */
+const LATE_REQUEST_SECS = 300;
+/** When a check-in was made. One that a button on a device sent may have arrived much later than it was asked. */
+export function checkInTimeHtml(arrivedAt, askedAt, format = {}) {
+    if (askedAt === undefined)
+        return timeHtml(arrivedAt, format);
+    const asked = `Asked on a device ${timeHtml(askedAt, format)}`;
+    return arrivedAt - askedAt < LATE_REQUEST_SECS ? asked : `${asked}, arrived later, ${timeHtml(arrivedAt, format)}`;
+}
 export function formatDuration(totalSecs) {
     const units = [
         ["d", Math.floor(totalSecs / 86400)],
