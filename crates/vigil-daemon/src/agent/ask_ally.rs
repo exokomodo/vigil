@@ -14,10 +14,10 @@ impl DaemonAgent {
             && !self.unenrolled
     }
 
-    /// Whether a request waits for the server.
+    /// Whether a request waits for the server, and was not refused.
     #[must_use]
     pub fn has_waiting_ally_requests(&self) -> bool {
-        self.can_ask_ally() && !self.ally_requests.unsent().is_empty()
+        self.can_ask_ally() && self.ally_requests.has_waiting()
     }
 
     /// Answer the extension. A new request is saved first and then sent at once, if the server can be reached.
@@ -87,7 +87,7 @@ impl DaemonAgent {
             return;
         };
         let path = format!("/api/v1/user/{user_id}/check-ins");
-        for request in self.ally_requests.unsent() {
+        for request in self.ally_requests.due(now) {
             let body = serde_json::to_vec(&AllyRequest::new(request.id.clone(), request.asked_at));
             let Ok(body) = body else {
                 return;
@@ -104,7 +104,7 @@ impl DaemonAgent {
                     return;
                 }
             };
-            self.ally_requests.note(&request.id, state);
+            self.ally_requests.note(&request.id, state, now);
             self.save(false);
         }
     }

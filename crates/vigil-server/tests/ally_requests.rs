@@ -163,6 +163,7 @@ async fn the_ally_hears_once_and_sees_when_it_was_asked() {
     // The alert says that it is late, and nothing of the text.
     let alerts = h.notifier.snapshot();
     assert_eq!(alerts.len(), 1);
+    assert_eq!(alerts[0].severity, TelemetrySeverity::Warn);
     assert_eq!(alerts[0].metadata["asked_at"], T0 - 7_200);
     assert!(alerts[0].body.contains("2 hours before it arrived"));
     assert!(!alerts[0].body.contains(ALLY_REQUEST_NOTE));

@@ -69,6 +69,8 @@ pub enum NoticeKind {
     AccessRequestSubmitted,
     /// A user posted a check-in that asks for attention.
     UserCheckInCreated,
+    /// A user pressed the button on a device that asks their allies to get in touch.
+    AskedToGetInTouch,
     /// A device reported an event of a kind this server does not know. The alert does not name the kind,
     /// because the device chose the text.
     UnknownEventKind,
@@ -112,6 +114,7 @@ impl NoticeKind {
         match self {
             Self::AccessRequestSubmitted => "Access request waiting",
             Self::UserCheckInCreated => "Check-in needs attention",
+            Self::AskedToGetInTouch => "Somebody asks you to get in touch",
             Self::UnknownEventKind => {
                 "Device reported something this server is too old to understand"
             }
@@ -147,6 +150,7 @@ impl AlertKind {
             Self::Event(kind) => kind.as_str(),
             Self::Notice(NoticeKind::AccessRequestSubmitted) => "ACCESS_REQUEST_SUBMITTED",
             Self::Notice(NoticeKind::UserCheckInCreated) => "USER_CHECK_IN_CREATED",
+            Self::Notice(NoticeKind::AskedToGetInTouch) => "ASKED_TO_GET_IN_TOUCH",
             Self::Notice(NoticeKind::UnknownEventKind) => "UNKNOWN_EVENT_KIND",
             Self::Notice(NoticeKind::HeldPasscodeCheckDue) => "HELD_PASSCODE_CHECK_DUE",
             Self::Notice(NoticeKind::ReleaseRequested) => "RELEASE_REQUESTED",
@@ -290,8 +294,15 @@ pub enum AlertDetails {
     CheckIn {
         /// Server-generated check-in ID.
         check_in_id: String,
-        /// When the button on a device was pressed and when that arrived, if the check-in came from that.
-        asked_and_received: Option<(u64, u64)>,
+    },
+    /// A user asked their allies to get in touch.
+    AskedToGetInTouch {
+        /// The check-in that says so.
+        check_in_id: String,
+        /// When the button was pressed.
+        asked_at: u64,
+        /// When the server got it.
+        received_at: u64,
     },
     /// A held passcode was not confirmed for a long time.
     HeldPasscode {
@@ -419,16 +430,12 @@ impl AlertDetails {
             Self::AccessRequest { request_id, .. } => {
                 serde_json::json!({ "request_id": request_id })
             }
-            Self::CheckIn {
+            Self::CheckIn { check_in_id } => serde_json::json!({ "check_in_id": check_in_id }),
+            Self::AskedToGetInTouch {
                 check_in_id,
-                asked_and_received,
-            } => {
-                let mut metadata = serde_json::json!({ "check_in_id": check_in_id });
-                if let Some((asked_at, _)) = asked_and_received {
-                    metadata["asked_at"] = (*asked_at).into();
-                }
-                metadata
-            }
+                asked_at,
+                ..
+            } => serde_json::json!({ "check_in_id": check_in_id, "asked_at": asked_at }),
             Self::HeldPasscode {
                 holder_id,
                 confirmed_at,
@@ -509,8 +516,9 @@ impl AlertDetails {
                  still in use. This change does nothing to the devices.\n{SIGN_IN}",
                 short_list(device_ids)
             ),
-            Self::CheckIn {
-                asked_and_received: Some((asked_at, received_at)),
+            Self::AskedToGetInTouch {
+                asked_at,
+                received_at,
                 ..
             } if received_at.saturating_sub(*asked_at) >= LATE_REQUEST_SECS => format!(
                 "This was asked {} before it arrived here, because the device could not send it earlier. {SIGN_IN}",
@@ -2314,6 +2322,7 @@ mod tests {
             AlertKind::Event(TamperEventKind::OfflineUnlockUsed),
             AlertKind::Notice(NoticeKind::AccessRequestSubmitted),
             AlertKind::Notice(NoticeKind::UserCheckInCreated),
+            AlertKind::Notice(NoticeKind::AskedToGetInTouch),
             AlertKind::Notice(NoticeKind::ReleaseRequested),
             AlertKind::Notice(NoticeKind::ReleaseSigned),
             AlertKind::Notice(NoticeKind::KeyHolderChangeRequested),

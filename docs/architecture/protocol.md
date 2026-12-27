@@ -495,7 +495,8 @@ for one device only.
 The Linux daemon is the only sender. It keeps a request in its state before it says that it did, sends it at once if it can,
 and otherwise after the next heartbeat that the server acknowledges, which then comes within a minute. An account of the
 computer can ask once in 30 minutes, and at most five of its requests wait. Nothing that waits is dropped. A request that the
-server refused counts as `refused`, not as sent, and is tried again.
+server refused counts as `refused`, not as sent, and is tried again once a day, because each attempt counts towards the check-ins
+that the person can write in an hour.
 
 The browser extension can ask for it over [the local socket](./platforms.md#linux), once a message of the daemon had
 `"asks_ally": true`:
@@ -512,7 +513,7 @@ asked gets it. `is_new` is `false` if this question made no new request, because
 | --- | --- |
 | `none` | This account has asked for nothing in the last day |
 | `waiting` | The server does not have it yet. It is sent later |
-| `sent` | The server has it. Whether the ally gets an [alert](./server.md#alerts) depends on their channels |
+| `sent` | The server has it. That does not say that the ally read it. They get an [alert](./server.md#alerts) at `WARN`, but may have no channel, or one with a higher level |
 | `refused` | The server does not take it, so no ally sees it |
 | `unavailable` | This device cannot send it now, and keeps nothing |
 

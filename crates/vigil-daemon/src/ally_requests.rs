@@ -20,6 +20,10 @@ const MAX_WAITING: usize = 5;
 /// The most accounts whose requests are kept.
 const MAX_ACCOUNTS: usize = 16;
 
+/// How long a request that the server refused waits. Each attempt counts towards the check-ins that the person can write
+/// in an hour.
+const REFUSED_WAIT_SECS: u64 = 86_400;
+
 /// How long an account can see that its request was sent.
 const SHOWN_SECS: u64 = 86_400;
 
@@ -46,7 +50,7 @@ pub enum AllyState {
     Waiting,
     /// The server has it, and shows it to the allies. Whether they also get an alert depends on their channels.
     Sent,
-    /// The server does not take it, so no ally knows. It is tried again.
+    /// The server does not take it, so no ally knows. It is tried again once a day.
     Refused,
     /// This device cannot send it. Nothing is kept.
     Unavailable,
@@ -110,6 +114,9 @@ pub(crate) struct KeptRequest {
     pub(crate) id: String,
     pub(crate) asked_at: u64,
     state: AllyState,
+    /// When the server last refused it.
+    #[serde(default)]
+    refused_at: Option<u64>,
 }
 
 /// The requests of all accounts, the oldest first.
@@ -142,6 +149,7 @@ impl AllyRequests {
             id: id.clone(),
             asked_at: now,
             state: AllyState::Waiting,
+            refused_at: None,
         });
         Some(id)
     }
@@ -174,19 +182,29 @@ impl AllyRequests {
         }
     }
 
-    /// The requests that the server does not have.
-    pub(crate) fn unsent(&self) -> Vec<KeptRequest> {
-        let unsent = self
-            .kept
+    /// Whether a request waits that the server has not refused.
+    pub(crate) fn has_waiting(&self) -> bool {
+        self.kept
             .iter()
-            .filter(|kept| kept.state != AllyState::Sent);
-        unsent.cloned().collect()
+            .any(|kept| kept.state == AllyState::Waiting)
     }
 
-    /// Note what became of a request.
-    pub(crate) fn note(&mut self, id: &str, state: AllyState) {
+    /// The requests to send at `now`.
+    pub(crate) fn due(&self, now: u64) -> Vec<KeptRequest> {
+        let due = self.kept.iter().filter(|kept| {
+            kept.state != AllyState::Sent
+                && kept
+                    .refused_at
+                    .is_none_or(|at| at.abs_diff(now) >= REFUSED_WAIT_SECS)
+        });
+        due.cloned().collect()
+    }
+
+    /// Note what the server said about a request at `now`.
+    pub(crate) fn note(&mut self, id: &str, state: AllyState, now: u64) {
         if let Some(kept) = self.kept.iter_mut().find(|kept| kept.id == id) {
             kept.state = state;
+            kept.refused_at = (state == AllyState::Refused).then_some(now);
         }
     }
 }
@@ -208,7 +226,7 @@ mod tests {
             assert_eq!(requests.ask(SAM, NOW + later), None);
         }
         // Also once it was sent.
-        requests.note(&first, AllyState::Sent);
+        requests.note(&first, AllyState::Sent, NOW);
         assert_eq!(requests.ask(SAM, NOW + GAP_SECS - 1), None);
         let answer = requests.answer(SAM, None);
         assert_eq!(
@@ -218,7 +236,7 @@ mod tests {
         assert!(!answer.is_new);
         let second = requests.ask(SAM, NOW + GAP_SECS).expect("new");
         assert_ne!(first, second);
-        assert_eq!(requests.unsent().len(), 1);
+        assert_eq!(requests.due(NOW).len(), 1);
     }
 
     #[test]
@@ -236,11 +254,11 @@ mod tests {
         for n in 0..20 {
             requests.ask(SAM, NOW + n * GAP_SECS);
         }
-        let waiting: Vec<u64> = requests.unsent().iter().map(|kept| kept.asked_at).collect();
+        let waiting: Vec<u64> = requests.due(NOW).iter().map(|kept| kept.asked_at).collect();
         let first: Vec<u64> = (0..5).map(|n| NOW + n * GAP_SECS).collect();
         assert_eq!(waiting, first);
         assert_eq!(requests.ask(SAM, NOW + 365 * 86_400), None);
-        assert_eq!(requests.unsent().len(), 5);
+        assert_eq!(requests.due(NOW).len(), 5);
         for account in 0..30 {
             requests.ask(account, NOW);
         }
@@ -252,9 +270,22 @@ mod tests {
     fn what_was_sent_is_forgotten_after_a_day() {
         let mut requests = AllyRequests::default();
         let id = requests.ask(SAM, NOW).expect("new");
-        requests.note(&id, AllyState::Sent);
+        requests.note(&id, AllyState::Sent, NOW);
         requests.ask(ALEX, NOW + SHOWN_SECS);
         assert_eq!(requests.answer(SAM, None).state, AllyState::None);
+    }
+
+    #[test]
+    fn a_refused_request_is_tried_once_a_day() {
+        let mut requests = AllyRequests::default();
+        let id = requests.ask(SAM, NOW).expect("new");
+        for day in 0..3 {
+            let now = NOW + day * REFUSED_WAIT_SECS;
+            assert_eq!(requests.due(now).len(), 1);
+            requests.note(&id, AllyState::Refused, now);
+            assert_eq!(requests.due(now + REFUSED_WAIT_SECS - 1).len(), 0);
+            assert!(!requests.has_waiting());
+        }
     }
 
     #[test]
