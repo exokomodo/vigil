@@ -431,6 +431,47 @@ export function unlistedSitesHtml(status, device, format = {}, nowSecs = Date.no
     }
     return say("badge-ok", "Blocked", "The device uses the latest rules.");
 }
+const PICTURE_RULES = {
+    followed: "said when it ran last that it hides them",
+    not_followed: "does not hide them. Update Vigil's extension in it",
+};
+/**
+ * Whether the browsers of the device hide pictures on sites that are neither known nor approved. Empty if the rules do
+ * not say so. A browser that was not seen to follow the rule is unknown.
+ */
+export function hiddenPicturesHtml(status, coverage, device, format = {}, nowSecs = Date.now() / 1000) {
+    const rules = status?.hidden_pictures;
+    if (!rules)
+        return "";
+    const list = rules.names_list
+        ? listAgeHtml(rules.list_uploaded_at, nowSecs, format)
+        : "<div>The rules name no list of known sites, so pictures stay only on sites that the ally approved and on places to get help.</div>";
+    const say = (badge, word, text) => `<div>Pictures on unknown sites <span class="badge ${badge}">${word}</span> ${text} Version ${rules.policy_version} of the rules hides them.${list}</div>`;
+    if (rules.in_use === false) {
+        return say("badge-warn", "Older rules", "This device still uses other rules than the latest ones.");
+    }
+    if (rules.in_use === null)
+        return say("badge-warn", "Unknown", "The device has not said which rules it uses.");
+    if (device.deadman_state === "missing")
+        return say("badge-warn", "Unknown", "The device is silent.");
+    if (!coverage?.unknown_sites) {
+        return say("badge-warn", "Unknown", "The device has not said whether its browsers do so. Only Vigil's extension can, in a browser that is connected to the Linux daemon.");
+    }
+    const { unknown_sites: pictures } = coverage;
+    // Vigil's extension cannot be in every browser that is not covered.
+    const names = [...new Set([...Object.keys(pictures), ...Object.keys(coverage.not_covered ?? {})])].sort();
+    const stateOf = (name) => (Object.hasOwn(pictures, name) ? pictures[name] : "unknown");
+    const items = names.map((name) => {
+        const state = stateOf(name);
+        const text = Object.hasOwn(PICTURE_RULES, state) ? PICTURE_RULES[state] : "unknown whether it hides them";
+        return `<li><strong>${escapeHtml(name)}:</strong> ${text}.</li>`;
+    });
+    const browsers = `<ul>${items.join("")}</ul>`;
+    if (names.some((name) => stateOf(name) === "not_followed"))
+        return say("badge-warn", "Not in every browser", browsers);
+    const allSaidSo = names.length > 0 && names.every((name) => stateOf(name) === "followed");
+    return allSaidSo ? say("badge-ok", "Hidden", browsers) : say("badge-warn", "Unknown", browsers);
+}
 /**
  * Whether the device enforces the strict app limits and curfews of its policy, as it last reported it. Whatever is
  * missing, old or not understood is unknown, and never enforced.

@@ -8,10 +8,11 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::io;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use vigil_core::{AppCategory, ExtensionState};
+use vigil_core::{AppCategory, ExtensionState, PictureRule};
 
 /// The browsers that the extension can be set up in, and the names of their processes. The names of the browsers
 /// are those that `survey_browsers` uses. Two browsers can share a name. Such a process counts for both.
@@ -38,11 +39,27 @@ const BROWSERS: [(&str, &[&str]); 15] = [
 /// 15 seconds apart, so this is five minutes. Looks are counted because a computer can sleep between two of them.
 const LOOKS_WITHOUT_EXTENSION: u32 = 20;
 
+/// How many looks in a row a connected extension may not say that it hides pictures, which it says as soon as it has the
+/// policy.
+const LOOKS_UNTIL_NOT_FOLLOWED: u32 = 4;
+
 /// More processes above another one than there ever are.
 const MAX_DEPTH: usize = 32;
 
 /// What the last report says about the extension, by browser.
 pub type ExtensionStates = BTreeMap<String, ExtensionState>;
+
+/// Whether each browser hides pictures on unknown sites.
+pub type PictureStates = BTreeMap<String, PictureRule>;
+
+/// What a report says about the extension.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct ExtensionFindings {
+    /// Whether it is there. `None` if the daemon does not look for it.
+    pub extension: Option<ExtensionStates>,
+    /// Whether it hides pictures. `None` also if the policy hides none.
+    pub pictures: Option<PictureStates>,
+}
 
 /// How long it counts that a browser said it is in front. The extension says so once a minute, and when it changes.
 const FRONT_MAX_AGE: Duration = Duration::from_mins(3);
@@ -55,6 +72,8 @@ struct Connection {
     /// When the extension said that the user looks at this browser, and what the page is for, until it says
     /// otherwise.
     front: Mutex<Option<(Instant, AppCategory)>>,
+    /// Whether the extension said last that it hides pictures on unknown sites.
+    hides_pictures: AtomicBool,
 }
 
 /// The connections of `vigil-browser-helper` that are open.
@@ -81,6 +100,7 @@ impl BrowserLinks {
             above,
             is_browser,
             front: Mutex::default(),
+            hides_pictures: AtomicBool::new(false),
         });
         let mut links = self.0.lock().expect("browser links lock");
         links.push(Arc::clone(&connection));
@@ -104,14 +124,22 @@ impl BrowserLinks {
             .map(|(_, category)| category)
     }
 
-    /// The nearest of `browsers` above each connection. One browser can have started another.
-    fn nearest(&self, browsers: &BTreeSet<u32>) -> BTreeSet<u32> {
+    /// The nearest of `browsers` above each connection that `counts`. One browser can have started another.
+    fn nearest(
+        &self,
+        browsers: &BTreeSet<u32>,
+        counts: impl Fn(&Connection) -> bool,
+    ) -> BTreeSet<u32> {
         let links = self.0.lock().expect("browser links lock");
         let nearest = |connection: &Arc<Connection>| {
             let mut above = connection.above.iter().copied();
             above.find(|pid| browsers.contains(pid))
         };
-        links.iter().filter_map(nearest).collect()
+        links
+            .iter()
+            .filter(|link| counts(link))
+            .filter_map(nearest)
+            .collect()
     }
 }
 
@@ -122,6 +150,13 @@ impl BrowserLink {
     pub fn set_front(&self, front: Option<AppCategory>, now: Instant) {
         *self.connection.front.lock().expect("browser front lock") =
             front.map(|category| (now, category));
+    }
+
+    /// Note whether the extension in this browser hides pictures on unknown sites.
+    pub fn set_hides_pictures(&self, hides: bool) {
+        self.connection
+            .hides_pictures
+            .store(hides, Ordering::Relaxed);
     }
 }
 
@@ -139,6 +174,8 @@ pub struct ExtensionLook {
     /// The first process of each running browser, by name. `None` if the processes cannot be seen.
     running: Option<BTreeMap<&'static str, BTreeSet<u32>>>,
     linked: BTreeSet<u32>,
+    /// Those with a connection that does not say that it hides pictures. A browser has one for each profile.
+    shows_pictures: BTreeSet<u32>,
 }
 
 impl ExtensionLook {
@@ -149,8 +186,13 @@ impl ExtensionLook {
             .inspect_err(|err| tracing::debug!(error = %err, "could not look for running browsers"))
             .ok();
         let first = running.iter().flat_map(BTreeMap::values).flatten();
-        let linked = links.nearest(&first.copied().collect());
-        Self { running, linked }
+        let first = first.copied().collect();
+        Self {
+            linked: links.nearest(&first, |_| true),
+            shows_pictures: links
+                .nearest(&first, |link| !link.hides_pictures.load(Ordering::Relaxed)),
+            running,
+        }
     }
 
     /// Whether a browser runs without the extension, or nobody can tell.
@@ -167,6 +209,8 @@ impl ExtensionLook {
 #[derive(Debug, Default)]
 pub struct ExtensionWatch {
     looks_without: BTreeMap<u32, u32>,
+    /// The same for a connected extension that does not say that it hides pictures.
+    looks_shown: BTreeMap<u32, u32>,
     failed_before: bool,
 }
 
@@ -186,20 +230,9 @@ impl ExtensionWatch {
             return before.clone();
         }
         let running = look.running.as_ref();
-        let alone: BTreeMap<u32, u32> = running
-            .into_iter()
-            .flat_map(|running| running.values().flatten())
-            .filter(|pid| !look.linked.contains(pid))
-            .map(|pid| {
-                (
-                    *pid,
-                    self.looks_without
-                        .get(pid)
-                        .map_or(1, |looks| looks.saturating_add(1)),
-                )
-            })
-            .collect();
-        self.looks_without = alone;
+        let first = running.into_iter().flat_map(BTreeMap::values).flatten();
+        let alone = first.copied().filter(|pid| !look.linked.contains(pid));
+        self.looks_without = one_more(&self.looks_without, alone);
         installed
             .into_iter()
             .filter(|name| BROWSERS.iter().any(|(known, _)| known == name))
@@ -210,6 +243,44 @@ impl ExtensionWatch {
                 (name.to_owned(), state)
             })
             .collect()
+    }
+
+    /// Whether each browser in `states` hides pictures on unknown sites, under a policy that says so. `states` is what
+    /// [`Self::update`] made of the same `look`, and `before` what the last call returned. A browser that does not run
+    /// keeps its state, and one without the extension follows nothing that anybody could see.
+    pub fn update_pictures(
+        &mut self,
+        look: &ExtensionLook,
+        states: &ExtensionStates,
+        before: &PictureStates,
+    ) -> PictureStates {
+        let Some(running) = &look.running else {
+            // `states` says whether that is still an accident.
+            let rule = |(name, state): (&String, &ExtensionState)| {
+                let known = before.get(name).copied();
+                let known = known.filter(|_| *state != ExtensionState::Unknown);
+                (name.clone(), known.unwrap_or(PictureRule::Unknown))
+            };
+            return states.iter().map(rule).collect();
+        };
+        self.looks_shown = one_more(&self.looks_shown, look.shows_pictures.iter().copied());
+        let rule = |(name, state): (&String, &ExtensionState)| {
+            let known = before.get(name).copied().unwrap_or(PictureRule::Unknown);
+            if *state != ExtensionState::Connected {
+                return (name.clone(), PictureRule::Unknown);
+            }
+            let Some(processes) = running.get(name.as_str()) else {
+                return (name.clone(), known);
+            };
+            let looks = processes.iter().filter_map(|pid| self.looks_shown.get(pid));
+            let rule = match looks.max() {
+                Some(looks) if *looks >= LOOKS_UNTIL_NOT_FOLLOWED => PictureRule::NotFollowed,
+                None if processes.is_subset(&look.linked) => PictureRule::Followed,
+                _ => known,
+            };
+            (name.clone(), rule)
+        };
+        states.iter().map(rule).collect()
     }
 
     fn judge(
@@ -232,6 +303,15 @@ impl ExtensionWatch {
             Some(_) => before,
         }
     }
+}
+
+/// `counts` for each of `processes` with one more look. The others are forgotten.
+fn one_more(
+    counts: &BTreeMap<u32, u32>,
+    processes: impl Iterator<Item = u32>,
+) -> BTreeMap<u32, u32> {
+    let looks = |pid| counts.get(&pid).map_or(1, |looks| looks.saturating_add(1));
+    processes.map(|pid| (pid, looks(pid))).collect()
 }
 
 /// The name of a process and the process that started it.
@@ -476,6 +556,62 @@ mod tests {
         assert_eq!(front(200), games);
         drop(firefox);
         assert_eq!(front(200), None);
+    }
+
+    #[test]
+    fn a_browser_follows_the_rule_about_pictures_only_if_every_connection_says_so() {
+        use PictureRule::{Followed, NotFollowed};
+        let mut device = Device::new();
+        let mut pictures = PictureStates::new();
+        let mut look = |device: &mut Device, times: usize| {
+            for _ in 0..times {
+                let look = ExtensionLook::take(device.proc.0.path(), &device.links);
+                device.look(1);
+                pictures = device
+                    .watch
+                    .update_pictures(&look, &device.states, &pictures);
+            }
+            pictures["Chromium"]
+        };
+        let patience = LOOKS_UNTIL_NOT_FOLLOWED as usize;
+        assert_eq!(look(&mut device, 1), PictureRule::Unknown);
+        device.proc.start(11, "chromium", 1);
+        device.proc.start(12, "vigil-browser-h", 11);
+        device.proc.start(13, "vigil-browser-h", 11);
+        let one = device.connect(12);
+        assert_eq!(look(&mut device, patience - 1), PictureRule::Unknown);
+        assert_eq!(look(&mut device, 1), NotFollowed);
+        one.set_hides_pictures(true);
+        assert_eq!(look(&mut device, 1), Followed);
+
+        // Another profile has an older extension.
+        let other = device.connect(13);
+        assert_eq!(
+            look(&mut device, patience - 1),
+            Followed,
+            "it may still say so"
+        );
+        assert_eq!(look(&mut device, 1), NotFollowed);
+        drop(other);
+        assert_eq!(look(&mut device, 1), Followed);
+
+        device.proc.stop(11);
+        assert_eq!(look(&mut device, 9), Followed, "it was only closed");
+        device.proc.start(11, "chromium", 1);
+        drop(one);
+        assert_eq!(look(&mut device, PATIENCE), Followed);
+        assert_eq!(
+            look(&mut device, 1),
+            PictureRule::Unknown,
+            "it was taken out"
+        );
+
+        let again = device.connect(12);
+        again.set_hides_pictures(true);
+        assert_eq!(look(&mut device, 1), Followed);
+        device.proc.stop(1);
+        assert_eq!(look(&mut device, 1), Followed, "once can be an accident");
+        assert_eq!(look(&mut device, 1), PictureRule::Unknown);
     }
 
     #[test]

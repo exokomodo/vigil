@@ -102,7 +102,8 @@ fields ignores them. Only the browser extension applies them, and it checks the 
 ### Hiding pictures on unknown sites
 
 Two optional fields in `safesearch` hide pictures on sites that nobody listed or approved, until the ally approves the
-site (#521). Text and links stay. **No client follows them yet**, so signing them changes nothing on a device.
+site (#521). Text and links stay. **No client follows them yet**, so signing them hides nothing on a device. The Linux
+daemon already fetches the list and answers for it.
 `vigilctl sign-policy` and the console say so.
 
 | Field | Meaning | Without it |
@@ -124,6 +125,13 @@ line that fits counts:
 | Any other, if the list is not named, missing or not usable | `list_missing` | Hidden |
 | On the list as a known site, or a host that opens as a step of another site, such as sign-in | `known` | Stay |
 | Any other, and hosts that only deliver parts of other sites | `unknown` | Hidden |
+
+The Linux daemon gives this answer to the browser extension, over [the socket that also answers for
+pages](#what-a-page-may-do). The extension sends `{ "document": "docs.example" }` for a document, also for one in a
+frame, and gets `{ "host": "docs.example", "pictures": "unknown" }`. `null` means that the policy hides no pictures. The
+extension may ask only after a message with `"answers_pictures": true`. It then may also send
+`{ "hides_pictures": true }`, which says that it follows the rule. The daemon neither keeps, logs nor sends the hosts.
+Neither message is signed.
 
 - **One policy names one list.** With [`unlisted_sites`](#unlisted-sites), its `list_sha256` counts for the pictures too.
 - `check_hidden_pictures` refuses a `known_sites_sha256` that is not a digest, that comes with `unlisted_sites`, or that
@@ -613,6 +621,7 @@ fewer or none. The metadata of both is a `BrowserReport` (`crates/vigil-core/src
 | `not_covered` | Every browser that is not covered now, with `settings_missing`, `settings_changed`, `not_supported`, `unverified_package`, `version_too_old`, `extension_missing` or `unknown` |
 | `resolved` | Those that the last report had and this one does not, with `settings_in_place`, `removed`, `extension_connected` or `extension_not_checked`. Left out if there are none. A browser that was `unknown` and is not there now is not listed |
 | `extension` | [The Vigil extension](./platforms.md#browsers-without-the-extension) in each installed browser that it can be set up in: `connected`, `missing`, `not_seen` or `unknown`. Left out if the device does not look for it |
+| `unknown_sites` | The same browsers, and whether they [hide pictures on unknown sites](#hiding-pictures-on-unknown-sites). `followed`: every connection of its extension said so when it ran last. `not_followed`: the extension was connected for a minute without saying so. `unknown`: neither was seen. Left out if the policy in force hides none, or if `extension` is left out. A server from before the field ignores it |
 
 The server says that it reads these reports with `reads_browser_reports` in every heartbeat response, and the daemon
 sends none before that. `reads_extension_reports` says the same about the extension, and until then the daemon says

@@ -46,7 +46,7 @@ use crate::browsers::{
 };
 use crate::category_list::{ListFiles, digests_of};
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
-use crate::extension_watch::{ExtensionLook, ExtensionStates, ExtensionWatch};
+use crate::extension_watch::{ExtensionFindings, ExtensionLook, ExtensionWatch};
 use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, NftablesConfig};
 use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
@@ -407,7 +407,7 @@ pub struct DaemonAgent {
     /// The browsers that could not be checked the last time.
     browsers_failed: BTreeSet<&'static str>,
     /// What that report said about the extension. `None` if the daemon did not look for it.
-    extension_reported: Option<ExtensionStates>,
+    extension_reported: ExtensionFindings,
     extension_watch: ExtensionWatch,
     /// Whether the server's last answer said that it reads what such a report says about the extension.
     server_reads_extension: bool,
@@ -558,14 +558,10 @@ impl DaemonAgent {
         agent.last_heartbeat_ack_at = state.last_heartbeat_ack_at;
         agent.app_limits = state.app_limits;
         agent.usage = state.usage;
-        // If the clock was set back meanwhile, nobody knows how long it was.
-        agent.unread_before_start = state
-            .usage_day
-            .unread_until()
-            .map(|until| wall_now_unix_ts.checked_sub(until).unwrap_or(u64::MAX));
-        agent.usage_day = state.usage_day;
+        agent.resume_usage_day(state.usage_day, wall_now_unix_ts);
         agent.browsers_reported = state.browsers_reported;
-        agent.extension_reported = state.extension_reported;
+        agent.extension_reported.extension = state.extension_reported;
+        agent.extension_reported.pictures = state.unknown_sites_reported;
         agent.categories_reported = state.categories_reported;
         agent.limit_watch = state.limit_watch;
         agent.limit_watch.start(agent.usage_sampled_at);
@@ -587,6 +583,15 @@ impl DaemonAgent {
         agent.report_restart(health.trusted_now(), stopped_cleanly, saved_at);
         agent.save(false);
         Ok(agent)
+    }
+
+    /// Goes on with the `day` that was saved, at `now`.
+    fn resume_usage_day(&mut self, day: UsageDay, now: u64) {
+        // If the clock was set back meanwhile, nobody knows how long it was.
+        self.unread_before_start = day
+            .unread_until()
+            .map(|until| now.checked_sub(until).unwrap_or(u64::MAX));
+        self.usage_day = day;
     }
 
     /// Report that the daemon started again at `now`, after it last saved its state at `saved_at`.
@@ -828,7 +833,7 @@ impl DaemonAgent {
             server_reads_grant_uses: false,
             usage_unjournaled: false,
             browsers_reported: None,
-            extension_reported: None,
+            extension_reported: ExtensionFindings::default(),
             extension_watch: ExtensionWatch::default(),
             server_reads_extension: false,
             server_reads_versions: None,
@@ -1086,7 +1091,10 @@ impl DaemonAgent {
         state.browsers_reported.clone_from(&self.browsers_reported);
         state
             .extension_reported
-            .clone_from(&self.extension_reported);
+            .clone_from(&self.extension_reported.extension);
+        state
+            .unknown_sites_reported
+            .clone_from(&self.extension_reported.pictures);
         state
             .categories_reported
             .clone_from(&self.categories_reported);
@@ -2009,18 +2017,33 @@ impl DaemonAgent {
         }
         let browsers = self.browsers_reported.clone().unwrap_or_default();
         hold_back_versions(&mut survey, &browsers, self.server_reads_versions);
-        let reported = self.extension_reported.as_ref();
-        let look = look.filter(|_| self.server_reads_extension || reported.is_some());
+        let said = &self.extension_reported;
+        let look = look.filter(|_| self.server_reads_extension || said.extension.is_some());
         let extension = look.map(|look| {
-            let before = reported.cloned().unwrap_or_default();
+            let before = said.extension.clone().unwrap_or_default();
             let installed = survey.keys().copied();
             self.extension_watch.update(look, installed, &before)
         });
+        let hides_pictures = self
+            .active_policy
+            .as_ref()
+            .is_some_and(|policy| policy.safesearch.hide_unknown_site_images);
+        let pictures =
+            look.filter(|_| hides_pictures)
+                .zip(extension.as_ref())
+                .map(|(look, states)| {
+                    let before = said.pictures.clone().unwrap_or_default();
+                    self.extension_watch.update_pictures(look, states, &before)
+                });
         if let Some(extension) = &extension {
             add_missing_extensions(&mut survey, extension);
         }
         let browsers = self.browsers_reported.as_ref();
-        let Some((kind, report)) = browser_report(browsers, reported, &survey, extension) else {
+        let findings = ExtensionFindings {
+            extension,
+            pictures,
+        };
+        let Some((kind, report)) = browser_report(browsers, said, &survey, findings) else {
             return;
         };
         let metadata = match serde_json::to_value(&report) {
@@ -2038,7 +2061,10 @@ impl DaemonAgent {
             metadata,
         });
         self.browsers_reported = Some(report.not_covered);
-        self.extension_reported = report.extension;
+        self.extension_reported = ExtensionFindings {
+            extension: report.extension,
+            pictures: report.unknown_sites,
+        };
         self.save(false);
     }
 

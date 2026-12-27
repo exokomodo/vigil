@@ -14,11 +14,11 @@ use tokio::task::JoinHandle;
 use uuid::Uuid;
 use vigil_core::{
     AntiBypassDetector, Blocklist, BypassFinding, ClientQuery, ClockHealth, Decision,
-    DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PageHost, PolicyBundle, PolicyEvaluator,
-    RCODE_NOERROR, SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent, UnlockGrant,
-    build_nxdomain_response, build_query, build_safesearch_cname_response, extract_alias_targets,
-    is_reply_packet, normalize_domain, parse_query, read_client_query, records_use,
-    strip_ech_from_response,
+    DecisionReason, DnsMessage, MAX_DNS_MESSAGE_LEN, PageHost, PictureHost, PolicyBundle,
+    PolicyEvaluator, RCODE_NOERROR, SafeSearchMap, TYPE_A, TelemetryCounters, TelemetryEvent,
+    UnlockGrant, build_nxdomain_response, build_query, build_safesearch_cname_response,
+    extract_alias_targets, is_reply_packet, normalize_domain, parse_query, read_client_query,
+    records_use, strip_ech_from_response,
 };
 
 use crate::category_list::PolicyLists;
@@ -200,6 +200,14 @@ impl EnforcementRuntime {
         let categories = self.categories_of(host);
         self.evaluator
             .page_host(host, &categories, list.as_ref(), clock)
+    }
+
+    /// Whether the pages of `host` keep their pictures.
+    fn pictures_at(&self, host: &str) -> Option<PictureHost> {
+        let list = self.lists.categories.as_deref().map(Blocklist::view);
+        let categories = self.categories_of(host);
+        self.evaluator
+            .pictures_at(host, &categories, list.as_ref(), self.clock_health)
     }
 
     /// What a page at `host` may do once blocking starts, if the learning week runs.
@@ -396,6 +404,22 @@ impl DnsProxy {
         let is_unlisted = matches!(found, PageHost::NotListed | PageHost::ListMissing);
         Some(if is_unlisted && self.is_server_host(host) {
             PageHost::Site
+        } else {
+            found
+        })
+    }
+
+    /// Whether the pages of `host` keep their pictures, or `None` if the policy hides none. This counts, logs and notes
+    /// nothing, and begins no use of a grant.
+    #[allow(clippy::missing_panics_doc)]
+    #[must_use]
+    pub fn pictures_at(&self, host: &str) -> Option<PictureHost> {
+        let rt = self.runtime.read().expect("dns runtime read lock");
+        let found = rt.pictures_at(host)?;
+        let is_unlisted = matches!(found, PictureHost::Unknown | PictureHost::ListMissing);
+        // As for its lookups.
+        Some(if is_unlisted && self.is_server_host(host) {
+            PictureHost::Known
         } else {
             found
         })

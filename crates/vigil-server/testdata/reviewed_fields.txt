@@ -492,6 +492,7 @@ field BrowserCoverage.device_id: String
 field BrowserCoverage.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserCoverage.not_covered: Option<BTreeMap<String, BrowserProblem>>
 field BrowserCoverage.resolved: BTreeMap<String, BrowserResolution>
+field BrowserCoverage.unknown_sites: Option<BTreeMap<String, PictureRule>>
 field BrowserMessage.grants: Vec<&'a SignedEnvelope>
 field BrowserMessage.policy: Option<&'a SignedEnvelope>
 field BrowserMessage.time: Option<BrowserTime<'a>>
@@ -499,7 +500,9 @@ field BrowserMessage.uses: BTreeMap<&'a str, u64>
 field BrowserReport.extension: Option<BTreeMap<String, ExtensionState>>
 field BrowserReport.not_covered: BTreeMap<String, BrowserProblem>
 field BrowserReport.resolved: BTreeMap<String, BrowserResolution>
+field BrowserReport.unknown_sites: Option<BTreeMap<String, PictureRule>>
 field BrowserRequest::Host.host: String
+field BrowserRequest::Pictures.document: String
 field BrowserRequest::Use.begun: String
 field BrowserTime.server_time_sig_ed25519: &'a str
 field BudgetToday.id: String
@@ -570,6 +573,7 @@ field DaemonState.offline_secret_b64: String
 field DaemonState.refused_releases: BTreeSet<String>
 field DaemonState.refused_policy: Option<String>
 field DaemonState.server_pk_b64: String
+field DaemonState.unknown_sites_reported: Option<PictureStates>
 field DaemonState.unreadable_grants: BTreeSet<String>
 field DaemonState.user_id: Option<String>
 field DashboardResp.moderator_id: String
@@ -946,6 +950,7 @@ field PhoneRoles.launcher: Option<Vec<String>>
 field PhoneRoles.messages: Option<Vec<String>>
 field PhoneRoles.phone: Option<Vec<String>>
 field PhoneRoles.settings: Option<Vec<String>>
+field PictureAnswer.host: &'a str
 field PlanAndroidUsageResponse.event_types: [i32; 7]
 field PolicyBundle.device_id: Option<String>
 field PolicyBundle.policy_id: String

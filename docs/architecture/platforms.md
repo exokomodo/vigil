@@ -287,7 +287,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
 | Policy section | Linux daemon | Apple and Android shims | Browser extension |
 | --- | --- | --- | --- |
 | `domains` | Yes | Yes | Yes |
-| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension), on Linux. No client [hides pictures on unknown sites](./protocol.md#hiding-pictures-on-unknown-sites) yet |
+| `safesearch` | Yes, in DNS, without the switches for image and video search | Yes, in DNS, without those switches | Only [those switches](#browser-extension), on Linux. No client [hides pictures on unknown sites](./protocol.md#hiding-pictures-on-unknown-sites) yet. The Linux daemon fetches the list for it, says for each host whether pictures stay, and reports which browsers follow the rule |
 | `anti_bypass` | Yes, in DNS and `nftables` | Yes, in DNS and connections | No |
 | `categories` | With a [compiled blocklist](#category-lists). Blocks undecided domains if the named list is missing | With a compiled blocklist. Blocks undecided domains if the named list is missing | No |
 | `keywords` | No | No | Yes |

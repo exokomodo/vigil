@@ -11,11 +11,11 @@ use std::path::{Path, PathBuf};
 
 use serde_json::{Map, Value};
 use vigil_core::{
-    BrowserProblem, BrowserReport, BrowserResolution, ExtensionState, TamperEventKind,
+    BrowserProblem, BrowserReport, BrowserResolution, ExtensionState, PictureRule, TamperEventKind,
 };
 
 use crate::extension_setup::FIREFOX_EXTENSION_ID;
-use crate::extension_watch::ExtensionStates;
+use crate::extension_watch::{ExtensionFindings, ExtensionStates, PictureStates};
 use crate::templates::{
     CHROMIUM_BROWSERS, FIREFOX_BROWSERS, FIREFOX_POLICY_TEMPLATE, FLATPAK_BROWSERS, OLDEST_FIREFOX,
 };
@@ -504,22 +504,26 @@ pub fn add_missing_extensions(survey: &mut BrowserSurvey, extension: &ExtensionS
 }
 
 /// What to report about `survey` and `extension` if the last report said that `reported` were not covered, and
-/// `extension_reported` about the extension. `None` if that is still so. The first report is made even if every browser is covered, because without one nobody
-/// could tell that from a device that never looked.
+/// `said` about the extension. `None` if that is still so. The first report is made even if every browser is covered,
+/// because without one nobody could tell that from a device that never looked.
 #[must_use]
 pub fn browser_report(
     reported: Option<&BTreeMap<String, BrowserProblem>>,
-    extension_reported: Option<&ExtensionStates>,
+    said: &ExtensionFindings,
     survey: &BrowserSurvey,
-    extension: Option<ExtensionStates>,
+    findings: ExtensionFindings,
 ) -> Option<(TamperEventKind, BrowserReport)> {
     let not_covered: BTreeMap<String, BrowserProblem> = survey
         .iter()
         .filter_map(|(name, problem)| Some(((*name).to_owned(), (*problem)?)))
         .collect();
-    if reported == Some(&not_covered) && extension_reported == extension.as_ref() {
+    if reported == Some(&not_covered) && *said == findings {
         return None;
     }
+    let ExtensionFindings {
+        extension,
+        pictures,
+    } = findings;
     let before = reported.cloned().unwrap_or_default();
     let resolved = before
         .iter()
@@ -546,13 +550,19 @@ pub fn browser_report(
         states.and_then(|states| states.get(name)) == Some(&ExtensionState::Missing)
     };
     // Another problem of the same browser may hide this one.
-    let lost_extension = survey
-        .keys()
-        .any(|name| is_missing(extension.as_ref(), name) && !is_missing(extension_reported, name));
+    let lost_extension = survey.keys().any(|name| {
+        is_missing(extension.as_ref(), name) && !is_missing(said.extension.as_ref(), name)
+    });
+    let ignores_pictures = |states: Option<&PictureStates>, name: &str| {
+        states.and_then(|states| states.get(name)) == Some(&PictureRule::NotFollowed)
+    };
+    let shows_pictures = survey.keys().any(|name| {
+        ignores_pictures(pictures.as_ref(), name) && !ignores_pictures(said.pictures.as_ref(), name)
+    });
     let new_problem = not_covered
         .iter()
         .any(|(name, problem)| before.get(name) != Some(problem));
-    let kind = if new_problem || lost_extension {
+    let kind = if new_problem || lost_extension || shows_pictures {
         TamperEventKind::BrowserNotCovered
     } else {
         TamperEventKind::BrowsersCovered
@@ -563,6 +573,7 @@ pub fn browser_report(
             not_covered,
             resolved,
             extension,
+            unknown_sites: pictures,
         },
     ))
 }
@@ -573,6 +584,48 @@ mod tests {
     use BrowserProblem::{
         NotSupported, SettingsChanged, SettingsMissing, Unknown, UnverifiedPackage, VersionTooOld,
     };
+
+    /// The report of a device whose policy hides no pictures.
+    fn browser_report(
+        reported: Option<&BTreeMap<String, BrowserProblem>>,
+        extension_reported: Option<&ExtensionStates>,
+        survey: &BrowserSurvey,
+        extension: Option<ExtensionStates>,
+    ) -> Option<(TamperEventKind, BrowserReport)> {
+        let findings = |extension| ExtensionFindings {
+            extension,
+            pictures: None,
+        };
+        let said = findings(extension_reported.cloned());
+        super::browser_report(reported, &said, survey, findings(extension))
+    }
+
+    #[test]
+    fn a_browser_that_does_not_hide_pictures_is_reported_once_and_louder_than_one_that_does() {
+        let survey = BrowserSurvey::from([("Brave", None)]);
+        let covered = BTreeMap::new();
+        let findings = |rule| ExtensionFindings {
+            extension: Some(ExtensionStates::new()),
+            pictures: Some(PictureStates::from([("Brave".to_owned(), rule)])),
+        };
+        let [unknown, followed, not_followed] = [
+            PictureRule::Unknown,
+            PictureRule::Followed,
+            PictureRule::NotFollowed,
+        ]
+        .map(findings);
+        let kind = |said: &ExtensionFindings, now: &ExtensionFindings| {
+            super::browser_report(Some(&covered), said, &survey, now.clone()).map(|(kind, _)| kind)
+        };
+        let [good, bad] = [
+            TamperEventKind::BrowsersCovered,
+            TamperEventKind::BrowserNotCovered,
+        ];
+        assert_eq!(kind(&unknown, &followed), Some(good));
+        assert_eq!(kind(&followed, &not_followed), Some(bad));
+        assert_eq!(kind(&not_followed, &not_followed), None);
+        assert_eq!(kind(&not_followed, &unknown), Some(good));
+    }
 
     struct Device(tempfile::TempDir);
 

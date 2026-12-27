@@ -5,7 +5,7 @@ use std::fs::{self, DirBuilder, File, OpenOptions};
 use std::io::{self, Write as _};
 use std::path::{Path, PathBuf};
 
-use crate::extension_watch::ExtensionStates;
+use crate::extension_watch::{ExtensionStates, PictureStates};
 use serde::{Deserialize, Serialize};
 use vigil_core::{
     AnswerRecord, BrowserProblem, CategoryReport, CosignedEnvelope, DeviceClock, DevicePublicKey,
@@ -188,6 +188,9 @@ pub struct DaemonState {
     /// What that report said about the extension. `None` if the daemon did not look for it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub extension_reported: Option<ExtensionStates>,
+    /// What it said about hiding pictures. `None` if it said nothing.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub unknown_sites_reported: Option<PictureStates>,
     /// What was last reported about the denied categories. `None` before the first report.
     #[serde(default)]
     pub categories_reported: Option<CategoryReport>,
@@ -252,6 +255,7 @@ impl DaemonState {
             usage: UsageAggregator::default(),
             browsers_reported: None,
             extension_reported: None,
+            unknown_sites_reported: None,
             categories_reported: None,
             limit_watch: LimitWatch::default(),
             notices: Notices::default(),
