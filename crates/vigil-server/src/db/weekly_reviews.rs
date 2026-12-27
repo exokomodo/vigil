@@ -2,17 +2,23 @@
 
 use rusqlite::{OptionalExtension as _, params};
 use serde::Serialize;
+use vigil_core::TelemetrySeverity;
 use vigil_core::usage::local_day;
 
 use super::usage::{day_start, format_day, utc_offset};
 use super::{Database, DbError, WriteTransaction, from_i64, is_acting_role, to_i64};
+use crate::notify::{AlertKind, NoticeKind};
 use crate::time_use::last_full_week_end;
+
+/// Channels take this level unless their moderator changed it. A higher one would claim tampering.
+const REMINDER_SEVERITY: TelemetrySeverity = TelemetrySeverity::Warn;
 
 /// How many weeks of reviews are listed, with the latest full week.
 pub const WEEKS_OF_REVIEWS: i64 = 8;
 
 /// A row says that a review of the week was expected from the moderator. `week_end_day` counts from
 /// 1970-01-01 on the user's calendar. A review that was made is never changed or deleted.
+/// `reminded_at` is when the reminder of a missed week was stored for the moderator's channels.
 pub(super) const SCHEMA: &str = "
     CREATE TABLE IF NOT EXISTS weekly_reviews (
         moderator_id     TEXT NOT NULL REFERENCES moderators(id),
@@ -88,6 +94,12 @@ pub struct WeeklyReviews {
     pub latest_week_end: i64,
     /// The latest weeks first.
     pub reviews: Vec<OwnReview>,
+}
+
+struct MissedWeek {
+    user_id: String,
+    week_end: i64,
+    reminded_at: Option<u64>,
 }
 
 struct ReviewRow {
@@ -193,6 +205,43 @@ impl WriteTransaction<'_> {
         }
     }
 
+    /// The last day and `reminded_at` of each week that `moderator_id` missed just now, one for each user for whom
+    /// they may act and still have the week after it to review.
+    fn just_missed_by(&self, moderator_id: &str, now: u64) -> Result<Vec<MissedWeek>, DbError> {
+        let users = self
+            .0
+            .prepare("SELECT user_id, role FROM moderator_assignments WHERE moderator_id = ?1 ORDER BY user_id")?
+            .query_map([moderator_id], |r| {
+                Ok((r.get::<_, String>(0)?, is_acting_role(&r.get::<_, String>(1)?)))
+            })?
+            .collect::<Result<Vec<_>, _>>()?;
+        let mut missed = Vec::new();
+        for (user_id, _) in users.into_iter().filter(|(_, may_act)| *may_act) {
+            let latest = self.expect_reviews_of(&user_id, now)?;
+            let reminded_at: Option<Option<i64>> = self
+                .0
+                .query_row(
+                    "SELECT m.reminded_at FROM weekly_reviews m
+                       JOIN weekly_reviews n
+                         ON n.user_id = m.user_id AND n.moderator_id = m.moderator_id
+                      WHERE m.user_id = ?1 AND m.moderator_id = ?2
+                        AND m.week_end_day = ?3 - 7 AND n.week_end_day = ?3
+                        AND m.reviewed_at IS NULL AND n.reviewed_at IS NULL",
+                    params![user_id, moderator_id, latest],
+                    |r| r.get(0),
+                )
+                .optional()?;
+            if let Some(reminded_at) = reminded_at {
+                missed.push(MissedWeek {
+                    user_id,
+                    week_end: latest - 7,
+                    reminded_at: reminded_at.map(from_i64),
+                });
+            }
+        }
+        Ok(missed)
+    }
+
     /// The reviews of the last [`WEEKS_OF_REVIEWS`] weeks up to `latest`, latest first.
     fn review_rows(
         &self,
@@ -254,6 +303,73 @@ impl Database {
                 tx.expect_reviews_of(&user_id, now)?;
             }
             Ok(())
+        })
+    }
+
+    /// Store a reminder for the channels of each moderator who just missed a week and did not review the one after
+    /// it either. [`send_again`](crate::alert_retries::send_again) sends it.
+    ///
+    /// Each moderator gets one for a week, also if they missed it for several people. A reminder that no channel
+    /// takes does not count. Returns how many moderators get one.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure. Nothing is stored then.
+    pub fn queue_review_reminders(&self, now: u64) -> Result<usize, DbError> {
+        self.in_transaction(|tx| {
+            let moderators =
+                tx.0.prepare("SELECT DISTINCT moderator_id FROM moderator_assignments ORDER BY moderator_id")?
+                    .query_map([], |r| r.get(0))?
+                    .collect::<Result<Vec<String>, _>>()?;
+            let mut reminded = 0;
+            for moderator_id in moderators {
+                let missed = tx.just_missed_by(&moderator_id, now)?;
+                // A week can end later for one person than for another.
+                let Some(week_end) = missed.iter().map(|week| week.week_end).max() else {
+                    continue;
+                };
+                let was_reminded: bool = tx.0.query_row(
+                    "SELECT EXISTS (SELECT 1 FROM weekly_reviews
+                                     WHERE moderator_id = ?1 AND week_end_day = ?2 AND reminded_at IS NOT NULL)",
+                    params![moderator_id, week_end],
+                    |r| r.get(0),
+                )?;
+                let kind = AlertKind::Notice(NoticeKind::WeeklyReviewMissed);
+                if was_reminded
+                    || tx.queue_message(Some(&moderator_id), kind, REMINDER_SEVERITY, now)? == 0
+                {
+                    continue;
+                }
+                for week in missed.iter().filter(|week| week.week_end == week_end) {
+                    tx.0.execute(
+                        "UPDATE weekly_reviews SET reminded_at = ?4
+                          WHERE user_id = ?1 AND week_end_day = ?2 AND moderator_id = ?3",
+                        params![week.user_id, week_end, moderator_id, to_i64(now)],
+                    )?;
+                }
+                reminded += 1;
+            }
+            Ok(reminded)
+        })
+    }
+
+    /// Whether the reminder that was stored for this moderator at `raised_at` is still right. It is not once they
+    /// reviewed the week after the missed one, may not act any more, or missed that week too.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    pub fn review_reminder_is_due(
+        &self,
+        moderator_id: &str,
+        raised_at: u64,
+        now: u64,
+    ) -> Result<bool, DbError> {
+        self.in_transaction(|tx| {
+            let missed = tx.just_missed_by(moderator_id, now)?;
+            Ok(missed
+                .iter()
+                .any(|week| week.reminded_at == Some(raised_at)))
         })
     }
 

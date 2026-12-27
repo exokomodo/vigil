@@ -5,7 +5,7 @@
 //! survives a stop of the server.
 //!
 //! Messages about [backups of the server](crate::backups) and reminders of [key check-ups](crate::key_checks)
-//! wait in the same table, for their first attempt too.
+//! and [missed weekly reviews](crate::weekly_reviews) wait in the same table, for their first attempt too.
 
 use vigil_core::TamperEventKind;
 
@@ -31,11 +31,13 @@ pub const RETRIED_KINDS: [AlertKind; 10] = [
 ];
 
 const KEY_CHECK_DUE: AlertKind = AlertKind::Notice(NoticeKind::KeyCheckDue);
+const REVIEW_MISSED: AlertKind = AlertKind::Notice(NoticeKind::WeeklyReviewMissed);
 
 /// The kinds that are about no user and no device, with what they say. Each waits only for channels that are to
 /// get it.
-const GENERAL_KINDS: [(AlertKind, AlertDetails); 3] = [
+const GENERAL_KINDS: [(AlertKind, AlertDetails); 4] = [
     (KEY_CHECK_DUE, AlertDetails::KeyCheckDue),
+    (REVIEW_MISSED, AlertDetails::WeeklyReviewMissed),
     (
         AlertKind::Notice(NoticeKind::BackupsStopped),
         AlertDetails::BackupsStopped,
@@ -121,8 +123,9 @@ impl Attempt {
 /// Start sending the alerts that are due again, each to the one channel that lacks it. Does not wait for the
 /// deliveries. An alert is dropped if its channel is no longer one of the user's moderators', is switched off,
 /// or does not take its severity any more. A reminder of a key check-up is dropped if the key was proven or its
-/// holder may act for nobody any more. A message about backups is dropped if the operator no longer names a
-/// directory for them.
+/// holder may act for nobody any more. One of a missed weekly review is dropped if the moderator reviewed the week
+/// after it, may not act any more, or missed that week too. A message about backups is dropped if the operator no
+/// longer names a directory for them.
 ///
 /// # Errors
 ///
@@ -131,7 +134,8 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
     let now = state.clock.now_unix_ts();
     for due in state.db.claim_alert_retries(now)? {
         let general = GENERAL_KINDS.iter().find(|(k, _)| k.as_str() == due.kind);
-        let about_backups = general.is_some_and(|(kind, _)| *kind != KEY_CHECK_DUE);
+        let about_backups =
+            general.is_some_and(|(kind, _)| *kind != KEY_CHECK_DUE && *kind != REVIEW_MISSED);
         if about_backups && state.backup_dir.is_none() {
             state.db.finish_alert_retry(due.id)?;
             continue;
@@ -164,17 +168,15 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
             .into_iter()
             .find(|c| c.id == due.channel_id && c.takes(alert.severity));
         if let Some(channel) = channel {
-            if kind == KEY_CHECK_DUE {
-                match state.db.key_check_is_due(&channel.moderator_id, now) {
-                    Ok(true) => {}
-                    Ok(false) => {
-                        state.db.finish_alert_retry(due.id)?;
-                        continue;
-                    }
-                    Err(err) => {
-                        tracing::error!(error = %err, "a reminder waits: it is unknown whether it is still due");
-                        continue;
-                    }
+            match is_still_right(&state.db, kind, &channel.moderator_id, due.raised_at, now) {
+                Ok(true) => {}
+                Ok(false) => {
+                    state.db.finish_alert_retry(due.id)?;
+                    continue;
+                }
+                Err(err) => {
+                    tracing::error!(error = %err, "a reminder waits: it is unknown whether it is still due");
+                    continue;
                 }
             }
             let attempt = Attempt {
@@ -191,6 +193,21 @@ pub fn send_again(state: &AppState) -> Result<(), DbError> {
         }
     }
     Ok(())
+}
+
+/// Whether a message that waited still holds. Only reminders can be overtaken.
+fn is_still_right(
+    db: &Database,
+    kind: AlertKind,
+    moderator_id: &str,
+    raised_at: u64,
+    now: u64,
+) -> Result<bool, DbError> {
+    match kind {
+        KEY_CHECK_DUE => db.key_check_is_due(moderator_id, now),
+        REVIEW_MISSED => db.review_reminder_is_due(moderator_id, raised_at, now),
+        _ => Ok(true),
+    }
 }
 
 /// The alert as it is sent again: the same kind, severity and time, without the details that were in it.
