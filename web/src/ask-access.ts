@@ -2,6 +2,7 @@
 // earlier requests. The server decides who is asking from the session.
 
 import { HttpError, reportFailure } from "./failure-messages.js";
+import { type GrantedAccess, pickup } from "./grant-pickup.js";
 import {
   deviceLabels,
   escapeHtml,
@@ -21,6 +22,7 @@ export interface OwnDevice {
   deadman_state: string;
   setup_unfinished: boolean;
   setup_closed: SetupClosure | null;
+  last_heartbeat_at: number | null;
 }
 
 export interface OwnRequest {
@@ -34,10 +36,15 @@ export interface OwnRequest {
   resolved_at: number | null;
 }
 
+// The server adds the grant in the summary, and not in its answer to a new request.
+export interface AnsweredRequest extends OwnRequest {
+  granted: GrantedAccess | null;
+}
+
 export interface OwnSummary {
   user_id: string;
   devices: OwnDevice[];
-  recent_requests: OwnRequest[];
+  recent_requests: AnsweredRequest[];
 }
 
 export interface AskConsole {
@@ -101,7 +108,18 @@ function statusBadgeHtml(status: string): string {
   return `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
 }
 
-export function requestsHtml(requests: OwnRequest[], devices: OwnDevice[]): string {
+// "Approved" alone reads as if the site were open, and the device may not even know of the approval.
+function approvalHtml(request: AnsweredRequest, devices: OwnDevice[], nowSecs: number): string {
+  if (request.status !== "approved") return "";
+  if (!request.granted) return `<p>It is unknown how long this holds and whether your device has it.</p>`;
+  const device = devices.find(({ id }) => id === request.device_id);
+  const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
+  const { expires_at } = request.granted;
+  const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
+  return `<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml(text)}</p>`;
+}
+
+export function requestsHtml(requests: AnsweredRequest[], devices: OwnDevice[], nowSecs: number): string {
   if (requests.length === 0) return `<p class="muted">You have not asked for anything yet.</p>`;
   const label = deviceLabels(devices);
   return requests
@@ -116,6 +134,7 @@ export function requestsHtml(requests: OwnRequest[], devices: OwnDevice[]): stri
           <strong>${escapeHtml(label(request.device_id))}</strong>
           <p>${escapeHtml(request.user_reason)}</p>
           <p class="muted">Asked ${timeHtml(request.created_at)}${answered}</p>
+          ${approvalHtml(request, devices, nowSecs)}
           ${supportCodesHtml([request.requested_scope, request.device_id])}
         </div>
         ${statusBadgeHtml(request.status)}
@@ -186,7 +205,7 @@ export function setupAskAccess(page: AskConsole) {
   function show(summary: OwnSummary): void {
     userId = summary.user_id;
     setDevices(usableDevices(summary.devices), "No device to ask for");
-    list.innerHTML = requestsHtml(summary.recent_requests, summary.devices);
+    list.innerHTML = requestsHtml(summary.recent_requests, summary.devices, Date.now() / 1000);
   }
 
   function showUnavailable(): void {

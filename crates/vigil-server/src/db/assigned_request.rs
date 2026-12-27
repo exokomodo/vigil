@@ -1,4 +1,4 @@
-//! Access requests as the moderators of their users see them, with what became of the grant.
+//! Access requests as the people concerned see them, with what became of the grant.
 
 use rusqlite::{OptionalExtension, Row, params};
 
@@ -24,6 +24,15 @@ pub struct ApprovedRequest {
     pub request: AccessRequestRecord,
     /// The grant that approved it.
     pub granted: StoredApproval,
+}
+
+/// A request as the user who asked sees it.
+#[derive(Debug)]
+pub struct OwnRequest {
+    /// The request.
+    pub request: AccessRequestRecord,
+    /// The grant that approved it.
+    pub granted: Option<StoredApproval>,
 }
 
 /// An access request as one of the user's moderators sees it.
@@ -97,6 +106,33 @@ impl Database {
         )
         .optional()
         .map_err(DbError::from)
+    }
+
+    /// The latest `limit` requests of `user_id`, newest first.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`DbError::Sqlite`] on failure.
+    #[allow(clippy::missing_panics_doc)]
+    pub fn list_own_requests(&self, user_id: &str, limit: u32) -> Result<Vec<OwnRequest>, DbError> {
+        let conn = self.conn.lock().expect("db lock");
+        let mut stmt = conn.prepare(
+            "SELECT ar.id, ar.device_id, ar.user_id, ar.requested_scope, ar.requested_ttl_s,
+                    ar.user_reason, ar.status, ar.resolved_by, ar.grant_id, ar.created_at,
+                    ar.resolved_at, g.scope_json, g.expires_at, p.fetched_at, p.refused_at
+               FROM access_requests ar
+               LEFT JOIN unlock_grants g ON g.id = ar.grant_id
+               LEFT JOIN grant_pickups p ON p.grant_id = g.id
+              WHERE ar.user_id = ?1
+              ORDER BY ar.created_at DESC LIMIT ?2",
+        )?;
+        let rows = stmt.query_map(params![user_id, limit], |r| {
+            Ok(OwnRequest {
+                request: map_access_request(r)?,
+                granted: map_approval(r, 11)?,
+            })
+        })?;
+        rows.collect::<Result<_, _>>().map_err(DbError::from)
     }
 
     /// Approved requests of the users that `moderator_id` is assigned to in any role, whose grant has not

@@ -41,7 +41,7 @@ mod log_chain;
 
 pub use alert_groups::{GROUP_WINDOW_SECS, HeldAlerts, SUMMARY_ATTEMPTS, SUMMARY_RETRY_SECS};
 pub use alert_retries::{ALERT_ATTEMPTS, DueAlert, LONGEST_RETRY_WAIT_SECS};
-pub use assigned_request::{ApprovedRequest, AssignedRequest, StoredApproval};
+pub use assigned_request::{ApprovedRequest, AssignedRequest, OwnRequest, StoredApproval};
 pub use block_suggestions::BlockSuggestionRecord;
 pub use closed_setups::SetupClosure;
 pub use grant_pickups::RefusedGrant;

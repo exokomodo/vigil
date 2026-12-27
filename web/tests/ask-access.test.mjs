@@ -10,8 +10,8 @@ import {
 } from "../dist/ask-access.js";
 import { HttpError, NoAnswerError } from "../dist/failure-messages.js";
 
-const LAPTOP = { id: "dev_1", name: "Laptop", platform: "linux", deadman_state: "missing", setup_unfinished: false, setup_closed: null };
-const OLD_PHONE = { id: "dev_2", name: "Old phone", platform: "ios", deadman_state: "unenrolled", setup_unfinished: false, setup_closed: null };
+const LAPTOP = { id: "dev_1", name: "Laptop", platform: "linux", deadman_state: "missing", setup_unfinished: false, setup_closed: null, last_heartbeat_at: 1_797_599_940 };
+const OLD_PHONE = { id: "dev_2", name: "Old phone", platform: "ios", deadman_state: "unenrolled", setup_unfinished: false, setup_closed: null, last_heartbeat_at: 1_797_599_940 };
 const ASK = {
   deviceId: "dev_1",
   site: "https://user:pw@Forum.Example.com:8443/private?q=words#part",
@@ -28,7 +28,9 @@ const REQUEST = {
   status: "pending",
   created_at: 1_797_600_000,
   resolved_at: null,
+  granted: null,
 };
+const NOW = 1_797_600_120;
 
 function page(failure) {
   const calls = [];
@@ -136,7 +138,7 @@ test("a released device cannot be chosen, and one that is missing can", () => {
 });
 
 test("each request shows its state in words", () => {
-  const show = (change) => requestsHtml([{ ...REQUEST, ...change }], [LAPTOP]);
+  const show = (change) => requestsHtml([{ ...REQUEST, ...change }], [LAPTOP], NOW);
   assert.match(show({}), /badge-info">Waiting for an answer</);
   assert.doesNotMatch(show({}), /Answered/);
   assert.match(show({}), /Allow forum\.example\.com[^]*for 1h on[^]*Laptop/);
@@ -144,14 +146,33 @@ test("each request shows its state in words", () => {
   assert.match(show({ status: "approved", ...answered }), /Answered <time[^]*badge-ok">Approved</);
   assert.match(show({ status: "denied", ...answered }), /badge-bad">Denied</);
   assert.match(show({ status: "constructor" }), /badge-bad">constructor</);
-  assert.match(requestsHtml([], [LAPTOP]), /not asked for anything yet/);
+  assert.match(requestsHtml([], [LAPTOP], NOW), /not asked for anything yet/);
+});
+
+test("an approval says whether the device has it, in words for the user", () => {
+  const granted = { scope: null, expires_at: NOW + 600, fetched_at: null, refused_at: null };
+  const show = (changes, devices = [LAPTOP], request = {}) =>
+    requestsHtml([{ ...REQUEST, status: "approved", granted: changes && { ...granted, ...changes }, ...request }], devices, NOW);
+  assert.match(show({}), /badge-info">Not picked up yet<[^]*Approved until <time[^]*Your device has not picked this up yet, as far as Vigil knows[^]*keep it switched on[^]*Your device last checked in on/);
+  assert.match(show({}, [{ ...LAPTOP, last_heartbeat_at: null }]), /Your device has never checked in/);
+  assert.match(show({}, []), /unknown when your device last checked in/);
+  assert.match(show({ expires_at: NOW }), /badge-warn">Pick-up unknown<[^]*This approval ended <time[^]*no record that your device ever picked this up/);
+  assert.match(show({ fetched_at: NOW - 5 }), /badge-ok">Picked up<[^]*no report that it refused it/);
+  assert.match(show({ fetched_at: NOW - 5, refused_at: NOW }), /badge-bad">Refused by your device<[^]*Tell your ally/);
+  assert.match(show(null), /unknown how long this holds and whether your device has it/);
+  for (const html of [show({}), show({ fetched_at: undefined }), show({ expires_at: NOW }), show(null)]) {
+    assert.doesNotMatch(html, /">Picked up</);
+  }
+  for (const status of ["pending", "denied"]) {
+    assert.doesNotMatch(show(null, [LAPTOP], { status }), /your device/i);
+  }
 });
 
 test("codes appear only in the details of a request", () => {
-  const [before, details] = requestsHtml([REQUEST], [LAPTOP]).split("<details");
+  const [before, details] = requestsHtml([REQUEST], [LAPTOP], NOW).split("<details");
   assert.doesNotMatch(before, /dev_1|domain:/);
   assert.match(details, /domain:forum\.example\.com[^]*dev_1/);
-  assert.match(requestsHtml([REQUEST], []).split("<details")[0], /<strong>Device 1</);
+  assert.match(requestsHtml([REQUEST], [], NOW).split("<details")[0], /<strong>Device 1</);
 });
 
 test("devices with the same name can be told apart in the form", () => {
@@ -170,8 +191,8 @@ test("text from a person or a device cannot become markup", () => {
   };
   const device = { ...LAPTOP, id: markup, name: markup, platform: markup };
   for (const html of [
-    requestsHtml([request], []),
-    requestsHtml([request], [device]),
+    requestsHtml([request], [], NOW),
+    requestsHtml([request], [device], NOW),
     deviceOptionsHtml([device]),
   ]) {
     assert.doesNotMatch(html, /<img/);

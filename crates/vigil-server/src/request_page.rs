@@ -11,7 +11,9 @@ use vigil_core::GrantScope;
 
 use crate::AppState;
 use crate::api::{ApiError, authenticate_moderator, record_view};
-use crate::db::{AccessRequestRecord, ApprovedRequest, RecordKind, StoredApproval, is_acting_role};
+use crate::db::{
+    AccessRequestRecord, ApprovedRequest, OwnRequest, RecordKind, StoredApproval, is_acting_role,
+};
 
 pub(crate) fn routes() -> Router<Arc<AppState>> {
     Router::new().route("/api/v1/mod/requests/{id}", get(mod_get_request))
@@ -53,6 +55,23 @@ impl From<ApprovedRequest> for RunningApproval {
         Self {
             request: approved.request,
             granted: approved.granted.into(),
+        }
+    }
+}
+
+/// A request in the summary of the user who asked.
+#[derive(Debug, Serialize)]
+pub(crate) struct OwnRequestItem {
+    #[serde(flatten)]
+    request: AccessRequestRecord,
+    granted: Option<GrantedAccess>,
+}
+
+impl From<OwnRequest> for OwnRequestItem {
+    fn from(own: OwnRequest) -> Self {
+        Self {
+            request: own.request,
+            granted: own.granted.map(Into::into),
         }
     }
 }

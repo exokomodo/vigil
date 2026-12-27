@@ -1,6 +1,7 @@
 // The part of the user view in which someone asks their ally for access to a site and sees what became of
 // earlier requests. The server decides who is asking from the session.
 import { HttpError, reportFailure } from "./failure-messages.js";
+import { pickup } from "./grant-pickup.js";
 import { deviceLabels, escapeHtml, formatDuration, scopeText, isSetupClosed, scopeWordsHtml, supportCodesHtml, timeHtml, } from "./readable.js";
 const STATUSES = {
     pending: ["Waiting for an answer", "badge-info"],
@@ -33,7 +34,19 @@ function statusBadgeHtml(status) {
     const [label, tone] = Object.hasOwn(STATUSES, status) ? STATUSES[status] : [status, "badge-bad"];
     return `<span class="badge ${tone}">${escapeHtml(label)}</span>`;
 }
-export function requestsHtml(requests, devices) {
+// "Approved" alone reads as if the site were open, and the device may not even know of the approval.
+function approvalHtml(request, devices, nowSecs) {
+    if (request.status !== "approved")
+        return "";
+    if (!request.granted)
+        return `<p>It is unknown how long this holds and whether your device has it.</p>`;
+    const device = devices.find(({ id }) => id === request.device_id);
+    const { label, tone, text } = pickup(request.granted, device?.last_heartbeat_at, nowSecs, "user");
+    const { expires_at } = request.granted;
+    const until = expires_at <= nowSecs ? "This approval ended" : "Approved until";
+    return `<p><span class="badge ${tone}">${label}</span> ${until} ${timeHtml(expires_at)}. ${escapeHtml(text)}</p>`;
+}
+export function requestsHtml(requests, devices, nowSecs) {
     if (requests.length === 0)
         return `<p class="muted">You have not asked for anything yet.</p>`;
     const label = deviceLabels(devices);
@@ -48,6 +61,7 @@ export function requestsHtml(requests, devices) {
           <strong>${escapeHtml(label(request.device_id))}</strong>
           <p>${escapeHtml(request.user_reason)}</p>
           <p class="muted">Asked ${timeHtml(request.created_at)}${answered}</p>
+          ${approvalHtml(request, devices, nowSecs)}
           ${supportCodesHtml([request.requested_scope, request.device_id])}
         </div>
         ${statusBadgeHtml(request.status)}
@@ -112,7 +126,7 @@ export function setupAskAccess(page) {
     function show(summary) {
         userId = summary.user_id;
         setDevices(usableDevices(summary.devices), "No device to ask for");
-        list.innerHTML = requestsHtml(summary.recent_requests, summary.devices);
+        list.innerHTML = requestsHtml(summary.recent_requests, summary.devices, Date.now() / 1000);
     }
     function showUnavailable() {
         userId = null;

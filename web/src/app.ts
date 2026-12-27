@@ -5,7 +5,7 @@ import { setupAddDevice } from "./add-device.js";
 import { setupAlertChannels } from "./alert-channels.js";
 import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
-import { setupAskAccess } from "./ask-access.js";
+import { type AnsweredRequest, setupAskAccess } from "./ask-access.js";
 import { type BlockChoice, blockChoicesHtml, inPlainWords, rememberChoices } from "./block-choices.js";
 import { closeSetup, closeSetupButtonHtml } from "./close-setup.js";
 import { renameDevice, renameFormHtml, sharedNameHtml, withDistinctNames } from "./device-names.js";
@@ -215,7 +215,7 @@ interface UserPortalSummary {
   limit_enforcement?: LimitEnforcement[];
   active_policy_version: number | null;
   active_policy_summary: unknown;
-  recent_requests: AccessRequestSummary[];
+  recent_requests: AnsweredRequest[];
   clean_streak_days?: number | null;
   protection_score?: number | null;
   window?: WindowSummary;
