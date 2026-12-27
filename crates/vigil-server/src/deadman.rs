@@ -239,7 +239,9 @@ pub(crate) fn sweep_overdue_after_secs(interval: Duration) -> u64 {
 /// call it before accepting heartbeats.
 ///
 /// It notes which weekly reviews are expected with
-/// [`Database::expect_weekly_reviews`](crate::db::Database::expect_weekly_reviews) as well.
+/// [`Database::expect_weekly_reviews`](crate::db::Database::expect_weekly_reviews) as well, and
+/// stores the reminders of missed ones with
+/// [`Database::queue_review_reminders`](crate::db::Database::queue_review_reminders).
 #[must_use]
 pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> JoinHandle<()> {
     let now = state.clock.now_unix_ts();
@@ -301,6 +303,9 @@ pub fn spawn_deadman_scheduler(state: Arc<AppState>, interval: Duration) -> Join
             }
             if let Err(err) = state.db.expect_weekly_reviews(state.clock.now_unix_ts()) {
                 tracing::error!(error = %err, "weekly reviews could not be scheduled");
+            }
+            if let Err(err) = state.db.queue_review_reminders(state.clock.now_unix_ts()) {
+                tracing::error!(error = %err, "reminders of missed weekly reviews failed");
             }
             if let Err(err) = prune_usage(&state) {
                 tracing::error!(error = %err, "deleting old usage failed");

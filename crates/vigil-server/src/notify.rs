@@ -98,6 +98,8 @@ pub enum NoticeKind {
     ChannelTest,
     /// A moderator has not proven their signing key for a while. Only they get it.
     KeyCheckDue,
+    /// A moderator did not review a week in time. Only they get it.
+    WeeklyReviewMissed,
     /// The server has seen no new copy of its database for days.
     BackupsStopped,
     /// The server saw a new copy after [`Self::BackupsStopped`].
@@ -130,6 +132,7 @@ impl NoticeKind {
             Self::MoreAlerts => "More alerts than were sent one by one",
             Self::ChannelTest => "Test: Vigil alerts reach you here",
             Self::KeyCheckDue => "Reminder: check that you still have your signing key",
+            Self::WeeklyReviewMissed => "Reminder: a weekly review was missed",
             Self::BackupsStopped => "Backups of the Vigil server have stopped",
             Self::BackupsRunAgain => "Backups of the Vigil server run again",
         }
@@ -158,6 +161,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::MoreAlerts) => "MORE_ALERTS",
             Self::Notice(NoticeKind::ChannelTest) => "CHANNEL_TEST",
             Self::Notice(NoticeKind::KeyCheckDue) => "KEY_CHECK_DUE",
+            Self::Notice(NoticeKind::WeeklyReviewMissed) => "WEEKLY_REVIEW_MISSED",
             Self::Notice(NoticeKind::BackupsStopped) => "BACKUPS_STOPPED",
             Self::Notice(NoticeKind::BackupsRunAgain) => "BACKUPS_RUN_AGAIN",
         }
@@ -367,6 +371,8 @@ pub enum AlertDetails {
     Test,
     /// The moderator who gets this is asked to prove their signing key.
     KeyCheckDue,
+    /// The moderator who gets this missed a weekly review.
+    WeeklyReviewMissed,
     /// Backups of the server have stopped.
     BackupsStopped,
     /// Backups of the server run again.
@@ -389,6 +395,7 @@ impl AlertDetails {
             Self::None
             | Self::Test
             | Self::KeyCheckDue
+            | Self::WeeklyReviewMissed
             | Self::BackupsStopped
             | Self::BackupsRunAgain => serde_json::json!({}),
             Self::MissedHeartbeat {
@@ -549,13 +556,21 @@ impl AlertDetails {
     const fn general_body(&self) -> Option<&'static str> {
         Some(match self {
             Self::Test => "Someone pressed the test button. Nothing happened on a device.",
-            // This and the next two can arrive days late, so they must stay true.
+            // This and the next three can arrive days late, so they must stay true.
             Self::KeyCheckDue => {
                 "This is a routine reminder about your own signing key, not about a person or a device. Your key \
                  still works. A key that nobody used for months may be gone when it is needed, so please show that you \
                  still have it. It takes a few minutes: sign in to the Vigil console, go to Signing Key, press Start a \
                  Check-Up and follow the steps on the computer that has your key. If you cannot find the key, tell the \
                  people you support and their other allies soon. Only you get this reminder, three times at most."
+            }
+            Self::WeeklyReviewMissed => {
+                "This is a friendly reminder, not an alarm. A week of somebody you support went by without your \
+                 review. That can happen, and nothing on a device changed. The week after it is over too and can \
+                 still be reviewed: sign in to the Vigil console, choose the person under Daily Ally Check-In, look at \
+                 the week under Weekly Review and press I Reviewed This Week. If you support several people, look at \
+                 each of them. They see which weeks were reviewed, so a few words from you may help. Only you get this \
+                 reminder, once for a missed week."
             }
             Self::BackupsStopped => {
                 "This is about the server, not about a person or a device. The server found no new backup of its \

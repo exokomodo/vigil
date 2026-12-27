@@ -1350,7 +1350,7 @@ to `WARN`.
 Alerts are sent for a missing device, a sequence problem, the [weekly time-use digest](#weekly-time-use-digest),
 reported events at `WARN` or above, [new rules that loosen something](#what-each-version-changed), releases, changed release key holders,
 access requests, MDM removal, a silent home device on the DNS gateway, and user check-ins with the mood
-`tempted` or `struggled`, [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
+`tempted` or `struggled`, [a held passcode that is due for a check](#held-passcodes), [a key check-up that is due](./trust-and-keys.md#reminders-of-a-check-up), [a weekly review that was missed](#reminder-of-a-missed-review), and [backups that stop](#when-backups-stop) or run again. Access requests, check-ins and the
 weekly digest are `INFO`, so they reach only channels set to that level.
 
 ### Email from the server's account
@@ -1417,10 +1417,10 @@ about devices to check, also has what its `metadata` says.
 
 The kind is a `TamperEventKind`, or one of the notices that exist only in alerts:
 `ACCESS_REQUEST_SUBMITTED`, `USER_CHECK_IN_CREATED`, `UNKNOWN_EVENT_KIND`, `HELD_PASSCODE_CHECK_DUE`,
-`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
+`RELEASE_REQUESTED`, `RELEASE_SIGNED`, `KEY_HOLDER_CHANGE_REQUESTED`, `RELEASE_KEYS_CHANGED`, `UNFINISHED_SETUP_CLOSED`, `ENROLLED_DEVICES_TO_CHECK`, `RULES_LOOSENED`, `RULES_MAY_BE_LOOSENED`, `WEEKLY_TIME_USE_DIGEST`, `MORE_ALERTS`, `CHANNEL_TEST`, `KEY_CHECK_DUE`, `WEEKLY_REVIEW_MISSED`, `BACKUPS_STOPPED` and `BACKUPS_RUN_AGAIN`. `UNKNOWN_EVENT_KIND` stands for a reported
 event of a kind this server does not know, and does not repeat the name that the device sent. A `CHANNEL_TEST` is about
 no device or user, so both are `none`, and it has no line about the console. The same goes for
-`KEY_CHECK_DUE`, which only the holder of the key gets, and for the two [about backups](#when-backups-stop).
+`KEY_CHECK_DUE`, which only the holder of the key gets, for `WEEKLY_REVIEW_MISSED`, which only the moderator who missed the week gets, and for the two [about backups](#when-backups-stop).
 
 `AlertMessage::new` in `notify.rs` writes the text, and `AlertDetails` lists the only other fields an
 alert can have. They go in `metadata`, which the webhook and email channels send:
@@ -1492,7 +1492,7 @@ Each delivery runs in a background task. The request or sweep that raised the al
 - a release or a change of key holders that was asked for, a signed release, and changed key holders,
 - new rules that loosen something, or may do so.
 
-Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) wait
+Messages [about backups](#when-backups-stop) and [reminders of key check-ups](./trust-and-keys.md#reminders-of-a-check-up) or of [missed reviews](#reminder-of-a-missed-review) wait
 there too, but keep their text. The rules are:
 
 - **Each channel for itself.** A row in `alert_retries` is stored before the first attempt and deleted when the channel has
@@ -1612,6 +1612,22 @@ looks like a signing key are refused, and no error repeats it. No answer to anyb
 also not to the user and to co-moderators, and neither has an alert, a log or the audit log. `WEEKLY_REVIEW_SIGNED` in the audit log has the
 date only. **It is stored in the clear until #38**, so whoever has the database or a backup
 [can read it](./private-data.md).
+
+#### Reminder of a missed review
+
+A moderator who missed a week gets one `WEEKLY_REVIEW_MISSED` message at `WARN` through their own alert channels. It says
+how to review the week after it, which can still be done. It names no person and no device, and says nothing about notes.
+
+- **One for each missed week**, also if the moderator missed it for several people. If it became missed for them at different
+  times, because they live in different time zones, the first counts.
+- **Nobody else is told.** The user sees the missed week when they look at their page. Co-moderators do not see it.
+- **Only while it is of use:** the moderator may still act for the person, and the week after the missed one waits for
+  their review. A viewer, a former moderator, and one who reviewed that next week already get none. A week that was
+  missed longer ago, for example while the server was off, causes none either.
+- **A restart** neither repeats nor loses one. `reminded_at` in `weekly_reviews` is stored in one transaction with a row for each
+  channel in [`alert_retries`](#alerts-that-are-sent-again). If no channel takes it, nothing is stored, and it comes as soon as one does
+  in the same week. Before each attempt, the server checks again that it is still right.
+- **It is not a tamper signal.** It stores no event and changes no device's state.
 
 ### Query limit
 
