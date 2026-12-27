@@ -19,7 +19,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
-| Linux | Workspace, release binaries, Debian package | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the package in a container: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
+| Linux | Workspace, release binaries, Debian and Arch Linux packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups and TCP connections to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service, Android's own events about apps |
@@ -30,6 +30,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   packaged unit, that Polkit refuses to let an ordinary user stop, disable or mask it, that systemd replaces a
   daemon that crashed or hangs, that the firewall table is present or absent when it should be, and that an upgrade
   replaces the Firefox policies of earlier versions and no others.
+- `make test/arch` runs the same checks with the Arch Linux package in a container of Arch Linux, and also checks what
+  `pacman` does with files that somebody changed.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
@@ -660,6 +662,8 @@ release, and with 143 when it is told to stop, so the unit restarts it in every 
 
 The [Debian package](../linux-hardening.md#with-the-debian-package) installs this unit with the path
 `/usr/bin/vigil-daemon`. Its maintainer scripts are in `crates/vigil-daemon/deb/`.
+The [Arch Linux package](../linux-hardening.md#with-the-arch-linux-package) has the same files. Its install script
+contains those maintainer scripts, and the rest of it is in `crates/vigil-daemon/arch/`.
 
 **Known limits today.**
 
@@ -1062,7 +1066,7 @@ reimplements `verify_grant`, `verify_policy` and `verify_server_time`, so a chan
 `crates/vigil-daemon/templates/`, and `CHROMIUM_BROWSERS` in `templates.rs` holds what differs. The base turns off
 DNS over HTTPS, the built-in DNS client, proxies, and private and guest windows, and turns on SafeSearch for Google and the
 restricted mode of YouTube. The Debian
-package installs the files. They do not install the extension (#202).
+and Arch Linux packages install the files. They do not install the extension (#202).
 
 The files say nothing about the search engine of the address bar unless `--search-engine duckduckgo` or
 `--search-engine google` is given. Chromium 159 then used that engine and let no other be chosen. Firefox 162

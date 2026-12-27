@@ -31,6 +31,7 @@ jobs:
       rust: ${{ steps.filter.outputs.rust }}
       release: ${{ steps.filter.outputs.release }}
       deb: ${{ steps.filter.outputs.deb }}
+      arch: ${{ steps.filter.outputs.arch }}
       browser_ext: ${{ steps.filter.outputs.browser_ext }}
       web: ${{ steps.filter.outputs.web }}
       apple: ${{ steps.filter.outputs.apple }}
@@ -319,6 +320,29 @@ jobs:
 
       - name: Build, install, upgrade and remove the package
         run: make test/deb PROFILE=debug SUDO=sudo
+
+  arch-package:
+    name: Arch Linux Package
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.arch != 'false' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Set up Rust
+        uses: actions-rust-lang/setup-rust-toolchain@3f76200202540b8520e0c156f4476e06c333d410 # v2.0.2
+        with:
+          rustflags: ""
+
+      - name: Install the tools for a package and a test system
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -y -q pacman-package-manager makepkg libarchive-tools fakeroot zstd podman
+
+      - name: Build, install, upgrade and remove the package
+        run: make test/arch PROFILE=debug SUDO=sudo
 
   release-targets:
     name: Release Build (${{ matrix.target }})

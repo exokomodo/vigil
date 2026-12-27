@@ -1,0 +1,19 @@
+# Packages files that are already built. build-arch.bash fills in the placeholders and puts the files beside this one.
+pkgname=vigil-daemon
+pkgver=@VERSION@
+pkgrel=1
+pkgdesc='Accountability and content filtering for a consenting user'
+arch=('@ARCH@')
+url='https://github.com/exokomodo/vigil'
+license=('MIT-0')
+depends=('glibc>=@GLIBC@' 'libgcc' 'nftables' 'shadow' 'systemd')
+optdepends=('polkit: keep ordinary users from stopping the service')
+# The policies of the Chromium browsers. Those of the Firefox browsers belong to no package, and the install script
+# looks after them. It does the same for /etc/vigil/daemon.env: pacman would leave copies of the enrollment token.
+backup=(@BACKUP@)
+options=('!strip' '!debug')
+install=vigil-daemon.install
+
+package() {
+  cp -r --preserve=mode "${startdir}/files/." "${pkgdir}/"
+}

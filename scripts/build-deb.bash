@@ -3,12 +3,17 @@
 # the daemon to print the browser policies, so it needs a machine of that architecture. It also needs Node.js, for the
 # licence texts of the dependencies.
 #
-#   scripts/build-deb.bash <directory with the binaries> <output directory>
+#   scripts/build-deb.bash [--files] <directory with the binaries> <output directory>
+#
+# With --files it packages nothing. It writes what every package installs to files/ in the output directory, and what
+# a package has to know about them to values, for build-arch.bash.
 set -euo pipefail
 umask 022
 
+files_only=
+[[ ${1:-} != --files ]] || { files_only=yes && shift; }
 [[ $# -eq 2 && -x $1/vigil-daemon && -x $1/vigilctl && -x $1/vigil-browser-helper && -x $1/vigil-closer ]] || {
-  echo "usage: $0 <directory with vigil-daemon, vigilctl, vigil-browser-helper and vigil-closer> <output directory>" >&2
+  echo "usage: $0 [--files] <directory with vigil-daemon, vigilctl, vigil-browser-helper and vigil-closer> <output directory>" >&2
   exit 2
 }
 bin=$(realpath "$1")
@@ -118,6 +123,11 @@ firefox=$(sha256sum "${templates}/firefox-policies.json" | cut -d ' ' -f 1)
 # postinst replaces these, which are the policy of Firefox in earlier versions.
 earlier=$(sha256sum "${templates}"/earlier/firefox-policies-*.json | cut -d ' ' -f 1 | paste -sd ' ')
 [[ " ${earlier} " != *" ${firefox} "* ]] || fail "the policy of Firefox is also among the earlier ones."
+if [[ -n ${files_only} ]]; then
+  cp -r --preserve=mode "${root}" "${out}/files"
+  declare -p version machine glibc conffiles firefox_policies firefox earlier >"${out}/values"
+  exit
+fi
 mkdir "${root}/DEBIAN"
 (cd "${root}" && find etc usr -type f -print0 | sort -z | xargs -0 md5sum) >"${root}/DEBIAN/md5sums"
 sed -e "s/@VERSION@/${version}/" -e "s/@ARCH@/${arch}/" -e "s/@GLIBC@/${glibc}/" -e "s/@INSTALLED_SIZE@/${size}/" \

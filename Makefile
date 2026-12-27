@@ -86,6 +86,11 @@ build/deb: ## Package vigil-daemon and vigilctl as a .deb in target/deb (Linux o
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-deb.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/deb
 
+.PHONY: build/arch
+build/arch: ## Package the same for Arch Linux in target/arch (Linux with makepkg only)
+	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
+	scripts/build-arch.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/arch
+
 .PHONY: build/licenses
 build/licenses: ## Write the licence texts of the packages compiled into the programs (needs Node.js)
 	node scripts/third-party-licenses.mjs --output "$${CARGO_TARGET_DIR:-target}/THIRD-PARTY-LICENSES.txt"
@@ -224,6 +229,13 @@ test/deb: build/deb ## Install, upgrade and remove the .deb in a container (Linu
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/deb/*.deb | sed -n 1p)"
 	$(SUDO) scripts/test-deb.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+
+# Podman needs no root here. With SUDO=sudo the test also covers a file that is marked as unchangeable.
+.PHONY: test/arch
+test/arch: build/arch ## Install, upgrade and remove the Arch Linux package in a container (Linux with podman only)
+	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
+	newest="$$(ls -t target/arch/*.pkg.tar.zst | sed -n 1p)"
+	$(SUDO) scripts/test-arch.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
 
 ##@ Dependencies
 
