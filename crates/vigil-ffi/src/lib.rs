@@ -166,8 +166,8 @@ use requests;
 requests!(
     with_policy: EvaluateDnsRequest, EvaluateSniRequest, EvaluateUrlRequest, CheckAntiBypassRequest;
     // `vigil_core` refuses the policy in a `VerifyPolicyRequest` once it has checked the signature.
-    without_policy: VerifyPolicyRequest, ValidateModeratorKeyRequest, VerifyOfflineRequest, VerifyCosignedRequest,
-        EvaluateBlocklistRequest, VerifyBlocklistFileRequest,
+    without_policy: VerifyPolicyRequest, ValidateModeratorKeyRequest, IssueOfflineChallengeRequest,
+        VerifyOfflineRequest, VerifyCosignedRequest, EvaluateBlocklistRequest, VerifyBlocklistFileRequest,
 );
 
 /// JSON request payload for `vigil_ffi_evaluate_dns_packet`.
@@ -432,6 +432,24 @@ fn decide_with_grants<R: TakesGrants>(mut req: R) -> Result<WithGrantToBegin<R::
 struct CheckAntiBypassResponse {
     blocked: bool,
     finding: Option<vigil_core::BypassFinding>,
+}
+
+/// JSON request payload for `vigil_ffi_issue_offline_challenge`. Every field is required, because a counter that is
+/// left out would be used again.
+#[derive(Debug, Deserialize)]
+struct IssueOfflineChallengeRequest {
+    device_id: String,
+    /// Counter of the last challenge that this device made, or 0.
+    last_issued_counter: u32,
+}
+
+/// JSON response data for `vigil_ffi_issue_offline_challenge`.
+#[derive(Debug, Serialize)]
+struct IssueOfflineChallengeResponse {
+    /// In groups of four, to read out.
+    challenge: String,
+    /// What the caller has to save before it shows the challenge.
+    issued_counter: u32,
 }
 
 /// JSON request payload for `vigil_ffi_verify_offline_response`.
@@ -1221,6 +1239,19 @@ fn handle_evaluate_blocklist(
     })
 }
 
+// `requests!` hands every handler its request by value.
+#[allow(clippy::needless_pass_by_value)]
+fn handle_issue_offline_challenge(
+    req: IssueOfflineChallengeRequest,
+) -> Result<IssueOfflineChallengeResponse, String> {
+    let challenge =
+        Challenge::next(&req.device_id, req.last_issued_counter).map_err(|e| e.to_string())?;
+    Ok(IssueOfflineChallengeResponse {
+        challenge: challenge.encode(),
+        issued_counter: challenge.counter,
+    })
+}
+
 fn handle_verify_offline(req: VerifyOfflineRequest) -> Result<VerifyOfflineResponse, String> {
     let short_id = parse_hex_4(&req.device_short_id_hex)?;
     let secret =
@@ -1405,6 +1436,21 @@ pub unsafe extern "C" fn vigil_ffi_verify_blocklist_file(
 #[allow(unsafe_code)]
 pub unsafe extern "C" fn vigil_ffi_evaluate_blocklist(request_json: *const c_char) -> *mut c_char {
     run_ffi_json(request_json, handle_evaluate_blocklist)
+}
+
+/// Make the next offline challenge of a device. The caller saves the counter in the answer before it shows the
+/// challenge, and never asks with a lower one.
+///
+/// # Safety
+///
+/// `request_json` must be a valid NUL-terminated UTF-8 JSON string matching
+/// `IssueOfflineChallengeRequest`. The returned pointer must be freed via [`vigil_ffi_string_free`].
+#[unsafe(no_mangle)]
+#[allow(unsafe_code)]
+pub unsafe extern "C" fn vigil_ffi_issue_offline_challenge(
+    request_json: *const c_char,
+) -> *mut c_char {
+    run_ffi_json(request_json, handle_issue_offline_challenge)
 }
 
 /// Verify an offline break-glass challenge-response code against `K_offline`.
@@ -2268,6 +2314,27 @@ mod tests {
         assert_eq!(vpn_block["data"]["finding"]["kind"], "BYPASS_VPN_ATTEMPT");
 
         // 5. Offline challenge-response verification
+        let issued = call_ffi(
+            vigil_ffi_issue_offline_challenge,
+            &serde_json::json!({ "device_id": "dev_ffi_1", "last_issued_counter": 6 }),
+        );
+        assert_eq!(issued["data"]["issued_counter"], 7);
+        let shown = issued["data"]["challenge"].as_str().expect("challenge");
+        let parsed = Challenge::parse(shown).expect("the server can read it");
+        assert_eq!(parsed.counter, 7);
+        assert_eq!(
+            parsed.device_short_id,
+            vigil_core::device_short_id("dev_ffi_1")
+        );
+        for refused in [
+            serde_json::json!({ "device_id": "dev_ffi_1" }),
+            serde_json::json!({ "device_id": "dev_ffi_1", "last_issued_counter": u32::MAX }),
+            serde_json::json!({ "device_id": "dev_ffi_1", "last_issued_counter": -1 }),
+        ] {
+            let answer = call_ffi(vigil_ffi_issue_offline_challenge, &refused);
+            assert_eq!(answer["ok"], false);
+        }
+
         let secret = derive_offline_secret(b"shared", b"salt", "dev_ffi_1").expect("secret");
         let chal = Challenge::new([0xAA, 0xBB, 0xCC, 0xDD], 3, [1, 2, 3, 4]);
         let code = compute_response_code(&secret, "dev_ffi_1", &chal, OfflineAction::Pause1h);

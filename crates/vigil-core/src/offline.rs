@@ -12,16 +12,21 @@ use std::str::FromStr;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
+use getrandom::SysRng;
+use getrandom::rand_core::{Rng, UnwrapErr};
 use hkdf::Hkdf;
 use hmac::{Hmac, KeyInit, Mac};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use zeroize::Zeroizing;
 
-use crate::policy::GrantScope;
+use crate::policy::{GrantScope, UnlockGrant};
 
 /// Domain separation label for offline key derivation and HMAC tags.
 pub const OFFLINE_DOMAIN: &[u8] = b"exokomodo-vigil-v1-offline";
+
+/// Issuer of the grants that a device makes itself for an offline code. No moderator signed them.
+const OFFLINE_ISSUER: &str = "offline_moderator";
 
 /// Default sliding rate-limit threshold: maximum failed attempts per hour.
 pub const DEFAULT_MAX_FAILED_ATTEMPTS_PER_HOUR: usize = 5;
@@ -91,6 +96,43 @@ impl OfflineAction {
             Self::Pause24h => (86_400, GrantScope::PauseFiltering),
         }
     }
+
+    /// What the device opens for itself at `now_secs`, once it has accepted the code for the challenge with `counter`.
+    #[must_use]
+    pub fn opening(self, device_id: &str, counter: u32, now_secs: u64) -> UnlockGrant {
+        let (secs, scope) = self.pause();
+        UnlockGrant {
+            grant_id: format!("grt_offline_{counter}"),
+            device_id: device_id.to_owned(),
+            issued_by_moderator_id: OFFLINE_ISSUER.to_owned(),
+            scope,
+            reason: format!("Offline break-glass action {}", self.name()),
+            not_before: now_secs,
+            expires_at: now_secs.saturating_add(secs),
+            single_use: true,
+        }
+    }
+
+    /// The metadata of the `OFFLINE_UNLOCK_USED` event that reports it.
+    #[must_use]
+    pub fn report_metadata(self, counter: u32) -> serde_json::Value {
+        serde_json::json!({
+            "action": self.name(),
+            "action_code": self.code(),
+            "challenge_counter": counter,
+        })
+    }
+}
+
+impl UnlockGrant {
+    /// End this grant `secs` sooner if the device made it for an offline code, because trusted time was set back by as
+    /// much. The other grants have their times from the moderator and keep them.
+    pub fn set_back_offline(&mut self, secs: u64) {
+        if self.issued_by_moderator_id == OFFLINE_ISSUER {
+            self.not_before = self.not_before.saturating_sub(secs);
+            self.expires_at = self.expires_at.saturating_sub(secs);
+        }
+    }
 }
 
 impl fmt::Display for OfflineAction {
@@ -141,6 +183,10 @@ pub enum OfflineError {
     /// Action name could not be parsed.
     #[error("unsupported offline action: {0}")]
     InvalidActionName(String),
+
+    /// The device has used every counter that a challenge can have.
+    #[error("this device cannot make another challenge")]
+    NoCounterLeft,
 
     /// Challenge `device_short_id` does not match this device.
     #[error("challenge device_short_id does not match this device")]
@@ -273,6 +319,22 @@ impl Challenge {
             counter,
             nonce,
         }
+    }
+
+    /// Make the next challenge of the device with `device_id`, where `last_issued` is the counter of the last one, or 0.
+    ///
+    /// The device has to save the new counter before it shows the challenge. Otherwise the same counter comes twice.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`OfflineError::NoCounterLeft`] if there is no higher counter.
+    pub fn next(device_id: &str, last_issued: u32) -> Result<Self, OfflineError> {
+        let counter = last_issued
+            .checked_add(1)
+            .ok_or(OfflineError::NoCounterLeft)?;
+        let mut nonce = [0; 4];
+        UnwrapErr(SysRng).fill_bytes(&mut nonce);
+        Ok(Self::new(device_short_id(device_id), counter, nonce))
     }
 
     /// Serialize into raw 12-byte big-endian representation.
@@ -692,6 +754,58 @@ mod tests {
     #[test]
     fn known_answer_device_short_id() {
         assert_eq!(device_short_id("dev_01KAT"), [0xd2, 0x28, 0xe3, 0x7f]);
+    }
+
+    #[test]
+    fn a_code_opens_what_its_action_says_and_no_longer() {
+        for (action, secs, scope) in [
+            (
+                OfflineAction::Captive15m,
+                900,
+                GrantScope::CaptivePortalBypass,
+            ),
+            (OfflineAction::Pause1h, 3_600, GrantScope::PauseFiltering),
+            (OfflineAction::Pause24h, 86_400, GrantScope::PauseFiltering),
+            (
+                OfflineAction::AllowTempNetwork,
+                3_600,
+                GrantScope::PauseFiltering,
+            ),
+        ] {
+            let opening = action.opening("dev_1", 7, 1_000);
+            assert_eq!(opening.scope, scope);
+            assert_eq!(opening.grant_id, "grt_offline_7");
+            assert!(opening.is_active_at(Some("dev_1"), 1_000 + secs));
+            assert!(!opening.is_active_at(Some("dev_1"), 1_001 + secs));
+            assert!(!opening.is_active_at(Some("dev_2"), 1_000));
+            assert_eq!(action.report_metadata(7)["challenge_counter"], 7);
+        }
+    }
+
+    #[test]
+    fn only_what_the_device_opened_itself_follows_its_clock_back() {
+        let mut own = OfflineAction::Pause1h.opening("dev_1", 1, 10_000);
+        let mut signed = UnlockGrant {
+            issued_by_moderator_id: "mod_1".to_owned(),
+            ..own.clone()
+        };
+        own.set_back_offline(600);
+        signed.set_back_offline(600);
+        assert_eq!((own.not_before, own.expires_at), (9_400, 13_000));
+        assert_eq!((signed.not_before, signed.expires_at), (10_000, 13_600));
+    }
+
+    #[test]
+    fn each_challenge_has_the_next_counter_and_another_nonce() {
+        let first = Challenge::next("dev_1", 41).expect("challenge");
+        let again = Challenge::next("dev_1", 41).expect("challenge");
+        assert_eq!((first.counter, again.counter), (42, 42));
+        assert_eq!(first.device_short_id, device_short_id("dev_1"));
+        assert_ne!(first.nonce, again.nonce);
+        assert_eq!(
+            Challenge::next("dev_1", u32::MAX),
+            Err(OfflineError::NoCounterLeft)
+        );
     }
 
     #[test]

@@ -758,6 +758,8 @@ field HyprlandWindow.address: Option<String>
 field HyprlandWindow.class: Option<String>
 field InterruptStep::Known.0: InterruptPrompt
 field InterruptStep::Unknown.0: String
+field IssueOfflineChallengeRequest.device_id: String
+field IssueOfflineChallengeResponse.challenge: String
 field JournalUpload.body_b64: String
 field JournalUpload.path: &'static str
 field Kept.device_id: String

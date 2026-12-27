@@ -25,6 +25,7 @@ private interface VigilFfiLibrary : Library {
     fun vigil_ffi_evaluate_blocklist(requestJson: String): Pointer?
     fun vigil_ffi_verify_blocklist_file(requestJson: String): Pointer?
     fun vigil_ffi_check_antibypass(requestJson: String): Pointer?
+    fun vigil_ffi_issue_offline_challenge(requestJson: String): Pointer?
     fun vigil_ffi_verify_offline_response(requestJson: String): Pointer?
     fun vigil_ffi_verify_release(requestJson: String): Pointer?
     fun vigil_ffi_verify_key_holder_change(requestJson: String): Pointer?
@@ -208,6 +209,10 @@ object VigilNative {
     /** Check an outbound connection tuple against Layer 4 anti-bypass rules. */
     fun checkAntiBypass(requestJson: String): JSONObject =
         invokeJson(requestJson) { lib.vigil_ffi_check_antibypass(it) }
+
+    /** Make the next offline challenge. Save `issued_counter` of the answer before the challenge is shown. */
+    fun issueOfflineChallenge(requestJson: String): JSONObject =
+        invokeJson(requestJson) { lib.vigil_ffi_issue_offline_challenge(it) }
 
     /** Verify an offline break-glass challenge-response code against `K_offline`. */
     fun verifyOfflineResponse(
