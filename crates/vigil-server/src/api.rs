@@ -2258,9 +2258,7 @@ async fn device_enroll(
             .decode(b64.trim())
             .map_err(|e| ApiError::BadRequest(format!("invalid offline_ikm_b64: {e}")))?
     } else {
-        let mut buf = [0u8; 32];
-        OsRng.fill_bytes(&mut buf);
-        buf.to_vec()
+        crate::random_bytes::<32>().to_vec()
     };
     let initial_policy = state
         .db
@@ -2277,8 +2275,7 @@ async fn device_enroll(
         .consume_enrollment_token(&req.enrollment_token, now)?;
 
     let device_id = format!("dev_{}", Uuid::new_v4().simple());
-    let mut salt = [0u8; 16];
-    OsRng.fill_bytes(&mut salt);
+    let salt: [u8; 16] = crate::random_bytes();
     let offline_secret = derive_offline_secret(&ikm, &salt, &device_id)
         .map_err(|e| ApiError::Internal(format!("offline secret derivation failed: {e}")))?;
 

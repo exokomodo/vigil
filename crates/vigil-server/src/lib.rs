@@ -207,6 +207,11 @@ impl AppState {
 /// Generate a fresh 32-byte random master key for encrypting secrets at rest.
 #[must_use]
 pub fn generate_master_key() -> [u8; 32] {
+    random_bytes()
+}
+
+/// Random bytes from the operating system. There is no buffer to fill first, so none can be used unfilled.
+pub(crate) fn random_bytes<const N: usize>() -> [u8; N] {
     std::array::from_fn(|_| OsRng.next_u32().to_le_bytes()[0])
 }
 
