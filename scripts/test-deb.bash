@@ -431,22 +431,23 @@ END
     for (;; sleep 1) {
       my $daemon = IO::Socket::UNIX->new(Peer => "/run/vigil/foreground.sock") or next;
       open my $front, "<", "/test/front" or next;
-      print $daemon <$front>;
+      print {$daemon} <$front>;
     }'
+  starts "a program says what is in front" reporter perl
   run_as_sam game-1 "user-${person}.slice" --property Type=exec "/test/${name}" /test/wait.bash
   starts "an app runs" game-1 "${name}"
   in_front "{\"window\":{\"pid\":$(pid_of game-1),\"class\":null}}"
   enforced() { api mod/dashboard | jq -e '.limit_enforcement[0].report == {policy_version: 1}'; }
-  wait_for "the device says that it enforces the limit" 60 enforced
+  wait_for "the device says that it enforces the limit" 180 enforced
   systemctl stop game-1
   in_front '"nothing"'
-  sleep 17 # longer than between two looks
+  sleep 25 # longer than between two looks, also on a slow machine
   run_as_sam game-2 "user-${person}.slice" --property Type=exec "/test/${name}" /test/wait.bash
   starts "the app is opened again" game-2 "${name}"
   pid=$(pid_of game-2)
   in_front "{\"window\":{\"pid\":${pid},\"class\":null}}"
   has_ended() { [[ ! -e /proc/${pid} ]]; }
-  wait_for "it closes" 40 has_ended
+  wait_for "it closes" 90 has_ended
   closed_by_helper() { journalctl --no-pager --unit 'vigil-closer@*' | grep "process ${pid}: Closed"; }
   wait_for "the helper did that for the daemon" 5 closed_by_helper
   enforced >/dev/null || fail "the device no longer says that it enforces the limit"

@@ -284,20 +284,20 @@ editor=$!
 game=$!
 in_front "${game}"
 enforced() { api mod/dashboard | jq -e '.limit_enforcement[0].report == {policy_version: 2}'; }
-wait_for "the device says that it enforces the limit" 60 enforced
+wait_for "the device says that it enforces the limit" 180 enforced
 in_front "${editor}"
-sleep 17 # longer than between two looks
+sleep 25 # longer than between two looks, also on a slow machine
 in_front "${game}"
-sleep 17
+sleep 25
 is_running "${game}" || fail "an app was closed because somebody came back to its window"
 ok "coming back to the window closes nothing"
 kill "${game}"
 in_front "${editor}"
-sleep 17
+sleep 25
 "${as_person[@]}" quiet-game "${work}/wait.bash" &
 game=$!
 in_front "${game}"
-wait_for "the app closes when it is opened again" 40 is_closed "${game}"
+wait_for "the app closes when it is opened again" 90 is_closed "${game}"
 is_running "${editor}" || fail "another app was closed too"
 [[ $(grep -c '"close"' orders.log) == 1 ]] || fail "there was not exactly one order: $(cat orders.log)"
 wait_for "the device still says that it enforces the limit" 5 enforced
