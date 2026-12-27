@@ -239,9 +239,10 @@ const WORD_AFTER = /^[\p{Alphabetic}\p{N}\p{M}]*/u;
 function finishedParts(text, from, to) {
     return [text.slice(0, from).replace(WORD_BEFORE, ""), text.slice(to).replace(WORD_AFTER, "")];
 }
-function showsPassword() {
-    const fields = document.querySelectorAll('input[type="password" i]');
-    return Array.from(fields).some((field) => field.getClientRects().length > 0);
+const SECRET_FIELD = 'input[type="password" i], [autocomplete*="cc-" i], [autocomplete*="one-time-code" i]';
+/** Whether the page asks for a password, a payment or a code. Nothing is looked at early on such a page. */
+function showsSecretField() {
+    return Array.from(document.querySelectorAll(SECRET_FIELD)).some((field) => field.getClientRects().length > 0);
 }
 /**
  * On a search engine, judge a search before it is sent off: the finished words when somebody pauses, and all of a
@@ -266,7 +267,7 @@ function guardTyping() {
             if (event.isComposing || !isSearchBox(box))
                 return;
             pause = window.setTimeout(() => {
-                if (!box.isConnected || showsPassword())
+                if (!box.isConnected || showsSecretField())
                     return;
                 const { value, selectionStart, selectionEnd } = box;
                 judge(finishedParts(value, selectionStart ?? value.length, selectionEnd ?? value.length));
@@ -279,7 +280,7 @@ function guardTyping() {
         window.addEventListener("pointerdown", (event) => {
             const box = document.activeElement;
             const isElsewhere = event.button === 0 && event.composedPath()[0] !== box;
-            pressed = isElsewhere && isSearchBox(box) && !showsPassword() ? { box, before: box.value } : null;
+            pressed = isElsewhere && isSearchBox(box) && !showsSecretField() ? { box, before: box.value } : null;
         }, true);
         window.addEventListener("pointerup", () => {
             const press = pressed;
@@ -293,7 +294,7 @@ function guardTyping() {
         }, true);
         window.addEventListener("pointercancel", () => (pressed = null), true);
         const judgeLoaded = () => {
-            if (showsPassword())
+            if (showsSecretField())
                 return;
             const boxes = Array.from(document.querySelectorAll("input, textarea")).filter(isSearchBox);
             // Not `value`: the browser may have put back there what somebody had half typed.
