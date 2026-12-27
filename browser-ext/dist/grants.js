@@ -30,6 +30,9 @@ function isObject(value) {
 function isCount(value) {
     return typeof value === "number" && Number.isSafeInteger(value) && value >= 0;
 }
+export function isTextList(value) {
+    return Array.isArray(value) && value.every((entry) => typeof entry === "string");
+}
 function toBase64Url(bytes) {
     return btoa(String.fromCharCode(...bytes))
         .replaceAll("+", "-")
@@ -158,19 +161,23 @@ function parsePolicy(policy, deviceId) {
     if (block_unlisted_sites && !isUnlistedSites(policy.unlisted_sites, policy.not_before, policyBytes)) {
         return null;
     }
-    const { user_id, policy_version, safesearch = {} } = policy;
+    const { user_id, policy_version, safesearch = {}, local_ai = {} } = policy;
     // Without a device, it is for all of the user's.
     if (typeof user_id !== "string" || !isCount(policy_version) || (policy.device_id ?? deviceId) !== deviceId) {
         return null;
     }
-    if (!isObject(safesearch)) {
+    if (!isObject(safesearch) || !isObject(local_ai)) {
         return null;
     }
     const { block_image_search = false, block_video_search = false } = safesearch;
     if (typeof block_image_search !== "boolean" || typeof block_video_search !== "boolean") {
         return null;
     }
-    return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites };
+    const { excluded_sites = [] } = local_ai;
+    if (!isTextList(excluded_sites)) {
+        return null;
+    }
+    return { user_id, policy_version, block_image_search, block_video_search, block_unlisted_sites, excluded_sites };
 }
 /**
  * What the envelope holds, or `null` unless the ally with the key `allyPublicKey` signed it as what `prefixFor` says

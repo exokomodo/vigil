@@ -147,6 +147,11 @@ async fn limits_outside_the_bounds_are_refused() {
         assert!(error.contains(field), "{field}: {error}");
     }
     let mut policy = starter(StarterProfileKind::Strict, 1);
+    policy.local_ai.excluded_sites = vec!["www.example.com".to_owned()];
+    let (status, body) = h.publish(&policy).await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    assert!(body.to_string().contains("excluded_sites"), "{body}");
+    let mut policy = starter(StarterProfileKind::Strict, 1);
     policy.categories.list_bundle_sha256 = Some("newest".to_owned());
     let (status, body) = h.publish(&policy).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);

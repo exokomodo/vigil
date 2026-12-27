@@ -506,6 +506,23 @@ test("only a newer policy of the same ally for the same person replaces the one 
   assert.equal(await judge(browser, IMAGES), null);
 });
 
+test("rules from before the extension knew excluded sites get them from the same version, once", async () => {
+  const first = await startBackground();
+  await first.answer(KEYS);
+  await sendPolicy(first, ally.signRules({ version: 5, block_image_search: true }));
+  const { excluded_sites, ...older } = first.local.vigil_signed_rules;
+  assert.deepEqual(excluded_sites, []);
+
+  const browser = await startBackground({ local: { vigil_signed_rules: older } });
+  await browser.answer(KEYS);
+  await sendPolicy(browser, ally.signRules({ version: 4 }));
+  assert.equal(await judge(browser, IMAGES), "image_search_deny", "an older policy does not replace them");
+  await sendPolicy(browser, ally.signRules({ version: 5, block_image_search: true }, ["example.org"]));
+  assert.deepEqual(browser.local.vigil_signed_rules.excluded_sites, ["example.org"]);
+  await sendPolicy(browser, ally.signRules({ version: 5, block_image_search: true }));
+  assert.deepEqual(browser.local.vigil_signed_rules.excluded_sites, ["example.org"]);
+});
+
 test("with a user in the managed settings, only a policy for them counts", async () => {
   const settings = { ...KEYS, user_id: "usr_test" };
   const browser = await startBackground();

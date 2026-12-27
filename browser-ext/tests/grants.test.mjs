@@ -70,6 +70,8 @@ for (const [label, mod] of [
       assert.equal(rules?.user_id, "usr_01TEST", name);
       assert.equal(rules.block_image_search, name === "image search", name);
       assert.equal(rules.block_video_search, name.startsWith("video search"), name);
+      const excluded = name === "sites that content analysis leaves out" ? ["forum.example.com", "example.org"] : [];
+      assert.deepEqual(rules.excluded_sites, excluded, name);
     }
     for (const [name, envelope] of Object.entries(examples.policy_refused)) {
       assert.equal(await mod.verifyPolicy(envelope, ally, device), null, name);
@@ -82,7 +84,13 @@ for (const [label, mod] of [
 
   test(`[${label}] a policy that blocks unlisted sites is read as vigil-core reads it`, async () => {
     const verify = (envelope) => mod.verifyPolicy(envelope, unlisted.ally_public_key, unlisted.device_id);
-    const rules = { user_id: "usr_01TEST", policy_version: 7, block_image_search: true, block_video_search: false };
+    const rules = {
+      user_id: "usr_01TEST",
+      policy_version: 7,
+      block_image_search: true,
+      block_video_search: false,
+      excluded_sites: [],
+    };
     assert.deepEqual(await verify(unlisted.plain), { ...rules, block_unlisted_sites: false });
     assert.ok(Object.keys(unlisted.readable).length >= 5);
     for (const [name, envelope] of Object.entries(unlisted.readable)) {

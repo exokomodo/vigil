@@ -19,6 +19,7 @@ pub mod crypto;
 pub mod device_clock;
 pub mod dns;
 pub mod enrollment;
+pub mod excluded_sites;
 pub mod grant_check;
 pub mod grant_limits;
 pub mod grant_use;
@@ -117,6 +118,7 @@ pub use dns::{
 pub use enrollment::{
     Enrollment, EnrollmentAnswer, EnrollmentError, EnrollmentRequest, check_release_holders,
 };
+pub use excluded_sites::{ExcludedSitesError, MAX_EXCLUDED_SITES, check_excluded_sites};
 pub use grant_check::{GrantNotUsable, GrantRefusal, check_device_grant, check_grant_usable};
 pub use grant_limits::{
     GrantLimitError, MAX_START_DELAY_SECS, MAX_TRAVEL_WINDOW_SECS, check_grant_limits,

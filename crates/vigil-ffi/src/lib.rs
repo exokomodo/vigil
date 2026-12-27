@@ -1646,7 +1646,8 @@ mod tests {
     #[test]
     fn ffi_verify_policy_round_trip_and_rollback_rejection() {
         let mod_kp = ModeratorKeypair::generate();
-        let policy = sample_policy();
+        let mut policy = sample_policy();
+        policy.local_ai.excluded_sites = vec!["forum.example.com".to_owned()];
         let env = sign_policy(&policy, &mod_kp).expect("sign policy");
 
         let ok = call_ffi(
@@ -1662,6 +1663,8 @@ mod tests {
         );
         assert_eq!(ok["ok"], true);
         assert_eq!(ok["data"]["policy"]["policy_version"], 5);
+        let excluded = &ok["data"]["policy"]["local_ai"]["excluded_sites"];
+        assert_eq!(*excluded, serde_json::json!(["forum.example.com"]));
 
         // Downgrade rollback rejected cleanly.
         let rollback = call_ffi(

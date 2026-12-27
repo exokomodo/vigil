@@ -1,5 +1,5 @@
-//! The bounds of a policy: its app limits (`apps.limits`), how long it lets a device be silent, and what it says about
-//! [unlisted sites](crate::unlisted_sites).
+//! The bounds of a policy: its app limits (`apps.limits`), how long it lets a device be silent, the sites that
+//! content analysis leaves out, and what it says about [unlisted sites](crate::unlisted_sites).
 //!
 //! The server refuses a policy outside these bounds and `vigilctl sign-policy` will not sign one. A
 //! device evaluates whatever verified limits it receives. A device checks the bounds of `unlisted_sites` too, except whether
@@ -7,6 +7,7 @@
 
 use std::collections::BTreeSet;
 
+use crate::excluded_sites::{ExcludedSitesError, check_excluded_sites};
 use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
 use crate::silence_limits::{SilenceLimitError, check_silence_limits};
@@ -99,15 +100,20 @@ pub enum PolicyLimitError {
     /// The section about unlisted sites is outside its bounds.
     #[error("unlisted_sites: {0}")]
     UnlistedSites(#[from] UnlistedSitesError),
+    /// The sites that content analysis leaves out are outside their bounds.
+    #[error("local_ai.excluded_sites: {0}")]
+    ExcludedSites(#[from] ExcludedSitesError),
 }
 
-/// Check how long `policy` lets a device be silent, its `unlisted_sites`, and every limit in `policy.apps.limits`.
+/// Check how long `policy` lets a device be silent, its `unlisted_sites`, its
+/// `local_ai.excluded_sites`, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
 ///
 /// Returns [`PolicyLimitError`] for the first value outside the bounds.
 pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError> {
     check_silence_limits(&policy.enforcement)?;
+    check_excluded_sites(&policy.local_ai.excluded_sites)?;
     if let Some(section) = &policy.unlisted_sites {
         // A policy that has no canonical form cannot be signed either.
         let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());

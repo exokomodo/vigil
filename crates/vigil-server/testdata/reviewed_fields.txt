@@ -548,6 +548,7 @@ field ListSourceSummary.licence: String
 field ListSources.help_sites: Vec<String>
 field ListSources.license: String
 field ListSources.ordinary_sites: Vec<String>
+field LocalAiConfig.excluded_sites: Vec<String>
 field LocalAiConfig.extra_excluded_apps: Vec<String>
 field LocalAiConfig.mode: String
 field LocalAiConfig.monitored_app_categories: Vec<String>
