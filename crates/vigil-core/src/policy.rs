@@ -1294,8 +1294,9 @@ impl PolicyEvaluator {
     /// `apps.limits`. `usage` returns what the device counted today for the apps of one limit, or
     /// `None` when it could not count them.
     ///
-    /// Precedence: grant, explicit deny, curfew, then limits. A reached `strict` limit denies; a
-    /// reached `soft` one allows with [`DecisionReason::LimitReached`] unless a `strict` one also
+    /// Precedence: grant, curfew, `strict` limits, explicit deny, then `soft` limits. An app that is denied both by
+    /// a curfew or limit and by `apps.deny` gets the reason that a device may enforce apart from the list. A reached
+    /// `strict` limit denies; a reached `soft` one allows with [`DecisionReason::LimitReached`] unless something else
     /// denies. Any limit covering the app denies when the clock is tampered with and
     /// `fail_closed_on_clock_tamper` is set.
     #[must_use]
@@ -1314,10 +1315,6 @@ impl PolicyEvaluator {
 
         if !fail_closed && let Some(grant_id) = self.find_app_grant(trimmed_app, trusted_now) {
             return Decision::Allow(DecisionReason::ActiveGrant { grant_id });
-        }
-
-        if self.deny_apps.contains(trimmed_app) {
-            return Decision::Deny(DecisionReason::ExplicitDeny);
         }
 
         for schedule in &self.policy.apps.schedules {
@@ -1359,6 +1356,9 @@ impl PolicyEvaluator {
             }
         }
 
+        if self.deny_apps.contains(trimmed_app) {
+            return Decision::Deny(DecisionReason::ExplicitDeny);
+        }
         Decision::Allow(soft.unwrap_or(DecisionReason::DefaultAllow))
     }
 
@@ -2546,6 +2546,42 @@ mod tests {
         both.apps.schedules = sample_policy().apps.schedules;
         both.apps.limits[0].apps = vec!["category:browsers".to_owned()];
         assert_eq!(covering(both, browser.0, &browser.1), curfew);
+    }
+
+    #[test]
+    fn a_strict_rule_that_applies_is_named_before_the_list_of_denied_apps() {
+        let app = "com.example.chat";
+        let clock = ClockHealth::Verified {
+            trusted_now: 1_797_532_800,
+        };
+        let decide = |mode, used_secs, is_denied: bool| {
+            let mut policy = limited_policy(mode);
+            policy.apps.limits[0].daily_budget_minutes = Some(1);
+            policy.apps.limits[0].blocked_schedules.clear();
+            if is_denied {
+                policy.apps.deny = vec![app.to_owned()];
+            }
+            let local = LocalTimeContext::from_unix(clock.trusted_now(), 0);
+            PolicyEvaluator::new(policy).evaluate_app_with_usage(
+                app,
+                &[],
+                clock,
+                Some(local),
+                |_| {
+                    Some(LimitUsage {
+                        foreground_secs_today: used_secs,
+                        ..LimitUsage::default()
+                    })
+                },
+            )
+        };
+        let by_name = Decision::Deny(DecisionReason::ExplicitDeny);
+        let reached = decide(LimitMode::Strict, 60, false);
+        assert!(reached.is_denied());
+        assert_eq!(decide(LimitMode::Strict, 60, true), reached);
+        assert_eq!(decide(LimitMode::Strict, 0, true), by_name);
+        assert_eq!(decide(LimitMode::Soft, 60, true), by_name);
+        assert!(decide(LimitMode::Soft, 60, false).is_allowed());
     }
 
     #[test]

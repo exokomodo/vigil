@@ -141,9 +141,6 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
     /// The first moment from `at` on at which a rule denies the app, whatever the grants say.
     fn next_denial(&self, at: u64) -> Option<(u64, DecisionReason)> {
         let apps = &self.evaluator.policy().apps;
-        if apps.deny.iter().any(|denied| denied.trim() == self.app_id) {
-            return Some((at, DecisionReason::ExplicitDeny));
-        }
         let curfews = apps
             .schedules
             .iter()
@@ -165,7 +162,12 @@ impl<U: Fn(&AppLimit) -> Option<LimitUsage>> Forecast<'_, U> {
                 Some((reached, DecisionReason::LimitReached { limit_id, kind }))
             });
         // The first of several at the same moment, which is the one that the evaluator names.
-        curfews.chain(limits).min_by_key(|(begins, _)| *begins)
+        let first = curfews.chain(limits).min_by_key(|(begins, _)| *begins);
+        let is_denied_by_name = apps.deny.iter().any(|denied| denied.trim() == self.app_id);
+        if is_denied_by_name && first.as_ref().is_none_or(|(begins, _)| *begins > at) {
+            return Some((at, DecisionReason::ExplicitDeny));
+        }
+        first
     }
 
     fn next_reached(&self, limit: &AppLimit, at: u64) -> Option<(u64, LimitKind)> {
@@ -449,14 +451,19 @@ mod tests {
 
     #[test]
     fn an_app_that_is_denied_by_name_has_no_time() {
-        let mut policy = rules(Vec::new(), Vec::new());
+        let mut policy = rules(vec![budget(60)], Vec::new());
         policy.apps.deny = vec![GAME.to_owned()];
+        let evaluator = PolicyEvaluator::new(policy);
         assert_eq!(
-            left(&PolicyEvaluator::new(policy), 0),
+            left(&evaluator, 0),
             AppTimeLeft::Until {
                 ends_at: NOON,
                 reason: DecisionReason::ExplicitDeny
             }
+        );
+        assert_eq!(
+            left(&evaluator, 60 * MIN),
+            by_limit(NOON, "budget", LimitKind::DailyBudget)
         );
     }
 

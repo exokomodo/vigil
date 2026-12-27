@@ -263,8 +263,9 @@ impl AppLimitTracker {
         )
     }
 
-    /// Whether `evaluator` would let an app run that is open already. `app` may be empty, for any app of `categories`.
-    /// This changes nothing.
+    /// Whether the limits and curfews of `evaluator` would let an app run that is open already. `app` may be empty, for
+    /// any app of `categories`. That `apps.deny` names it does not count, because nothing closes it for that. This
+    /// changes nothing.
     #[must_use]
     pub fn may_run(
         &self,
@@ -273,8 +274,8 @@ impl AppLimitTracker {
         categories: &[&str],
         at: Moment,
     ) -> bool {
-        self.recheck_running(evaluator, app, categories, at)
-            .is_allowed()
+        let decision = self.recheck_running(evaluator, app, categories, at);
+        decision.is_allowed() || is_only_by_name(&decision)
     }
 
     /// As [`Self::may_run`], with the reason.
@@ -545,7 +546,7 @@ impl DayCounters {
     fn start(&mut self, decision: &Decision, app: &AppId, categories: &[&str], at: Moment) {
         let day = self.apps.entry(app.as_str().to_owned()).or_default();
         if day.open_since.is_none() {
-            day.began_denied = decision.is_denied();
+            day.began_denied = decision.is_denied() && !is_only_by_name(decision);
             day.ended_before = day.last_ended_at;
         }
         day.begin(categories, at.now());
@@ -1019,6 +1020,11 @@ fn rule_that_denied(decision: &Decision) -> Option<String> {
         }
         _ => None,
     }
+}
+
+/// Whether `decision` denies an app because `apps.deny` names it, and no limit or curfew does. Such an app is not closed.
+pub(crate) const fn is_only_by_name(decision: &Decision) -> bool {
+    matches!(decision, Decision::Deny(DecisionReason::ExplicitDeny))
 }
 
 fn end_session(day: &mut AppDay, now: u64) {
@@ -1852,6 +1858,46 @@ mod tests {
             open(&mut tracker, &rules, GAME, ended + 60 * MIN),
             Decision::Deny(reached(LimitKind::MaxOpens))
         );
+    }
+
+    #[test]
+    fn use_of_an_app_that_is_denied_by_name_counts_for_its_limits_until_it_is_closed() {
+        const NOW: u64 = 1_797_532_800;
+        let rule = AppLimit {
+            apps: vec!["game".to_owned()],
+            daily_budget_minutes: Some(1),
+            cool_down_minutes: Some(10),
+            ..limit(LimitMode::Strict)
+        };
+        let mut policy = evaluator(vec![rule.clone()], Vec::new()).policy().clone();
+        policy.apps.deny = vec!["game".to_owned()];
+        let rules = PolicyEvaluator::new(policy);
+        let game = app("game");
+        let mut tracker = AppLimitTracker::default();
+        let decision = tracker.launch(&rules, no_grant, &game, &[], at(NOW));
+        assert_eq!(decision, Decision::Deny(DecisionReason::ExplicitDeny));
+        assert!(
+            tracker.may_run(&rules, "game", &[], at(NOW)),
+            "no limit is reached"
+        );
+        tracker.launch_denied(&decision, &game, &[], at(NOW));
+        let stopped = tracker.recheck(&rules, |_| None, at(NOW + 60));
+        let by = |kind| {
+            Decision::Deny(DecisionReason::LimitReached {
+                limit_id: rule.id.clone(),
+                kind,
+            })
+        };
+        assert_eq!(stopped, [(game.clone(), by(LimitKind::DailyBudget))]);
+        assert!(!tracker.may_run(&rules, "game", &[], at(NOW + 60)));
+        tracker.add_time(&game, 60, at(NOW + 60));
+        tracker.closed(&game);
+        // It was in use, and not only an attempt that a rule stopped.
+        let mut only_opening = rules.policy().clone();
+        only_opening.apps.limits[0].daily_budget_minutes = None;
+        let only_opening = PolicyEvaluator::new(only_opening);
+        let again = tracker.launch(&only_opening, no_grant, &game, &[], at(NOW + 70));
+        assert_eq!(again, by(LimitKind::CoolDown));
     }
 
     #[test]
