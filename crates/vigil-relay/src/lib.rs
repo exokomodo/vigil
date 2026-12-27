@@ -43,7 +43,8 @@ pub struct Limits {
     pub idle: Duration,
     /// The same, when one side has said that it sends nothing more.
     pub half_closed: Duration,
-    /// How often each open connection is decided on again, because a grant or a quiet time can begin or end.
+    /// How often each open connection is decided on again, because a grant can end by itself and the clock can
+    /// turn out to be wrong.
     pub recheck_every: Duration,
 }
 

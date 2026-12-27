@@ -176,7 +176,7 @@ connections are asked about, and when, is in `crates/vigil-core/src/tcp_relay.rs
 | To the phone itself, link-local, multicast and other addresses that are no computer's | Refused |
 
 - **Open connections are decided on again** when the caller says that the policy, a grant or a pause changed, and once a
-  minute, because a grant or a quiet time can end by itself. A no ends the connection with a reset. Until the
+  minute, because a grant can end by itself and the clock can turn out to be wrong. A no ends the connection with a reset. Until the
   answer comes, for 10 seconds at most, the connection goes on. An answer to a question from before the change does not
   count.
 - **No answer is a no.** After 10 seconds without one, the connection ends.
@@ -184,6 +184,9 @@ connections are asked about, and when, is in `crates/vigil-core/src/tcp_relay.rs
   More connections are refused with a reset, so one app that opens too many keeps the others from new ones. A server has 20 seconds to accept. A connection without data ends after an
   hour, or after 5 minutes when one side has stopped sending.
 - **An error inside** ends all connections and the relay starts afresh. It opens nothing in that case and counts it.
+- **Its own connections must not come back into the tunnel.** The tunnel has to leave the app that runs the relay out, as Android can.
+  Before it connects, the relay also asks the system which address of the phone the connection would come from. If that is
+  the address that the apps have in the tunnel, it refuses the connection.
 - It logs nothing. Its status has numbers only, no names and no addresses.
 
 An app that connects to port 443 gets a connection before the relay knows whether the server answers. If it does not, the
@@ -855,13 +858,21 @@ still checks each query and each answer, and the block for the apps stays. The l
 - The pinned moderator key and server settings cannot be changed. A second attempt is refused and reported.
 - Device Owner locks are applied only when a moderator key is pinned. Without one the app applies none and reports
   it. Only QR provisioning delivers a key, so a device set up with `adb` alone gets no locks.
-- **Only TCP and DNS get out.** Other UDP, such as calls, games and QUIC, is dropped (#269). Browsers use TCP instead of QUIC then.
+- **Only TCP and DNS get out.** Other UDP is dropped (#269). Browsers and most apps use TCP instead of QUIC then. To be expected, but not
+  tried: voice and video calls fail or are worse, many online games do not work, nor do VPN apps that use UDP, and the phone cannot set its
+  clock from the internet (NTP). Finding devices at home, such as a TV to cast to, does not work either.
 - A new policy, a grant and a use that begins make the app [decide on open connections again](#carrying-tcp-connections). The end of a
-  grant or the start of a quiet time counts for them within a minute. Without a policy, all of them end.
+  grant and a clock that was changed count for them within a minute. Without a policy, all of them end.
+- **When the network changes**, a connection ends when Android takes its old network away, and apps have to connect again. In the
+  emulator, switching Wi-Fi off reset the open connections after about 2 seconds, and new ones went over mobile data. When Wi-Fi came back, an open
+  connection stayed on mobile data and new ones used Wi-Fi.
 - **If Android ends the app, the phone has no internet until the VPN service runs again.** Nothing gets out meanwhile. In the
   emulator, Android did not start it again by itself within half a minute.
-- In the emulator, eight downloads of 25 MB at once took 12.5 seconds, and 10 without the app. A file of 200 MB arrived whole. The app
+- In the emulator, eight downloads of 25 MB at once took 12.5 seconds, and 10 without the app, on a computer with little else to do. A file of 200 MB arrived whole. The app
   used 25 to 30 MB of memory, and 77 MB with 512 connections open. Speed, memory and battery on a phone are unknown.
+- If Android does not let the VPN service leave Vigil itself out of the tunnel, no relay starts, and the app reports it.
+- The ally gets a `FIREWALL_RULE_TAMPER` event when the relay cannot start or ends all connections because of an error inside. Connections over the
+  limit are in the system log only, because any app that opens many causes that. The user is told of neither: apps say that there is no connection.
 - DNS over TCP to the tunnel is not answered. An answer longer than 4,096 bytes is dropped.
 - Tamper events wait in a local preferences file for the next heartbeat, also severe ones. It holds at most 500 entries. When it is full, the mildest are removed first and counted by severity and
   kind, and the next heartbeat says how many. A new entry more severe than `WARN` is on disk before the call returns. Milder entries, and the count of a
