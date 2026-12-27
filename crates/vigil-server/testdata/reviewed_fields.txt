@@ -330,6 +330,12 @@ column server_presence.first_seen_at INTEGER clear
 column server_presence.id INTEGER clear
 column server_presence.last_seen_at INTEGER clear
 column server_presence.next_due_at INTEGER clear
+column set_up_again_marks.device_id TEXT clear
+column set_up_again_marks.ended_at INTEGER clear
+column set_up_again_marks.id INTEGER clear
+column set_up_again_marks.marked_at INTEGER clear
+column set_up_again_marks.marked_by TEXT clear
+column set_up_again_marks.new_device_id TEXT clear
 column tamper_events.chain_number INTEGER clear
 column tamper_events.device_id TEXT clear
 column tamper_events.entry_hash TEXT clear
@@ -1076,6 +1082,10 @@ field ServerStatusResp.version: &'static str
 field Session.token: String
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
+field SetUpAgain.marked_by: String
+field SetUpAgain.marked_by_name: String
+field SetUpAgain.new_device_id: String
+field SetUpAgainReq.new_device_id: String
 field SettleJournalUploadRequest.answer: String
 field SettleJournalUploadResponse.journal: String
 field SetupClosure.closed_by: String

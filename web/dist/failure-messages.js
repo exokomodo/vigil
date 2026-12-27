@@ -224,6 +224,15 @@ const WORDINGS = {
             409: "The entry was not closed. Something arrived from this device, or somebody closed the entry already. Press Refresh Dashboard to see how it stands. A device that reported ends with a signed release.",
         },
     },
+    set_up_again: {
+        failed: "The device was not marked.",
+        view: "mod",
+        unsure: "the device was marked",
+        byStatus: {
+            403: "The device was not marked. Your role for this person can only read.",
+            409: "The device was not marked. It is not missing, it was heard from after the new one was set up, one of them was released or closed, or it is marked already. Press Refresh Dashboard to see how it stands.",
+        },
+    },
     rename_device: {
         failed: "The device was not renamed.",
         view: "mod",

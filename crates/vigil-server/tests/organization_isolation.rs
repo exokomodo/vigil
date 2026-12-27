@@ -323,6 +323,10 @@ fn routes_with_ids() -> Vec<(Method, &'static str, Value)> {
         ),
         ("mod/devices/{dev}/grants", envelope),
         ("mod/devices/{dev}/close-setup", none.clone()),
+        (
+            "mod/devices/{dev}/set-up-again",
+            json!({ "new_device_id": "{dev}" }),
+        ),
         ("mod/devices/{dev}/name", json!({ "name": "renamed" })),
         ("mod/devices/{dev}/unenroll-quorum", cosigned.clone()),
         ("mod/devices/{dev}/key-holders", cosigned.clone()),

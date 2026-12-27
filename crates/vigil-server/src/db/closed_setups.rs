@@ -4,7 +4,6 @@ use rusqlite::{OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
 use super::{DbError, WriteTransaction, setup_closable, to_i64};
-use crate::db::Database;
 
 /// A device without a row in `device_contacts` was not heard from since the table exists.
 pub(super) const SCHEMA: &str = "
@@ -47,24 +46,6 @@ pub struct SetupClosure {
     pub closed_by_name: String,
     /// When the device was heard from and the entry opened again. `None` while it is closed.
     pub reopened_at: Option<u64>,
-}
-
-impl Database {
-    /// Whether the device was heard from since the server records it.
-    ///
-    /// # Errors
-    ///
-    /// Returns [`DbError::Sqlite`] on failure.
-    #[allow(clippy::missing_panics_doc)]
-    pub fn has_device_contact(&self, device_id: &str) -> Result<bool, DbError> {
-        let conn = self.conn.lock().expect("db lock");
-        let known = conn.query_row(
-            "SELECT EXISTS (SELECT 1 FROM device_contacts WHERE device_id = ?1)",
-            params![device_id],
-            |r| r.get(0),
-        )?;
-        Ok(known)
-    }
 }
 
 impl WriteTransaction<'_> {

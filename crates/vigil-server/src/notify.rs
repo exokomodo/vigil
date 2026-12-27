@@ -86,6 +86,10 @@ pub enum NoticeKind {
     ReleaseKeysChanged,
     /// A moderator closed the entry of a device whose setup never finished.
     UnfinishedSetupClosed,
+    /// A moderator says that a silent device was set up again under a new entry.
+    DeviceMarkedSetUpAgain,
+    /// Something arrived from a device after [`Self::DeviceMarkedSetUpAgain`].
+    MarkedDeviceReported,
     /// A moderator who enrolled devices of the user has no role any more that may act.
     EnrolledDevicesToCheck,
     /// A device was enrolled for the user.
@@ -128,6 +132,10 @@ impl NoticeKind {
             }
             Self::ReleaseKeysChanged => "The keys that can release a device changed",
             Self::UnfinishedSetupClosed => "An ally closed a setup that never finished",
+            Self::DeviceMarkedSetUpAgain => "An ally says that a silent device was set up again",
+            Self::MarkedDeviceReported => {
+                "A device is reporting, though an ally said that it was set up again"
+            }
             Self::EnrolledDevicesToCheck => "The role of a moderator who enrolled devices changed",
             Self::DeviceEnrolled => "A device was set up",
             Self::RulesLoosened => "New rules loosen something",
@@ -161,6 +169,8 @@ impl AlertKind {
             Self::Notice(NoticeKind::KeyHolderChangeRequested) => "KEY_HOLDER_CHANGE_REQUESTED",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => "UNFINISHED_SETUP_CLOSED",
+            Self::Notice(NoticeKind::DeviceMarkedSetUpAgain) => "DEVICE_MARKED_SET_UP_AGAIN",
+            Self::Notice(NoticeKind::MarkedDeviceReported) => "MARKED_DEVICE_REPORTED",
             Self::Notice(NoticeKind::EnrolledDevicesToCheck) => "ENROLLED_DEVICES_TO_CHECK",
             Self::Notice(NoticeKind::DeviceEnrolled) => "DEVICE_ENROLLED",
             Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
@@ -265,6 +275,15 @@ pub enum AlertDetails {
         last_heartbeat_at: Option<u64>,
         /// Sequence number of the last heartbeat.
         last_heartbeat_seq: u64,
+        /// What a moderator said about it, if one did.
+        set_up_again: Option<SetUpAgainNote>,
+    },
+    /// A moderator marked a silent device as set up again.
+    MarkedSetUpAgain {
+        /// Moderator who did.
+        moderator_id: String,
+        /// The entry under which it was set up again.
+        new_device_id: String,
     },
     /// A heartbeat sequence number did not increase.
     StaleSequence {
@@ -389,6 +408,43 @@ pub enum AlertDetails {
     },
 }
 
+/// What the alert about a silent device says about a mark that it was set up again.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SetUpAgainNote {
+    /// Moderator who marked it.
+    pub moderator_id: String,
+    /// The entry under which it was set up again.
+    pub new_device_id: String,
+    /// When it was marked.
+    pub marked_at: u64,
+    /// When the alert is raised.
+    pub now: u64,
+}
+
+impl SetUpAgainNote {
+    fn text(&self) -> String {
+        format!(
+            "{} marked this device as set up again as {}, {} ago. Vigil cannot check that, and this device is still \
+             silent.",
+            self.moderator_id,
+            self.new_device_id,
+            time_between(self.marked_at, self.now)
+        )
+    }
+}
+
+/// Add what a moderator said about a silent device to the metadata of its alert.
+fn with_note(mut metadata: serde_json::Value, note: Option<&SetUpAgainNote>) -> serde_json::Value {
+    if let Some(note) = note {
+        metadata["set_up_again"] = serde_json::json!({
+            "moderator_id": note.moderator_id,
+            "new_device_id": note.new_device_id,
+            "marked_at": note.marked_at,
+        });
+    }
+    metadata
+}
+
 /// From when on the alert about a request to get in touch says that it is late.
 const LATE_REQUEST_SECS: u64 = 5 * 60;
 
@@ -417,11 +473,22 @@ impl AlertDetails {
                 heartbeat_grace_sec,
                 last_heartbeat_at,
                 last_heartbeat_seq,
+                set_up_again,
+            } => with_note(
+                serde_json::json!({
+                    "elapsed_sec": elapsed_sec,
+                    "heartbeat_grace_sec": heartbeat_grace_sec,
+                    "last_heartbeat_at": last_heartbeat_at,
+                    "last_heartbeat_seq": last_heartbeat_seq,
+                }),
+                set_up_again.as_ref(),
+            ),
+            Self::MarkedSetUpAgain {
+                moderator_id,
+                new_device_id,
             } => serde_json::json!({
-                "elapsed_sec": elapsed_sec,
-                "heartbeat_grace_sec": heartbeat_grace_sec,
-                "last_heartbeat_at": last_heartbeat_at,
-                "last_heartbeat_seq": last_heartbeat_seq,
+                "moderator_id": moderator_id,
+                "new_device_id": new_device_id,
             }),
             Self::StaleSequence {
                 incoming_seq,
@@ -586,7 +653,27 @@ impl AlertDetails {
             Self::NotSentOneByOne { count } => {
                 format!("Alerts that were not sent one by one: {count}. {SIGN_IN}")
             }
-            _ => self.general_body().unwrap_or(SIGN_IN).to_owned(),
+            _ => match self.set_up_again_text() {
+                Some(text) => format!("{text}\n{SIGN_IN}"),
+                None => self.general_body().unwrap_or(SIGN_IN).to_owned(),
+            },
+        }
+    }
+
+    /// What an alert says about a device that a moderator marked as set up again.
+    fn set_up_again_text(&self) -> Option<String> {
+        match self {
+            Self::MissedHeartbeat { set_up_again, .. } => {
+                set_up_again.as_ref().map(SetUpAgainNote::text)
+            }
+            Self::MarkedSetUpAgain {
+                moderator_id,
+                new_device_id,
+            } => Some(format!(
+                "{moderator_id} marked it as set up again as {new_device_id}. Vigil cannot check that. The alerts \
+                 about the silence go on. If you think that this is wrong, talk to them."
+            )),
+            _ => None,
         }
     }
 
@@ -2387,6 +2474,8 @@ mod tests {
             AlertKind::Notice(NoticeKind::ReleaseKeysChanged),
             AlertKind::Notice(NoticeKind::UnfinishedSetupClosed),
             AlertKind::Notice(NoticeKind::DeviceEnrolled),
+            AlertKind::Notice(NoticeKind::DeviceMarkedSetUpAgain),
+            AlertKind::Notice(NoticeKind::MarkedDeviceReported),
             AlertKind::Notice(NoticeKind::ChannelTest),
         ] {
             let json = serde_json::to_value(kind).expect("serialize");
