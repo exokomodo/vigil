@@ -942,7 +942,7 @@ decided in `crates/vigil-core/src/app_blocks.rs`:
 | A curfew in `apps.schedules`, or `blocked_schedules` of a strict limit, that leaves no minute of the week open, for a package name | That app | `named` |
 | The same for `category:gambling` | The apps in [`data/gambling-apps.txt`](../../data/gambling-apps.txt) | `gambling` |
 
-[The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to write that. Denying `gambling` in `categories` is about websites, and blocks no app.
+[The Android guide](../android-hardening.md#6-block-gambling-apps) shows how to add that with `vigilctl block`. Denying `gambling` in `categories` is about websites, and blocks no app.
 
 - **The list has 70 well-known names and is not complete.** Each one was looked up in Google Play in December 2026. An app that is
   not on it is not covered, unless the policy names it.

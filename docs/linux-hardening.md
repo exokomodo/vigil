@@ -238,7 +238,7 @@ If you set the DNS server in `systemd-resolved` or NetworkManager instead, write
    vigilctl fetch-lists --policy policy.toml --policy-out policy-next.json --out lists.blk
    ```
 
-   `vigilctl block-choices` says in plain words what a policy can block. `vigilctl init-policy --block gambling` writes a starter policy that also blocks gambling and sports betting. In a policy that you have already, add `gambling` to `categories.deny`. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
+   `vigilctl block-choices` says in plain words what a policy can block. `vigilctl init-policy --block gambling` writes a starter policy that also blocks gambling and sports betting. `vigilctl block gambling --policy policy.toml --out policy-new.toml` adds it to a policy that you have already. [Which lists these are](#recommended-lists) is below. To make a list of your own, use a text file with one domain per line. `*.example.test` covers `example.test` and everything below it, and `example.test` covers only that name:
 
    ```sh
    vigilctl compile-lists --input adult=adult.txt --input gambling=gambling.txt --out lists.blk

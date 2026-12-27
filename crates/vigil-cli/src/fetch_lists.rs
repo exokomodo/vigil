@@ -138,7 +138,7 @@ pub fn run(args: &FetchLists, now: u64) -> Result<(), String> {
 }
 
 /// The policy that replaces `policy`, still without the digest of the new list.
-fn next_policy(
+pub fn next_policy(
     mut policy: PolicyBundle,
     ttl_days: Option<u32>,
     now: u64,
@@ -161,7 +161,7 @@ fn next_policy(
 }
 
 /// Say when the prepared policy ends, because nobody notices that by reading a Unix timestamp.
-fn describe_end(expires_at: u64, now: u64, is_new: bool) -> String {
+pub fn describe_end(expires_at: u64, now: u64, is_new: bool) -> String {
     let days = expires_at.saturating_sub(now).div_ceil(DAY_SECS);
     let unit = if days == 1 { "day" } else { "days" };
     if is_new {

@@ -137,28 +137,38 @@ holders](./architecture/trust-and-keys.md#a-device-with-one-key-holder) first, a
 
 ## 6. Block Gambling Apps
 
-Blocking the website category `gambling` does not touch apps. To block apps too, add this to the policy, both of you having agreed to
-it, and sign it with a higher `policy_version`:
+Blocking the website category `gambling` does not touch apps. If both of you agree to block apps too, add that to the rules
+that you have. Use the file from before you signed it:
+
+```sh
+vigilctl block gambling-apps --app com.example.bets --policy policy.toml --out policy-next.toml
+```
+
+This writes the next version of the policy, with a new `policy_id`. Read it, then
+[sign and publish it](./self-hosting.md#change-or-renew-the-rules). For first rules, `vigilctl init-policy` takes the same as `--block
+gambling-apps` and `--block-app com.example.bets`. A user can also suggest **Gambling apps on Android phones** in the console, which
+then shows the ally the steps.
+
+`gambling-apps` blocks the apps in [`data/gambling-apps.txt`](../data/gambling-apps.txt), about 70 well-known ones. That is far from all,
+so look at which betting apps are on the phone and name those that are missing with `--app`, once for each. The package name of an app is
+the part after `id=` in the address of its page in Google Play. Without `gambling-apps`, only the apps that you name are blocked.
+
+To write the rules by hand instead:
 
 ```toml
+[apps]
+deny = ["com.example.bets"]
+
 [[apps.schedules]]
 id = "no-gambling-apps"
 apps = ["category:gambling"]
 days = ["mon", "tue", "wed", "thu", "fri", "sat", "sun"]
 block_start_local = "00:00"
 block_end_local = "00:00"
-timezone = "Europe/London"
+timezone = "UTC"
 ```
 
-Start and end at the same time mean the whole day. **It has to be every day and all day.** The app ignores a curfew with a gap. Then
-Vigil blocks the apps in [`data/gambling-apps.txt`](../data/gambling-apps.txt), about 70 well-known ones. That is far from all, so look
-at which betting apps are on the phone and name those that are missing by their package name. In Google Play it is the part after `id=` in the
-address of the app's page:
-
-```toml
-[apps]
-deny = ["com.example.bets"]
-```
+Start and end at the same time mean the whole day. **It has to be every day and all day.** The app ignores a curfew with a gap.
 
 - The app stays on the phone, in grey, and cannot be opened. Money and open bets in the account
   stay as they are, but cannot be reached while the app is blocked. Take the money out first, or agree on how to reach it.

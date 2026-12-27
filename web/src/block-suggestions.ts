@@ -94,18 +94,30 @@ export function choiceOptionsHtml(choices: BlockChoice[]): string {
     .join("");
 }
 
-const FETCH = "vigilctl fetch-lists --policy policy.toml --policy-out policy-next.json --out lists.blk";
+/** `vigilctl block` never changes the file that it reads, so rules about apps go into another one. */
+function rulesFile(choice: BlockChoice): string {
+  return choice.app_category ? "policy-apps.toml" : "policy.toml";
+}
+
+const fetchCommand = (file: string): string =>
+  `vigilctl fetch-lists --policy ${file} --policy-out policy-next.json --out lists.blk`;
 const SIGN =
   'vigilctl sign-policy --policy policy-next.json --category-list lists.blk --key="PATH-TO-YOUR-KEY-FILE" --out policy.signed.json';
 
 /** The command that writes first rules with a choice, or `null` if an ID does not belong in a command. */
 export function newRulesCommand(choice: BlockChoice, userId: string): string | null {
   if (!/^usr_[A-Za-z0-9_-]+$/.test(userId) || !/^[a-z0-9-]+$/.test(choice.id)) return null;
-  return `vigilctl init-policy --user-id="${userId}" --block ${choice.id} --out policy.toml`;
+  return `vigilctl init-policy --user-id="${userId}" --block ${choice.id} --out ${rulesFile(choice)}`;
 }
 
 /** What to change in rules that exist already. */
 export function changeStep(choice: BlockChoice): Step {
+  if (choice.app_category) {
+    return {
+      text: "Open a terminal on the computer where you keep the latest rules. Use the file from before you signed it, not the signed one. If it has another name, put it in place of policy.toml. This command writes the next version with a rule that blocks these apps all day, every day. Look at which of these apps are on the phone. For each one that Vigil may not know, add --app with its package name, such as --app com.example.bets. In Google Play that is the part after id= in the address of the app's page.",
+      code: `vigilctl block ${choice.id} --policy policy.toml --out ${rulesFile(choice)}`,
+    };
+  }
   const where = choice.switch
     ? { text: "Under safesearch, set this to true.", code: choice.switch }
     : {
@@ -120,14 +132,18 @@ export function changeStep(choice: BlockChoice): Step {
 
 /** What to do with the file once the choice is in it. */
 export function publishSteps(choice: BlockChoice): Step[] {
+  const file = rulesFile(choice);
   const noList =
-    choice.switch || choice.has_list
+    choice.switch || choice.app_category || choice.has_list
       ? ""
       : " There is no recommended list for this choice yet, so nothing blocks it until you make one with vigilctl compile-lists.";
+  const withoutSites = choice.app_category
+    ? `If the rules deny no categories, skip this step, and in the next one sign ${file} without --category-list.`
+    : `If your file has another name, put it in place of ${file}. If the rules deny no categories, skip this step, keep the policy_id that you just gave the file, raise policy_version by one yourself, and in the next one sign ${file} without --category-list.`;
   return [
     {
-      text: `Get the lists of sites. This also raises policy_version. A newer vigilctl sets another new policy_id too, and that is fine. If your file has another name, put it in place of policy.toml. If the rules deny no categories, skip this step, keep the policy_id that you just gave the file, raise policy_version by one yourself, and in the next one sign policy.toml without --category-list.${noList}`,
-      code: FETCH,
+      text: `Get the lists of sites. This also raises policy_version. A newer vigilctl sets another new policy_id too, and that is fine. ${withoutSites}${noList}`,
+      code: fetchCommand(file),
     },
     {
       text: "Sign the rules. Put the path of your key file in first, or replace --key with --key-cmd if a password manager holds the key.",

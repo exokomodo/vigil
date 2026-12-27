@@ -10,9 +10,10 @@ use std::thread;
 
 use serde_json::Value;
 use vigil_core::{
-    Challenge, CosignedEnvelope, GrantScope, KeyCheckChallenge, ModeratorKeypair,
-    ModeratorPublicKey, OfflineAction, OfflineSecret, OfflineVerifier, ReleaseKeyHolders,
-    SignedEnvelope, verify_grant, verify_key_holder_change, verify_release,
+    AppCategory, Challenge, CosignedEnvelope, GrantScope, KeyCheckChallenge, ModeratorKeypair,
+    ModeratorPublicKey, OfflineAction, OfflineSecret, OfflineVerifier, PolicyBundle,
+    ReleaseKeyHolders, SignedEnvelope, blocks_app_category, verify_grant, verify_key_holder_change,
+    verify_release,
 };
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(0);
@@ -1802,5 +1803,102 @@ fn init_policy_blocks_what_is_chosen_by_its_plain_name() {
         text.contains("gambling: Gambling and sports betting"),
         "{text}"
     );
-    assert_eq!(text.matches("Ask first: ").count(), 2, "{text}");
+    assert_eq!(text.matches("Ask first: ").count(), 3, "{text}");
+}
+
+#[test]
+fn gambling_apps_are_blocked_in_new_rules_and_in_ones_that_exist() {
+    let dir = unique_temp_dir("block-apps");
+    let path = |name: &str| dir.join(name).to_str().expect("utf8").to_owned();
+    let run = |args: &[&str]| {
+        let command = Command::new(vigilctl_bin()).args(args).output();
+        let output = command.expect("run vigilctl");
+        let said = String::from_utf8(output.stderr).expect("utf8");
+        (output.status.success(), said)
+    };
+    let read = |name: &str| -> PolicyBundle {
+        let text = fs::read_to_string(path(name)).expect("read");
+        let json = serde_json::from_str(&text);
+        json.unwrap_or_else(|_| toml::from_str(&text).expect("policy"))
+    };
+    let blocks = |policy: &PolicyBundle| blocks_app_category(policy, AppCategory::Gambling);
+
+    let (old, new, next) = (path("old.toml"), path("new.toml"), path("next.json"));
+    let init = ["init-policy", "--user-id", "usr_01", "--out"];
+    assert!(run(&[&init[..], &[&old]].concat()).0);
+    let apps = [
+        "--block",
+        "gambling-apps",
+        "--block-app",
+        "com.example.bets",
+    ];
+    let (ok, said) = run(&[&init[..], &[&new], &apps[..]].concat());
+    assert!(ok, "{said}");
+    assert!(said.contains("Device Owner"), "{said}");
+    assert!(said.contains("open bets"), "{said}");
+    assert!(blocks(&read("new.toml")));
+    assert_eq!(read("new.toml").apps.deny, ["com.example.bets"]);
+    // Apps and websites are separate choices.
+    assert_eq!(read("new.toml").categories, read("old.toml").categories);
+
+    let block = ["block", "gambling-apps", "--app", "com.example.bets"];
+    let files = ["--policy", &old, "--out", &next];
+    let (ok, said) = run(&[&block[..], &files[..]].concat());
+    assert!(ok, "{said}");
+    assert!(said.contains("vigilctl sign-policy"), "{said}");
+    let (before, after) = (read("old.toml"), read("next.json"));
+    assert!(!blocks(&before) && blocks(&after));
+    assert_eq!(after.policy_version, before.policy_version + 1);
+    assert_ne!(after.policy_id, before.policy_id);
+    let mut same = after.clone();
+    same.apps = before.apps.clone();
+    same.policy_version = before.policy_version;
+    same.policy_id.clone_from(&before.policy_id);
+    assert_eq!(same, before);
+
+    // It can be signed as it is.
+    let (key, signed) = (path("key.json"), path("signed.json"));
+    assert!(run(&["keygen", "--out", &key]).0);
+    let (ok, said) = run(&[
+        "sign-policy",
+        "--policy",
+        &next,
+        "--key",
+        &key,
+        "--out",
+        &signed,
+    ]);
+    assert!(ok, "{said}");
+    assert!(said.contains("open bets"), "{said}");
+
+    // New websites need a list, and TOML stays TOML.
+    let websites = path("websites.toml");
+    let (ok, said) = run(&[
+        "block",
+        "gambling",
+        "--policy",
+        &next,
+        "--out",
+        &websites,
+        "--ttl-days",
+        "200",
+    ]);
+    assert!(ok, "{said}");
+    assert!(said.contains("now ends in 200 days"), "{said}");
+    assert!(said.contains("vigilctl fetch-lists"), "{said}");
+    assert!(blocks(&read("websites.toml")));
+
+    let refused = path("refused.json");
+    let to_refused = |from: &str, what: &[&str]| {
+        let (ok, said) = run(&[&["block", "--policy", from, "--out", &refused], what].concat());
+        assert!(!ok, "{said}");
+        assert!(!dir.join("refused.json").exists());
+        said
+    };
+    assert!(to_refused(&next, &["gambling-apps"]).contains("already"));
+    assert!(to_refused(&signed, &["gambling-apps"]).contains("not the signed one"));
+    assert!(to_refused(&next, &["--app", "category:gambling"]).contains("is a category"));
+    assert!(to_refused(&next, &["--app", "https://x.test/?id=a"]).contains("after id="));
+    to_refused(&next, &[]);
+    let _ = fs::remove_dir_all(&dir);
 }

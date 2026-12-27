@@ -15,7 +15,8 @@ use crate::clock::ClockHealth;
 use crate::device_clock::ANCHOR_MARGIN_SECS;
 use crate::grant_use::GrantUses;
 use crate::policy::{
-    LimitMode, LimitSchedule, PolicyBundle, PolicyEvaluator, UnlockGrant, blocked_minutes,
+    AppSchedule, LimitMode, LimitSchedule, PolicyBundle, PolicyEvaluator, UnlockGrant, WEEK,
+    blocked_minutes,
 };
 use crate::sensitive_apps::{
     BASELINE_BANKING_APPS, BASELINE_HEALTHCARE_APPS, BASELINE_LOCK_SCREEN_APPS,
@@ -227,8 +228,8 @@ pub struct AppBlocks {
     failed: u32,
 }
 
-/// The apps that `policy` blocks at every hour, with the rules that do. Grants are not looked at.
-fn blocked_apps(policy: &PolicyBundle) -> BTreeMap<String, BTreeSet<AppRule>> {
+/// The names and `category:` tags that a curfew or a strict limit of `policy` covers at every hour.
+fn all_week_targets(policy: &PolicyBundle) -> impl Iterator<Item = &str> {
     let apps = &policy.apps;
     let curfews = apps.schedules.iter().map(|curfew| {
         let window = LimitSchedule::from(curfew);
@@ -239,35 +240,105 @@ fn blocked_apps(policy: &PolicyBundle) -> BTreeMap<String, BTreeSet<AppRule>> {
         .iter()
         .filter(|limit| limit.mode == LimitMode::Strict)
         .map(|limit| (&limit.apps, limit.blocked_schedules.clone()));
-    let all_week = curfews
+    curfews
         .chain(limits)
         .filter(|(_, windows)| !blocked_minutes(windows).contains(&false))
-        .flat_map(|(targets, _)| targets);
+        .flat_map(|(targets, _)| targets)
+        .map(|target| target.trim())
+}
 
+/// The category that a target such as `category:gambling` names.
+fn target_category(target: &str) -> Option<&str> {
+    target.strip_prefix("category:").map(str::trim)
+}
+
+/// Whether `policy` blocks the apps of `category` at every hour.
+#[must_use]
+pub fn blocks_app_category(policy: &PolicyBundle, category: AppCategory) -> bool {
+    all_week_targets(policy)
+        .filter_map(target_category)
+        .any(|name| name.eq_ignore_ascii_case(category.as_str()))
+}
+
+/// Block the apps of `category` at every hour with a curfew, unless `policy` does so already.
+///
+/// A phone carries this out for [`AppCategory::Gambling`] only.
+pub fn block_app_category(policy: &mut PolicyBundle, category: AppCategory) {
+    if blocks_app_category(policy, category) {
+        return;
+    }
+    let schedules = &mut policy.apps.schedules;
+    let mut id = format!("no-{}-apps", category.as_str());
+    while schedules.iter().any(|curfew| curfew.id == id) {
+        id.push_str("-all-day");
+    }
+    schedules.push(AppSchedule {
+        id,
+        apps: vec![format!("category:{}", category.as_str())],
+        days: WEEK.to_vec(),
+        // The same start and end mean the whole day, so the time zone makes no difference.
+        block_start_local: "00:00".to_owned(),
+        block_end_local: "00:00".to_owned(),
+        timezone: "UTC".to_owned(),
+    });
+}
+
+/// Why a name cannot go into `apps.deny`.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum AppNameError {
+    /// It has characters that no name of an app has.
+    #[error(
+        "'{0}' is not the name of an app. For an Android app it looks like com.example.bets, and is the part after id= \
+         in the address of its page in Google Play"
+    )]
+    NotAName(String),
+    /// `apps.deny` takes no categories.
+    #[error("'{0}' is a category, and a list of app names cannot block one")]
+    Category(String),
+}
+
+/// Block the app called `name` with `apps.deny`, unless `policy` does so already.
+///
+/// # Errors
+///
+/// Returns [`AppNameError`] if `name` cannot be the name of an app, because the rule would then block nothing.
+pub fn block_app(policy: &mut PolicyBundle, name: &str) -> Result<(), AppNameError> {
+    let name = name.trim();
+    if name.starts_with("category:") {
+        return Err(AppNameError::Category(name.to_owned()));
+    }
+    let is_allowed = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '_' | '-');
+    if name.is_empty() || !name.chars().all(is_allowed) {
+        return Err(AppNameError::NotAName(name.escape_debug().to_string()));
+    }
+    if !policy.apps.deny.iter().any(|denied| denied.trim() == name) {
+        policy.apps.deny.push(name.to_owned());
+    }
+    Ok(())
+}
+
+/// The apps that `policy` blocks at every hour, with the rules that do. Grants are not looked at.
+fn blocked_apps(policy: &PolicyBundle) -> BTreeMap<String, BTreeSet<AppRule>> {
     let mut found: BTreeMap<String, BTreeSet<AppRule>> = BTreeMap::new();
     let mut add = |name: &str, rule| {
         found.entry(name.to_owned()).or_default().insert(rule);
     };
-    for name in &apps.deny {
+    for name in &policy.apps.deny {
         // `apps.deny` takes names only. A category there blocks nothing anywhere.
         if !name.trim().is_empty() && !name.contains(':') {
             add(name.trim(), AppRule::Named);
         }
     }
-    for target in all_week {
-        match target.trim().strip_prefix("category:") {
-            Some(category)
-                if category
-                    .trim()
-                    .eq_ignore_ascii_case(AppCategory::Gambling.as_str()) =>
-            {
+    for target in all_week_targets(policy) {
+        match target_category(target) {
+            Some(category) if category.eq_ignore_ascii_case(AppCategory::Gambling.as_str()) => {
                 for name in gambling_apps() {
                     add(name, AppRule::Gambling);
                 }
             }
             Some(_) => {}
-            None if target.trim().is_empty() => {}
-            None => add(target.trim(), AppRule::Named),
+            None if target.is_empty() => {}
+            None => add(target, AppRule::Named),
         }
     }
     found
@@ -461,7 +532,7 @@ mod tests {
     use super::*;
     use crate::clock::ClockTamperReason;
     use crate::grant_use::SINGLE_USE_SECS;
-    use crate::policy::{AppLimit, AppSchedule, AppsConfig, GrantScope, WEEK};
+    use crate::policy::{AppLimit, AppsConfig, GrantScope};
     use crate::profiles::{StarterProfileKind, build_starter_policy};
     use crate::usage::AppId;
     use serde_json::json;
@@ -724,6 +795,54 @@ mod tests {
         assert!(!blocks(limit(LimitMode::Strict, &halves[..1])));
         assert!(!blocks(limit(LimitMode::Strict, &[])), "a budget");
         assert!(!blocks(limit(LimitMode::Soft, &halves)));
+    }
+
+    #[test]
+    fn an_added_rule_blocks_the_apps_and_is_added_once() {
+        let mut policy = policy_with(AppsConfig {
+            // It has the ID of the new rule and leaves the day open.
+            schedules: vec![AppSchedule {
+                id: "no-gambling-apps".to_owned(),
+                ..curfew(&["category:gambling"], "22:00", "07:00")
+            }],
+            ..AppsConfig::default()
+        });
+        assert!(!blocks_app_category(&policy, AppCategory::Gambling));
+        block_app_category(&mut policy, AppCategory::Gambling);
+        assert!(blocks_app_category(&policy, AppCategory::Gambling));
+        assert!(!blocks_app_category(&policy, AppCategory::Social));
+        assert!(blocked_apps(&policy)[BET].contains(&AppRule::Gambling));
+        let schedules = &policy.apps.schedules;
+        assert_eq!(schedules.len(), 2);
+        assert_ne!(schedules[0].id, schedules[1].id);
+
+        let once = policy.clone();
+        block_app_category(&mut policy, AppCategory::Gambling);
+        assert_eq!(policy, once);
+    }
+
+    #[test]
+    fn an_app_is_added_by_name_once_and_what_blocks_nothing_is_refused() {
+        let mut policy = policy_with(AppsConfig::default());
+        for name in [GAME, " org.example.game "] {
+            assert_eq!(block_app(&mut policy, name), Ok(()));
+        }
+        assert_eq!(policy.apps.deny, [GAME]);
+        assert!(blocked_apps(&policy)[GAME].contains(&AppRule::Named));
+
+        let category = block_app(&mut policy, "category:gambling");
+        assert!(matches!(category, Err(AppNameError::Category(_))));
+        for name in [
+            "",
+            " ",
+            "two words",
+            "com.example.*",
+            "https://play.google.com/store/apps/details?id=com.example.bets",
+        ] {
+            let refused = block_app(&mut policy, name);
+            assert!(matches!(refused, Err(AppNameError::NotAName(_))), "{name}");
+        }
+        assert_eq!(policy.apps.deny, [GAME]);
     }
 
     #[test]
