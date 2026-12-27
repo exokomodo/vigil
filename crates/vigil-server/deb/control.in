@@ -1,0 +1,15 @@
+Package: vigil-server
+Version: @VERSION@
+Architecture: @ARCH@
+Maintainer: ExoKomodo <https://github.com/exokomodo/vigil/issues>
+Installed-Size: @INSTALLED_SIZE@
+Depends: libc6 (>= @GLIBC@), libgcc-s1, passwd, sqlite3, systemd
+Section: admin
+Priority: optional
+Homepage: https://github.com/exokomodo/vigil
+Description: accountability and content filtering, the server for a group
+ The Vigil server holds the signed rules, receives the reports of the devices,
+ serves the web console, and alerts the moderators when a device goes silent.
+ .
+ This package holds vigil-server, its systemd unit, and a daily backup of its
+ database. A reverse proxy such as Caddy or nginx has to add HTTPS.

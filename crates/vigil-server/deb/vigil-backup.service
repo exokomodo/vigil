@@ -1,0 +1,7 @@
+[Unit]
+Description=Back up the Vigil database
+
+[Service]
+Type=oneshot
+User=vigil-server
+ExecStart=/usr/bin/vigil-backup

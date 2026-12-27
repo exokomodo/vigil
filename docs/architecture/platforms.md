@@ -32,6 +32,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   replaces the Firefox policies of earlier versions and no others.
 - `make test/arch` runs the same checks with the Arch Linux package in a container of Arch Linux, and also checks what
   `pacman` does with files that somebody changed.
+- `make test/deb/server` runs the package of the server in a container: installing, a daily backup, upgrades, one of them
+  without room for a backup, a database of release 0.2.0, removing and purging.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
 - `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and

@@ -1,0 +1,29 @@
+[Unit]
+Description=Vigil server
+Documentation=https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md
+Wants=network-online.target
+After=network-online.target
+StartLimitIntervalSec=0
+
+[Service]
+User=vigil-server
+Group=vigil-server
+UMask=0077
+StateDirectory=vigil-server
+StateDirectoryMode=0700
+EnvironmentFile=/etc/vigil-server/server.env
+# It listens on 127.0.0.1:8080 only. The token for the first moderator is not read any more once there is one
+ExecStart=/usr/bin/vigil-server \
+  --db /var/lib/vigil-server/vigil.db \
+  --bootstrap-token-file /etc/vigil-server/bootstrap-token \
+  --metrics-token-file /etc/vigil-server/metrics-token \
+  $VIGIL_SERVER_OPTIONS
+Restart=on-failure
+RestartSec=5
+NoNewPrivileges=true
+ProtectSystem=strict
+ProtectHome=true
+PrivateTmp=true
+
+[Install]
+WantedBy=multi-user.target

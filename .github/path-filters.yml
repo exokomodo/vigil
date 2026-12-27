@@ -30,13 +30,12 @@ release:
 deb:
   - *rust
   - LICENSE
-  - scripts/build-deb.bash
-  - scripts/test-deb.bash
+  - scripts/*deb*.bash
 arch:
   - *rust
   - LICENSE
   # Both packages have the same files and share most checks.
-  - scripts/*-deb.bash
+  - scripts/*deb*.bash
   - scripts/*-arch.bash
 browser_ext: &browser_ext
   - *ci

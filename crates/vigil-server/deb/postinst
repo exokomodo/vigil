@@ -1,0 +1,90 @@
+#!/bin/sh
+set -e
+umask 077
+
+unit=vigil-server.service
+data=/var/lib/vigil-server
+settings=/etc/vigil-server
+backups=/var/backups/vigil-server
+guide=https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md
+
+say() { echo "vigil-server: $*" >&2; }
+
+# Makes a random token, unless the file is there.
+new_token() {
+    [ ! -e "$1" ] || return 0
+    token=$(od -An -v -N32 -tx1 /dev/urandom | tr -d ' \n')
+    [ "${#token}" = 64 ] || { say "could not make a random token for $1" && return 1; }
+    printf '%s\n' "$token" | install -m 0640 -o root -g vigil-server /dev/stdin "$1"
+}
+
+case "$1" in
+configure | abort-upgrade | abort-remove | abort-deconfigure) ;;
+*) exit 0 ;;
+esac
+
+if ! getent passwd vigil-server >/dev/null; then
+    useradd --system --user-group --no-create-home --home-dir "$data" --shell /usr/sbin/nologin vigil-server
+fi
+install -d -m 0750 -o root -g vigil-server "$settings"
+install -d -m 0700 -o vigil-server -g vigil-server "$data" "$backups"
+
+# Not a conffile: dpkg would delete it on a purge, and it may hold the server's keys.
+[ -e "$settings/server.env" ] ||
+    install -m 0640 -o root -g vigil-server /usr/share/vigil-server/server.env "$settings/server.env"
+new_token "$settings/metrics-token"
+# Only a new server has a moderator to register with it.
+[ -e "$data/vigil.db" ] || new_token "$settings/bootstrap-token"
+
+# A new version changes the database when it starts, and an older one then refuses it. On an upgrade the old server
+# still runs here, and goes on if there is no room for a copy.
+if [ "$1" = configure ] && [ -e "$data/vigil.db" ]; then
+    if saved=$(runuser -u vigil-server -- /usr/bin/vigil-backup --keep); then
+        say "${saved#saved } is a copy of the database from before this version."
+    else
+        say "the database in $data could not be copied to $backups, so this version was not started."
+        say "A server that was running still runs, with the old version. Do not restart it or the computer now."
+        say "Make room or repair what is named above, and then run: dpkg --configure -a"
+        exit 1
+    fi
+fi
+
+overridden=
+if [ -e "/etc/systemd/system/$unit" ] || [ -L "/etc/systemd/system/$unit" ]; then
+    overridden=yes
+    say "/etc/systemd/system/$unit overrides the unit in this package, so nothing was restarted. If it is from an"
+    say "installation by hand, move its options to $settings/server.env, delete it, and run:"
+    say "  systemctl daemon-reload && systemctl reenable $unit && systemctl restart $unit"
+fi
+
+running=
+if [ -d /run/systemd/system ] && [ -z "$overridden" ]; then
+    systemctl daemon-reload
+    if systemctl --quiet is-enabled vigil-backup.timer; then
+        deb-systemd-invoke start vigil-backup.timer || say "vigil-backup.timer did not start, so nothing makes the daily backup."
+    fi
+    if systemctl --quiet is-enabled "$unit" || systemctl --quiet is-active "$unit"; then
+        deb-systemd-invoke restart "$unit" || true
+        # A server that refuses its database or its keys ends at once.
+        sleep 3
+        if systemctl --quiet is-active "$unit"; then
+            running=yes
+        else
+            say "THE SERVER DOES NOT RUN, so no device can report and nobody gets an alert. The reason is in:"
+            say "  journalctl -u $unit -n 20"
+        fi
+    fi
+fi
+
+if [ -z "$running$overridden" ]; then
+    if [ -e "$data/vigil.db" ]; then
+        say "$data has a database, and no server runs with it. To start one: systemctl enable --now $unit"
+    else
+        say "the server is not started yet. As root:"
+        say "  1. Put its address into $settings/server.env"
+        say "  2. Run: systemctl enable --now $unit"
+        say "  3. Save $data/vigil.db.keys in a password manager. Without it a backup is of little use"
+        say "  4. Turn on the daily backup: systemctl enable --now vigil-backup.timer"
+        say "HTTPS and the first moderator are next: $guide"
+    fi
+fi

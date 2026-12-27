@@ -316,10 +316,14 @@ jobs:
       - name: Install the tools for a test system
         run: |
           sudo apt-get update -q
-          sudo apt-get install -y -q debootstrap systemd-container
+          sudo apt-get install -y -q debootstrap systemd-container podman
 
       - name: Build, install, upgrade and remove the package
         run: make test/deb PROFILE=debug SUDO=sudo
+
+      - name: Do the same with the package of the server
+        if: ${{ !cancelled() }}
+        run: make test/deb/server PROFILE=debug SUDO=sudo
 
   arch-package:
     name: Arch Linux Package

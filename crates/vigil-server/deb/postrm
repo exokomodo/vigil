@@ -1,0 +1,29 @@
+#!/bin/sh
+set -e
+
+data=/var/lib/vigil-server
+settings=/etc/vigil-server
+backups=/var/backups/vigil-server
+
+if [ "$1" = remove ] && [ -d /run/systemd/system ]; then
+    systemctl daemon-reload
+fi
+
+[ "$1" = purge ] || exit 0
+
+rm -f "$settings/bootstrap-token" "$settings/metrics-token" \
+    /etc/systemd/system/multi-user.target.wants/vigil-server.service \
+    /etc/systemd/system/timers.target.wants/vigil-backup.timer
+# The server's keys can be in the settings instead of a file.
+if [ -e "$settings/server.env" ] && ! grep -q VIGIL_SERVER_KEYS "$settings/server.env"; then
+    rm -f "$settings/server.env"
+fi
+
+# Never delete a database, a key file or a backup. They are the only record of what the group relied on, and every
+# device is tied to the keys.
+for dir in "$data" "$backups" "$settings"; do
+    [ -d "$dir" ] || continue
+    rmdir --ignore-fail-on-non-empty "$dir"
+    [ ! -d "$dir" ] || echo "vigil-server: $dir is not empty, so it stays. Nothing deletes it but you." >&2
+done
+# The vigil-server account stays too, because a later account could otherwise get its number, and with it the files.

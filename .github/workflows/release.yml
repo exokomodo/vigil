@@ -46,7 +46,7 @@ jobs:
       - name: Build Rust release binaries
         run: cargo build --release --locked --target ${{ matrix.target }} -p vigil-server -p vigil-daemon -p vigil-cli
 
-      # The Debian package makes its own.
+      # The Debian packages make their own.
       - name: Collect the licence texts of the dependencies
         run: node scripts/third-party-licenses.mjs --target ${{ matrix.target }} --output THIRD-PARTY-LICENSES.txt
 
@@ -80,9 +80,11 @@ jobs:
           mkdir -p release-assets
           tar -C dist -czf "release-assets/vigil-${TAG}-${{ matrix.target }}.tar.gz" "vigil-${TAG}-${{ matrix.target }}"
 
-      - name: Package Debian archive
+      - name: Package Debian archives
         if: matrix.target == 'x86_64-unknown-linux-gnu'
-        run: scripts/build-deb.bash "target/${{ matrix.target }}/release" release-assets
+        run: |
+          scripts/build-deb.bash "target/${{ matrix.target }}/release" release-assets
+          scripts/build-server-deb.bash "target/${{ matrix.target }}/release" release-assets
 
       - name: Package Windows release archive
         if: matrix.archive == 'zip'

@@ -86,6 +86,11 @@ build/deb: ## Package vigil-daemon and vigilctl as a .deb in target/deb (Linux o
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-deb.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/deb
 
+.PHONY: build/deb/server
+build/deb/server: ## Package vigil-server as a .deb in target/deb-server (Linux only)
+	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
+	scripts/build-server-deb.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/deb-server
+
 .PHONY: build/arch
 build/arch: ## Package the same for Arch Linux in target/arch (Linux with makepkg only)
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
@@ -229,6 +234,13 @@ test/deb: build/deb ## Install, upgrade and remove the .deb in a container (Linu
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/deb/*.deb | sed -n 1p)"
 	$(SUDO) scripts/test-deb.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+
+# Podman needs no root here.
+.PHONY: test/deb/server
+test/deb/server: build/deb/server ## Install, upgrade, remove and purge the server's .deb in a container (Linux with podman only)
+	$(CARGO) build -p vigil-cli $(CARGO_FLAGS)
+	newest="$$(ls -t target/deb-server/*.deb | sed -n 1p)"
+	$(SUDO) scripts/test-server-deb.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
 
 # Podman needs no root here. With SUDO=sudo the test also covers a file that is marked as unchangeable.
 .PHONY: test/arch

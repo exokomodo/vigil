@@ -1,0 +1,17 @@
+#!/bin/sh
+# Saves a checked copy of the server's database in /var/backups/vigil-server, and then deletes copies that are older
+# than 30 days. With --keep it deletes none. Run it as the account vigil-server. The server may keep running.
+#
+# The key file is not in the copy, and must not be kept beside it:
+# https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#5-back-up
+set -eu
+umask 077
+db=/var/lib/vigil-server/vigil.db
+dir=/var/backups/vigil-server
+copy="$dir/vigil-$(date -u +%Y%m%dT%H%M%SZ).db"
+trap 'rm -f "$copy.partial"' EXIT
+sqlite3 -readonly -cmd '.timeout 10000' "$db" ".backup '$copy.partial'"
+test "$(sqlite3 "$copy.partial" 'PRAGMA integrity_check')" = ok
+mv "$copy.partial" "$copy"
+[ "${1:-}" = --keep ] || find "$dir" -name 'vigil-*.db' -mtime +30 -delete
+echo "saved $copy"
