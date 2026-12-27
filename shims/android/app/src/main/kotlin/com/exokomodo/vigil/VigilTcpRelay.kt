@@ -1,0 +1,122 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+//
+// The threads around the TCP relay in Rust. Nothing here uses an Android class, so the tests run it.
+
+package com.exokomodo.vigil
+
+import java.io.Closeable
+import java.util.concurrent.atomic.AtomicBoolean
+
+/**
+ * Carries the TCP connections of the apps to the internet. `vigil-relay` does the work and connects to nothing without
+ * a yes, which only Rust can give. This hands it the packets and the policy to decide by.
+ *
+ * Throws [VigilRefusal] if the relay cannot start. Then no TCP connection gets out.
+ */
+internal class VigilTcpRelay(
+    private val decisions: VigilDecisions,
+    /** What a decision goes by now, or `null` when everything has to be refused. */
+    private val snapshot: () -> VigilRuntimeState.Snapshot?,
+    /** Gives a packet to the apps: the first so many bytes of an array that is used again. */
+    private val toApps: (ByteArray, Int) -> Unit,
+    /** Is told of trouble that lets nothing out, such as connections over the limit. It can happen often. */
+    private val onTrouble: (what: String) -> Unit,
+    mtu: Int,
+) : Closeable {
+    private val id = VigilNative.startRelay(mtu)
+    private val open = AtomicBoolean(true)
+    private val writer = worker("vigil-tcp-out") { writePackets(ByteArray(mtu)) }
+
+    init {
+        worker("vigil-tcp-ask", ::answerQuestions)
+    }
+
+    /** Hand over a TCP packet that an app sent. */
+    fun packetFromApp(packet: ByteArray) {
+        VigilNative.relayPacketFromApp(id, packet)
+    }
+
+    /** Have all open connections decided on again, because the policy or a grant changed. */
+    fun recheck() {
+        if (open.get()) guarded { VigilNative.recheckRelay(id) }
+    }
+
+    fun status(): VigilRelayStatus = VigilNative.relayStatus(id)
+
+    /** End all connections. Nothing is given to the apps after this. */
+    override fun close() {
+        if (!open.compareAndSet(true, false)) return
+        guarded { VigilNative.stopRelay(id) }
+        writer.join(CLOSE_MS)
+    }
+
+    private fun worker(name: String, work: () -> Unit) = Thread(work, name).apply {
+        isDaemon = true
+        start()
+    }
+
+    private fun writePackets(buffer: ByteArray) {
+        while (open.get()) {
+            guarded {
+                val length = VigilNative.nextRelayPacket(id, buffer, WAIT_MS)
+                if (length > 0) toApps(buffer, length)
+                check(length >= 0) { "the relay is gone" }
+            }
+        }
+    }
+
+    private fun answerQuestions() {
+        var before = VigilRelayStatus()
+        while (open.get()) {
+            guarded {
+                VigilNative.nextRelayQuestion(id, WAIT_MS)?.let(::answer)
+                before = status().also { it.troubleSince(before)?.let(onTrouble) }
+            }
+        }
+    }
+
+    private fun answer(connection: Long) {
+        val now = snapshot()
+        if (now == null) {
+            VigilNative.refuseRelayed(id, connection)
+        } else {
+            // `null` means that Rust gave an error, and that refused it.
+            decisions.relayed(now, id, connection)
+        }
+    }
+
+    /** An error must not end a thread, or all connections would hang. After [close], errors are expected. */
+    private fun guarded(work: () -> Unit) {
+        try {
+            work()
+        } catch (problem: Exception) {
+            if (!open.get()) return
+            onTrouble(problem.javaClass.simpleName)
+            Thread.sleep(PAUSE_MS)
+        }
+    }
+
+    private companion object {
+        /** How long a thread waits in Rust. [close] ends the wait. */
+        const val WAIT_MS = 10_000
+        const val PAUSE_MS = 100L
+        const val CLOSE_MS = 1_000L
+    }
+}
+
+/** Numbers of the relay since it started, and the connections [open] now. */
+internal data class VigilRelayStatus(
+    val open: Long = 0,
+    val overLimit: Long = 0,
+    val undecided: Long = 0,
+    val restarts: Long = 0,
+) {
+    /** What went wrong since [before], or `null`. */
+    fun troubleSince(before: VigilRelayStatus): String? = listOf(
+        "over the limit" to overLimit - before.overLimit,
+        "without a decision in time" to undecided - before.undecided,
+        "errors inside" to restarts - before.restarts,
+    ).filter { (_, count) -> count > 0 }
+        .joinToString { (what, count) -> "$count $what" }
+        .ifEmpty { null }
+}

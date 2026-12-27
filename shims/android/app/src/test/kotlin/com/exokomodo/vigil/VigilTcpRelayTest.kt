@@ -1,0 +1,282 @@
+// Copyright 2026 ExoKomodo — Dedicated under MIT-0 (MIT No Attribution).
+
+package com.exokomodo.vigil
+
+import java.io.ByteArrayOutputStream
+import java.io.Closeable
+import java.net.DatagramSocket
+import java.net.InetAddress
+import java.net.InetSocketAddress
+import java.net.ServerSocket
+import java.net.Socket
+import java.nio.ByteBuffer
+import java.util.concurrent.CopyOnWriteArrayList
+import java.util.concurrent.LinkedBlockingQueue
+import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicInteger
+import kotlin.concurrent.thread
+import org.json.JSONObject
+import org.junit.After
+import org.junit.Assert.assertArrayEquals
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Before
+import org.junit.Test
+
+private const val MTU = 1_400
+private const val SOON_SECS = 20L
+private const val FIN = 0x01
+private const val SYN = 0x02
+private const val RST = 0x04
+private const val ACK = 0x10
+
+/** TCP connections, from an app through Rust to a server on this computer and back. Rust is the real library. */
+class VigilTcpRelayTest {
+    /** The address of this computer in its network. The relay connects to no loopback address. */
+    private val here: InetAddress = DatagramSocket().use {
+        // This sends nothing.
+        it.connect(InetSocketAddress("192.0.2.1", 9))
+        it.localAddress
+    }
+    private val ally = TestAlly()
+    private val problems = CopyOnWriteArrayList<String>()
+    private val begun = CopyOnWriteArrayList<String>()
+    private val trouble = CopyOnWriteArrayList<String>()
+    private val toApp = LinkedBlockingQueue<ByteArray>()
+    private val open = mutableListOf<Closeable>()
+    private var beginGrantUse: (String) -> Boolean = { false }
+    private lateinit var relay: VigilTcpRelay
+
+    /** What an app does with one connection. The way to the relay loses nothing, so this never sends twice. */
+    private inner class App(private val port: Int) {
+        private var sequence = 1_000
+        private var next = 0
+        val received = ByteArrayOutputStream()
+        var connected = false
+        var ended = false
+        var reset = false
+
+        init {
+            send(SYN)
+            sequence += 1
+        }
+
+        fun send(flags: Int, data: ByteArray = ByteArray(0)) {
+            relay.packetFromApp(segment(port, flags, sequence, next, data))
+            sequence += data.size
+        }
+
+        /** Take what the relay sends until [done], and acknowledge it. */
+        fun until(done: () -> Boolean) {
+            while (!done()) {
+                val packet = toApp.poll(SOON_SECS, TimeUnit.SECONDS) ?: throw AssertionError("nothing came")
+                val tcp = ByteBuffer.wrap(packet, 20, packet.size - 20).slice()
+                val flags = tcp.get(13).toInt()
+                val data = packet.copyOfRange(20 + ((tcp.get(12).toInt() and 0xF0) shr 2), packet.size)
+                reset = reset || flags and RST != 0
+                if (reset) continue
+                if (flags and SYN != 0) {
+                    connected = true
+                    next = tcp.getInt(4) + 1
+                    send(ACK)
+                    continue
+                }
+                assertEquals("in order", next, tcp.getInt(4))
+                received.write(data)
+                next += data.size
+                if (flags and FIN != 0) {
+                    ended = true
+                    next += 1
+                }
+                if (data.isNotEmpty() || flags and FIN != 0) send(ACK)
+            }
+        }
+    }
+
+    private fun segment(port: Int, flags: Int, sequence: Int, acknowledged: Int, data: ByteArray): ByteArray {
+        val source = byteArrayOf(198.toByte(), 18, 0, 2)
+        val packet = ByteBuffer.allocate(40 + data.size)
+        packet.put(0x45).put(0).putShort(packet.capacity().toShort()).putInt(0).put(64).put(6).putShort(0)
+        packet.put(source).put(here.address)
+        packet.putShort(40_000.toShort()).putShort(port.toShort()).putInt(sequence).putInt(acknowledged)
+        packet.put(0x50).put(flags.toByte()).putShort(-1).putInt(0).put(data)
+        packet.putShort(10, checksum(packet.array(), 0, 20, 0))
+        packet.putShort(36, checksum(packet.array(), 12, packet.capacity(), 6 + 20 + data.size))
+        return packet.array()
+    }
+
+    private fun checksum(bytes: ByteArray, from: Int, to: Int, start: Int): Short {
+        var sum = start
+        for (i in from until to) sum += (bytes[i].toInt() and 0xFF) shl (if ((i - from) % 2 == 0) 8 else 0)
+        while (sum ushr 16 != 0) sum = (sum and 0xFFFF) + (sum ushr 16)
+        return sum.inv().toShort()
+    }
+
+    /** A TLS greeting that names [site]. */
+    private fun greeting(site: String): ByteArray {
+        fun sized(bytes: Int, content: ByteArray) =
+            ByteArray(bytes) { (content.size ushr (8 * (bytes - 1 - it))).toByte() } + content
+        val name = sized(2, byteArrayOf(0) + sized(2, site.toByteArray()))
+        val extensions = sized(2, byteArrayOf(0, 0) + sized(2, name))
+        val hello = byteArrayOf(3, 3) + ByteArray(32) + byteArrayOf(0, 0, 2, 0x13, 1, 1, 0) + extensions
+        return byteArrayOf(22, 3, 1) + sized(2, byteArrayOf(1) + sized(3, hello))
+    }
+
+    @Before
+    fun begin() {
+        VigilRuntimeState.clear()
+        VigilRuntimeState.monotonicSecs = { 1_000 }
+        VigilRuntimeState.wallUnixSecs = { Kat.now }
+        VigilRuntimeState.useClock {
+            VigilNative.resumeClock(
+                JSONObject()
+                    .put("high_water_unix_ts", Kat.now)
+                    .put("confirmed_unix_ts", Kat.now)
+                    .put("monotonic_secs", 1_000)
+                    .put("wall_unix_ts", Kat.now)
+                    .toString(),
+            )
+        }
+        val pins = VigilPolicyPins(ally.publicKey, Kat.USER_ID, Kat.deviceId, 0, null)
+        val policy = ally.policy(1, deny = "denied.test")
+        VigilRuntimeState.enforce(VigilRuntimeState.verify(pins, policy, Kat.now), null)
+        VigilLiveCounters.handOver { }
+        relay = VigilTcpRelay(
+            decisions = VigilDecisions(
+                beginGrantUse = { id -> beginGrantUse(id).also { begun += id } },
+                onError = { _, message -> problems += message },
+                onFinding = {},
+            ),
+            snapshot = VigilRuntimeState::snapshot,
+            toApps = { packet, length -> toApp += packet.copyOf(length) },
+            onTrouble = { trouble += it },
+            mtu = MTU,
+        )
+        VigilRuntimeState.onChange = relay::recheck
+        open += relay
+    }
+
+    @After
+    fun end() {
+        open.forEach(Closeable::close)
+        VigilRuntimeState.onChange = {}
+        VigilRuntimeState.clear()
+        assertEquals(emptyList<String>(), problems)
+        assertEquals(emptyList<String>(), trouble)
+    }
+
+    private fun serve(serve: (Socket) -> Unit): Int {
+        val listener = ServerSocket(0, 5, here).also { open += it }
+        thread(isDaemon = true) { runCatching { while (true) listener.accept().use(serve) } }
+        return listener.localPort
+    }
+
+    /** How many were counted as blocked since the last call. The count comes just after the reset, so this waits for [expected]. */
+    private fun assertBlocked(expected: Long) {
+        var blocked = 0L
+        val end = System.nanoTime() + TimeUnit.SECONDS.toNanos(SOON_SECS)
+        do {
+            Thread.sleep(50)
+            VigilLiveCounters.handOver { blocked += it.toJson().getLong(VigilCounts.SNI_BLOCKED) }
+        } while (blocked < expected && System.nanoTime() < end)
+        assertEquals(expected, blocked)
+    }
+
+    private fun greet(site: String) = App(443).also { app ->
+        app.until { app.connected }
+        app.send(ACK, greeting(site))
+    }
+
+    @Test
+    fun aLargeAnswerArrivesWhole() {
+        val data = ByteArray(3_000_000) { (it * 31 + it / 251).toByte() }
+        val port = serve { client ->
+            val question = ByteArray(4).also { client.getInputStream().read(it) }
+            if (question.decodeToString() == "more") client.getOutputStream().write(data)
+        }
+        val app = App(port)
+        app.until { app.connected }
+        app.send(ACK, "more".toByteArray())
+        app.until { app.ended }
+        assertArrayEquals(data, app.received.toByteArray())
+        assertEquals(1L, relay.status().open)
+        app.send(FIN or ACK)
+        assertBlocked(0)
+    }
+
+    @Test
+    fun aBlockedSiteGetsAReset() {
+        val app = greet("denied.test")
+        app.until { app.reset }
+        assertBlocked(1)
+        assertEquals(0, app.received.size())
+    }
+
+    @Test
+    fun withoutAPolicyEverythingIsRefused() {
+        val connections = AtomicInteger()
+        val port = serve { connections.incrementAndGet() }
+        VigilRuntimeState.clear()
+        val app = App(port)
+        app.until { app.reset }
+        assertEquals(0, connections.get())
+    }
+
+    @Test
+    fun anOpenConnectionEndsWhenItIsNoLongerAllowed() {
+        val ended = LinkedBlockingQueue<Int>()
+        val port = serve { client -> ended += runCatching { client.getInputStream().read() }.getOrDefault(-1) }
+        val app = App(port)
+        app.until { app.connected }
+        VigilRuntimeState.clear()
+        VigilRuntimeState.useGrants(emptyList())
+        app.until { app.reset }
+        assertEquals(-1, ended.poll(SOON_SECS, TimeUnit.SECONDS))
+    }
+
+    @Test
+    fun aSingleUseGrantOpensASiteOnlyOnceItsUseHasBegun() {
+        val envelope = ally.grant("gr_once", singleUse = true)
+        val uses = JSONObject()
+        val grant = VigilRuntimeState.verifyGrant(envelope, ally.publicKey, Kat.deviceId, uses, Kat.now)
+        VigilRuntimeState.useGrantUses(uses)
+        VigilRuntimeState.useGrants(listOf(grant))
+
+        greet("denied.test").run { until { reset } }
+        assertBlocked(1)
+        assertEquals(listOf("gr_once"), begun)
+
+        beginGrantUse = {
+            val request = JSONObject()
+                .put("envelope", envelope)
+                .put("moderator_pk_b64", ally.publicKey)
+                .put("device_id", Kat.deviceId)
+                .put("grant_uses", uses)
+                .put("trusted_now", Kat.now)
+                .put("clock_tampered", false)
+            val saved = VigilNative.dataOf(VigilNative.beginGrantUse(request.toString()))
+            VigilRuntimeState.useGrantUses(saved.getJSONObject("grant_uses"))
+            true
+        }
+        toApp.clear()
+        // Nothing listens on port 443 of this computer, so the connection ends, but it was not blocked.
+        greet("denied.test").run { until { reset } }
+        assertEquals(listOf("gr_once", "gr_once"), begun)
+        assertBlocked(0)
+    }
+
+    @Test
+    fun closingEndsEverythingAtOnce() {
+        val ended = LinkedBlockingQueue<Int>()
+        val port = serve { client -> ended += runCatching { client.getInputStream().read() }.getOrDefault(-1) }
+        App(port).run { until { connected } }
+        val before = System.nanoTime()
+        relay.close()
+        assertEquals(-1, ended.poll(SOON_SECS, TimeUnit.SECONDS))
+        assertTrue(System.nanoTime() - before < TimeUnit.SECONDS.toNanos(5))
+        // Nothing gets in or out any more, and nobody fails.
+        App(port)
+        relay.recheck()
+        assertEquals(null, toApp.poll(100, TimeUnit.MILLISECONDS))
+    }
+}

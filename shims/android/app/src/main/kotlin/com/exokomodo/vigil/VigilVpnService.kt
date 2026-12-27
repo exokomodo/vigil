@@ -3,7 +3,7 @@
 // Razor-thin Android Always-On Lockdown `VpnService`.
 // Reads raw IPv4/IPv6 TUN packets, extracts L4 UDP/TCP payload + endpoint metadata,
 // delegates 100% of DNS, SNI, QUIC, `lists.blk`, and anti-bypass decisions to Rust
-// (`VigilNative`), writes DNS answers back to TUN (`VigilDnsForwarder`),
+// (`VigilNative`), writes DNS answers back to TUN (`VigilDnsForwarder`), carries TCP connections (`VigilTcpRelay`),
 // and reports tamper/bypass telemetry without duplicating policy logic in Kotlin.
 
 package com.exokomodo.vigil
@@ -168,6 +168,18 @@ internal object VigilUpstreamFailureReporter {
     fun report(reason: String) = limiter.report(Unit, Unit, reason)
 }
 
+/**
+ * Notes in the system log that the TCP relay refused connections because of a limit or an error. Rate-bounded by
+ * [VigilReportLimiter]. It has numbers only, and nothing got out that should not.
+ */
+internal object VigilRelayTroubleReporter {
+    private val limiter = VigilReportLimiter<Unit, Unit> { _, _, times, trouble ->
+        Log.w("VigilTcp", "refused connections: $trouble (times since the last report: $times)")
+    }
+
+    fun report(trouble: String) = limiter.report(Unit, Unit, trouble)
+}
+
 /** Follows the network that carries the tunnel: the best one with internet that is not a VPN. */
 private class VigilUnderlyingNetwork(context: Context) : ConnectivityManager.NetworkCallback(), Closeable {
     private class Path(val network: Network, override val dnsServers: List<InetAddress>) : VigilNetworkPath {
@@ -220,6 +232,9 @@ class VigilVpnService : VpnService() {
     private var dns: VigilDnsForwarder? = null
 
     @Volatile
+    private var tcp: VigilTcpRelay? = null
+
+    @Volatile
     private var tunInterface: ParcelFileDescriptor? = null
 
     @Volatile
@@ -266,7 +281,7 @@ class VigilVpnService : VpnService() {
 
         val builder = Builder()
             .setSession("Vigil Always-On Filter")
-            .setMtu(1400)
+            .setMtu(MTU)
             .addAddress("198.18.0.2", 32)
             .addRoute("0.0.0.0", 0)
             .addAddress("fd00:7669:6769:6c::2", 128)
@@ -294,14 +309,42 @@ class VigilVpnService : VpnService() {
         val network = VigilUnderlyingNetwork(this).also { underlying = it }
         dns = VigilDnsForwarder(decisions, ::snapshot, network::path, dnsHealth, VigilUpstreamFailureReporter::report)
 
+        tcp = startTcpRelay(pfd)
+        VigilRuntimeState.onChange = { tcp?.recheck() }
+
         readerThread = Thread({ pumpTunPackets(pfd) }, "vigil-tun-reader").apply {
             isDaemon = true
             start()
         }
     }
 
+    /** The relay, or `null` if it cannot start. Then no TCP connection gets out. */
+    private fun startTcpRelay(pfd: ParcelFileDescriptor): VigilTcpRelay? {
+        val output = FileOutputStream(pfd.fileDescriptor)
+        return try {
+            VigilTcpRelay(
+                decisions = decisions,
+                snapshot = ::snapshot,
+                toApps = { packet, length -> output.write(packet, 0, length) },
+                onTrouble = VigilRelayTroubleReporter::report,
+                mtu = MTU,
+            )
+        } catch (problem: Exception) {
+            val reason = (problem as? VigilRefusal)?.message ?: problem.javaClass.simpleName
+            VigilFfiErrorReporter.report(this, VigilFfiOperation.TCP_RELAY, reason)
+            null
+        } catch (problem: LinkageError) {
+            VigilFfiErrorReporter.report(this, VigilFfiOperation.TCP_RELAY, problem.javaClass.simpleName)
+            null
+        }
+    }
+
     private fun stopTunTunnel() {
         running.set(false)
+        VigilRuntimeState.onChange = {}
+        // Before the tunnel goes, because it writes to it.
+        tcp?.close()
+        tcp = null
         runCatching { tunInterface?.close() }
         tunInterface = null
         dns?.close()
@@ -349,15 +392,21 @@ class VigilVpnService : VpnService() {
     }
 
     private fun handleOutboundIpPacket(packet: ByteArray, tunOut: FileOutputStream) {
-        val snap = snapshot() ?: return
         val parsed = parseIpTransport(packet) ?: run {
             // Dropped, fail closed.
             VigilUnparsedPacketReporter.report(this, packet)
             return
         }
 
-        // 1. UDP/53 DNS -> Rust decides, and what it allows gets an answer from the network's DNS server.
-        if (parsed.isUdp && parsed.dstPort == 53 && parsed.payload.isNotEmpty()) {
+        // 1. TCP -> the relay asks Rust about each connection before it connects to anything.
+        if (!parsed.isUdp) {
+            tcp?.packetFromApp(packet)
+            return
+        }
+
+        // 2. UDP/53 DNS -> Rust decides, and what it allows gets an answer from the network's DNS server.
+        val snap = snapshot() ?: return
+        if (parsed.dstPort == 53 && parsed.payload.isNotEmpty()) {
             dns?.answer(snap, parsed.payload) { answer ->
                 val reply = buildUdpReply(parsed, answer)
                 reply != null && runCatching { tunOut.write(reply) }.isSuccess
@@ -365,12 +414,14 @@ class VigilVpnService : VpnService() {
             return
         }
 
-        // 2. TCP/UDP/443 (TLS SNI / QUIC Initial) & Layer 4 anti-bypass (DoT 853, DoH IPs, VPN ports).
-        // Nothing forwards what is allowed yet.
-        decisions.connection(snap, parsed.payload, parsed.dstIp, parsed.dstPort, parsed.isUdp)
+        // 3. Other UDP, such as QUIC and VPNs, is decided on for the counts and reports. Nothing forwards it.
+        decisions.connection(snap, parsed.payload, parsed.dstIp, parsed.dstPort, isUdp = true)
     }
 
     internal companion object {
+        /** Of the tunnel and of the relay's packets. */
+        private const val MTU = 1_400
+
         /** The service that Android runs now, if there is one. */
         @Volatile
         private var live: VigilVpnService? = null

@@ -34,6 +34,8 @@ Swift.
   `VigilFfiErrorReporter` in Kotlin. Do not swallow an error with `try?` or `getOrNull`.
 - **Give every forwarded DNS query a deadline** with `VigilUpstreamExchange` in Swift or `VigilDnsForwarder` in Kotlin, and
   report one without an answer through `VigilUpstreamFailureReporter`.
+- **On Android, all TCP goes through `VigilTcpRelay`**, whose decisions are made and applied in Rust. Never open a connection for an
+  app in Kotlin. A change of the policy, the grants or their uses calls `recheck`, through `VigilRuntimeState.onChange`.
 - **On Android, send a DNS server only `forward_packet_b64`**, and give the app only what Rust returned for the answer.
 - **Report a packet dropped because it cannot be parsed**, through `VigilUnparsedPacketReporter`.
 - **Bound a report that traffic can repeat with `VigilReportLimiter`.** The first of a kind is sent at once. Later
@@ -104,7 +106,7 @@ make build/shims/android       # needs JDK 17, ANDROID_HOME with an NDK, and the
 make test/unit/shims/android   # needs JDK 17 and ANDROID_HOME
 ```
 
-- **Keep Android out of `VigilDeviceClient.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilOtherProfiles.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
+- **Keep Android out of `VigilDeviceClient.kt`, `VigilDecisions.kt`, `VigilDeviceOwnerLocks.kt`, `VigilDnsForwarder.kt`, `VigilOtherProfiles.kt`, `VigilTcpRelay.kt`, `VigilUsage.kt` and `VigilIpPacket.kt`.** The client takes the key, the server, the clocks and the health through
   interfaces, so the unit tests run it on a computer against the real `vigil-ffi`. What only Android can answer goes in
   `VigilHeartbeatReceiver.kt`, `VigilKeystoreKey.kt`, `VigilUsageAccess.kt` or one of the services, which no test covers.
 - **Change the stored state only through `change` in `VigilDeviceClient`.** The VPN service begins uses of grants while a

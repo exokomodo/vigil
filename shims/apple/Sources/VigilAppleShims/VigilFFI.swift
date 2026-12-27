@@ -127,7 +127,7 @@ private struct FFIEnvelope<T: Decodable>: Decodable {
     let error: String?
 }
 
-/// Thread-safe, stateless C ABI marshaler delegating every decision to `vigil-core`.
+/// Thread-safe C ABI marshaler without state of its own, delegating every decision to `vigil-core`.
 public final class VigilFFI: Sendable {
     public static let shared = VigilFFI()
 
@@ -375,6 +375,61 @@ public final class VigilFFI: Sendable {
     /// Begin the use of a grant, or go on with it. The same checks are made again, and it must be valid now.
     public func beginGrantUse(requestJSON: String) throws -> String {
         return try invokeRaw(requestJSON, fn: vigil_ffi_begin_grant_use)
+    }
+
+    // The TCP relay of a VPN tunnel. No Apple shim uses it yet. `vigil_ffi.h` says how.
+
+    /// Start a relay.
+    public func startRelay(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_start)
+    }
+
+    /// Wait for the next connection that needs a decision.
+    public func nextRelayQuestion(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_next_question)
+    }
+
+    /// Decide on a connection and tell the relay.
+    public func decideRelayed(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_decide)
+    }
+
+    /// Refuse a connection, because there is no policy to decide by.
+    public func refuseRelayed(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_refuse)
+    }
+
+    /// Have all open connections decided on again.
+    public func recheckRelay(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_recheck)
+    }
+
+    /// Get what the relay does now, in numbers.
+    public func relayStatus(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_status)
+    }
+
+    /// End a relay and all its connections.
+    public func stopRelay(requestJSON: String) throws -> String {
+        return try invokeRaw(requestJSON, fn: vigil_ffi_relay_stop)
+    }
+
+    /// Hand over a packet that an app sent. Returns false if there is no such relay.
+    public func relayPacketFromApp(relay: UInt64, packet: Data) -> Bool {
+        return packet.withUnsafeBytes { bytes in
+            vigil_ffi_relay_packet_from_app(
+                relay, bytes.bindMemory(to: UInt8.self).baseAddress, UInt32(bytes.count)) == 0
+        }
+    }
+
+    /// Wait for the next packet for the apps. Empty if none came in time, and `nil` if there is no such relay.
+    public func nextRelayPacket(relay: UInt64, mtu: Int, timeoutMs: UInt32) -> Data? {
+        var buffer = Data(count: mtu)
+        let length = buffer.withUnsafeMutableBytes { bytes in
+            vigil_ffi_relay_next_packet(
+                relay, bytes.bindMemory(to: UInt8.self).baseAddress, UInt32(bytes.count), timeoutMs)
+        }
+        return length < 0 ? nil : buffer.prefix(Int(length))
     }
 
     private func invokeRaw(
