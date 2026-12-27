@@ -22,7 +22,26 @@ function clean(text) {
         .replace(/[A-Z]/g, (letter) => letter.toLowerCase());
 }
 export function looksLikeVigilKey(text) {
-    return /^vigil_[a-z]+_v[0-9]+/.test(clean(text));
+    // Something else can be in front of a key that was pasted into a field with a password in it.
+    return /^vigil_[a-z]+_v[0-9]+|vigil_[a-z]+_v[0-9]+_[0-9a-z]{20}/.test(clean(text));
+}
+/**
+ * Empties the sign-in form when it holds a signing key. A new moderator saves their key before they have an account, so a
+ * password manager then has nothing else for this site and fills it in.
+ */
+export function keepKeysOut(username, password, explain) {
+    const check = () => {
+        if (!looksLikeVigilKey(password.value))
+            return;
+        password.value = "";
+        // The name of the key came with it. An address that somebody typed stays.
+        if (!username.value.includes("@"))
+            username.value = "";
+        explain();
+    };
+    // Not at each keystroke: the rest of a key that is typed by hand would stay in the field.
+    password.addEventListener("change", check);
+    check();
 }
 function toBase64Url(bytes) {
     return btoa(String.fromCharCode(...bytes))

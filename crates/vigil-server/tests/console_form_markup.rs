@@ -54,6 +54,41 @@ fn every_input_says_what_it_holds() {
 }
 
 #[test]
+fn every_control_has_an_id_and_a_name() {
+    for page in [CONSOLE_PAGE, REQUEST_PAGE] {
+        for element in ["input", "select", "textarea"] {
+            for tag in opening_tags_in(page, element) {
+                assert_ne!(attribute(tag, "id"), "", "<{element} {tag}>");
+                assert_ne!(attribute(tag, "name"), "", "<{element} {tag}>");
+            }
+        }
+    }
+}
+
+#[test]
+fn only_a_password_or_a_key_is_marked_as_one() {
+    let passwords = |page| -> Vec<[&str; 2]> {
+        opening_tags_in(page, "input")
+            .into_iter()
+            .filter(|tag| attribute(tag, "type") == "password")
+            .map(|tag| ["id", "autocomplete"].map(|name| attribute(tag, name)))
+            .collect()
+    };
+    assert_eq!(
+        passwords(KEY_SETUP_PAGE),
+        [
+            ["save-password", "new-password"],
+            ["confirm-password", "current-password"],
+        ]
+    );
+    for tag in opening_tags("input") {
+        if attribute(tag, "autocomplete") == "one-time-code" {
+            assert_eq!(attribute(tag, "type"), "text", "<input {tag}>");
+        }
+    }
+}
+
+#[test]
 fn sign_in_accepts_passwords_from_before_the_length_rule() {
     let password = opening_tags("input")
         .into_iter()

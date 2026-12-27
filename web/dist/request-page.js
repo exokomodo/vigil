@@ -4,7 +4,7 @@ import { denyRequest } from "./answer-request.js";
 import { approvePanel } from "./approve-panel.js";
 import { button, textEl } from "./elements.js";
 import { HttpError, reportFailure } from "./failure-messages.js";
-import { looksLikeVigilKey } from "./key-text.js";
+import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { formatDuration, isoTime, localTime, timeTitle } from "./readable.js";
 import { answerLines, askedFor, requestIdFromPath } from "./request-details.js";
 import { serverRequest } from "./server-request.js";
@@ -213,3 +213,4 @@ if (sessionToken === null) {
 else {
     void load();
 }
+keepKeysOut(loginEmail, loginPassword, () => setStatus("Your signing key was in the sign-in form. It was taken out and not sent. Use your email address and password.", true));

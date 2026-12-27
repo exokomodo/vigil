@@ -259,7 +259,9 @@ matches does the page show the public key, which goes into the registration requ
 - **Whoever runs the server controls the page** and could change it to keep keys. A moderator who does not trust
   them should use `vigilctl keygen` on their own computer.
 - The console has the same address as this page, so a password manager may fill the signing key into the sign-in
-  form. The console does not send a password that looks like a Vigil key.
+  form, above all while it has no password for the console yet. The console and the page for one request take the key out
+  of the form and say so. They never send a password that looks like a Vigil key, and the console refuses one as
+  a sign-in code or email code too.
 
 ### Moderator sessions
 
@@ -427,7 +429,8 @@ known.
 
 #### Console forms
 
-Password managers can save and fill the moderator sign-in and nothing else. The user's sign-in code is marked
+Password managers can save and fill the moderator sign-in and nothing else. A signing key that they fill in there is
+[taken out](#key-setup-page). The user's sign-in code is marked
 as a one-time code, and device IDs, challenges and user IDs ask not to be remembered. The console itself never
 takes a signing key (`/key-setup` does), a bootstrap token or the password or token of an alert channel. It sets up email from the server's account, and ntfy
 with a random topic that the page makes, shows once and drops at sign-out, or when a request shows that the session has ended. The settings for a Linux computer

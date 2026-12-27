@@ -1,6 +1,7 @@
 // Shows where a moderator's alerts go, tests that, and sets up notifications on their phone through ntfy, or email from
 // the server's own mail account. Other kinds of channel need a password, which this page never takes.
 import { HttpError, NoAnswerError, reportFailure } from "./failure-messages.js";
+import { looksLikeVigilKey } from "./key-text.js";
 import { escapeHtml } from "./readable.js";
 const CHANNELS = "/api/v1/mod/alerts/channels";
 const EMAIL = "/api/v1/mod/alerts/email";
@@ -156,6 +157,10 @@ export async function sendEmailCode(address, minSeverity, page) {
 }
 /** Whether the alerts by email are set up. */
 export async function confirmEmail(code, page) {
+    if (looksLikeVigilKey(code)) {
+        page.setStatus("That is a signing key, not the code from the email. It was not sent.", true);
+        return false;
+    }
     try {
         await page.request(`${EMAIL}/confirm`, { method: "POST", body: JSON.stringify({ code }) });
     }
@@ -331,7 +336,11 @@ export function setupAlertChannels(page) {
     async function submitCode() {
         const askedIn = session;
         const confirmed = await confirmEmail(code.value, thisSession());
-        if (askedIn !== session || !confirmed)
+        if (askedIn !== session)
+            return;
+        if (looksLikeVigilKey(code.value))
+            code.value = "";
+        if (!confirmed)
             return;
         hideCode();
         emailForm.reset();
