@@ -18,6 +18,7 @@ use crate::blocklist::{Blocklist, BlocklistError, BlocklistRef};
 use crate::clock::ClockHealth;
 use crate::dns::SafeSearchMap;
 use crate::input_check::validate_sha256_hex;
+use crate::interrupts::Interrupts;
 use crate::list_sources::is_help_site;
 use crate::unlisted_sites::{
     PageHost, UnlistedSites, decide_unopened, helper_page, is_learning, section_that_is_there,
@@ -547,6 +548,10 @@ pub struct PolicyBundle {
         deserialize_with = "section_that_is_there"
     )]
     pub unlisted_sites: Option<UnlistedSites>,
+    /// Which prompts a blocked page goes through. Left out when it is not set, so that a policy without it keeps its
+    /// bytes, and then [`Interrupts::default`] applies. No client follows it yet.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub interrupts: Option<Interrupts>,
 }
 
 const fn default_schema_version() -> u32 {
@@ -1671,6 +1676,7 @@ mod tests {
             keywords: KeywordsConfig::default(),
             local_ai: LocalAiConfig::default(),
             unlisted_sites: None,
+            interrupts: None,
         }
     }
 

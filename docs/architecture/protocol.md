@@ -122,6 +122,42 @@ page text, so the first one that does has to know the field.
 warns that it does not know the setting, and signs the policy without it. An older server stores the policy
 without checking the bounds, and its comparison only says that it does not know the setting.
 
+### Prompts on a blocked page
+
+`interrupts` is an optional section that says how a blocked page gets firmer when somebody comes back to it within a
+short while (#56). **No client follows it yet**, so signing it changes nothing on a device: the block page of the browser
+extension has [steps of its own](./platforms.md#browser-extension). `vigilctl sign-policy` and the comparison of two
+policies say so too. A prompt adds to blocking and never replaces it, so nothing in the section opens a page.
+
+| Field | Content | Without it |
+| --- | --- | --- |
+| `steps` | 1 to 4 prompts for the first, second, third and fourth time, each at least as firm as the one before. The last one stays for every later time | `["pause", "delay", "ally_prompt", "block"]` |
+| `window_minutes` | 5 to 1440. After this many quiet minutes the first prompt is next again | 30 |
+| `delay_seconds` | 10 to 300. How long `delay` waits. Waiting opens nothing | 60 |
+
+The prompts, from gentle to firm, are `pause`, `delay`, `ally_prompt` and `block`. A policy without the section means the
+values on the right. The section is left out of the payload when it is not set, so a policy without it keeps its bytes,
+hash and signature. `null` counts as not set. `crates/vigil-core/src/interrupts.rs` holds all of this.
+
+- **Bounds.** `check_interrupts` holds them. They are part of verifying the policy, so a device refuses a policy outside
+  them, and the browser extension checks the same. They must never get stricter, so that a signed policy stays valid. A
+  later version that widens them needs another way to keep older devices from refusing the policy.
+- **A prompt from a later version.** A device counts a name that it does not know as `block`, and does not refuse the
+  policy for it, wherever the name stands. Every prompt after it is `block` too, so that the page never gets gentler. The
+  signature covers the name as it was signed. `Interrupts::prompts` does this. `vigilctl` and the server refuse such a
+  name (`check_policy_limits`), because it may be a typing mistake.
+- **Comparison.** The comparison of two policies says whether the prompts get gentler or firmer. No section and the
+  defaults are the same. If any time gets gentler, the change counts as looser. If a prompt is not known, it says that it
+  cannot tell.
+
+A client older than the section accepts the policy under the same prefix and ignores the section. Nothing opens because of
+that: it shows the block page that it has. So the section needs no prefix of its own.
+
+**Upgrade order:** the server, then the daemon and the extension, then `vigilctl`. A `vigilctl` from before the section
+warns that it does not know the setting, and signs the policy without it. An older server stores the policy without
+checking the bounds, and its comparison only says that it does not know the setting. A device that knows the section
+refuses a policy outside the bounds, which only a tool other than `vigilctl` can sign, and keeps the rules that it has.
+
 ### App limits
 
 `apps.limits` is an optional list of `AppLimit`s. It is left out of the payload when empty, so a policy

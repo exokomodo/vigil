@@ -314,6 +314,7 @@ pub fn build_starter_policy(
         keywords,
         local_ai: LocalAiConfig::default(),
         unlisted_sites: None,
+        interrupts: None,
     }
 }
 

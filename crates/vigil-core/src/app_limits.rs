@@ -1,13 +1,15 @@
 //! The bounds of a policy: its app limits (`apps.limits`), how long it lets a device be silent, the sites that
-//! content analysis leaves out, and what it says about [unlisted sites](crate::unlisted_sites).
+//! content analysis leaves out, what it says about [unlisted sites](crate::unlisted_sites), and the
+//! [prompts](crate::interrupts) on a blocked page.
 //!
 //! The server refuses a policy outside these bounds and `vigilctl sign-policy` will not sign one. A
 //! device evaluates whatever verified limits it receives. A device checks the bounds of `unlisted_sites` too, except whether
-//! the hosts in it are public.
+//! the hosts in it are public, and those of `interrupts`, except whether it knows every prompt.
 
 use std::collections::BTreeSet;
 
 use crate::excluded_sites::{ExcludedSitesError, check_excluded_sites};
+use crate::interrupts::{InterruptsError, check_interrupts, check_steps_are_known};
 use crate::jcs::to_canonical_string;
 use crate::policy::{AppLimit, PolicyBundle, parse_hh_mm};
 use crate::silence_limits::{SilenceLimitError, check_silence_limits};
@@ -103,9 +105,12 @@ pub enum PolicyLimitError {
     /// The sites that content analysis leaves out are outside their bounds.
     #[error("local_ai.excluded_sites: {0}")]
     ExcludedSites(#[from] ExcludedSitesError),
+    /// The section about the prompts on a blocked page is outside its bounds.
+    #[error("interrupts: {0}")]
+    Interrupts(#[from] InterruptsError),
 }
 
-/// Check how long `policy` lets a device be silent, its `unlisted_sites`, its
+/// Check how long `policy` lets a device be silent, its `unlisted_sites`, its `interrupts`, its
 /// `local_ai.excluded_sites`, and every limit in `policy.apps.limits`.
 ///
 /// # Errors
@@ -119,6 +124,10 @@ pub fn check_policy_limits(policy: &PolicyBundle) -> Result<(), PolicyLimitError
         let payload_bytes = to_canonical_string(policy).map_or(usize::MAX, |text| text.len());
         check_unlisted_sites(policy, payload_bytes)?;
         check_hosts_are_public(section)?;
+    }
+    if let Some(section) = &policy.interrupts {
+        check_interrupts(section)?;
+        check_steps_are_known(section)?;
     }
     let limits = &policy.apps.limits;
     if limits.len() > MAX_APP_LIMITS {

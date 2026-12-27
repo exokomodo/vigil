@@ -27,6 +27,7 @@ pub mod grant_limits;
 pub mod grant_use;
 mod http_host;
 pub mod input_check;
+pub mod interrupts;
 pub mod jcs;
 pub mod journal;
 pub mod kept_journal;
@@ -142,6 +143,10 @@ pub use grant_use::{GrantUse, GrantUses, SINGLE_USE_SECS, records_use};
 pub use input_check::{
     InputError, validate_apk_checksum, validate_device_id, validate_https_url, validate_sha256_hex,
     validate_web_url,
+};
+pub use interrupts::{
+    INTERRUPT_DELAY_SECONDS, INTERRUPT_WINDOW_MINUTES, InterruptPrompt, InterruptStep, Interrupts,
+    InterruptsError, MAX_INTERRUPT_STEPS, check_interrupts,
 };
 pub use jcs::{
     JcsError, canonicalize_json_str, canonicalize_value, to_canonical_bytes, to_canonical_string,

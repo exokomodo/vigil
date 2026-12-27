@@ -11,6 +11,7 @@ use serde_json::Value;
 use crate::app_limits::is_app_target;
 use crate::block_choices::BlockChoices;
 use crate::excluded_sites::is_at_or_below;
+use crate::interrupts::{InterruptPrompt, InterruptStep, Interrupts};
 use crate::policy::{
     AntiBypassConfig, AppLimit, AppSchedule, AppsConfig, CategoriesConfig, DomainsConfig,
     EnforcementConfig, KeywordsConfig, LimitMode, LimitSchedule, LocalAiConfig, PolicyBundle,
@@ -84,6 +85,7 @@ pub fn policy_changes(
         keywords,
         local_ai,
         unlisted_sites: _,
+        interrupts,
     } = old;
     if *user_id != new.user_id {
         return Err(OtherUser);
@@ -109,6 +111,7 @@ pub fn policy_changes(
     changes.keywords(keywords, &new.keywords);
     changes.local_ai(local_ai, &new.local_ai);
     changes.unlisted_sites(old, new);
+    changes.interrupts(interrupts.as_ref(), new.interrupts.as_ref());
     changes.0.sort_by_key(|change| change.effect);
     Ok(changes.0)
 }
@@ -157,6 +160,10 @@ fn is_unset(value: &Value) -> bool {
         _ => false,
     }
 }
+
+/// Said with every change to `interrupts`, so that nobody expects an effect from it. Take the brackets out for each
+/// client that starts to follow the section.
+const PROMPTS: &str = "the prompts on a blocked page (which no Vigil client follows yet)";
 
 struct Changes(Vec<PolicyChange>);
 
@@ -831,6 +838,53 @@ impl Changes {
         self.helper_hosts([old, new], [was, is]);
     }
 
+    /// Compare the prompts on a blocked page. Without the section the defaults apply, so they are compared too.
+    fn interrupts(&mut self, old: Option<&Interrupts>, new: Option<&Interrupts>) {
+        let (old, new) = (
+            old.cloned().unwrap_or_default(),
+            new.cloned().unwrap_or_default(),
+        );
+        let Interrupts {
+            steps,
+            window_minutes,
+            delay_seconds,
+        } = &old;
+        let (was, is) = (old.prompts(), new.prompts());
+        let texts = format!("{}, was {}", steps_text(&new), steps_text(&old));
+        if *steps != new.steps && (old.has_unknown_steps() || new.has_unknown_steps()) {
+            // How firm such a prompt is on a device that knows it, nobody can tell here.
+            self.unclear(format!(
+                "Changes {PROMPTS}: {texts}. A device uses block for one that it does not know"
+            ));
+        } else if was != is {
+            let gentler = was.iter().zip(&is).any(|(was, is)| is < was);
+            let firmer = was.iter().zip(&is).any(|(was, is)| is > was);
+            let (effect, what) = match (gentler, firmer) {
+                (true, true) => (
+                    ChangeEffect::Loosens,
+                    "gentler at some times and firmer at others",
+                ),
+                (true, false) => (ChangeEffect::Loosens, "gentler"),
+                _ => (ChangeEffect::Tightens, "firmer"),
+            };
+            self.add(effect, format!("Makes {PROMPTS} {what}: {texts}"));
+        }
+        self.level(
+            &format!("Quiet time before the first prompt comes again, of {PROMPTS}"),
+            window_minutes,
+            &new.window_minutes,
+            ChangeEffect::Tightens,
+            |minutes| span(u64::from(*minutes) * 60),
+        );
+        self.level(
+            &format!("Wait at a delay, of {PROMPTS}"),
+            delay_seconds,
+            &new.delay_seconds,
+            ChangeEffect::Tightens,
+            |secs| span(u64::from(*secs)),
+        );
+    }
+
     /// Compare the hosts that `sections` let other sites use.
     fn helper_hosts(&mut self, policies: [&PolicyBundle; 2], sections: [&UnlistedSites; 2]) {
         let names = |names: &[String]| -> BTreeSet<String> {
@@ -930,6 +984,23 @@ fn date_text(unix_secs: u64) -> String {
     let year = era * 400 + year_of_era + next_year;
     let (hour, minute) = (unix_secs / 3_600 % 24, unix_secs / 60 % 60);
     format!("{year}-{month:02}-{day:02} {hour:02}:{minute:02} UTC")
+}
+
+/// The prompts in the order in which they come, in words.
+fn steps_text(section: &Interrupts) -> String {
+    let names = section.steps.iter().map(|step| match step {
+        InterruptStep::Known(InterruptPrompt::Pause) => "pause".to_owned(),
+        InterruptStep::Known(InterruptPrompt::Delay) => "delay".to_owned(),
+        InterruptStep::Known(InterruptPrompt::AllyPrompt) => "reach your ally".to_owned(),
+        InterruptStep::Known(InterruptPrompt::Block) => "block".to_owned(),
+        InterruptStep::Unknown(name) => {
+            format!(
+                "{}, which this version of Vigil does not know",
+                quoted(name)
+            )
+        }
+    });
+    Vec::from_iter(names).join(", then ")
 }
 
 fn quoted(text: &str) -> String {
@@ -1533,6 +1604,75 @@ mod tests {
         for same in [&["example.com", "a.example.com"][..], &["example.com"]] {
             assert_eq!(changes(&with(&["example.com"]), &with(same)), []);
         }
+    }
+
+    #[test]
+    fn each_setting_of_the_prompts_has_an_effect_and_none_means_the_defaults() {
+        fn section(policy: &mut PolicyBundle) -> &mut Interrupts {
+            policy.interrupts.get_or_insert_default()
+        }
+        check(&[
+            (
+                |p| section(p).steps.truncate(1),
+                Loosens,
+                "Makes the prompts on a blocked page (which no Vigil client follows yet) gentler: pause, was pause, \
+                 then delay, then reach your ally, then block",
+            ),
+            (
+                |p| {
+                    section(p).steps.remove(0);
+                },
+                Tightens,
+                "Makes the prompts on a blocked page (which no Vigil client follows yet) firmer: delay, then reach \
+                 your ally, then block, was pause, then delay, then reach your ally, then block",
+            ),
+            (
+                |p| section(p).window_minutes = 5,
+                Loosens,
+                "Quiet time before the first prompt comes again, of the prompts on a blocked page (which no Vigil \
+                 client follows yet): 5 minutes, was 30 minutes",
+            ),
+            (
+                |p| section(p).delay_seconds = 90,
+                Tightens,
+                "Wait at a delay, of the prompts on a blocked page (which no Vigil client follows yet): 90 seconds, \
+                 was 1 minute",
+            ),
+        ]);
+        let mut same = policy();
+        section(&mut same);
+        assert_eq!(changes(&policy(), &same), []);
+        // The last prompt stays, so naming it again changes nothing.
+        let with = |steps: &[&str]| {
+            let mut policy = policy();
+            section(&mut policy).steps = steps.iter().map(|&name| name.to_owned().into()).collect();
+            policy
+        };
+        assert_eq!(changes(&with(&["pause"]), &with(&["pause", "pause"])), []);
+        let mixed = changes(&with(&["delay"]), &with(&["pause", "block"]));
+        assert_eq!(mixed.len(), 1);
+        assert_eq!(mixed[0].0, Loosens);
+        assert!(
+            mixed[0]
+                .1
+                .contains("gentler at some times and firmer at others"),
+            "{mixed:?}"
+        );
+    }
+
+    #[test]
+    fn nobody_is_told_that_a_prompt_from_a_later_version_is_firm() {
+        let with = |name: &str| {
+            let mut policy = policy();
+            policy.interrupts.get_or_insert_default().steps[3] = name.to_owned().into();
+            policy
+        };
+        let found = changes(&with("block"), &with("bre\nathe"));
+        assert_eq!(found.len(), 1);
+        assert_eq!(found[0].0, Unclear);
+        let name = r#"then "bre\nathe", which this version of Vigil does not know, was pause"#;
+        assert!(found[0].1.contains(name), "{found:?}");
+        assert_eq!(changes(&with("breathe"), &with("breathe")), []);
     }
 
     #[test]
