@@ -2,20 +2,19 @@
 
 use std::fs;
 use std::io::{self, Read as _, Write as _};
-use std::os::fd::{AsFd as _, OwnedFd};
+use std::os::fd::AsFd as _;
 use std::os::linux::fs::MetadataExt as _;
 use std::os::unix::net::UnixStream;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use rustix::event::{PollFd, PollFlags, Timespec, poll};
 use rustix::io::Errno;
 use rustix::net::sockopt::socket_peercred;
-use rustix::process::{Pid, PidfdFlags, Signal, pidfd_open, pidfd_send_signal, test_kill_process};
+use rustix::process::{Pid, Signal, pidfd_send_signal, test_kill_process};
 use vigil_core::{
     CloseOrder, CloserAnswer, CloserRefusal, CloserRequest, MAX_CLOSER_REQUEST_BYTES,
-    ObservedProcess,
 };
+use vigil_daemon::held_process::{HeldProcess, observe};
 
 /// How long an order may take to arrive.
 const ORDER_TIME: Duration = Duration::from_secs(1);
@@ -132,7 +131,7 @@ impl Closer {
         if let Some(objection) = self.objection(&process, order) {
             return objection;
         }
-        match process.signal(Signal::TERM) {
+        match send(&process, Signal::TERM) {
             Ok(()) => {}
             Err(Errno::SRCH) => return CloserAnswer::AlreadyGone,
             Err(_) => return CloserAnswer::Refused(CloserRefusal::NotPermitted),
@@ -149,7 +148,7 @@ impl Closer {
             Some(CloserAnswer::AlreadyGone) => return CloserAnswer::Closed,
             Some(objection) => return objection,
         }
-        match process.signal(Signal::KILL) {
+        match send(&process, Signal::KILL) {
             Ok(()) => {}
             Err(Errno::SRCH) => return CloserAnswer::Closed,
             Err(_) => return CloserAnswer::Refused(CloserRefusal::NotPermitted),
@@ -190,47 +189,9 @@ impl Closer {
     }
 }
 
-/// What `/proc` says about the process that has this number now.
-fn observe(proc_dir: &Path, pid: u32) -> Option<ObservedProcess> {
-    let dir = proc_dir.join(pid.to_string());
-    let read = |file: &str| fs::read(dir.join(file)).ok();
-    ObservedProcess::from_proc(
-        &read("stat")?,
-        &read("status")?,
-        &read("comm")?,
-        &read("cgroup")?,
-    )
-}
-
-/// A process that the kernel holds for the helper. A signal reaches this one or none, never a later process with the
-/// same number.
-struct HeldProcess(OwnedFd);
-
-impl HeldProcess {
-    fn open(pid: u32) -> Result<Self, Errno> {
-        let pid = i32::try_from(pid).ok().and_then(Pid::from_raw);
-        pidfd_open(pid.ok_or(Errno::INVAL)?, PidfdFlags::empty()).map(Self)
-    }
-
-    fn signal(&self, signal: Signal) -> Result<(), Errno> {
-        pidfd_send_signal(&self.0, signal)
-    }
-
-    /// Wait until the whole process ended, and not only its first thread. If the kernel cannot say so, it did not.
-    fn has_ended_within(&self, time: Duration) -> bool {
-        let deadline = Instant::now() + time;
-        loop {
-            let left = deadline.saturating_duration_since(Instant::now());
-            let Ok(timeout) = Timespec::try_from(left) else {
-                return false;
-            };
-            let mut fds = [PollFd::new(&self.0, PollFlags::IN)];
-            match poll(&mut fds, Some(&timeout)) {
-                Err(Errno::INTR) => {}
-                result => return result.is_ok_and(|ready| ready > 0),
-            }
-        }
-    }
+/// A signal through the hold reaches this process or none, never a later one with the same number.
+fn send(process: &HeldProcess, signal: Signal) -> Result<(), Errno> {
+    pidfd_send_signal(process, signal)
 }
 
 #[cfg(test)]

@@ -1,6 +1,7 @@
-//! How long ago an X server last saw input from a person, from its `MIT-SCREEN-SAVER` extension.
+//! What an X server knows: how long ago it last saw input from a person, from its `MIT-SCREEN-SAVER` extension, and
+//! which process a window belongs to, from its `X-Resource` extension.
 //!
-//! This speaks the few messages of the X11 protocol that the question needs, over the local socket, and
+//! This speaks the few messages of the X11 protocol that the questions need, over the local socket, and
 //! signs in with no credentials. Like `xprop`, it works if the X server lets the daemon's user connect.
 
 use std::io::{self, Read, Write};
@@ -19,6 +20,21 @@ static ASKING: AtomicBool = AtomicBool::new(false);
 
 /// The time since the X server at `display`, such as `:0`, saw input. `None` if it does not say.
 pub fn time_since_input(display: &str) -> Option<Duration> {
+    question(display, ask_time)
+}
+
+/// The process that opened `window`, a number such as `0x3a00007`, on the X server at `display`. The server has it from
+/// the kernel. What a window says about itself in `_NET_WM_PID` can be anything. `None` if the server does not say, as
+/// for a program on another computer.
+pub fn window_owner(display: &str, window: &str) -> Option<u32> {
+    let window = u32::from_str_radix(window.strip_prefix("0x")?, 16).ok()?;
+    question(display, move |stream| ask_owner(stream, window))
+}
+
+fn question<T: Send + 'static>(
+    display: &str,
+    ask: impl FnOnce(UnixStream) -> io::Result<T> + Send + 'static,
+) -> Option<T> {
     let number = display_number(display)?;
     if ASKING.swap(true, Ordering::AcqRel) {
         return None;
@@ -56,7 +72,55 @@ fn connect(display_number: u16) -> io::Result<UnixStream> {
     Ok(stream)
 }
 
-fn ask(mut stream: impl Read + Write) -> io::Result<Duration> {
+fn ask_time(mut stream: impl Read + Write) -> io::Result<Duration> {
+    let root = sign_in(&mut stream)?;
+    let screen_saver = extension(&mut stream, "MIT-SCREEN-SAVER")?;
+    let mut query = vec![screen_saver, 1, 2, 0];
+    query.extend_from_slice(&root.to_le_bytes());
+    stream.write_all(&query)?;
+    let info = reply(&mut stream)?;
+    Ok(Duration::from_millis(u64::from(u32_at(&info, 16)?)))
+}
+
+/// Version 1.2 of the extension has the question for the process.
+fn ask_owner(mut stream: impl Read + Write, window: u32) -> io::Result<u32> {
+    /// The question for the number of a process on this computer.
+    const LOCAL_CLIENT_PID: u32 = 2;
+    /// Far more than the answer about one window takes, in units of four bytes.
+    const MAX_ANSWER: u32 = 64;
+    sign_in(&mut stream)?;
+    let resource = extension(&mut stream, "X-Resource")?;
+    stream.write_all(&[resource, 0, 2, 0, 1, 2, 0, 0])?;
+    let version = reply(&mut stream)?;
+    if (u16_at(&version, 8)?, u16_at(&version, 10)?) < (1, 2) {
+        return Err(refused("the X server is too old to tell whose a window is"));
+    }
+
+    let mut query = vec![resource, 4, 4, 0];
+    for number in [1, window, LOCAL_CLIENT_PID] {
+        query.extend_from_slice(&number.to_le_bytes());
+    }
+    stream.write_all(&query)?;
+    let head = reply(&mut stream)?;
+    let length = u32_at(&head, 4)?;
+    if length > MAX_ANSWER {
+        return Err(refused("long answer"));
+    }
+    let mut ids = Vec::new();
+    stream.take(u64::from(length) * 4).read_to_end(&mut ids)?;
+    // One ID: the client, what is told about it, the length in bytes, and the number.
+    let is_answer =
+        u32_at(&head, 8)? == 1 && u32_at(&ids, 4)? == LOCAL_CLIENT_PID && u32_at(&ids, 8)? == 4;
+    let pid = u32_at(&ids, 12)?;
+    if is_answer && pid > 0 {
+        Ok(pid)
+    } else {
+        Err(refused("the X server does not know the process"))
+    }
+}
+
+/// Begin to talk to the X server, and return the number of its first screen's root window.
+fn sign_in(stream: &mut (impl Read + Write)) -> io::Result<u32> {
     // Little-endian, protocol 11.0, and no authorization.
     stream.write_all(&[b'l', 0, 11, 0, 0, 0, 0, 0, 0, 0, 0, 0])?;
     let mut head = [0; 8];
@@ -68,22 +132,23 @@ fn ask(mut stream: impl Read + Write) -> io::Result<Duration> {
     }
     let vendor = usize::from(u16_at(&setup, 16)?).next_multiple_of(4);
     let formats = usize::from(*setup.get(21).ok_or_else(|| refused("short setup"))?) * 8;
-    let root = u32_at(&setup, 32 + vendor + formats)?;
+    u32_at(&setup, 32 + vendor + formats)
+}
 
-    let name = b"MIT-SCREEN-SAVER";
-    let mut query = vec![98, 0, 6, 0, 16, 0, 0, 0];
-    query.extend_from_slice(name);
+/// The number that messages to the extension `name` begin with.
+fn extension(stream: &mut (impl Read + Write), name: &str) -> io::Result<u8> {
+    let length = u8::try_from(name.len()).map_err(|_| refused("long name"))?;
+    let padded = name.len().next_multiple_of(4);
+    let units = u8::try_from(2 + padded / 4).map_err(|_| refused("long name"))?;
+    let mut query = vec![98, 0, units, 0, length, 0, 0, 0];
+    query.extend_from_slice(name.as_bytes());
+    query.resize(8 + padded, 0);
     stream.write_all(&query)?;
-    let extension = reply(&mut stream)?;
+    let extension = reply(stream)?;
     if extension[8] == 0 {
-        return Err(refused("the X server cannot tell when it saw input"));
+        return Err(refused("the X server does not have the extension"));
     }
-
-    let mut query = vec![extension[9], 1, 2, 0];
-    query.extend_from_slice(&root.to_le_bytes());
-    stream.write_all(&query)?;
-    let info = reply(&mut stream)?;
-    Ok(Duration::from_millis(u64::from(u32_at(&info, 16)?)))
+    Ok(extension[9])
 }
 
 fn reply(stream: &mut impl Read) -> io::Result<[u8; 32]> {
@@ -166,12 +231,53 @@ mod tests {
         answer
     }
 
-    fn run(answers: &[Vec<u8>]) -> (io::Result<Duration>, Vec<u8>) {
-        let mut script = Script {
+    fn script(answers: &[Vec<u8>]) -> Script {
+        Script {
             answers: io::Cursor::new(answers.concat()),
             asked: Vec::new(),
+        }
+    }
+
+    fn run(answers: &[Vec<u8>]) -> (io::Result<Duration>, Vec<u8>) {
+        let mut script = script(answers);
+        (ask_time(&mut script), script.asked)
+    }
+
+    #[test]
+    fn the_x_server_says_whose_a_window_is() {
+        const WINDOW: u32 = 0x3a0_0007;
+        let words =
+            |words: &[u32]| -> Vec<u8> { words.iter().flat_map(|w| w.to_le_bytes()).collect() };
+        let version = |minor: u8| answer(1, &[(8, &[1, 0, minor, 0])]);
+        let owner = |count: u32, ids: &[u32]| {
+            let length = u32::try_from(ids.len()).expect("short");
+            let head = answer(1, &[(4, &length.to_le_bytes()), (8, &count.to_le_bytes())]);
+            [head, words(ids)].concat()
         };
-        (ask(&mut script), script.asked)
+        let ask = |version: Vec<u8>, owner: Vec<u8>| {
+            let extension = answer(1, &[(8, &[1, 150])]);
+            let mut script = script(&[setup(1), extension, version, owner]);
+            (ask_owner(&mut script, WINDOW), script.asked)
+        };
+
+        let (found, asked) = ask(version(2), owner(1, &[0x3a0_0000, 2, 4, 4242]));
+        assert_eq!(found.expect("an answer"), 4242);
+        let last = [vec![150, 4, 4, 0], words(&[1, WINDOW, 2])].concat();
+        assert!(asked.ends_with(&last));
+
+        for (version, owner) in [
+            (version(1), owner(1, &[0x3a0_0000, 2, 4, 4242])),
+            (version(2), owner(0, &[])),
+            (version(2), owner(1, &[0x3a0_0000, 1, 4, 4242])),
+            (version(2), owner(1, &[0x3a0_0000, 2, 0])),
+            (version(2), owner(1, &[0x3a0_0000, 2, 4, 0])),
+            (version(2), owner(1, &[0x3a0_0000, 2])),
+            (version(2), owner(1, &[0; 65])),
+            (version(2), answer(0, &[])),
+            (version(2), Vec::new()),
+        ] {
+            assert!(ask(version, owner).0.is_err());
+        }
     }
 
     #[test]

@@ -295,6 +295,7 @@ inside() {
   vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
   sed -i 's/^heartbeat_interval_sec = .*/heartbeat_interval_sec = 2/' policy.toml
   grep -q '^heartbeat_interval_sec = 2$' policy.toml || fail "the policy template changed, so this script has to"
+  printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\ndaily_budget_minutes = 30\nmode = "strict"\n' >>policy.toml
   vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
   api mod/policies -d @policy.json >/dev/null
 
@@ -337,6 +338,10 @@ inside() {
   step "End programs with the helper"
   # The daemon gives no orders yet, so this script does. Every program it ends is its own.
   local person name refused stubborn becomes_root service
+  # Only the daemon has asked so far. Its policy has a strict limit.
+  tested() { journalctl --no-pager --unit 'vigil-closer@*' | grep "self-test: $1"; }
+  wait_for "the daemon asked the helper whether it works, and it does" 30 tested SelfTestPassed
+  [[ $(events APP_LIMIT_NOT_ENFORCED) == 0 ]] || fail "the daemon reported a problem with the helper"
   [[ $(mode "${closer}") == "600 _vigil:_vigil" ]] || fail "the socket is $(mode "${closer}")"
   helper_works || fail "the self-test says $(ask _vigil "${self_test}")"
   ok "the packaged unit lets it end programs of other accounts"

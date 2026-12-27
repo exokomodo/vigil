@@ -7,13 +7,14 @@
 //! Whether an X11 session is idle is checked against the last input that the X server saw.
 
 use std::collections::{BTreeMap, HashMap};
-use std::path::Path;
 use std::process::Command;
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use vigil_core::AppId;
+use vigil_core::{AppId, is_account_of_a_person};
+
+use crate::held_process::FrontProcess;
 
 /// How often the foreground is sampled.
 pub const USAGE_SAMPLE_INTERVAL: Duration = Duration::from_secs(15);
@@ -75,31 +76,53 @@ pub struct SessionReport {
 /// The account that sent a report, and the ID of its session.
 type SessionKey = (u32, String);
 
+/// A report as it arrived.
+#[derive(Debug, Clone)]
+struct Arrived {
+    front: SessionFront,
+    /// The process of the window. It was held at once, so that a later one with its number is never taken for it.
+    /// `None` if it had ended already.
+    process: Option<FrontProcess>,
+    at: Instant,
+}
+
 /// The latest report of each session.
 #[derive(Debug, Clone, Default)]
-pub struct SessionReports(Arc<Mutex<HashMap<SessionKey, (SessionFront, Instant)>>>);
+pub struct SessionReports(Arc<Mutex<HashMap<SessionKey, Arrived>>>);
 
 impl SessionReports {
     /// Keep `report`, which a process of `account` sent at `now`.
     #[allow(clippy::missing_panics_doc)]
     pub fn note(&self, account: u32, report: SessionReport, now: Instant) {
+        let process = match report.front {
+            SessionFront::Window { pid, .. } => FrontProcess::open(pid),
+            SessionFront::Nothing | SessionFront::Idle | SessionFront::Unknown => None,
+        };
         let mut reports = self.0.lock().expect("session reports lock");
-        reports.retain(|_, (_, at)| now.saturating_duration_since(*at) <= SESSION_REPORT_MAX_AGE);
+        reports.retain(|_, r| now.saturating_duration_since(r.at) <= SESSION_REPORT_MAX_AGE);
         let sessions = reports.keys().filter(|(of, _)| *of == account).count();
         let key = (account, report.session);
         if sessions < MAX_SESSIONS_PER_ACCOUNT || reports.contains_key(&key) {
-            reports.insert(key, (report.front, now));
+            let arrived = Arrived {
+                front: report.front,
+                process,
+                at: now,
+            };
+            reports.insert(key, arrived);
         }
     }
 
     /// What `session` of `account` last said, unless that was too long before `now`.
     #[must_use]
-    #[allow(clippy::missing_panics_doc)]
     pub fn latest(&self, account: u32, session: &str, now: Instant) -> Option<SessionFront> {
+        Some(self.arrived(account, session, now)?.front)
+    }
+
+    fn arrived(&self, account: u32, session: &str, now: Instant) -> Option<Arrived> {
         let reports = self.0.lock().expect("session reports lock");
-        let (front, at) = reports.get(&(account, session.to_owned()))?;
-        let recent = now.saturating_duration_since(*at) <= SESSION_REPORT_MAX_AGE;
-        recent.then(|| front.clone())
+        let report = reports.get(&(account, session.to_owned()))?;
+        let recent = now.saturating_duration_since(report.at) <= SESSION_REPORT_MAX_AGE;
+        recent.then(|| report.clone())
     }
 }
 
@@ -130,6 +153,8 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
             "-p",
             "Type",
             "-p",
+            "Class",
+            "-p",
             "User",
             "-p",
             "Display",
@@ -145,12 +170,15 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
     if property("Active") == Some("no") {
         return Some(nobody(true));
     }
+    let account = property("User")?.parse().ok()?;
+    if is_sign_in_screen(property("Class"), account) {
+        return Some(nobody(true));
+    }
     match property("Type") {
         Some("x11") => {}
         Some("wayland") => {
-            let account = property("User")?.parse().ok()?;
-            let front = reports.latest(account, session, Instant::now())?;
-            return sample_of_session(Path::new("/proc"), account, &front, utc_offset_min);
+            let report = reports.arrived(account, session, Instant::now())?;
+            return sample_of_session(account, &report, utc_offset_min);
         }
         _ => return None,
     }
@@ -169,22 +197,32 @@ pub fn sample_foreground(reports: &SessionReports) -> Option<ForegroundSample> {
         return Some(nobody(false));
     }
     let about = xprop(&["-id", &window, "_NET_WM_PID", "WM_CLASS"])?;
-    let pid = about.lines().find_map(parse_window_pid)?;
-    let comm = std::fs::read_to_string(format!("/proc/{pid}/comm")).ok()?;
+    let owner = window_owner(display, &window);
+    let said = || about.lines().find_map(parse_window_pid);
+    let process = FrontProcess::open(owner.or_else(said)?)?;
+    if owner.is_none() && process.account != account {
+        // Only the window says that this process is its own, and it cannot be.
+        return None;
+    }
     Some(ForegroundSample {
-        app: Some(app_id_from_name(&comm)?),
+        app: Some(app_id_from_name(&process.name)?),
         window_class: about.lines().find_map(parse_window_class),
         idle: false,
         utc_offset_min,
     })
 }
 
-/// What `front`, from a session of `account`, says about the foreground. `None` if the session cannot tell, or its
+/// Whether a session shows the sign-in screen, where nobody is signed in. Only root can start a session of an account
+/// that is not one of a person.
+fn is_sign_in_screen(class: Option<&str>, account: u32) -> bool {
+    class == Some("greeter") && !is_account_of_a_person(account)
+}
+
+/// What `report`, from a session of `account`, says about the foreground. `None` if the session cannot tell, or its
 /// process is not one of `account`, or has ended.
 fn sample_of_session(
-    proc: &Path,
     account: u32,
-    front: &SessionFront,
+    report: &Arrived,
     utc_offset_min: i32,
 ) -> Option<ForegroundSample> {
     let nobody = |idle| ForegroundSample {
@@ -193,34 +231,21 @@ fn sample_of_session(
         idle,
         utc_offset_min,
     };
-    let (pid, class) = match front {
-        SessionFront::Window { pid, class } => (pid, class),
+    let class = match &report.front {
+        SessionFront::Window { class, .. } => class,
         SessionFront::Nothing => return Some(nobody(false)),
         SessionFront::Idle => return Some(nobody(true)),
         SessionFront::Unknown => return None,
     };
-    let process = proc.join(pid.to_string());
-    if owner_of(&process)? != account {
+    let process = report.process.as_ref()?;
+    if process.account != account || process.has_ended() {
         return None;
     }
-    let comm = std::fs::read_to_string(process.join("comm")).ok()?;
     Some(ForegroundSample {
-        app: Some(app_id_from_name(&comm)?),
+        app: Some(app_id_from_name(&process.name)?),
         window_class: class.as_deref().and_then(app_id_from_name),
         ..nobody(false)
     })
-}
-
-/// The account that `path` belongs to.
-#[cfg(unix)]
-fn owner_of(path: &Path) -> Option<u32> {
-    use std::os::unix::fs::MetadataExt;
-    Some(std::fs::metadata(path).ok()?.uid())
-}
-
-#[cfg(not(unix))]
-const fn owner_of(_path: &Path) -> Option<u32> {
-    None
 }
 
 /// Minutes that local time is ahead of UTC, or `None` if that cannot be known. This runs a command and blocks.
@@ -230,10 +255,15 @@ pub fn local_utc_offset() -> Option<i32> {
 }
 
 #[cfg(target_os = "linux")]
-use crate::x_idle::time_since_input;
+use crate::x_server::{time_since_input, window_owner};
 
 #[cfg(not(target_os = "linux"))]
 const fn time_since_input(_display: &str) -> Option<Duration> {
+    None
+}
+
+#[cfg(not(target_os = "linux"))]
+const fn window_owner(_display: &str, _window: &str) -> Option<u32> {
     None
 }
 
@@ -387,17 +417,20 @@ mod tests {
         assert_eq!(latest(1000, "29", 31), None, "one account fills no memory");
     }
 
-    #[cfg(unix)]
+    #[cfg(target_os = "linux")]
     #[test]
-    fn the_name_of_the_process_in_front_is_looked_up() {
-        let proc = tempfile::tempdir().expect("tempdir");
-        let account = owner_of(proc.path()).expect("owner");
-        std::fs::create_dir(proc.path().join("42")).expect("process");
-        std::fs::write(proc.path().join("42/comm"), "electron\n").expect("comm");
-        let sample = |account, front| sample_of_session(proc.path(), account, &front, 60);
-        let window = |pid, class: Option<&str>| SessionFront::Window {
-            pid,
-            class: class.map(str::to_owned),
+    fn the_process_in_front_is_the_one_that_ran_when_the_report_arrived() {
+        use std::os::unix::fs::MetadataExt as _;
+
+        let account = std::fs::metadata("/proc/self").expect("self").uid();
+        let reports = SessionReports::default();
+        let note = |front| {
+            let session = "1".to_owned();
+            reports.note(account, SessionReport { session, front }, Instant::now());
+        };
+        let sample = |of| {
+            let report = reports.arrived(account, "1", Instant::now());
+            sample_of_session(of, &report.expect("a report"), 60)
         };
         let expected = |app: Option<&str>, class: Option<&str>, idle| {
             Some(ForegroundSample {
@@ -407,25 +440,43 @@ mod tests {
                 utc_offset_min: 60,
             })
         };
-        assert_eq!(
-            sample(account, window(42, Some("Signal"))),
-            expected(Some("electron"), Some("Signal"), false)
-        );
-        assert_eq!(
-            sample(account, window(42, None)),
-            expected(Some("electron"), None, false)
-        );
-        assert_eq!(
-            sample(account, SessionFront::Nothing),
-            expected(None, None, false)
-        );
-        assert_eq!(
-            sample(account, SessionFront::Idle),
-            expected(None, None, true)
-        );
-        assert_eq!(sample(account, SessionFront::Unknown), None);
-        assert_eq!(sample(account, window(43, None)), None, "it has ended");
-        assert_eq!(sample(account + 1, window(42, None)), None);
+        let mut child = Command::new("sleep").arg("60").spawn().expect("sleep");
+        let pid = child.id();
+        // `spawn` can return a moment before the kernel gives the process its new name.
+        while std::fs::read_to_string(format!("/proc/{pid}/comm")).expect("name") != "sleep\n" {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        for class in [Some("Signal"), None] {
+            note(SessionFront::Window {
+                pid,
+                class: class.map(str::to_owned),
+            });
+            assert_eq!(sample(account), expected(Some("sleep"), class, false));
+        }
+        assert_eq!(sample(account + 1), None, "of another account");
+
+        // Whatever has the number from here on is not what was in front.
+        child.kill().expect("our own process");
+        child.wait().expect("it ends");
+        assert_eq!(sample(account), None, "it has ended");
+        note(SessionFront::Window { pid, class: None });
+        assert_eq!(sample(account), None, "it had ended before");
+
+        note(SessionFront::Nothing);
+        assert_eq!(sample(account), expected(None, None, false));
+        note(SessionFront::Idle);
+        assert_eq!(sample(account), expected(None, None, true));
+        note(SessionFront::Unknown);
+        assert_eq!(sample(account), None);
+    }
+
+    #[test]
+    fn nobody_is_signed_in_at_the_sign_in_screen() {
+        assert!(is_sign_in_screen(Some("greeter"), 120));
+        assert!(is_sign_in_screen(Some("greeter"), 60_578));
+        assert!(!is_sign_in_screen(Some("greeter"), 1000), "a person");
+        assert!(!is_sign_in_screen(Some("user"), 120));
+        assert!(!is_sign_in_screen(None, 120));
     }
 
     #[test]

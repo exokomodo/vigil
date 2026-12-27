@@ -5,7 +5,7 @@
 //! finds something else.
 
 use vigil_core::usage_collect::categorize_app;
-use vigil_core::{AppId, PolicyEvaluator};
+use vigil_core::{AppId, Decision, PolicyEvaluator};
 
 use crate::app_limits::{AppLimitTracker, Moment};
 use crate::usage::ForegroundSample;
@@ -49,7 +49,8 @@ pub fn session_actions(open: &[AppId], sample: Option<&ForegroundSample>) -> Vec
 
 /// Bring the sessions in `tracker` up to date with `sample`, taken `at` a moment `elapsed_secs` after the
 /// one before. As in usage reports, that time belongs to the app that `sample` found. `single_use_grant`
-/// is asked as [`AppLimitTracker::launch`] describes.
+/// is asked as [`AppLimitTracker::launch`] describes. Returns what now denies an app that was running before, for the
+/// caller to report.
 pub fn follow(
     tracker: &mut AppLimitTracker,
     evaluator: &PolicyEvaluator,
@@ -57,7 +58,8 @@ pub fn follow(
     sample: Option<&ForegroundSample>,
     elapsed_secs: u64,
     at: Moment,
-) {
+) -> Vec<Decision> {
+    let mut denied = Vec::new();
     for action in session_actions(&tracker.open_apps(), sample) {
         match action {
             SessionAction::End(app) => tracker.end_where_counted(&app),
@@ -72,10 +74,12 @@ pub fn follow(
             }
             SessionAction::Continue(app) => {
                 tracker.add_time(&app, elapsed_secs, at);
-                tracker.recheck(evaluator, &mut single_use_grant, at);
+                let stopped = tracker.recheck(evaluator, &mut single_use_grant, at);
+                denied.extend(stopped.into_iter().map(|(_, decision)| decision));
             }
         }
     }
+    denied
 }
 
 #[cfg(test)]

@@ -69,6 +69,7 @@ const LIMIT_PROBLEMS = {
     no_answer: "The part of Vigil that enforces them did not answer.",
     refused: "The part of Vigil that enforces them refused.",
     still_running: "An app went on running after its limit.",
+    foreground_unknown: "The device cannot tell which app is in front.",
 };
 const ACTING_ROLES = new Set(["primary", "backup", "quorum_cosigner"]);
 const ROLE_LABELS = {

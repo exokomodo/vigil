@@ -141,6 +141,7 @@ second_token=$(curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: applicat
 vigilctl init-policy --profile standard --user-id "${user}" --out policy.toml >/dev/null
 sed -i '/^\[domains\]/,/^\[/ s/^deny = \[\]/deny = ["denied.test", "*.denied.test"]/' policy.toml
 grep -q 'denied.test' policy.toml || fail "the policy template changed, so this script has to"
+printf '\n[[apps.limits]]\nid = "games"\napps = ["quiet-game"]\ndaily_budget_minutes = 30\nmode = "strict"\n' >>policy.toml
 vigilctl sign-policy --policy policy.toml --key moderator.key --out policy.json >/dev/null
 [[ $(api mod/policies -d @policy.json | jq .policy.version) == 1 ]] || fail "the policy was not stored"
 ok "the server stored policy version 1"
@@ -156,7 +157,7 @@ start_daemon() {
     --bounding-set -all,+net_admin,+net_bind_service \
     vigil-daemon run --server-url "${server}" --moderator-pk "$(cat moderator.pub)" --heartbeat-secs 2 \
     --release-holders "$(cat second.pub)" --dns-bind "${proxy}" --upstream-dns "${upstream}:53" --state-dir "${work}/state" \
-    --usage-account nobody --usage-socket "${work}/run/usage.sock" >>daemon.log 2>&1 &
+    --usage-account nobody --usage-socket "${work}/run/usage.sock" --closer-socket "${work}/run/closer.sock" >>daemon.log 2>&1 &
   daemon=$!
 }
 device() { api mod/devices | jq -r ".[0].$1"; }
@@ -203,6 +204,10 @@ printf '   on this machine: %s\n' "$(browsers)"
 step "Report the denied categories that nothing blocks"
 categories() { api mod/dashboard | jq -e '.category_coverage[0].report | .list == "not_named" and (.not_blocked | index("adult"))'; }
 wait_for "the device says that no list blocks them" 40 categories
+
+step "Report that a strict limit is not enforced"
+limits() { api mod/dashboard | jq -e '.limit_enforcement[0].report == {policy_version: 1, problem: "helper_missing"}'; }
+wait_for "the device says that nothing can close an app" 40 limits
 
 step "Deliver a category list through the server"
 echo 'listed.test' >adult.txt

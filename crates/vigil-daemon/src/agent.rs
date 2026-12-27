@@ -23,13 +23,14 @@ use vigil_core::{
     AppCategory, AppId, AppsConfig, BrowserProblem, CategoryReport, Challenge, ClockHealth,
     ContentAnalysisState, CryptoError, Decision, DecisionReason, DeviceClock, DeviceKeypair,
     EnrollmentAnswer, EnrollmentError, EnrollmentRequest, GrantRefusal, GrantUses, HealthFlags,
-    HeartbeatPayload, HeartbeatResponse, JournalRecord, ModeratorPublicKey, OfflineAction,
-    OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator, PolicyTarget,
-    PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey, SignedEnvelope,
-    TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity, UnlockGrant,
-    UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant, check_release_holders,
-    device_short_id, heartbeat_may_be_recorded, records_use, sign_device_request, sign_heartbeat,
-    verify_policy, verify_policy_with_unlisted_sites, verify_server_time,
+    HeartbeatPayload, HeartbeatResponse, JournalRecord, LimitProblemReason, ModeratorPublicKey,
+    OfflineAction, OfflineError, OfflineSecret, OfflineVerifier, PolicyBundle, PolicyEvaluator,
+    PolicyTarget, PolicyVersionGuard, ProtectionTier, ReleaseKeyHolders, ServerPublicKey,
+    SignedEnvelope, TamperEventKind, TelemetryCounters, TelemetryEvent, TelemetrySeverity,
+    UnlockGrant, UsageAggregator, UsageReport, VerifiedPolicy, check_device_grant,
+    check_release_holders, device_short_id, heartbeat_may_be_recorded, records_use,
+    sign_device_request, sign_heartbeat, verify_policy, verify_policy_with_unlisted_sites,
+    verify_server_time,
 };
 
 use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
@@ -46,6 +47,7 @@ use crate::firewall::{FirewallBackend, FirewallError, FirewallWatchdog, Nftables
 use crate::grant_ledger::GrantLedger;
 use crate::health::people_lack_root;
 use crate::journal::{Journal, MAX_JOURNAL_BYTES};
+use crate::limit_watch::{LimitWatch, has_strict_rules, limit_that_denied};
 use crate::outbox::{Batch, Outbox};
 use crate::state::{DaemonState, StateError, StateStore};
 use crate::usage::{ForegroundSample, USAGE_SAMPLE_INTERVAL};
@@ -386,6 +388,10 @@ pub struct DaemonAgent {
     categories_reported: Option<CategoryReport>,
     /// Whether the server's last answer said that it reads reports about categories.
     server_reads_categories: bool,
+    /// Whether strict limits can be enforced, and what was reported about it.
+    limit_watch: LimitWatch,
+    /// Whether the server's last answer said that it reads reports about that.
+    server_reads_limits: bool,
     /// What happened that the server has not acknowledged, signed and chained. `None` without a state
     /// directory, or if the journal there could not be opened.
     journal: Option<Journal>,
@@ -514,6 +520,8 @@ impl DaemonAgent {
         agent.browsers_reported = state.browsers_reported;
         agent.extension_reported = state.extension_reported;
         agent.categories_reported = state.categories_reported;
+        agent.limit_watch = state.limit_watch;
+        agent.limit_watch.start(agent.usage_sampled_at);
         agent.released = released;
         if released {
             return Ok(agent);
@@ -678,6 +686,8 @@ impl DaemonAgent {
         upstream_resolver: Arc<dyn UpstreamResolver>,
     ) -> Self {
         let trusted_now = clock.high_water_unix_ts();
+        let mut limit_watch = LimitWatch::default();
+        limit_watch.start(monotonic_now_secs);
         let mut dns_proxy = DnsProxy::new(
             default_placeholder_policy(&identity.device_id),
             ClockHealth::Verified { trusted_now },
@@ -749,6 +759,8 @@ impl DaemonAgent {
             server_reads_browsers: false,
             categories_reported: None,
             server_reads_categories: false,
+            limit_watch,
+            server_reads_limits: false,
             journal: None,
         }
     }
@@ -928,6 +940,7 @@ impl DaemonAgent {
         state
             .categories_reported
             .clone_from(&self.categories_reported);
+        state.limit_watch.clone_from(&self.limit_watch);
         state.released = self.released;
         state.stopped_cleanly = stopped_cleanly;
         state.saved_at = SystemTime::now()
@@ -1002,6 +1015,56 @@ impl DaemonAgent {
         true
     }
 
+    /// The strict rules of the policy in force are what the reports about limits are about. Returns whether there are
+    /// any.
+    fn follow_limits(&mut self) -> bool {
+        let policy = self.active_policy.as_ref();
+        let Some(policy) = policy.filter(|_| !self.released && !self.unenrolled) else {
+            return false;
+        };
+        self.limit_watch.follow_policy(policy.policy_version);
+        has_strict_rules(policy)
+    }
+
+    /// Whether it is time to ask the helper that ends programs whether it works. [`Self::note_closer_test`] takes the
+    /// answer.
+    pub fn is_closer_test_due(&mut self) -> bool {
+        self.follow_limits() && self.limit_watch.is_test_due()
+    }
+
+    /// Note what the helper answered.
+    pub fn note_closer_test(&mut self, result: Result<(), LimitProblemReason>) {
+        self.limit_watch.note_test(result);
+    }
+
+    /// Queue a report about each problem that keeps a strict limit from being enforced, once for each policy. Returns
+    /// whether that queued an event.
+    ///
+    /// The first report waits until the server says that it reads these reports.
+    fn report_limits(&mut self) -> bool {
+        let too_early = !self.limit_watch.has_reported() && !self.server_reads_limits;
+        if !self.follow_limits() || too_early {
+            return false;
+        }
+        let reports = self.limit_watch.take_reports();
+        for report in &reports {
+            tracing::warn!(
+                limit_id = report.limit_id.as_deref(),
+                problem = ?report.problem,
+                "a strict limit is not enforced"
+            );
+            let kind = report.kind();
+            self.pending_events.push(TelemetryEvent {
+                event_id: format!("evt_{}", Uuid::new_v4().simple()),
+                ts: self.clock.high_water_unix_ts(),
+                severity: kind.report_rule().min_severity,
+                kind,
+                metadata: serde_json::json!(report),
+            });
+        }
+        !reports.is_empty()
+    }
+
     /// Save what happened since the last heartbeat, so that a sudden end loses little of it. A list that was
     /// missing is looked for again.
     pub fn checkpoint(&mut self) {
@@ -1009,8 +1072,8 @@ impl DaemonAgent {
             tracing::error!(error = %err, "could not apply the policy that waited for its lists");
         }
         let list_reported = self.recheck_lists();
-        let categories_reported = self.report_categories();
-        if self.collect_telemetry() || self.usage_unsaved || list_reported || categories_reported {
+        let reported = self.report_categories() | self.report_limits();
+        if self.collect_telemetry() || self.usage_unsaved || list_reported || reported {
             self.usage_unsaved = false;
             self.save(false);
         }
@@ -1045,6 +1108,8 @@ impl DaemonAgent {
         let passed = monotonic_secs.saturating_sub(self.usage_sampled_at);
         let elapsed = passed.min(2 * USAGE_SAMPLE_INTERVAL.as_secs());
         self.usage_sampled_at = monotonic_secs;
+        self.limit_watch
+            .note_foreground(sample.is_some(), monotonic_secs);
         if passed > elapsed {
             // The clock stands still while the computer sleeps, so the daemon was held up.
             let held_up = u32::try_from(passed - elapsed).unwrap_or(u32::MAX);
@@ -1211,7 +1276,7 @@ impl DaemonAgent {
         };
         let (evaluator, single_use) = self.app_evaluators();
         let ledger = self.dns_proxy.grant_ledger();
-        app_sessions::follow(
+        let denied = app_sessions::follow(
             &mut self.app_limits,
             &evaluator,
             |app| first_permitted(&single_use, ledger, app, at),
@@ -1219,6 +1284,9 @@ impl DaemonAgent {
             elapsed_secs,
             at,
         );
+        self.follow_limits();
+        self.limit_watch
+            .note_denied(denied.iter().filter_map(limit_that_denied));
     }
 
     /// Tell the app limits about `elapsed_secs` on websites for `browsing` in `browser`, as [`Self::follow_foreground`]
@@ -1764,6 +1832,7 @@ impl DaemonAgent {
         self.server_reads_extension = answer.reads_extension_reports;
         self.server_reads_versions = Some(answer.reads_browser_versions);
         self.server_reads_categories = answer.reads_category_reports;
+        self.server_reads_limits = answer.reads_limit_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.
         self.server_usage_version = answer.usage_schema_version.unwrap_or(0);

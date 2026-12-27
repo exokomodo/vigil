@@ -109,7 +109,7 @@ These points differ:
 ### By hand
 
 The unit expects the program at `/usr/local/bin/vigil-daemon`, and the helper that can end programs at
-`/usr/local/libexec/vigil-closer`. Nothing uses the helper yet, so you can leave it and its two units out. Create the service account and its state directory.
+`/usr/local/libexec/vigil-closer`. The helper closes no app yet. Without it and its two units, the console says for a policy with strict limits that a part of Vigil is missing. Create the service account and its state directory.
 `vigil-daemon`'s `nftables` table (`inet vigil`) exempts only the `_vigil` UID from direct outbound DNS/DoT blocks so the daemon can forward allowed queries to its configured upstream resolver and send signed heartbeats to `vigil-server`.
 
 ```sh

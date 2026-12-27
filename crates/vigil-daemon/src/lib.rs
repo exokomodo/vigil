@@ -36,6 +36,8 @@ pub mod app_sessions;
 pub mod browser_link;
 pub mod browsers;
 pub mod category_list;
+#[cfg(unix)]
+pub mod closer_link;
 #[cfg(target_os = "linux")]
 pub mod desktop_front;
 pub mod dns_proxy;
@@ -44,7 +46,13 @@ pub mod extension_watch;
 pub mod firewall;
 pub mod grant_ledger;
 pub mod health;
+#[cfg(target_os = "linux")]
+pub mod held_process;
+#[cfg(not(target_os = "linux"))]
+#[path = "held_process_elsewhere.rs"]
+pub mod held_process;
 pub mod journal;
+pub mod limit_watch;
 pub mod macos;
 pub mod outbox;
 #[cfg(target_os = "linux")]
@@ -63,7 +71,7 @@ pub mod usage_today;
 pub mod wayland;
 pub mod windows;
 #[cfg(target_os = "linux")]
-mod x_idle;
+mod x_server;
 
 pub use agent::{
     DaemonAgent, DaemonError, EnrollOptions, HeartbeatTickReport, heartbeat_interval, retry_delay,

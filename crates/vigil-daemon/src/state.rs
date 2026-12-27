@@ -15,6 +15,7 @@ use vigil_core::{
 
 use crate::app_limits::AppLimitTracker;
 use crate::journal::{JOURNAL_FILE, Journal};
+use crate::limit_watch::LimitWatch;
 use crate::outbox::Outbox;
 use crate::usage_today::UsageDay;
 
@@ -171,6 +172,9 @@ pub struct DaemonState {
     /// What was last reported about the denied categories. `None` before the first report.
     #[serde(default)]
     pub categories_reported: Option<CategoryReport>,
+    /// Whether strict limits can be enforced, and what was last reported about it.
+    #[serde(default)]
+    pub limit_watch: LimitWatch,
     /// Whether a verified release ended enforcement. Only the final report is still to be sent.
     pub released: bool,
     /// Whether the daemon was asked to stop and saved this on its way out.
@@ -216,6 +220,7 @@ impl DaemonState {
             browsers_reported: None,
             extension_reported: None,
             categories_reported: None,
+            limit_watch: LimitWatch::default(),
             released: false,
             stopped_cleanly: false,
             saved_at: 0,

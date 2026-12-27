@@ -322,6 +322,8 @@ for (const [name, readable] of Object.entries({ dist, source })) {
     const measured = html({ ...enforced, problem: "helper_missing" });
     assert.match(measured, /badge-warn">Only measured<.*not installed/);
     assert.doesNotMatch(measured, /Limit:/);
+    const unknownFront = html({ ...enforced, problem: "foreground_unknown" });
+    assert.match(unknownFront, /badge-warn">Only measured<.*cannot tell which app is in front/);
     const named = html({ ...enforced, limit_id: "<img src=x>", problem: "<b>new" });
     assert.match(named, /Only measured<.*&lt;b&gt;new.*Limit: <strong>&lt;img/);
     assert.doesNotMatch(named, /<img|<b>/);
