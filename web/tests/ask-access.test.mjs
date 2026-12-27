@@ -192,7 +192,7 @@ test("the user sees what was approved when it is not what they asked for", () =>
     [site, domain("notexample.com")],
     ["pause_filtering", domain("example.com")],
   ]) {
-    assert.match(show(asked, scope), /something else than you asked for: <strong>Allow /, asked);
+    assert.match(show(asked, scope), /something other than what you asked for: <strong>Allow /, asked);
   }
   assert.match(show("mystery", domain("example.com")), /cannot tell whether this is what you asked for[^]*Allow example\.com/);
   assert.match(show(site, null), /unknown what your ally approved/);

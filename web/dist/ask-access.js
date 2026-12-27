@@ -37,7 +37,7 @@ function statusBadgeHtml(status) {
 }
 const APPROVED_SCOPE = {
     less: "Your ally approved less than you asked for:",
-    other: "Your ally approved something else than you asked for:",
+    other: "Your ally approved something other than what you asked for:",
     unread: "Vigil cannot tell whether this is what you asked for. Your ally approved:",
 };
 // The row says what was asked for, so whatever differs from that has to be said.
