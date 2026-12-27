@@ -96,6 +96,11 @@ build/arch: ## Package the same for Arch Linux in target/arch (Linux with makepk
 	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
 	scripts/build-arch.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/arch
 
+.PHONY: build/rpm
+build/rpm: ## Package the same for Fedora in target/rpm (Linux with rpmbuild only)
+	$(CARGO) build -p vigil-daemon -p vigil-cli $(CARGO_FLAGS)
+	scripts/build-rpm.bash "$${CARGO_TARGET_DIR:-target}/$(PROFILE)" target/rpm
+
 .PHONY: build/licenses
 build/licenses: ## Write the licence texts of the packages compiled into the programs (needs Node.js)
 	node scripts/third-party-licenses.mjs --output "$${CARGO_TARGET_DIR:-target}/THIRD-PARTY-LICENSES.txt"
@@ -248,6 +253,13 @@ test/arch: build/arch ## Install, upgrade and remove the Arch Linux package in a
 	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
 	newest="$$(ls -t target/arch/*.pkg.tar.zst | sed -n 1p)"
 	$(SUDO) scripts/test-arch.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
+
+# The same goes for this one.
+.PHONY: test/rpm
+test/rpm: build/rpm ## Install, upgrade and remove the .rpm in a container of Fedora (Linux with podman and rpmbuild only)
+	$(CARGO) build -p vigil-server $(CARGO_FLAGS)
+	newest="$$(ls -t target/rpm/*.rpm | sed -n 1p)"
+	$(SUDO) scripts/test-rpm.bash "$$newest" "$${CARGO_TARGET_DIR:-target}/$(PROFILE)"
 
 ##@ Dependencies
 

@@ -58,7 +58,7 @@ const LEFTOVERS: [(&str, &str); 7] = [
     ),
     (
         "/usr/share/polkit-1/rules.d/50-vigil-lockdown.rules",
-        "part of the package, and limits who may manage services until it is gone; run: apt purge vigil-daemon, or on Arch Linux: pacman -R vigil-daemon",
+        "part of the package, and limits who may manage services until it is gone; run: apt purge vigil-daemon, on Fedora: dnf remove vigil-daemon, or on Arch Linux: pacman -R vigil-daemon",
     ),
     (
         "/etc/vigil/daemon.env",

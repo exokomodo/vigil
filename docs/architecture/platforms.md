@@ -19,7 +19,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
 
 | Platform | Built | Tested | Not covered |
 | --- | --- | --- | --- |
-| Linux | Workspace, release binaries, Debian and Arch Linux packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser |
+| Linux | Workspace, release binaries, Debian, Arch Linux and Fedora packages | All Rust tests, the server, daemon and `vigilctl` together with real `nftables` rules, and the packages in containers: installing, enrolling, upgrading, releasing and removing | The browser policies in a browser, SELinux |
 | macOS | Release binaries, Swift package | All Rust tests, a few Swift helpers | Most Swift code, a loaded network extension |
 | Windows | Release binaries | All Rust tests | Real filters, a running service |
 | Android | Debug app, with `libvigil_ffi.so` for three ABIs | Enrollment, heartbeats, time in apps, policy sync, grants, the decisions, DNS lookups and TCP connections to servers on the computer, the stored state and the event queue, on a computer: the real `vigil-ffi`, and stand-ins for Android and the server | Release build, lint, any device or emulator, the Keystore, alarms, Device Owner, the VPN service, Android's own events about apps |
@@ -32,6 +32,8 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   replaces the Firefox policies of earlier versions and no others.
 - `make test/arch` runs the same checks with the Arch Linux package in a container of Arch Linux, and also checks what
   `pacman` does with files that somebody changed.
+- `make test/rpm` does that with the Fedora package in a container of Fedora. A container does not enforce
+  [SELinux](#selinux), so this cannot notice that SELinux refuses something.
 - `make test/deb/server` runs the package of the server in a container: installing, a daily backup, upgrades, one of them
   without room for a backup, a database of release 0.2.0, removing and purging.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
@@ -708,6 +710,22 @@ The [Debian package](../linux-hardening.md#with-the-debian-package) installs thi
 `/usr/bin/vigil-daemon`. Its maintainer scripts are in `crates/vigil-daemon/deb/`.
 The [Arch Linux package](../linux-hardening.md#with-the-arch-linux-package) has the same files. Its install script
 contains those maintainer scripts, and the rest of it is in `crates/vigil-daemon/arch/`.
+The [Fedora package](../linux-hardening.md#with-the-fedora-package) has the same files and contains the same scripts.
+Its spec is in `crates/vigil-daemon/rpm/`.
+
+#### SELinux
+
+Vigil has no SELinux policy of its own, and does not change SELinux. Under Fedora's `targeted` policy, systemd starts the
+daemon and `vigil-closer` as `unconfined_service_t`, which that policy does not restrict. The limits on them are those of
+their units. SELinux therefore adds no protection to Vigil either.
+
+On 2026-12-27 the checks of `make test/rpm` passed in a virtual machine with Fedora 45 (`selinux-policy-targeted` 45.35)
+that enforced SELinux, and the audit log had no refusal. With `systemd-resolved`, NetworkManager and `firewalld` running,
+the [steps for the resolver](../linux-hardening.md#system-resolver) sent the lookups of all programs through the daemon,
+the firewall table was still there after `firewalld` had reloaded and restarted, and a release put the link of
+`systemd-resolved` back. Not tried: accounts that SELinux confines, such as `staff_u` and `user_u`, the `mls` policy, a
+system without the `unconfined` module, a desktop session, other versions of Fedora, and its Atomic desktops such as
+Silverblue.
 
 **Known limits today.**
 
@@ -1187,8 +1205,8 @@ reimplements `verify_grant`, `verify_policy_with_unlisted_sites` and `verify_ser
 `vigil-daemon print-templates` prints a policy for each browser. The Chromium browsers share one base in
 `crates/vigil-daemon/templates/`, and `CHROMIUM_BROWSERS` in `templates.rs` holds what differs. The base turns off
 DNS over HTTPS, the built-in DNS client, proxies, and private and guest windows, and turns on SafeSearch for Google and the
-restricted mode of YouTube. The Debian
-and Arch Linux packages install the files. They do not install the extension (#202).
+restricted mode of YouTube. The Debian,
+Arch Linux and Fedora packages install the files. They do not install the extension (#202).
 
 The files say nothing about the search engine of the address bar unless `--search-engine duckduckgo` or
 `--search-engine google` is given. Chromium 159 then used that engine and let no other be chosen. Firefox 162

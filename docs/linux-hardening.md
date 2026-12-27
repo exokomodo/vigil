@@ -106,6 +106,41 @@ These points differ:
   both when you do not need them.
 - **Licences** are in `/usr/share/licenses/vigil-daemon`.
 
+### With the Fedora package
+
+There is no download. Build it on a computer that runs Fedora, with Rust, Node.js, `gcc`, `make` and `rpm-build`:
+
+```sh
+make build/rpm
+sudo dnf install ./target/rpm/vigil-daemon-<version>-1.x86_64.rpm
+sudoedit /etc/vigil/daemon.env
+sudo systemctl enable --now vigil-daemon.service
+```
+
+The package is not signed, so `dnf` says that it skipped a check, and `rpm --install` refuses it. It installs the same
+files as [the Debian package](#with-the-debian-package) and keeps the same promises: it neither enrolls nor starts
+anything by itself, an upgrade restarts the daemon, and removing it does not release the device. These points differ:
+
+- **SELinux** stays on. Vigil needs no setting, no exception and no policy for it.
+  [What was tried](./architecture/platforms.md#selinux) was a system with Fedora's own policy.
+- **`systemd-resolved`** answers the lookups of most programs on Fedora. Follow the [steps for the resolver](#system-resolver)
+  as they are, with `chattr +i`, or NetworkManager can write the file again. `systemd-resolved` then asks the daemon. It
+  still lists the DNS server of the network in `resolvectl dns`, but the firewall rules reject what it sends there.
+  Between the start of the daemon and these steps, no name can be looked up.
+- **Policies of the Chromium browsers on an upgrade.** `dnf` does not ask. It replaces a file that nobody changed. A
+  changed one stays, and the new one is put beside it as `vigil.json.rpmnew`. Chromium reads every file in that
+  directory, and takes a setting that both have from the `.rpmnew` file. So merge the two and delete the second. A
+  policy that you deleted comes back, except after a release.
+- **Removing.** There is no `purge`. As long as the device is not released, `sudo dnf remove vigil-daemon` keeps it, its
+  settings and all browser policies. After a release, or before anything was enrolled, it does what `apt purge` does. A
+  changed policy of a Chromium browser then stays as `vigil.json.rpmsave`, which Chromium still reads. Settings that you
+  filled in before any enrollment stay as `/etc/vigil/daemon.env.rpmsave`, which can hold an enrollment token. Delete
+  both when you do not need them. `dnf` says `remove failed: No such file or directory` for policies that are already
+  gone or that it has to leave. That is harmless.
+- **`rpm --verify vigil-daemon`** does not check the settings and the policies of the Firefox browsers, because they do
+  not belong to the package. After a release it lists the browser policies as missing.
+- **Licences** are in `/usr/share/licenses/vigil-daemon`.
+
 ### By hand
 
 The unit expects the program at `/usr/local/bin/vigil-daemon`, and the helper that can end programs at
@@ -544,7 +579,7 @@ Execute every check below from the **non-`sudo` daily user** account:
 | Files of the browser extension | Removed for every browser. The extension itself stays, so remove it in the browser |
 | `/etc/polkit-1/rules.d/50-vigil-lockdown.rules` | Removed, also one that an earlier version installed |
 | The socket of `vigil-closer` | Stopped with the daemon |
-| The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Arch Linux, `sudo pacman -R vigil-daemon` does that |
+| The service, the programs, `/etc/vigil/daemon.env`, a copied category list, and the packaged Polkit rule | They stay, and the output says how to remove them. `sudo apt purge vigil-daemon` removes all of them but the list. On Fedora, `sudo dnf remove vigil-daemon` does that, and on Arch Linux `sudo pacman -R vigil-daemon` |
 | The `_vigil` account, empty directories, `nftables.service`, and the group changes of [section 1](#1-threat-posture--account-separation-mandatory-for-tier-2) | They stay. Vigil does not mention them |
 
 What users set up in their own accounts stays too: the ring in the desktop bar, the start of `report-foreground`, and the GNOME extension that is turned on. They do nothing without the daemon.
@@ -560,4 +595,4 @@ The record is in `/var/log/vigil-releases.jsonl`, which only `root` can read: th
 
 **Installed by hand with an older version?** Print the unit [again](#3-install-the-systemd-unit-and-polkit-lockdown) and run `sudo systemctl daemon-reload`, or run the second command above yourself after the release. A device that was released before this version has no signed release to check, so its settings have to be changed back by hand.
 
-**To enroll the computer again**, purge the package (on Arch Linux, remove it) and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away.
+**To enroll the computer again**, purge the package (on Fedora and Arch Linux, remove it) and install it again, or repeat sections 2 to 4 by hand. Otherwise the browser policies stay away.

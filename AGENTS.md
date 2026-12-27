@@ -98,6 +98,8 @@ these matter day to day.
 | `make test/deb/server` | Builds that package, then installs, upgrades, removes and purges it in a container. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
 | `make build/arch` | The same as a package for Arch Linux, in `target/arch/`. Needs `makepkg` and Node.js |
 | `make test/arch` | Builds that package and tests it in the same way. Needs `podman`, with or without root, and a network to build the container. Not part of `make test` |
+| `make build/rpm` | The same as a package for Fedora, in `target/rpm/`. Needs `rpmbuild` and Node.js |
+| `make test/rpm` | Builds that package and tests it in the same way, without SELinux. Needs `podman`, with or without root, `rpmbuild`, and a network to build the container. Not part of `make test` |
 | `make generate` | Recompiles `web/dist/*.js` and `browser-ext/dist/` |
 | `make build` | Console, extension, then the crates in release mode (`PROFILE=debug` for a debug build) |
 | `make demo` | A seeded server on loopback; prints how to sign in (`SERVER_PORT=8080`) |
@@ -145,6 +147,7 @@ Do not skip a hook with `--no-verify`. CI applies the same rules later and the f
 | Release Build | The release binaries for macOS, Linux and Windows, and the licence texts of their dependencies |
 | Debian Package | `test/deb` and `test/deb/server` |
 | Arch Linux Package | `test/arch` |
+| Fedora Package | `test/rpm` |
 | Analyze | CodeQL for Rust, TypeScript and the workflows |
 | Rust Advisories & Licences | `check/licenses` and `check/vuln/rust` |
 | npm Audit | `check/vuln/npm` |
