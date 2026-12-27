@@ -1089,6 +1089,10 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   until the page has loaded, and tells `background.ts` only that there is a label. `adult-label.ts` decides: the page is
   blocked wherever the list of explicit search words is on, which is the default. Pages of `domains_allow`, of an ally's
   exception and of the `help_sites` stay open. Nothing is reported.
+  A label that is only in the HTTP header `Rating` is not seen. Reading it would take access to the headers of every
+  request, or one more look into the browser's cache for every page, which
+  [misses some pages](https://github.com/exokomodo/vigil/issues/492). In a small sample, 1 of 20 adult front pages had
+  the label only there.
 - `daemon-link.ts` gets an ally's grants and the signed policy from the daemon, if the managed settings have the
   public keys of the ally and the server (`ally_public_key`, `server_public_key`) and the `device_id`. The browser
   starts `vigil-browser-helper` for that. `grants.ts` checks each signature, and the time that the server signed.
