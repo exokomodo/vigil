@@ -79,14 +79,25 @@ fn is_chromium_extension_id(id: &str) -> bool {
     id.len() == 32 && id.bytes().all(|byte| (b'a'..=b'p').contains(&byte))
 }
 
-/// Whether the policy in `state` blocks every site that nobody listed. No policy does not.
-fn blocks_unlisted_sites(state: &DaemonState) -> Result<bool, String> {
+/// The settings that say what the policy in `state` blocks or hides on sites that nobody listed. No policy has none.
+fn unlisted_settings(state: &DaemonState) -> Result<Vec<&'static str>, String> {
     let Some(envelope) = &state.policy else {
-        return Ok(false);
+        return Ok(Vec::new());
     };
     ModeratorPublicKey::from_base64url(&state.moderator_pk_b64)
         .and_then(|key| verify_policy_with_unlisted_sites(envelope, &key))
-        .map(|verified| verified.policy.unlisted_sites.is_some())
+        .map(|verified| {
+            let policy = verified.policy;
+            let settings = [
+                ("block_unlisted_sites", policy.unlisted_sites.is_some()),
+                (
+                    "hide_unknown_site_images",
+                    policy.safesearch.hide_unknown_site_images,
+                ),
+            ];
+            let on = settings.into_iter().filter(|(_, is_on)| *is_on);
+            on.map(|(name, _)| name).collect()
+        })
         .map_err(|e| format!("the saved policy of this device cannot be checked: {e}"))
 }
 
@@ -113,8 +124,8 @@ pub fn setup_files(
     if let Some(user_id) = &state.user_id {
         keys["user_id"] = json!(user_id);
     }
-    if blocks_unlisted_sites(state)? {
-        keys["block_unlisted_sites"] = json!(true);
+    for setting in unlisted_settings(state)? {
+        keys[setting] = json!(true);
     }
     let mut helper = json!({
         "name": HELPER_NAME,
@@ -281,6 +292,17 @@ mod tests {
         });
         state.policy = Some(sign_policy(&policy, &ally).expect("sign"));
         assert_eq!(settings(&state), Ok(json!(true)));
+
+        let hides_pictures = |state: &DaemonState| {
+            let files = setup_files(ExtensionBrowser::Firefox, None, state, HELPER);
+            files.expect("files")[0].content["data"]["hide_unknown_site_images"].clone()
+        };
+        assert_eq!(hides_pictures(&state), Value::Null);
+        policy.unlisted_sites = None;
+        policy.safesearch.hide_unknown_site_images = true;
+        state.policy = Some(sign_policy(&policy, &ally).expect("sign"));
+        assert_eq!(hides_pictures(&state), json!(true));
+        assert_eq!(settings(&state), Ok(Value::Null));
 
         let stranger = ModeratorKeypair::from_secret_bytes(&[0x22; 32]);
         state.policy = Some(sign_policy(&policy, &stranger).expect("sign"));

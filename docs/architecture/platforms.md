@@ -794,8 +794,11 @@ site of each document keeps its pictures. A document in a frame is asked about b
 - **No picture is shown before the answer.** `content.ts` marks each document as it begins, and takes the mark away only
   when the answer is that pictures stay.
 - **Hidden are** pictures, videos, canvases, pictures in SVG and pictures that the style of the page puts behind text or
-  in borders and lists (`pictures.css`). Each keeps its place, with a dashed line around it. Drawings that the page has as
-  SVG stay. The sound of a video stays too. Not every way in which a page can show a picture is covered.
+  in borders and lists (`pictures.css`), also in the shadow roots of a page (`pictures.ts`). Each keeps its place, with
+  a dashed line around it. Drawings that the page has as SVG stay. The sound of a video stays too. Not every way in which a page can show a picture is covered.
+- **A frame that a page writes itself** has no host. It follows the page around it.
+- **The managed setting `hide_unknown_site_images`** says the same as the policy, and holds before a policy has arrived.
+  Like `block_unlisted_sites`, it comes from `print-extension-setup`, and no policy turns it off.
 - **Text, links and forms work as before**, and screen readers still get the alternative text of each picture.
 - **The page says why**, in a bar at its bottom that can be closed: that the site is not on the list, that there is no
   list, or that Vigil on this computer did not answer. It says how to ask the ally for the site. A frame shows no bar.

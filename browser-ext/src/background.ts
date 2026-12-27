@@ -60,7 +60,7 @@ declare const chrome: {
       addListener(
         cb: (
           message: { type?: string; embedded?: boolean; host?: string; searches?: string[]; page?: PagePictures },
-          sender: { url?: string; frameId?: number; tab?: { id?: number; index?: number; url?: string } },
+          sender: { url?: string; origin?: string; frameId?: number; tab?: { id?: number; index?: number; url?: string } },
           sendResponse: (resp: unknown) => void,
         ) => boolean | void,
       ): void;
@@ -108,6 +108,7 @@ declare const chrome: {
     ): void;
   };
   webNavigation: {
+    getFrame(details: { tabId: number; frameId: number }): Promise<{ url: string; parentFrameId: number } | null>;
     onBeforeNavigate: NavigationEvent;
     onCommitted: NavigationEvent;
     onCreatedNavigationTarget: { addListener(cb: (details: { sourceTabId: number; tabId: number }) => void): void };
@@ -419,18 +420,18 @@ async function judgeUnknownSite(url: string, isEmbedded: boolean): Promise<Pictu
   const current = await policy;
   const daemon = linkFor(current);
   const rules = await daemon?.signedRules(true);
-  if (!current || !daemon || rules?.hide_unknown_site_images !== true) {
+  if (!current || (current.hide_unknown_site_images !== true && rules?.hide_unknown_site_images !== true)) {
     return null;
   }
   const host = URL.canParse(url) ? new URL(url).hostname : "";
-  const found = await daemon.picturesAt(host);
+  const found = (await daemon?.picturesAt(host)) ?? null;
   const staysWithoutAnswer = (): boolean =>
-    isHelpSite(host) || rules.approved_sites.some((site) => domainMatchesPattern(host, site));
+    isHelpSite(host) || (rules?.approved_sites ?? []).some((site) => domainMatchesPattern(host, site));
   if (found === "known" || found === "approved" || (found === null && staysWithoutAnswer())) {
     return null;
   }
   const isOpened = await (isEmbedded ? isAlreadyOpened(url, current, true) : isExcepted(url, current, true));
-  return isOpened ? null : describeHiddenPictures(host, found ?? "daemon_silent");
+  return isOpened ? null : describeHiddenPictures(host || "this website", found ?? "daemon_silent");
 }
 
 /** Whether an ally allows everything at `url` now. The page itself is open, so this begins no use of a grant. */
@@ -648,6 +649,19 @@ function isEmbedded(message: { embedded?: boolean }, tab: { url?: string } | und
   return message.embedded === true && pageAddress(tab?.url ?? "") !== null;
 }
 
+/** The address of the page that `sender` is a part of. It has none of its own on the web. Empty if nobody knows it. */
+async function pageAround(sender: { origin?: string; frameId?: number; tab?: { id?: number } }): Promise<string> {
+  const tabId = sender.tab?.id;
+  let frameId = sender.frameId ?? 0;
+  while (tabId !== undefined && frameId > 0) {
+    frameId = (await chrome.webNavigation.getFrame({ tabId, frameId }))?.parentFrameId ?? 0;
+    const around = await chrome.webNavigation.getFrame({ tabId, frameId });
+    if (around && pageAddress(around.url) !== null) return around.url;
+  }
+  // A window that a script of a page opened and writes.
+  return pageAddress(`${sender.origin ?? ""}/`) ?? "";
+}
+
 function tellFrame({ tabId, frameId }: NavigationDetails, message: FrameMessage): void {
   // Reading the error marks it as handled. The frame is gone when there is one.
   chrome.tabs.sendMessage(tabId, message, { frameId }, () => void chrome.runtime.lastError);
@@ -688,6 +702,11 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
           void note(sender.tab.id, sender.url ?? "");
         }
       });
+      return true;
+    case "vigil:check_inner_document":
+      void pageAround(sender)
+        .then((url) => judgeUnknownSite(url, true))
+        .then((unknownSite) => sendResponse({ unknownSite }));
       return true;
     case "vigil:check_search":
       void blockedUrlForSearch(sender.url ?? "", message.searches ?? []).then((blockedUrl) => {

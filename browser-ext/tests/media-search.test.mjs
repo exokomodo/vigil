@@ -139,7 +139,7 @@ for (const [label, mod] of [
 
 test("each switch is a managed setting, off by default, and refused with another type", () => {
   const schema = JSON.parse(fs.readFileSync(new URL("../managed_schema.json", import.meta.url), "utf8"));
-  for (const key of ["block_image_search", "block_video_search", "block_unlisted_sites"]) {
+  for (const key of ["block_image_search", "block_video_search", "block_unlisted_sites", "hide_unknown_site_images"]) {
     assert.equal(schema.properties[key].type, "boolean");
     assert.ok(!readPolicy({})[key]);
     assert.equal(readPolicy({ [key]: true })[key], true);

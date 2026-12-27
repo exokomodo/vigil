@@ -15,28 +15,6 @@ function hide() {
 function hidePictures(on) {
     root?.toggleAttribute("data-vigil-hide-pictures", on);
 }
-/** For pictures.css. An SVG document has this too. */
-const UNKNOWN_SITE = "data-vigil-unknown-site";
-/**
- * Hides the pictures of this document, also if a script of the page writes its root anew. What it returns shows them. A
- * page can make a part of itself visible while its root is hidden, and an SVG document has no such root.
- */
-function hideUnknownPictures() {
-    const observer = new MutationObserver(() => mark());
-    const mark = () => {
-        const { documentElement } = document;
-        if (!documentElement || documentElement.hasAttribute(UNKNOWN_SITE))
-            return;
-        documentElement.toggleAttribute(UNKNOWN_SITE, true);
-        observer.observe(documentElement, { attributes: true, attributeFilter: [UNKNOWN_SITE] });
-    };
-    mark();
-    observer.observe(document, { childList: true });
-    return () => {
-        observer.disconnect();
-        document.documentElement?.toggleAttribute(UNKNOWN_SITE, false);
-    };
-}
 /** Says at the bottom of the page why its pictures are hidden. The styles and scripts of the page do not reach it. */
 function showNotice({ title, text }) {
     if (!root)
@@ -122,6 +100,21 @@ function guardDocument() {
         else if (msg.type === "vigil:hide_pictures") {
             hidePictures(msg.hidePictures === true);
         }
+    });
+}
+/**
+ * Hides the pictures of a document that has no address of its own on the web, such as a frame that a script of the page
+ * writes, until the background script has said that the page around it keeps its pictures. Nothing else in it is judged.
+ */
+function guardInnerDocument() {
+    const showPictures = hideUnknownPictures();
+    chrome.runtime.sendMessage({ type: "vigil:check_inner_document" }, (resp) => {
+        if (chrome.runtime.lastError)
+            return;
+        if (resp?.unknownSite === null)
+            showPictures();
+        else if (resp?.unknownSite && window === window.top)
+            showNotice(resp.unknownSite);
     });
 }
 /** How a page says that it is for adults: https://developers.google.com/search/docs/specialty/explicit/guidelines */
@@ -508,13 +501,18 @@ function watchPictures() {
         lookSoon();
     });
 }
-guardDocument();
-guardSearches();
-if (window === window.top) {
-    if (document.readyState === "loading") {
-        document.addEventListener("DOMContentLoaded", initSafeMode);
+if (/^https?:$/.test(window.location.protocol)) {
+    guardDocument();
+    guardSearches();
+    if (window === window.top) {
+        if (document.readyState === "loading") {
+            document.addEventListener("DOMContentLoaded", initSafeMode);
+        }
+        else {
+            initSafeMode();
+        }
     }
-    else {
-        initSafeMode();
-    }
+}
+else {
+    guardInnerDocument();
 }
