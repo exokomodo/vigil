@@ -258,6 +258,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .route("/operator", get(web::operator_page))
         .route("/assets/operator.js", get(web::operator_js))
         .route("/assets/operator-status.js", get(web::operator_status_js))
+        .route("/assets/organization.js", get(web::organization_js))
         .route("/assets/request-details.js", get(web::request_details_js))
         .route("/assets/server-request.js", get(web::server_request_js))
         .route("/assets/grant-pickup.js", get(web::grant_pickup_js))
@@ -421,6 +422,7 @@ pub fn build_router(state: Arc<AppState>) -> Router {
         .merge(key_checks::routes())
         .merge(crate::backups::routes())
         .merge(crate::operators::routes())
+        .merge(crate::organizations::routes())
         .merge(release::routes())
         .merge(crate::request_page::routes())
         .layer(axum::middleware::map_response(web::with_security_headers))
@@ -506,8 +508,12 @@ async fn mod_register(
     Json(req): Json<RegisterModeratorReq>,
 ) -> Result<(StatusCode, Json<RegisterModeratorResp>), ApiError> {
     let is_first = state.db.count_moderators()? == 0;
+    // A token that is not valid gets the answer that a request without one gets.
+    let setup_token = organization_setup_token(&state, &headers)?;
     let registered_by = if is_first {
         authenticate_bootstrap(&state, &headers)?;
+        None
+    } else if setup_token.is_some() {
         None
     } else {
         Some(authenticate_moderator(&state, &headers)?)
@@ -522,8 +528,9 @@ async fn mod_register(
 
     let public_key = pubkey.to_base64url();
     // Whoever is registered by a moderator joins that moderator's organization.
-    let moderator = match &registered_by {
-        None => state.db.create_first_moderator(
+    let moderator = match (&registered_by, setup_token) {
+        (None, Some(token)) => state.db.create_moderator_with_setup_token(
+            token,
             &mod_id,
             &req.email,
             &req.display_name,
@@ -532,7 +539,16 @@ async fn mod_register(
             pubkey.key_id(),
             now,
         ),
-        Some(caller) => state.db.create_moderator_in(
+        (None, None) => state.db.create_first_moderator(
+            &mod_id,
+            &req.email,
+            &req.display_name,
+            &req.password,
+            &public_key,
+            pubkey.key_id(),
+            now,
+        ),
+        (Some(caller), _) => state.db.create_moderator_in(
             &caller.organization_id,
             &mod_id,
             &req.email,
@@ -3237,6 +3253,20 @@ fn verify_grant_record(
         revoked_at: None,
         created_at: now,
     })
+}
+
+/// The token for the first moderator of an [organization](crate::organizations), if the request has a valid one.
+fn organization_setup_token<'a>(
+    state: &AppState,
+    headers: &'a HeaderMap,
+) -> Result<Option<&'a str>, ApiError> {
+    let sent = headers.get(BOOTSTRAP_TOKEN_HEADER);
+    let Some(token) = sent.and_then(|value| value.to_str().ok()) else {
+        return Ok(None);
+    };
+    let now = state.clock.now_unix_ts();
+    let is_valid = state.db.is_organization_setup_token(token, now)?;
+    Ok(is_valid.then_some(token))
 }
 
 /// Check the one-time token that stands in for a session while no moderator exists.

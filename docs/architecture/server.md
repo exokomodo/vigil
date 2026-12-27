@@ -30,7 +30,7 @@ refuse a database that no server has used:
 | `replace-lost-keys` | [Moves the database to other keys](./trust-and-keys.md#lost-keys) |
 
 The server serves plain HTTP and needs a TLS reverse proxy for anything beyond loopback. It runs as one
-[organization](#organizations) until somebody adds another. Ctrl-C, or `SIGTERM` on Unix, stops it after
+[organization](#organizations) until an operator adds another. Ctrl-C, or `SIGTERM` on Unix, stops it after
 [the alerts under way](#delivery-and-failures) have ended.
 
 | File in `crates/vigil-server/src/` | Role |
@@ -46,7 +46,7 @@ The server serves plain HTTP and needs a TLS reverse proxy for anything beyond l
 | `bootstrap.rs` | The token that registers the first moderator |
 | `db.rs` | Schema, queries, encryption at rest, digest calculation |
 | `keys.rs` | Creates, loads and replaces the server's keys |
-| `db/organizations.rs` | [Organizations](#organizations), and the triggers that keep them apart |
+| `organizations.rs`, `db/organizations.rs` | [Organizations](#organizations): the routes that add, show and rename one, and the triggers that keep them apart |
 | `db/log_chain.rs` | The [log chain](#log-chain) and its signed checkpoints |
 | `db/gaps.rs` | Tables and queries of the gap ledger |
 | `journal.rs`, `db/journal.rs` | [Journal backfill](#journal-backfill) and the gaps it explains |
@@ -93,6 +93,7 @@ The database runs in WAL mode with foreign keys on, and every transaction takes 
 | Table | Holds |
 | --- | --- |
 | `organizations` | [Organizations](#organizations): ID and name |
+| `organization_setup_tokens` | Hashes of the tokens that register the [first moderator of an organization](#adding-an-organization), until they are used |
 | `moderators` | Accounts: email, Argon2id password hash, public signing key |
 | `moderator_sessions` | SHA-256 hashes of session tokens, with expiry |
 | `users` | Protected people |
@@ -164,12 +165,12 @@ All routes are registered in `build_router` in `api.rs`.
 | Console | `/`, `/request/{id}`, `/key-setup`, `/operator`, `/assets/*`, `/favicon.ico` | None. The page at `/request/{id}` is the same for every ID and holds nothing about a request |
 | Public | `/api/v1/health`, `/api/v1/health/ready`, `/api/v1/profiles`, `/api/v1/block-choices` | None. The health routes return [check states](#health-and-metrics) and the server key, nothing about a user |
 | Metrics | `/api/v1/metrics` | The operator's metrics token, as `Authorization: Bearer`. Off without one. See [Health and metrics](#health-and-metrics) |
-| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session |
+| Moderator sign-up | `/api/v1/mod/register` | Bootstrap token in `X-Bootstrap-Token` for the [first moderator](./trust-and-keys.md#first-moderator), then a moderator session, or in the same header the setup token of an [organization](#adding-an-organization) |
 | Moderator sign-in | `/api/v1/mod/login` | Email and password |
 | Moderator | Other `/api/v1/mod/*`, `/api/v1/enroll/start` | Moderator session, [in a header](#where-the-cookie-is-enough) except on two routes |
 | Age of the last backup | `/api/v1/mod/last-backup` | Moderator session, in a header. No assignment, because it is about the server and not about a user. See [Age of the last backup](#age-of-the-last-backup) |
 | Operator sign-in | `/api/v1/operator/login` | Name and password of an [operator account](#operator-accounts) |
-| Operator | `/api/v1/operator/status`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
+| Operator | `/api/v1/operator/status`, `/api/v1/operator/organizations`, `/api/v1/operator/logout` | Operator session, as `Authorization: Bearer` only. No other route accepts it |
 | Apple profiles | `/api/v1/mdm/profile/{device_id}`, `/api/v1/mdm/enroll-profile/{device_id}` | Moderator session, in a header |
 | Apple MDM protocol | `/api/v1/mdm/checkin`, `/api/v1/mdm/connect` | Enrollment secret in the URL, bound to one device and UDID, and `Mdm-Signature` by the identity certificate pinned to the secret. See [Apple MDM](#apple-mdm) |
 | DNS | `/dns-query`, `/dns-query/{profile_id}` | None. [Limited per source address](#query-limit) |
@@ -282,7 +283,7 @@ matches does the page show the public key, which goes into the registration requ
 
 An organization owns moderators, users, devices, policies, alert channels and audit entries. Each of those tables has
 an `organization_id`. A server starts with one organization, `org_default`, which has everything from before the
-upgrade too. No route or command creates or names one yet (#525), so a self-hosted server never shows it.
+upgrade too. It has no name until a moderator gives it one, and the console does not mention it before that.
 
 - **An assignment never crosses two organizations.** Triggers refuse it in the database, and refuse to move a
   moderator, user, device, policy or channel to another organization. A query that goes through
@@ -305,6 +306,30 @@ These are still shared by the whole server:
 - the limit on codes sent to one email address, which protects the inbox
 - [the age of the last backup](#age-of-the-last-backup), the alert when backups stop, and the operator's metrics
 - [operator accounts](#operator-accounts). Moderators of every organization see that one was created or removed
+
+#### Adding an organization
+
+An [operator](#operator-accounts) adds one at `/operator`, or with `vigilctl organization create`. Both use
+`POST /api/v1/operator/organizations` with a `display_name`. The answer has the ID and a setup token. The server stores
+only the hash of the token. Whoever has it registers as the first moderator of the organization, by sending it in
+`X-Bootstrap-Token` to `/api/v1/mod/register`. It works once, within 7 days, and a registration that fails does not use
+it up. That moderator then [registers others](#moderator-sessions). A token that was lost cannot be replaced: add another
+organization, and leave the one that nobody can join.
+
+The route refuses with 409 while the server has no moderator, because the
+[bootstrap token](./trust-and-keys.md#first-moderator) works only until there is one. No route lists organizations or
+deletes one.
+
+#### Showing and naming an organization
+
+`GET /api/v1/mod/organization` returns the `id` and `display_name` of the caller's own organization. The name is null
+for `org_default` while nobody has named it. Any moderator can change the name for all of them with `PATCH` and
+`{"display_name": …}`: 1 to 100 characters on one line. Two organizations can have the same name, so that a refusal does
+not say that there is another. The console shows the name under **Moderator Sign-In**, and `vigilctl organization show`
+and `rename` do the same from a terminal.
+
+All moderators of an organization see `ORGANIZATION_CREATED` and `ORGANIZATION_RENAMED` in the audit log. Neither has
+the name in it.
 
 `tests/organization_isolation.rs` calls every moderator route that takes an ID with one of another organization. A new
 route of that kind belongs in its list.
@@ -749,6 +774,9 @@ dropped and waiting alerts, and the [age of the last backup](#age-of-the-last-ba
   with a complete body for each moderator route.
 - **An account belongs to the whole server** and to no [organization](#organizations). It shows nothing about one, not
   even its name or how many there are, and a new field must not either.
+- **An operator can [add an organization](#adding-an-organization)**, and gets the token for its first moderator. With it
+  they could register themselves in an organization that is still empty, and in no other. The token would then not work
+  for the person it was meant for.
 - **A session lasts 12 hours** and counts only in the `Authorization` header. Signing out ends all sessions of the account.
 - **Failed sign-ins are limited** per name, like those of [moderators](#moderator-sessions).
 - **Moderators can see that an account was created or removed** (`OPERATOR_CREATED`, `OPERATOR_REMOVED`), because these

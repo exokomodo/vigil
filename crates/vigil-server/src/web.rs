@@ -35,6 +35,7 @@ const TABLE_SCROLL_JS: &str = include_str!("../../../web/dist/table-scroll.js");
 const TAB_URL_JS: &str = include_str!("../../../web/dist/tab-url.js");
 const REQUEST_PAGE_HTML: &str = include_str!("../../../web/dist/request.html");
 const REQUEST_PAGE_JS: &str = include_str!("../../../web/dist/request-page.js");
+const ORGANIZATION_JS: &str = include_str!("../../../web/dist/organization.js");
 const OPERATOR_HTML: &str = include_str!("../../../web/dist/operator.html");
 const OPERATOR_JS: &str = include_str!("../../../web/dist/operator.js");
 const OPERATOR_STATUS_JS: &str = include_str!("../../../web/dist/operator-status.js");
@@ -139,6 +140,11 @@ pub async fn key_checks_js() -> Response {
 /// Serve the module that says when the last backup was made.
 pub async fn last_backup_js() -> Response {
     script(LAST_BACKUP_JS)
+}
+
+/// Serve the module that shows a moderator their organization.
+pub async fn organization_js() -> Response {
+    script(ORGANIZATION_JS)
 }
 
 /// Serve the module that shows and announces status messages.

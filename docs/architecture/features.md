@@ -105,7 +105,7 @@ the crate named in the section heading.
 | F-077 | Gateway witness check | Partial | `src/dns_gateway.rs`. The binary never runs it. Only queries to a profile bound to a device count, and nothing checks that the profile ID is secret |
 | F-078 | Apple MDM check-in and commands | Partial | `src/mdm.rs`. Requests need the enrollment secret and an `Mdm-Signature` by the identity certificate pinned to it; who issued the certificate is not checked. Commands of a moderator who lost their role are cancelled, and a profile is removed only after a release. Does not send push notifications |
 | F-079 | End-to-end encryption of user data | Planned | #38. [What it is meant to cover](./private-data.md) |
-| F-080 | Organizations | Partial | `src/db/organizations.rs`. The server [keeps them apart](./server.md#organizations). No route, console page or command creates one yet: #525 |
+| F-080 | Organizations | Implemented | `src/organizations.rs`, `src/db/organizations.rs`, `web/src/organization.ts`, `crates/vigil-cli/src/organization.rs`. The server [keeps them apart](./server.md#organizations). An operator adds one, and its moderators name it, in the console or with `vigilctl organization`. What the whole server still shares is listed there |
 | F-081 | Subscriptions on the hosted service | Planned | #47 |
 | F-119 | Moderator assignment roles, with a read-only `viewer` | Implemented | `src/api.rs` (`ensure_moderator_signing_role`), `src/db.rs` (`check_assignment_change`), `web/src/app.ts` |
 | F-120 | Recovery of a user without a moderator | Implemented | `src/main.rs` (`assign-primary` command) |

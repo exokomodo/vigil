@@ -645,6 +645,7 @@ fn remaining_calls() -> Vec<Call> {
         "audit",
         "key-checks",
         "last-backup",
+        "organization",
         "alerts/channels",
     ]
     .into_iter()
@@ -662,6 +663,11 @@ fn remaining_calls() -> Vec<Call> {
             json!({ "signature": "" }),
         ),
         call(Method::POST, "mod/users", json!({ "display_name": "New" })),
+        call(
+            Method::PATCH,
+            "mod/organization",
+            json!({ "display_name": "New" }),
+        ),
         call(
             Method::POST,
             "mod/assignments",
@@ -839,6 +845,8 @@ async fn every_route_that_shows_a_record_records_the_view() {
         "/api/v1/mod/key-checks",
         // About the server, and the same for every moderator.
         "/api/v1/mod/last-backup",
+        // The ID and name of the caller's own organization.
+        "/api/v1/mod/organization",
     ];
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {

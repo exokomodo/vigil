@@ -70,6 +70,29 @@ const WORDINGS = {
     failed: "How the server is doing is unknown, because it could not be loaded.",
     byStatus: { 401: "Your session has ended. Sign in again." },
   },
+  add_organization: {
+    failed: "The organization was not added.",
+    secret: true,
+    noAnswer:
+      "The Vigil server did not answer, so the organization may exist without anybody who has its token. Nobody can join that one. Check your internet connection, then add it again.",
+    byStatus: {
+      400: "The organization was not added. Give it a name of at most 100 characters.",
+      401: "The organization was not added, because your session has ended. Sign in again.",
+      409: "The organization was not added. The first moderator of this server has to register before that.",
+    },
+  },
+  load_organization: {
+    failed: "It is not known which organization you belong to, because it could not be loaded.",
+    view: "mod",
+  },
+  rename_organization: {
+    failed: "The name of your organization was not changed.",
+    view: "mod",
+    unsure: "the name of your organization was changed",
+    byStatus: {
+      400: "The name of your organization was not changed. Use at most 100 characters, and no picture or file.",
+    },
+  },
   sign_out: { failed: "Could not sign out, so you are still signed in." },
   user_sign_in: {
     failed: "Could not sign in.",
