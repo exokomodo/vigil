@@ -2,6 +2,7 @@
 
 mod alert_groups;
 mod alert_retries;
+mod apps_to_ask_for;
 mod assigned_request;
 mod backup_watch;
 mod block_suggestions;
@@ -45,6 +46,7 @@ mod organizations;
 
 pub use alert_groups::{GROUP_WINDOW_SECS, HeldAlerts, SUMMARY_ATTEMPTS, SUMMARY_RETRY_SECS};
 pub use alert_retries::{ALERT_ATTEMPTS, DueAlert, LONGEST_RETRY_WAIT_SECS};
+pub use apps_to_ask_for::{DeviceApps, RestrictedApp};
 pub use assigned_request::{ApprovedRequest, AssignedRequest, OwnRequest, StoredApproval};
 pub use block_suggestions::BlockSuggestionRecord;
 pub use closed_setups::SetupClosure;

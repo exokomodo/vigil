@@ -567,6 +567,7 @@ field DashboardResp.moderator_id: String
 field DayCounters.apps: BTreeMap<String, AppDay>
 field DayCounters.reported: BTreeSet<String>
 field DayCounters.websites: BTreeMap<String, BTreeMap<AppCategory, u64>>
+field DeviceApps.device_id: String
 field DeviceEnroller.device_id: String
 field DeviceHeaders.device_id: String
 field DeviceHeaders.signature: String
@@ -1008,6 +1009,7 @@ field ResolveRequestResp.request_id: String
 field ResolveRequestResp.status: String
 field RestoreReport.device_id: String
 field RestoreReport.release_id: String
+field RestrictedApp.app: String
 field SafeSearchProvider.description: String
 field SafeSearchProvider.domains: Vec<String>
 field SafeSearchProvider.moderate_cname: Option<String>
@@ -1136,8 +1138,9 @@ field UsageTotal.app_category: String
 field UsageTotal.day: String
 field UsageTotal.device_id: String
 field UseReports.grants: BTreeMap<String, ReportedGrant>
+field UserAccessRequestReq.app: Option<String>
 field UserAccessRequestReq.device_id: String
-field UserAccessRequestReq.domain: String
+field UserAccessRequestReq.domain: Option<String>
 field UserAccessRequestReq.user_reason: String
 field UserLoginCodeResp.login_code: String
 field UserLoginCodeResp.user_id: String

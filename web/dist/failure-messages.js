@@ -127,10 +127,22 @@ const WORDINGS = {
         view: "user",
         unsure: "your request was sent",
         byStatus: {
-            400: "Your request was not sent. Check the website address, and keep the reason under 2000 characters without a picture or a file.",
+            400: "Your request was not sent. Check the website address, and keep the reason under 2000 characters without a signing key, a picture or a file.",
             404: "Your request was not sent, because that device is not one of yours. Press Refresh Summary, then choose again.",
             409: "Your request was not sent, because that device was released. Press Refresh Summary, then choose another one.",
             422: "Your request was not sent. Anybody can have a site under that name, so Vigil does not ask for all of them. The form now asks for only this exact name. Check it, then send it again.",
+            429: "Your request was not sent, because there were too many in the last hour. Try again later.",
+        },
+    },
+    ask_app_time: {
+        failed: "Your request was not sent.",
+        view: "user",
+        unsure: "your request was sent",
+        byStatus: {
+            400: "Your request was not sent. Keep the reason under 2000 characters, without a signing key, a picture or a file.",
+            404: "Your request was not sent, because that device is not one of yours. Press Refresh Summary, then choose again.",
+            409: "Your request was not sent, because that device was released. Press Refresh Summary, then choose another one.",
+            422: "Your request was not sent, because your rules do not limit that app on this device. They may have changed. Press Refresh Summary, then choose again.",
             429: "Your request was not sent, because there were too many in the last hour. Try again later.",
         },
     },

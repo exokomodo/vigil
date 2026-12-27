@@ -6,6 +6,7 @@ pub mod android_usage;
 pub mod antibypass;
 pub mod app_blocks;
 pub mod app_limits;
+pub mod app_requests;
 pub mod app_time;
 pub mod block_choices;
 pub mod blocklist;
@@ -78,6 +79,7 @@ pub use app_limits::{
     MAX_LIMIT_ID_LEN, MAX_LIMIT_SCHEDULES, MAX_OPENS_PER_DAY, PolicyLimitError,
     check_policy_limits,
 };
+pub use app_requests::{AppRestriction, apps_to_ask_for};
 pub use app_time::{APP_TIME_LOOKAHEAD_SECS, AppTimeLeft};
 pub use block_choices::{BlockChoice, BlockChoices, SearchSwitch};
 pub use blocklist::{
