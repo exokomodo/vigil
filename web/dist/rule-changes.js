@@ -2,6 +2,7 @@
 // compare is shown as unknown, never as a version that changed nothing.
 import { button, textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
+import { NOT_VALID, promptText, readPrompts } from "./prompt-rules.js";
 import { NOT_COMPARED, effectSections } from "./publish-rules.js";
 import { localTime } from "./readable.js";
 const UNKNOWN = {
@@ -53,13 +54,16 @@ export function comparisonSections(comparison, label) {
 }
 /** When a version applies, for which devices, and what else to know about it. */
 export function versionNotes(version, label) {
-    const { device_id, not_before, expires_at, other_key_device_ids: others } = version;
+    const { device_id, not_before, expires_at, interrupts, other_key_device_ids: others } = version;
     const notes = [
         device_id === null ? "For all devices." : `Only for ${label(device_id)}.`,
         not_before === null || expires_at === null
             ? "When it begins and ends is unknown."
             : `It begins ${localTime(not_before)} and ends ${localTime(expires_at)}.`,
     ];
+    const prompts = readPrompts(interrupts);
+    if (prompts !== null)
+        notes.push(prompts === undefined ? NOT_VALID : promptText(prompts));
     if (others.length > 0) {
         notes.push(`It does not reach these devices, which take rules from another ally: ${names(others, label)}.`);
     }

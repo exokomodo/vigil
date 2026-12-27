@@ -122,14 +122,17 @@ export function limitProblem(limit) {
 function isLimit(value) {
     return limitProblem(value) === null;
 }
-/** The rules with their limits, or why they cannot be edited here. Settings that nobody here knows stay in `policy`. */
-export function editableRules(payload) {
+/** Every setting in the rules, or why they cannot be edited here. */
+export function exactPolicy(payload) {
     const policy = parseObject(payload);
     // A number that JavaScript rounds or a name that is there twice would be lost without a word.
     if (policy === null || canonical(policy) !== payload || !Number.isSafeInteger(policy.policy_version)) {
         return { problem: NOT_EXACT };
     }
-    const { apps = {} } = policy;
+    return { policy };
+}
+/** The limits in the rules, or why they cannot be edited here. */
+export function readLimits({ apps = {} }) {
     if (!isObject(apps))
         return { problem: UNKNOWN_LIMITS };
     const { limits = [] } = apps;
@@ -138,14 +141,20 @@ export function editableRules(payload) {
     }
     if (new Set(limits.map(({ id }) => id)).size !== limits.length)
         return { problem: UNKNOWN_LIMITS };
-    return { policy, limits };
+    return { limits };
 }
-/** The next version of the rules, with other limits and everything else as it was. */
-export function withLimits({ policy }, limits, policyId) {
+/** The rules with other limits and everything else as it was. */
+export function withLimits(policy, limits) {
     const apps = { ...(isObject(policy.apps) ? policy.apps : {}), limits };
     if (limits.length === 0)
         delete apps.limits;
-    return { ...policy, apps, policy_id: policyId, policy_version: Number(policy.policy_version) + 1 };
+    return { ...policy, apps };
+}
+/** Changed rules with the version and the ID that a new version needs. */
+export function nextVersion(policy) {
+    const bytes = crypto.getRandomValues(new Uint8Array(16));
+    const id = Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+    return { ...policy, policy_id: `pol_${id}`, policy_version: Number(policy.policy_version) + 1 };
 }
 /** The form's fields for a limit, or for a new one. */
 export function typedLimit(limit) {

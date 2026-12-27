@@ -5,6 +5,7 @@ import { categoryNames } from "./block-choices.js";
 import { textEl } from "./elements.js";
 import { reportFailure } from "./failure-messages.js";
 import { type SignedEnvelope, holdsPrivateKey, parseObject, readEnvelope } from "./grant-text.js";
+import { NOT_VALID, type PromptRules, promptText, readPrompts } from "./prompt-rules.js";
 import { type UnlistedSitesStatus, UNLISTED_MODES, canModeratorAct, deviceLabels, localTime } from "./readable.js";
 
 export interface KnownUser {
@@ -33,6 +34,8 @@ export interface Rules {
   blockedSites: number;
   /** Sites that content analysis never looks at. */
   excludedSites: string[];
+  /** The prompts for blocked searches. `null` is as usual, and `undefined` is what a device refuses. */
+  prompts: PromptRules | null | undefined;
   /** Which searches are turned off: "image", "video". */
   searchesOff: string[];
   /** `null` if a site that nobody listed opens. */
@@ -175,6 +178,7 @@ export function readRules(text: string, nowSecs: number): Rules | { problem: str
     allowedSites: countOf(domains.allow),
     blockedSites: countOf(domains.deny),
     excludedSites: Array.isArray(excluded) ? excluded.map(String) : [],
+    prompts: readPrompts(policy.interrupts),
     searchesOff: ["image", "video"].filter((kind) => safesearch[`block_${kind}_search`] === true),
     unlisted,
   };
@@ -268,6 +272,7 @@ export function summaryLines(rules: Rules, users: KnownUser[], devices: KnownDev
       : [
           `Content analysis never looks at these sites: ${rules.excludedSites.join(", ")}. No Vigil client analyses pages yet. Today the list has one use: on a search engine that is in it, a browser extension that is connected to Vigil on Linux does not check a search before it is sent.`,
         ]),
+    ...(rules.prompts === null ? [] : [rules.prompts === undefined ? NOT_VALID : promptText(rules.prompts)]),
   ];
 }
 

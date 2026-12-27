@@ -36,6 +36,9 @@ const ASK_ACCESS_JS: &str = include_str!("../../../web/dist/ask-access.js");
 const ASK_APP_TIME_JS: &str = include_str!("../../../web/dist/ask-app-time.js");
 const LIMIT_RULES_JS: &str = include_str!("../../../web/dist/limit-rules.js");
 const LIMITS_EDITOR_JS: &str = include_str!("../../../web/dist/limits-editor.js");
+const PROMPT_RULES_JS: &str = include_str!("../../../web/dist/prompt-rules.js");
+const PROMPTS_EDITOR_JS: &str = include_str!("../../../web/dist/prompts-editor.js");
+const RULES_FILE_JS: &str = include_str!("../../../web/dist/rules-file.js");
 const PUBLISH_RULES_JS: &str = include_str!("../../../web/dist/publish-rules.js");
 const RELEASE_DEVICE_JS: &str = include_str!("../../../web/dist/release-device.js");
 const RELEASE_TEXT_JS: &str = include_str!("../../../web/dist/release-text.js");
@@ -234,6 +237,21 @@ pub async fn limit_rules_js() -> Response {
 /// Serve the module with which a moderator edits the time limits in their signed rules.
 pub async fn limits_editor_js() -> Response {
     script(LIMITS_EDITOR_JS)
+}
+
+/// Serve the module that reads the prompts for blocked searches in signed rules.
+pub async fn prompt_rules_js() -> Response {
+    script(PROMPT_RULES_JS)
+}
+
+/// Serve the module with which a moderator chooses those prompts.
+pub async fn prompts_editor_js() -> Response {
+    script(PROMPTS_EDITOR_JS)
+}
+
+/// Serve the module that opens a moderator's own signed rules to change a part of them.
+pub async fn rules_file_js() -> Response {
+    script(RULES_FILE_JS)
 }
 
 /// Serve the module that publishes signed rules and the list of sites that they name.

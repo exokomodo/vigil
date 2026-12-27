@@ -220,6 +220,26 @@ async fn the_user_sees_what_a_new_version_loosens_first_and_who_signed_it() {
 }
 
 #[tokio::test]
+async fn the_user_and_every_ally_see_the_prompts_of_a_version_that_is_the_first() {
+    let h = harness();
+    let mut first = policy(1, None);
+    let section = json!({ "steps": ["pause", "later"], "window_minutes": 45, "delay_seconds": 90 });
+    first.interrupts = Some(serde_json::from_value(section.clone()).expect("section"));
+    h.store(&first, PAT);
+    h.store(&policy(2, None), PAT);
+
+    let versions = h.versions().await;
+    assert_eq!(versions[1]["interrupts"], section);
+    assert!(versions[0].get("interrupts").is_none());
+    for moderator in [PAT, VIEWER] {
+        let path = format!("/api/v1/mod/users/{SAM}/policy-changes");
+        let (status, page) = h.get(&path, Some(&session(moderator))).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(page["versions"], json!(versions));
+    }
+}
+
+#[tokio::test]
 async fn a_version_for_all_devices_is_compared_with_what_each_device_had() {
     let h = harness();
     let (laptop, _) = h.enroll(PAT).await;

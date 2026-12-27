@@ -748,7 +748,9 @@ record. Both use the comparison that `vigil-core` also makes before publishing. 
   the name and not the value.
 - A version that a device does not use, because it had a higher one already, is `not_used`. Devices that pinned another key
   are listed apart.
-- The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It has
+- The answer has when each version was published, begins and ends, and the name of the moderator whose key signed it. It also
+  has `interrupts`, [the prompts](./protocol.md#prompts-on-a-blocked-page) as they were signed, if the version sets any. So
+  they show up for the first version too, which has nothing to compare with. It has
   10 versions, newest first. `?before=` lists older ones, so that later versions cannot hide an earlier change.
 - A user has 30 requests a minute, and each writes `USER_POLICY_CHANGES_VIEWED`.
 
@@ -970,15 +972,19 @@ All paths are under `/api/v1/mod`. `{kind}` is `screen_time_passcode` for an `io
   sends a `HELD_PASSCODE_CHECK_DUE` alert at `WARN`, and another every 30 days until they do. As with every alert, it
   goes to all moderators assigned to the user. A released device causes none.
 
-### Editing time limits
+### Editing time limits and prompts
 
-The console edits `apps.limits` without a route of its own (`web/src/limits-editor.ts`, `limit-rules.ts`):
+The console edits `apps.limits` (`web/src/limits-editor.ts`, `limit-rules.ts`) and the
+[prompts on a blocked page](./protocol.md#prompts-on-a-blocked-page) (`prompts-editor.ts`, `prompt-rules.ts`). Each has a form of
+its own, and neither has a route of its own. `rules-file.ts` does what both share:
 
 - **The rules come from the moderator's own computer**, as the latest signed file. The console does not offer the stored
   copy: a server that somebody took over could put other rules into it, and the moderator would sign them.
-- **Only the limits, `policy_version` and `policy_id` change.** Settings that the console does not know stay, in the
-  policy and in a limit. Rules that the console cannot write back byte for byte are refused, and so are rules with
-  limits that it cannot read. It never starts from empty rules.
+- **Only the limits or the prompts, `policy_version` and `policy_id` change.** Settings that the console does not know stay,
+  in the policy, in a limit and in `interrupts`. Rules that the console cannot write back byte for byte are refused, and so
+  are rules with limits or prompts that it cannot read. A prompt that it does not know is shown with its name, and the form
+  stays closed. It never starts from empty rules.
+- **"As usual" takes `interrupts` out.** The form cannot choose a prompt that is gentler than the one before.
 - **It offers no file to sign before the server has compared the new rules**, and none if a newer policy is in force on every
   device or if no device takes policies from this moderator's key.
 - **The key stays out of it.** The moderator signs with `vigilctl sign-policy --replaces`, which compares again on their
