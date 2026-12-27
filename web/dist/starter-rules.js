@@ -23,6 +23,10 @@ export function isUserId(text) {
 export function hasHours({ policy }) {
     return schedulesOf(policy).length > 0;
 }
+/** Whether the rules close the apps that they deny by name. */
+export function closesDeniedApps({ policy }) {
+    return objectOf(policy.apps).close_denied === true;
+}
 function objectOf(value) {
     return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
 }

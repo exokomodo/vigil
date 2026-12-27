@@ -6,6 +6,7 @@ import { KeyTextError } from "../dist/key-text.js";
 import { readRules } from "../dist/publish-rules.js";
 import {
   canonicalJson,
+  closesDeniedApps,
   firstRules,
   hasHours,
   isInProfile,
@@ -114,6 +115,16 @@ test("the form for publishing takes what was signed", () => {
 
 test("only rules with hours need the time zone", () => {
   assert.deepEqual(known.profiles.map(hasHours), [false, false, true]);
+});
+
+test("only the strict profile closes denied apps, whatever is ticked, and none names an app", () => {
+  assert.deepEqual(known.profiles.map(closesDeniedApps), [false, true, false]);
+  for (const isTicked of [() => true, () => false]) {
+    const ticked = known.profiles.map((profile) => withChoices(profile, choices, isTicked));
+    assert.deepEqual(ticked.map(closesDeniedApps), [false, true, false]);
+    // What the page says about closing depends on this.
+    assert.deepEqual(ticked.map(({ policy }) => policy.apps.deny), [[], [], []]);
+  }
 });
 
 test("a mistyped key signs nothing", async () => {

@@ -7,6 +7,7 @@ import {
   type RuleChoice,
   type SiteList,
   type StarterRules,
+  closesDeniedApps,
   firstRules,
   hasHours,
   isInProfile,
@@ -43,6 +44,11 @@ const choices: RuleChoice[] = JSON.parse(byId("rule-choices").textContent ?? "[]
 const siteList: SiteList | null = JSON.parse(byId("site-list").textContent ?? "null");
 /** Ticked at the start with every profile, whether or not the profile blocks them. */
 const TICKED_AT_START = ["adult", "gambling"];
+/** What closing denied apps means for the person. The first rules name no app, because the page has no field for one. */
+const CLOSING = [
+  "If you later deny an app by name, these rules also close it, even if it is already running. Work in it that is not saved can be lost, so tell the person before you sign.",
+  "So far, only Linux computers close apps. These first rules do not deny any app by name yet.",
+];
 /** The box to tick for each choice, and the question to settle before it is signed. */
 const boxes = new Map<string, { box: HTMLInputElement; question: HTMLElement }>();
 let payload: string | null = null;
@@ -112,6 +118,7 @@ function show(): void {
   if (hasHours(chosen)) {
     summary.append(textEl("p", `The hours are in the time zone of this browser: ${timeZone}.`));
   }
+  if (closesDeniedApps(chosen)) summary.append(...CLOSING.map((text) => textEl("p", text)));
   if (!isUserId(userId)) return;
   const ticked = withChoices(chosen, choices, ({ id }) => boxes.get(id)?.box.checked === true);
   const rules = withList(ticked, siteList);

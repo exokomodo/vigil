@@ -67,6 +67,11 @@ export function hasHours({ policy }: StarterRules): boolean {
   return schedulesOf(policy).length > 0;
 }
 
+/** Whether the rules close the apps that they deny by name. */
+export function closesDeniedApps({ policy }: StarterRules): boolean {
+  return objectOf(policy.apps).close_denied === true;
+}
+
 function objectOf(value: unknown): Record<string, unknown> {
   return typeof value === "object" && value !== null ? Object.fromEntries(Object.entries(value)) : {};
 }

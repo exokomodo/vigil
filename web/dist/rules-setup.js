@@ -2,7 +2,7 @@
 // nothing: the signed rules leave it as a file that the ally saves, and publishes on the main page.
 import { saveRulesLink, textEl } from "./elements.js";
 import { showStatus } from "./status.js";
-import { firstRules, hasHours, isInProfile, isUserId, listText, signRules, signingProblem, userInAddress, withChoices, withList, } from "./starter-rules.js";
+import { closesDeniedApps, firstRules, hasHours, isInProfile, isUserId, listText, signRules, signingProblem, userInAddress, withChoices, withList, } from "./starter-rules.js";
 function byId(id) {
     const el = document.getElementById(id);
     if (!el)
@@ -26,6 +26,11 @@ const choices = JSON.parse(byId("rule-choices").textContent ?? "[]");
 const siteList = JSON.parse(byId("site-list").textContent ?? "null");
 /** Ticked at the start with every profile, whether or not the profile blocks them. */
 const TICKED_AT_START = ["adult", "gambling"];
+/** What closing denied apps means for the person. The first rules name no app, because the page has no field for one. */
+const CLOSING = [
+    "If you later deny an app by name, these rules also close it, even if it is already running. Work in it that is not saved can be lost, so tell the person before you sign.",
+    "So far, only Linux computers close apps. These first rules do not deny any app by name yet.",
+];
 /** The box to tick for each choice, and the question to settle before it is signed. */
 const boxes = new Map();
 let payload = null;
@@ -90,6 +95,8 @@ function show() {
     if (hasHours(chosen)) {
         summary.append(textEl("p", `The hours are in the time zone of this browser: ${timeZone}.`));
     }
+    if (closesDeniedApps(chosen))
+        summary.append(...CLOSING.map((text) => textEl("p", text)));
     if (!isUserId(userId))
         return;
     const ticked = withChoices(chosen, choices, ({ id }) => boxes.get(id)?.box.checked === true);

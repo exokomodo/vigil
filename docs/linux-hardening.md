@@ -532,7 +532,7 @@ On other Wayland desktops, and on Plasma 5, this does not work. There, only the 
 
 ### Notices Before an App Closes
 
-With a strict daily budget, blocked hours or a curfew, an app can be denied while it runs. Vigil [closes it 60 seconds after a notice](./architecture/platforms.md#the-notice-before-an-app-closes), but only if you set up notices. Without them the app stays open, and the ally sees that the limit is not enforced.
+With a strict daily budget, blocked hours, a curfew or new rules that [close denied apps](./architecture/platforms.md#denied-apps-on-linux), an app can be denied while it runs. Vigil [closes it 60 seconds after a notice](./architecture/platforms.md#the-notice-before-an-app-closes), but only if you set up notices. Without them the app stays open, and the ally sees that the limit is not enforced.
 
 1. Set `VIGIL_NOTICE_SOCKET=/run/vigil/notices.sock` in `/etc/vigil/daemon.env`, and run `sudo systemctl restart vigil-daemon`. **From here on such apps are closed, whether step 2 is done or not.**
 2. Start `vigil-daemon show-notices` with the session, in each account that uses the computer. For Hyprland, add `exec-once = vigil-daemon show-notices` to `~/.config/hypr/hyprland.conf`. For sway, add `exec vigil-daemon show-notices` to `~/.config/sway/config`. For other desktops, save this as `~/.config/autostart/vigil-notices.desktop`:

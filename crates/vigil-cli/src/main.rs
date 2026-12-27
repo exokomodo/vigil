@@ -80,7 +80,8 @@ enum Commands {
         block: Vec<String>,
 
         /// Block the app with this name as well, such as `com.example.bets`. For an Android app it is the part
-        /// after `id=` in the address of its page in Google Play. Can be given more than once.
+        /// after `id=` in the address of its page in Google Play. The rules also close denied apps on computers, so
+        /// far only on Linux; `close_denied = false` under `[apps]` turns that off. Can be given more than once.
         #[arg(long, value_name = "NAME")]
         block_app: Vec<String>,
 

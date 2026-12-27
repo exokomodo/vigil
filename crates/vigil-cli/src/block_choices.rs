@@ -4,8 +4,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use vigil_core::{
-    BlockChoices, ListSources, PolicyBundle, block_app, block_app_category, check_policy_limits,
-    closed_with_contents,
+    BlockChoices, ListSources, PolicyBundle, block_app, block_app_category, check_close_denied,
+    check_policy_limits, closed_with_contents, closes_any_denied_app,
 };
 
 use crate::fetch_lists::{describe_end, next_policy, read, to_json, write};
@@ -18,7 +18,8 @@ pub struct Block {
     choices: Vec<String>,
 
     /// Block the app with this name as well, such as `com.example.bets`. For an Android app it is the part after
-    /// `id=` in the address of its page in Google Play. May be repeated.
+    /// `id=` in the address of its page in Google Play. The new rules also close denied apps on computers, so far only
+    /// on Linux; `close_denied = false` under `[apps]` turns that off. May be repeated.
     #[arg(long = "app", value_name = "NAME")]
     apps: Vec<String>,
 
@@ -88,7 +89,11 @@ pub fn run(args: &Block, now: u64) -> Result<(), String> {
     Ok(())
 }
 
-/// Block each app of `names` in `policy`.
+/// Block each app of `names` in `policy`, close denied apps on computers, and say what that means.
+///
+/// # Errors
+///
+/// Returns why a name cannot be blocked, or cannot be closed by a policy that closes denied apps already.
 pub fn add_apps(policy: &mut PolicyBundle, names: &[String]) -> Result<(), String> {
     for name in names {
         block_app(policy, name).map_err(|e| {
@@ -99,6 +104,32 @@ pub fn add_apps(policy: &mut PolicyBundle, names: &[String]) -> Result<(), Strin
                 "warning: '{name}' blocks nothing on an Android phone, where the name of an app looks like \
                  com.example.bets"
             );
+        }
+    }
+    if names.is_empty() {
+        return Ok(());
+    }
+    turn_on_closing(policy)?;
+    for warning in close_warnings(policy) {
+        eprintln!("warning: {warning}");
+    }
+    Ok(())
+}
+
+/// Let `policy` close the apps that it denies, unless one of them must not be closed.
+fn turn_on_closing(policy: &mut PolicyBundle) -> Result<(), String> {
+    let was_on = std::mem::replace(&mut policy.apps.close_denied, true);
+    match check_close_denied(&policy.apps) {
+        Ok(()) if was_on => {}
+        Ok(()) => eprintln!(
+            "these rules now also close every app in apps.deny on computers: {}. To deny them without closing them, set \
+             close_denied = false under [apps] in the new file before you sign it",
+            policy.apps.deny.join(", ").escape_debug()
+        ),
+        Err(e) if was_on => return Err(e.to_string()),
+        Err(e) => {
+            policy.apps.close_denied = false;
+            eprintln!("warning: these rules do not close denied apps on computers: {e}");
         }
     }
     Ok(())
@@ -171,6 +202,13 @@ pub fn close_warnings(policy: &PolicyBundle) -> Vec<String> {
     if !apps.close_denied {
         return Vec::new();
     }
+    if !closes_any_denied_app(apps) {
+        return vec![
+            "apps.deny names no app, so apps.close_denied closes none yet. An app that you name there later closes on \
+             computers, so far only on Linux, and work that is not saved can be lost"
+                .to_owned(),
+        ];
+    }
     let mut warnings = vec![
         "this policy is meant to close every app in apps.deny on computers, also one that runs already. Work that is \
          not saved can be lost. Tell the person whose devices these are before you sign it"
@@ -183,9 +221,6 @@ pub fn close_warnings(policy: &PolicyBundle) -> Vec<String> {
             "browsers and launchers close with everything that runs in them, such as every tab or game: {}",
             with_contents.join(", ").escape_debug()
         ));
-    }
-    if apps.deny.is_empty() {
-        warnings.push("apps.deny names no app, so apps.close_denied closes none".to_owned());
     }
     warnings
 }

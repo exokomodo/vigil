@@ -280,14 +280,18 @@ mod tests {
     }
 
     #[test]
-    fn no_starter_profile_closes_denied_apps() {
-        for kind in [
-            StarterProfileKind::Standard,
-            StarterProfileKind::Strict,
-            StarterProfileKind::Focus,
+    fn only_the_strict_starter_profile_closes_denied_apps() {
+        for (kind, closes) in [
+            (StarterProfileKind::Standard, false),
+            (StarterProfileKind::Strict, true),
+            (StarterProfileKind::Focus, false),
         ] {
-            let policy = build_starter_policy(kind, "pol", "usr", None, 1, 1);
-            assert!(!policy.apps.close_denied);
+            let mut policy = build_starter_policy(kind, "pol", "usr", None, 1, 1);
+            assert_eq!(policy.apps.close_denied, closes);
+            // None of them names an app, so nothing closes until the ally names one.
+            assert!(!closes_any_denied_app(&policy.apps));
+            policy.apps.deny.push("supertux".to_owned());
+            assert_eq!(closes_denied_app(&policy.apps, "supertux"), closes);
         }
     }
 
