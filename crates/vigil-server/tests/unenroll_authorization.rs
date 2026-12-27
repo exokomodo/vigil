@@ -394,6 +394,13 @@ async fn a_late_report_counts_if_the_release_was_handed_over_in_time() {
     let alerts = h.notifier.snapshot();
     assert_eq!(alerts.len(), 1);
     assert_eq!(alerts[0].kind, TamperEventKind::CleanUnenroll);
+    assert_eq!(
+        alerts[0].metadata,
+        serde_json::json!({ "reported_late": true, "handed_over_at": T0 + 60 })
+    );
+    assert!(alerts[0].body.starts_with(
+        "The device reported this late: the server gave it the release 27 hours before"
+    ));
 }
 
 #[tokio::test]

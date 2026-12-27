@@ -1243,6 +1243,7 @@ alert can have. They go in `metadata`, which the webhook and email channels send
 | --- | --- |
 | Missing device | `elapsed_sec`, `heartbeat_grace_sec`, `last_heartbeat_at`, `last_heartbeat_seq` |
 | Sequence problem | `incoming_seq`, `last_heartbeat_seq` |
+| Release that was [reported late](./trust-and-keys.md#what-the-server-records) | `reported_late`, `handed_over_at` |
 | Silent on the DNS gateway | `last_heartbeat_at`, `last_dns_query_at`, `silent_secs`, `gateway_grace_sec` |
 | Access request | `request_id` |
 | Check-in | `check_in_id` |

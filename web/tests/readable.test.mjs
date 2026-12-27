@@ -59,7 +59,7 @@ for (const [name, readable] of Object.entries({ dist, source })) {
       metadata_json: '{"release_id":"rel_1","reported_late":true,"handed_over_at":1}',
     };
     const html = lateReleaseHtml(late, LONDON);
-    assert.match(html, /accepted the release on <time[^>]*>23 Dec 2026, 18:02:38<.*heard of it on <time[^>]*>24 Dec 2026/);
+    assert.match(html, /The device says that it accepted the release on <time[^>]*>23 Dec 2026, 18:02:38<.*heard of it on <time[^>]*>24 Dec 2026/);
     for (const other of [
       { kind: "UNINSTALL_ATTEMPT" },
       { metadata_json: '{"release_id":"rel_1"}' },

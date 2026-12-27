@@ -3087,6 +3087,13 @@ fn ingest_device_event(
     }
 
     let alerts = event.severity >= TelemetrySeverity::Warn || release.is_some();
+    let details = release.and_then(|release| release.handed_over_at).map_or(
+        AlertDetails::None,
+        |handed_over_at| AlertDetails::LateRelease {
+            handed_over_at,
+            received_at: now,
+        },
+    );
     Ok(alerts.then(|| {
         AlertMessage::new(
             event.severity,
@@ -3094,7 +3101,7 @@ fn ingest_device_event(
             device.id.clone(),
             device.user_id.clone(),
             now,
-            &AlertDetails::None,
+            &details,
         )
     }))
 }

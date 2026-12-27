@@ -24,7 +24,7 @@ use vigil_daemon::extension_watch::{BrowserLinks, ExtensionLook};
 use vigil_daemon::macos::protection_tier_label;
 #[cfg(target_os = "linux")]
 use vigil_daemon::session_link::{self, receive_sessions};
-use vigil_daemon::state::read_saved;
+use vigil_daemon::state::{read_saved, uncounted_release};
 use vigil_daemon::status::{
     DNS_PROBE_TIMEOUT, probe_dns_proxy, probe_service_state, render_operational_lines,
     saved_policy_version,
@@ -1152,6 +1152,16 @@ fn handle_status(
         .and_then(|state| state.last_heartbeat_ack_at)
         .or(report.operational.last_heartbeat_ack_at);
     report.operational.set_last_heartbeat_ack(acked, unix_now());
+    if let Some(kept) = uncounted_release(state_dir) {
+        report.issues.push(format!(
+            "Vigil has ended on this device, but the server did not count the release. Your ally sees the device as \
+             tampered with. Its key and state are in {}",
+            kept.display()
+        ));
+        report
+            .next_steps
+            .push("Tell your ally that the device was released.".to_owned());
+    }
     report.operational.service_state = probe_service_state();
     report.operational.dns_proxy_addr = Some(dns_addr);
     report.operational.dns_proxy_responding = probe_dns_proxy(dns_addr, DNS_PROBE_TIMEOUT);

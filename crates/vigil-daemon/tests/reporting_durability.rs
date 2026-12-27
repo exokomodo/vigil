@@ -743,6 +743,14 @@ async fn a_release_that_the_server_does_not_count_is_reported_once_and_the_key_i
     assert!(kept["device_key_b64"].is_string());
     // Nothing is left that would be continued or reported, so root can restore the system.
     assert!(!vigil_daemon::state::holds_device(tmp.path()));
+    let status = std::process::Command::new(env!("CARGO_BIN_EXE_vigil-daemon"))
+        .args(["status", "--state-dir"])
+        .arg(tmp.path())
+        .output()
+        .expect("status");
+    let status = String::from_utf8_lossy(&status.stdout);
+    assert!(status.contains("the server did not count the release"));
+    assert!(status.contains("Tell your ally"));
     let result = world.restart(tmp.path(), now).await;
     assert!(matches!(result, Err(DaemonError::InvalidState(_))));
     assert_eq!(world.event_kinds(), ["UNINSTALL_ATTEMPT"]);

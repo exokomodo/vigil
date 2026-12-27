@@ -444,7 +444,8 @@ When a device finishes releasing, it sends a `CLEAN_UNENROLL` event with the `re
 A device without a connection can report later than that. So the server notes in `device_release_handovers` which
 release it last handed to each device, and when. A release that is no longer valid counts if it is the one in that
 note. The event and the audit entry then have `reported_late: true` and `handed_over_at`, which only the server sets,
-and the console shows when the device accepted the release and when the server heard of it. The note goes when
+and the console shows when the device says that it accepted the release and when the server heard of it. The alert says
+that the report was late and how long before it the server handed over the release. The note goes when
 
 - the server hands over another release, or has none to give when the device asks, or
 - it accepts a heartbeat. A device that accepted a release sends none, so this one did not end Vigil. It gets the release
