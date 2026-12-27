@@ -12,17 +12,23 @@ use std::process::{Child, Command};
 use std::sync::Once;
 use std::time::Duration;
 
-use common::{Link, T0, UPTIME, World};
+use common::{Link, T0, UPTIME, USER, World};
 use serde_json::Value;
+use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
+use tokio::net::UnixStream;
+use tokio::sync::watch;
 use vigil_core::{
-    AppId, AppLimit, AppSchedule, AppsConfig, CloseOrder, CloserAnswer, CloserRefusal, GrantScope,
-    LimitMode, LimitProblemReason, StarterProfileKind, Weekday, build_starter_policy, sign_grant,
+    ALLY_REQUEST_NOTE, AppId, AppLimit, AppSchedule, AppsConfig, CloseOrder, CloserAnswer,
+    CloserRefusal, GrantScope, LimitMode, LimitProblemReason, StarterProfileKind, Weekday,
+    build_starter_policy, sign_grant,
 };
-use vigil_daemon::DaemonAgent;
+use vigil_daemon::ally_requests::ally_calls;
 use vigil_daemon::app_closing::{CloseJob, Look, TIME_TO_CLOSE};
 use vigil_daemon::held_process::FrontProcess;
+use vigil_daemon::notice_link::serve_notices;
 use vigil_daemon::notices::{NOTICE_TIME, News, notices_of};
 use vigil_daemon::usage::{ForegroundSample, FrontWindow};
+use vigil_daemon::{DaemonAgent, browser_link};
 use vigil_server::clock::ServerClock as _;
 use vigil_server::db::UsageQuery;
 
@@ -225,8 +231,8 @@ impl Device {
     }
 
     /// The seconds that each notice has left which the user can see now.
-    fn notices(&self) -> Vec<u64> {
-        let all = self.agent.notices();
+    fn notices(&mut self) -> Vec<u64> {
+        let all = self.agent.notices(UPTIME + self.now, T0 + self.now);
         let own = notices_of(&all, PERSON, START + self.now * 100);
         assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
         let closing = own.into_iter().filter_map(|notice| match notice.news {
@@ -240,13 +246,13 @@ impl Device {
     }
 
     /// What the user can see now besides the notices, with the seconds that a warning says are left.
-    fn news(&self) -> Vec<Heard> {
-        let all = self.agent.notices();
+    fn news(&mut self) -> Vec<Heard> {
+        let all = self.agent.notices(UPTIME + self.now, T0 + self.now);
         let own = notices_of(&all, PERSON, START + self.now * 100);
         assert_eq!(notices_of(&all, PERSON + 1, START), [], "not for others");
         let news = own.into_iter().filter_map(|notice| match notice.news {
             News::Ending { app, secs_left } => Some((app, Heard::Ending(secs_left))),
-            News::Closed { app } => Some((app, Heard::Closed)),
+            News::Closed { app, .. } => Some((app, Heard::Closed)),
             News::Closing { .. } => None,
         });
         let news = news.map(|(app, heard)| {
@@ -1483,6 +1489,72 @@ async fn the_user_hears_that_an_app_was_closed_which_was_opened_while_denied() {
     assert_eq!(device.news(), []);
     device.close(&mut game);
     assert_eq!(device.news(), [Heard::Closed]);
+}
+
+/// Whether each message that an app was closed has a button to ask the ally.
+fn offers(device: &mut Device) -> Vec<bool> {
+    let all = device.agent.notices(UPTIME + device.now, T0 + device.now);
+    let own = notices_of(&all, PERSON, START + device.now * 100);
+    let closed = own.into_iter().filter_map(|notice| match notice.news {
+        News::Closed { asks_ally, .. } => Some(asks_ally),
+        _ => None,
+    });
+    closed.collect()
+}
+
+#[tokio::test]
+async fn the_message_after_closing_can_ask_the_ally_who_does_not_learn_from_it_what_was_closed() {
+    let mut device = Device::with_notices(Vec::new(), vec![curfew()]).await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    device.close(&mut game);
+    assert_eq!(offers(&mut device), [true]);
+    let check_ins = |device: &Device| {
+        let list = device.world.state.db.list_check_ins_for_user(USER, 50);
+        list.expect("check-ins")
+    };
+    device.beat().await;
+    assert_eq!(check_ins(&device), [], "closing alone asks for nothing");
+
+    let (sender, mut calls) = ally_calls();
+    let dir = tempfile::tempdir().expect("tempdir");
+    let path = dir.path().join("notices.sock");
+    let listener = browser_link::listen(&path).expect("listen");
+    let (_notices, shown) = watch::channel(Vec::new());
+    let socket = tokio::spawn(serve_notices(listener, shown, sender));
+    let mut stream = UnixStream::connect(&path).await.expect("connect");
+    let question = br#"{"ally":"ask"}"#;
+    stream.write_all(question).await.expect("write");
+    stream.shutdown().await.expect("shutdown");
+    // The account of the socket is that of the test. The person who sees the message has another number here.
+    let call = calls.recv().await.expect("a question");
+    let (uptime, now) = (UPTIME + device.now, T0 + device.now);
+    device.agent.take_ally_call(call, uptime, now).await;
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).await.expect("read");
+    let answer: Value = serde_json::from_slice(&answer).expect("json");
+    assert_eq!(answer["state"], "sent");
+    assert_eq!(answer["is_new"], true);
+    let got = check_ins(&device);
+    assert_eq!(got.len(), 1);
+    assert_eq!(
+        (got[0].note.as_str(), got[0].mood.as_str()),
+        (ALLY_REQUEST_NOTE, "tempted")
+    );
+    socket.abort();
+}
+
+#[tokio::test]
+async fn an_older_server_leaves_the_button_out() {
+    let mut device = Device::with_notices(Vec::new(), vec![curfew()]).await;
+    device.world.set_link(Link::HidesAllyRequests).await;
+    device.beat().await;
+    device.look(None);
+    let mut game = Program::start(GAME, device.now + 1);
+    device.look(Some(&game));
+    device.close(&mut game);
+    assert_eq!(offers(&mut device), [false]);
 }
 
 /// A device with notices whose policy closes the apps in `deny`, and has no other rule about apps.

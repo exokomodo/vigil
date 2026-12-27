@@ -1,7 +1,7 @@
 //! "Ask my ally to get in touch": what an account of this computer asked for, kept until the server has it.
 //!
-//! The browser extension asks for it over the local socket, after a click on its own page. No page on the web can reach
-//! that socket. A program that runs on this computer can, so what it can do is small: the message is fixed, each account
+//! The browser extension asks for it over the local socket, after a click on its own page, and `vigil-daemon show-notices`
+//! after a press on the message that an app was closed. No page on the web can reach these sockets. A program that runs on this computer can, so what it can do is small: the message is fixed, each account
 //! has one within [`GAP_SECS`], and each account sees only its own.
 //! Nothing here says what was on the screen.
 
@@ -27,11 +27,11 @@ const REFUSED_WAIT_SECS: u64 = 86_400;
 /// How long an account can see that its request was sent.
 const SHOWN_SECS: u64 = 86_400;
 
-/// How many questions of the extension wait for the daemon.
+/// How many questions wait for the daemon.
 const MAX_QUESTIONS: usize = 16;
 
-/// What the extension wants.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+/// What a program of the user wants.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AllyQuestion {
     /// The person pressed the button.
@@ -56,8 +56,8 @@ pub enum AllyState {
     Unavailable,
 }
 
-/// The answer for the extension.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+/// The answer for that program.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AllyAnswer {
     /// What became of the last request of this account.
     pub state: AllyState,
@@ -154,6 +154,15 @@ impl AllyRequests {
         Some(id)
     }
 
+    /// Whether to offer `account` the button at `now`. There is none while its last request waits, was refused, or was
+    /// sent a short while ago.
+    pub(crate) fn may_offer(&self, account: u32, now: u64) -> bool {
+        let last = self.kept.iter().rfind(|kept| kept.account == account);
+        last.is_none_or(|last| {
+            last.state == AllyState::Sent && last.asked_at.abs_diff(now) >= GAP_SECS
+        })
+    }
+
     /// Forget what was sent, except the last request of each account for a day.
     fn forget_old(&mut self, now: u64) {
         let mut newer = BTreeSet::new();
@@ -237,6 +246,21 @@ mod tests {
         let second = requests.ask(SAM, NOW + GAP_SECS).expect("new");
         assert_ne!(first, second);
         assert_eq!(requests.due(NOW).len(), 1);
+    }
+
+    #[test]
+    fn the_button_is_offered_only_if_a_press_would_make_a_request() {
+        let mut requests = AllyRequests::default();
+        assert!(requests.may_offer(SAM, NOW));
+        let id = requests.ask(SAM, NOW).expect("new");
+        for state in [AllyState::Waiting, AllyState::Refused] {
+            requests.note(&id, state, NOW);
+            assert!(!requests.may_offer(SAM, NOW + 2 * GAP_SECS), "{state:?}");
+        }
+        requests.note(&id, AllyState::Sent, NOW);
+        assert!(!requests.may_offer(SAM, NOW + GAP_SECS - 1));
+        assert!(requests.may_offer(SAM, NOW + GAP_SECS));
+        assert!(requests.may_offer(ALEX, NOW), "another account");
     }
 
     #[test]

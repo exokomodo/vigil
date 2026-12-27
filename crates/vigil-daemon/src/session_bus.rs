@@ -1,9 +1,10 @@
 //! The part of D-Bus that [`crate::desktop_front`] and [`crate::notice_link`] need: a name on the session bus, calls to
-//! it, and calls from it.
+//! it, calls from it, and one signal.
 //!
 //! A message is a head, padding and a body. The head says how long everything is, so a message that makes no sense can
 //! be skipped, and the next one still be read. Only calls whose argument is a string are understood.
 
+use std::collections::VecDeque;
 use std::io::{self, Read, Write};
 use std::os::unix::net::UnixStream;
 use std::path::PathBuf;
@@ -14,6 +15,9 @@ const PATIENCE: Duration = Duration::from_secs(2);
 
 /// Far above what anybody has a reason to send here.
 const MAX_MESSAGE_BYTES: usize = 1024 * 1024;
+
+/// How many signals wait until somebody asks for them.
+const MAX_SIGNALS: usize = 16;
 
 /// The byte order of this computer, as a message names it.
 const BYTE_ORDER: u8 = if cfg!(target_endian = "little") {
@@ -149,6 +153,17 @@ pub struct Call {
     pub serial: Option<u32>,
 }
 
+/// A signal that arrived, with a number and a text.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Signal {
+    /// The name that the bus gave the connection of the sender. A program cannot choose it.
+    pub sender: String,
+    /// The first argument.
+    pub number: u32,
+    /// The second argument.
+    pub text: String,
+}
+
 /// A connection to the session bus with a name of its own, on which others call one method.
 #[derive(Debug)]
 pub struct SessionBus<S = UnixStream> {
@@ -156,6 +171,10 @@ pub struct SessionBus<S = UnixStream> {
     serial: u32,
     /// The method that others can call.
     served: Method<'static>,
+    /// The signal to listen for.
+    followed: Option<Method<'static>>,
+    /// Those that arrived, also during a call.
+    signals: VecDeque<Signal>,
 }
 
 impl SessionBus {
@@ -184,21 +203,43 @@ impl SessionBus {
     /// Returns [`io::Error`] once the bus has hung up or given the name to another program.
     pub fn next_call(&mut self, patience: Duration) -> io::Result<Option<Call>> {
         let until = Instant::now() + patience;
-        loop {
-            let left = until.saturating_duration_since(Instant::now());
-            if left.is_zero() {
-                return Ok(None);
-            }
-            self.stream.set_read_timeout(Some(left))?;
-            let first = self.first_byte();
-            self.stream.set_read_timeout(Some(PATIENCE))?;
-            let Some(first) = first? else {
-                return Ok(None);
-            };
+        while let Some(first) = self.first_byte_until(until)? {
             if let Some(Incoming::Call(call)) = self.read_message(first)? {
                 return Ok(Some(call));
             }
         }
+        Ok(None)
+    }
+
+    /// The next signal of the kind that [`follow_signal`](Self::follow_signal) named, or `None` if there is none for as
+    /// long as `patience`. Any program in the session can send one.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::next_call`].
+    pub fn next_signal(&mut self, patience: Duration) -> io::Result<Option<Signal>> {
+        let until = Instant::now() + patience;
+        loop {
+            if let Some(signal) = self.signals.pop_front() {
+                return Ok(Some(signal));
+            }
+            let Some(first) = self.first_byte_until(until)? else {
+                return Ok(None);
+            };
+            self.read_message(first)?;
+        }
+    }
+
+    /// The first byte of the next message, or `None` if there is none until `until`.
+    fn first_byte_until(&mut self, until: Instant) -> io::Result<Option<u8>> {
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            return Ok(None);
+        }
+        self.stream.set_read_timeout(Some(left))?;
+        let first = self.first_byte();
+        self.stream.set_read_timeout(Some(PATIENCE))?;
+        first
     }
 }
 
@@ -228,6 +269,28 @@ impl Body {
         let bytes = matches!(self.signature.as_str(), "u" | "i").then_some(&self.bytes)?;
         Some(u32::from_ne_bytes(bytes.as_slice().try_into().ok()?))
     }
+
+    /// The texts, if there is nothing but some texts or one list of them.
+    fn texts(&self) -> Option<Vec<String>> {
+        let mut reader = Reader::new(&self.bytes);
+        if self.signature == "as" {
+            reader.number().ok()?;
+        } else if self.signature.contains(|kind| kind != 's') {
+            return None;
+        }
+        let mut texts = Vec::new();
+        while !reader.is_at_end() {
+            texts.push(reader.text().ok()?);
+        }
+        Some(texts)
+    }
+
+    fn number_and_text(&self) -> Option<(u32, String)> {
+        let mut reader = Reader::new(&self.bytes);
+        let read = (self.signature == "us")
+            .then(|| Some((reader.number().ok()?, reader.text().ok()?)))??;
+        reader.is_at_end().then_some(read)
+    }
 }
 
 impl<S: Read + Write> SessionBus<S> {
@@ -236,6 +299,8 @@ impl<S: Read + Write> SessionBus<S> {
             stream,
             serial: 0,
             served,
+            followed: None,
+            signals: VecDeque::new(),
         };
         let mut hello = b"\0AUTH EXTERNAL ".to_vec();
         for digit in account.to_string().bytes() {
@@ -306,6 +371,36 @@ impl<S: Read + Write> SessionBus<S> {
         arguments: &[Argument<'_>],
     ) -> io::Result<Option<u32>> {
         self.call(method, arguments).map(|body| body.number())
+    }
+
+    /// Call `method` without arguments, and return the texts that it answers with.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ask`], and if the answer is something else.
+    pub fn ask_texts(&mut self, method: &Method<'_>) -> io::Result<Vec<String>> {
+        let texts = self.call(method, &[])?.texts();
+        texts.ok_or_else(|| unexpected("the answer is no text"))
+    }
+
+    /// Have the bus pass on the signal `signal` of the program that has the name in it.
+    ///
+    /// # Errors
+    ///
+    /// As [`Self::ask`].
+    pub fn follow_signal(&mut self, signal: Method<'static>) -> io::Result<()> {
+        let Method {
+            service,
+            path,
+            interface,
+            member,
+        } = signal;
+        let rule = format!(
+            "type='signal',sender='{service}',path='{path}',interface='{interface}',member='{member}'"
+        );
+        self.call(&of_the_bus("AddMatch"), &[Argument::Text(&rule)])?;
+        self.followed = Some(signal);
+        Ok(())
     }
 
     /// Answer `call` with `text`. Unanswered calls add up at the bus until it refuses the caller further ones.
@@ -443,6 +538,24 @@ impl<S: Read + Write> SessionBus<S> {
                 io::ErrorKind::ConnectionAborted,
                 "another vigil-daemon has taken over",
             )),
+            SIGNAL => {
+                let is_followed = self.followed.is_some_and(|followed| {
+                    fields.path == followed.path
+                        && fields.interface == followed.interface
+                        && fields.member == followed.member
+                });
+                if let Some((number, text)) = body.number_and_text()
+                    && is_followed
+                    && self.signals.len() < MAX_SIGNALS
+                {
+                    self.signals.push_back(Signal {
+                        sender: fields.sender,
+                        number,
+                        text,
+                    });
+                }
+                Ok(None)
+            }
             _ => Ok(None),
         }
     }
@@ -670,13 +783,24 @@ pub(crate) mod testing {
             (message[1], serial, fields, message[start..].to_vec())
         }
 
-        /// The next call, with those of its arguments that are texts and come before the first list.
+        /// The next call, with those of its arguments that are texts, up to the end of the first list of texts.
         pub fn asked(&mut self) -> Asked {
             let (kind, serial, fields, body) = self.read();
             assert_eq!(kind, CALL);
             let mut reader = Reader::new(&body);
             let mut texts = Vec::new();
-            for kind in fields.signature.chars().take_while(|kind| *kind != 'a') {
+            let mut kinds = fields.signature.chars();
+            while let Some(kind) = kinds.next() {
+                if kind == 'a' {
+                    if kinds.next() == Some('s') {
+                        let length = reader.number().expect("length") as usize;
+                        let end = reader.at + length;
+                        while reader.at < end {
+                            texts.push(reader.text().expect("text"));
+                        }
+                    }
+                    break;
+                }
                 if kind == 's' {
                     texts.push(reader.text().expect("text"));
                 } else {
@@ -706,6 +830,36 @@ pub(crate) mod testing {
             self.write(
                 &message(RETURN, 9, &fields, Some(to), &number.to_ne_bytes()).expect("message"),
             );
+        }
+
+        /// Answer with a list of texts, or with the texts one by one.
+        pub fn answer_texts(&mut self, to: u32, texts: &[&str], as_list: bool) {
+            let mut body = Vec::new();
+            if as_list {
+                Argument::Texts(texts).put(&mut body);
+            } else {
+                for text in texts {
+                    put_text(&mut body, text);
+                }
+            }
+            let each = "s".repeat(texts.len());
+            let fields = [(SIGNATURE, "g", if as_list { "as" } else { &each })];
+            self.write(&message(RETURN, 9, &fields, Some(to), &body).expect("message"));
+        }
+
+        /// Send `signal` as `sender`, with a number and a text.
+        pub fn signal_with(&mut self, sender: &str, signal: &Method<'_>, number: u32, text: &str) {
+            let mut body = Vec::new();
+            put_number(&mut body, number);
+            put_text(&mut body, text);
+            let fields = [
+                (PATH, "o", signal.path),
+                (INTERFACE, "s", signal.interface),
+                (MEMBER, "s", signal.member),
+                (SENDER, "s", sender),
+                (SIGNATURE, "g", "us"),
+            ];
+            self.write(&message(SIGNAL, 6, &fields, None, &body).expect("message"));
         }
 
         pub fn refuse(&mut self, to: u32) {
@@ -947,6 +1101,51 @@ mod tests {
         let (serial, ..) = peer.asked();
         peer.refuse(serial);
         assert_eq!(asking.join().expect("thread"), [true, false, false]);
+    }
+
+    #[test]
+    fn only_the_followed_signal_is_kept_also_if_it_comes_during_a_call() {
+        const PRESSED: Method<'static> = Method {
+            member: "Pressed",
+            ..SERVED
+        };
+        let (mut bus, mut peer) = connected(SERVED);
+        let asking = std::thread::spawn(move || {
+            bus.follow_signal(PRESSED).expect("followed");
+            let texts = [(); 3].map(|()| bus.ask_texts(&SERVED).ok());
+            (bus, texts)
+        });
+        peer.signal_with(":1.7", &PRESSED, 1, "too early");
+        let (serial, member, texts) = peer.asked();
+        assert_eq!(member, "AddMatch");
+        assert_eq!(
+            texts,
+            [
+                "type='signal',sender='org.example.Test',path='/org/example/Test',\
+              interface='org.example.Test',member='Pressed'"
+            ]
+        );
+        peer.answer(serial, "");
+        let (serial, ..) = peer.asked();
+        peer.signal_with(":1.7", &PRESSED, 7, "ask");
+        peer.signal_with(":1.7", &SERVED, 8, "another signal");
+        peer.signal(":1.7", "Pressed");
+        peer.answer_texts(serial, &["a", "bcd"], true);
+        let (serial, ..) = peer.asked();
+        peer.answer_texts(serial, &["e", "f"], false);
+        let (serial, ..) = peer.asked();
+        peer.answer_number(serial, 3);
+        let (mut bus, texts) = asking.join().expect("thread");
+        let owned = |texts: [&str; 2]| Some(texts.map(str::to_owned).to_vec());
+        assert_eq!(texts, [owned(["a", "bcd"]), owned(["e", "f"]), None]);
+        let pressed = Signal {
+            sender: ":1.7".to_owned(),
+            number: 7,
+            text: "ask".to_owned(),
+        };
+        assert_eq!(bus.next_signal(LONG).expect("bus"), Some(pressed));
+        let more = bus.next_signal(Duration::from_millis(20));
+        assert_eq!(more.expect("bus"), None);
     }
 
     #[test]

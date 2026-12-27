@@ -4,6 +4,7 @@ use vigil_core::AllyRequest;
 
 use super::DaemonAgent;
 use crate::ally_requests::{AllyAnswer, AllyCall, AllyQuestion, AllyState};
+use crate::notices::{NoticeFor, What};
 
 impl DaemonAgent {
     /// Whether this device can send such a request, as far as is known.
@@ -20,7 +21,23 @@ impl DaemonAgent {
         self.can_ask_ally() && self.ally_requests.has_waiting()
     }
 
-    /// Answer the extension. A new request is saved first and then sent at once, if the server can be reached.
+    /// Mark those of `notices` that get a button to ask the ally: an app was closed, and a press would make a request.
+    pub(super) fn offer_to_ask_ally(
+        &mut self,
+        notices: &mut [NoticeFor],
+        monotonic_secs: u64,
+        wall_unix_ts: u64,
+    ) {
+        if !self.can_ask_ally() {
+            return;
+        }
+        let now = self.clock.peek(monotonic_secs, wall_unix_ts).trusted_now();
+        for notice in notices.iter_mut().filter(|n| n.what == What::Closed) {
+            notice.asks_ally = self.ally_requests.may_offer(notice.account, now);
+        }
+    }
+
+    /// Answer a program of the user. A new request is saved first and then sent at once, if the server can be reached.
     pub async fn take_ally_call(&mut self, call: AllyCall, monotonic_secs: u64, wall_unix_ts: u64) {
         let AllyCall {
             account,
@@ -31,7 +48,7 @@ impl DaemonAgent {
             AllyQuestion::Status => self.ally_requests.answer(account, None),
             AllyQuestion::Ask => self.ask_ally(account, monotonic_secs, wall_unix_ts).await,
         };
-        // The browser may be gone. What it asked for stays.
+        // Whoever asked may be gone. What it asked for stays.
         let _ = answer.send(answered);
     }
 

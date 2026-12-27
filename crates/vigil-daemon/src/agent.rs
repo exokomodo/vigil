@@ -1234,13 +1234,14 @@ impl DaemonAgent {
 
     /// The notices for the user of the session in front.
     #[must_use]
-    pub fn notices(&self) -> Vec<NoticeFor> {
+    pub fn notices(&mut self, monotonic_secs: u64, wall_unix_ts: u64) -> Vec<NoticeFor> {
         if self.released || self.unenrolled {
             return Vec::new();
         }
         let notices = self.closing.notices();
         let mut all = notices.to_show();
         all.extend(self.warnings.to_show(notices.account_in_front()));
+        self.offer_to_ask_ally(&mut all, monotonic_secs, wall_unix_ts);
         all
     }
 

@@ -562,6 +562,11 @@ asked gets it. `is_new` is `false` if this question made no new request, because
 | `refused` | The server does not take it, so no ally sees it |
 | `unavailable` | This device cannot send it now, and keeps nothing |
 
+`vigil-daemon show-notices` asks over [the socket for notices](./platforms.md#asking-the-ally-after-an-app-was-closed). It writes
+`{ "ally": "ask" }` or `{ "ally": "status" }`, ends its side of the connection, and gets the value of `ally` above as the
+answer. Whoever writes nothing gets the notices, as before. A notice of the kind `closed` has `"asks_ally": true` if a press
+would make a new request. An older `show-notices` ignores that, and an older daemon never says it.
+
 **Old and new versions.** An older server would ignore `asked` and store each repetition as a new check-in. The daemon
 therefore sends nothing until a heartbeat response had `"reads_ally_requests": true`, and says `"asks_ally": false` until then.
 An older daemon ends the connection over the question, so an extension asks only after `"asks_ally": true`. An extension that
