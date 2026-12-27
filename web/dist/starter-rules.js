@@ -30,6 +30,40 @@ function schedulesOf(policy) {
     const { schedules } = objectOf(policy.apps);
     return Array.isArray(schedules) ? schedules : [];
 }
+function deniedIn(policy) {
+    const { deny } = objectOf(policy.categories);
+    return Array.isArray(deny) ? deny.filter((category) => typeof category === "string") : [];
+}
+/** Whether a profile blocks a choice, or a part of it. */
+export function isInProfile({ policy }, choice) {
+    if (choice.switch)
+        return objectOf(policy.safesearch)[choice.switch] === true;
+    const denied = deniedIn(policy);
+    return choice.categories.some((category) => denied.includes(category));
+}
+/** The profile that blocks exactly the ticked choices. It keeps its other rules, and a category without a choice. */
+export function withChoices(profile, choices, isTicked) {
+    const { policy } = profile;
+    const ticked = choices.filter(isTicked);
+    const open = choices.filter((choice) => !ticked.includes(choice)).flatMap(({ categories }) => categories);
+    const deny = new Set(deniedIn(policy).filter((category) => !open.includes(category)));
+    for (const category of ticked.flatMap(({ categories }) => categories))
+        deny.add(category);
+    // A setting that is off is left out, as vigil-core does.
+    const isOff = (name) => choices.some((choice) => choice.switch === name && !ticked.includes(choice));
+    const kept = Object.entries(objectOf(policy.safesearch)).filter(([name]) => !isOff(name));
+    const switches = ticked.flatMap((choice) => (choice.switch ? [[choice.switch, true]] : []));
+    const schedules = ticked.flatMap(({ schedule }) => (schedule ? [schedule] : []));
+    return {
+        ...profile,
+        policy: {
+            ...policy,
+            categories: { ...objectOf(policy.categories), deny: [...deny] },
+            safesearch: Object.fromEntries([...kept, ...switches]),
+            apps: { ...objectOf(policy.apps), schedules: [...schedulesOf(policy), ...schedules] },
+        },
+    };
+}
 /** The first rules for all devices of a person, as they are signed. */
 export function firstRules(profile, userId, nowSecs, timeZone, random) {
     const { policy } = profile;

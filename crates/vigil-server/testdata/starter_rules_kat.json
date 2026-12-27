@@ -1,5 +1,147 @@
 {
   "about": "The first rules that the page at /rules-setup signs. The key is public, so never use it.",
+  "choices": [
+    {
+      "categories": [
+        "adult",
+        "explicit-video"
+      ],
+      "covers": "Websites for pornography and explicit video, and most forums for it.",
+      "has_list": true,
+      "id": "adult",
+      "leaves_open": "Explicit posts and pictures on sites that are mostly about something else, such as social networks, and what apps show.",
+      "name": "Adult content"
+    },
+    {
+      "categories": [
+        "gambling"
+      ],
+      "covers": "Websites for sports betting, casinos, poker, lotteries, bingo and paid fantasy sports.",
+      "has_list": true,
+      "id": "gambling",
+      "leaves_open": "Betting apps, which are a choice of their own. Games with paid chances, trading sites and apps, and bets made in a chat or in person. Searches for a place to bet as well, unless the browser extension is set to block them.",
+      "name": "Gambling and sports betting"
+    },
+    {
+      "app_category": "gambling",
+      "ask_first": "Is there money or are there open bets in one of these apps? They cannot be reached there while the app is blocked. Take the money out first, or agree on how to reach it.",
+      "categories": [],
+      "covers": "About 70 well-known betting apps, at every hour, on Android phones where Vigil is Device Owner. The app stays on the phone and cannot be opened. One that is installed later is blocked too.",
+      "has_list": false,
+      "id": "gambling-apps",
+      "leaves_open": "Every betting app that is not on Vigil's short list, unless the rules name it. Apps on iPhones and computers. Betting websites, which are a choice of their own.",
+      "name": "Gambling apps on Android phones",
+      "schedule": {
+        "apps": [
+          "category:gambling"
+        ],
+        "block_end_local": "00:00",
+        "block_start_local": "00:00",
+        "days": [
+          "mon",
+          "tue",
+          "wed",
+          "thu",
+          "fri",
+          "sat",
+          "sun"
+        ],
+        "id": "no-gambling-apps",
+        "timezone": "UTC"
+      }
+    },
+    {
+      "categories": [
+        "proxy-bypass",
+        "anonymizer"
+      ],
+      "covers": "Websites of proxies, VPN services, Tor and other DNS servers. That includes VPN services that some people need for work, which have to be allowed by name.",
+      "has_list": true,
+      "id": "filter-bypass",
+      "leaves_open": "A service that is on no list yet.",
+      "name": "Ways around the filter"
+    },
+    {
+      "categories": [
+        "search-engines"
+      ],
+      "covers": "Bing, Yahoo, Yandex, Brave Search, Startpage and about 60 more, with search for images and faces. Vigil turns SafeSearch on for the two that stay open. Another one can be allowed by name.",
+      "has_list": true,
+      "id": "search-engines",
+      "leaves_open": "Search inside other websites, AI assistants, and search engines that are on no list yet.",
+      "name": "Search engines other than Google and DuckDuckGo"
+    },
+    {
+      "categories": [
+        "ai-companions"
+      ],
+      "covers": "Websites of AI partners and characters to talk to, AI tools for explicit stories and pictures, and assistants whose rules do not clearly forbid explicit content, such as Grok and Le Chat. An assistant that somebody needs can be allowed by name.",
+      "has_list": true,
+      "id": "ai-companions",
+      "leaves_open": "Apps, AI tools inside other websites and apps such as X and Hugging Face, and tools that are on no list yet.",
+      "name": "AI companions and adult AI tools"
+    },
+    {
+      "categories": [
+        "ai-assistants"
+      ],
+      "covers": "Websites of ChatGPT, Claude, Copilot, DeepSeek, Duck.ai, Gemini, Meta AI, Perplexity and Poe. Their rules forbid explicit content, and many people need them for school or work.",
+      "has_list": true,
+      "id": "ai-assistants",
+      "leaves_open": "Apps, and assistants inside other websites and apps, such as search engines, office programs and WhatsApp.",
+      "name": "AI assistants such as ChatGPT"
+    },
+    {
+      "categories": [
+        "dating"
+      ],
+      "covers": "Websites for dating, hook-ups, affairs and paid dates, such as Tinder, Bumble, Hinge, Match and Grindr. No list tells hook-ups from ordinary dating, so it is one choice for both. A site that somebody wants to keep can be allowed by name.",
+      "has_list": true,
+      "id": "dating",
+      "leaves_open": "Dating apps, except where they stop working because their website is blocked. Dating inside social networks and chats, and sites that are on no list yet.",
+      "name": "Dating and hook-up sites"
+    },
+    {
+      "ask_first": "Does the user rely on a support group on Reddit, Facebook or Mastodon? It closes too. A whole website can be allowed by name, but not a single group on it.",
+      "categories": [
+        "social-networks"
+      ],
+      "covers": "Websites of Facebook, Instagram, TikTok, X, Snapchat, Reddit, Pinterest, Tumblr, Threads, Bluesky, LinkedIn, Quora and many Mastodon servers. More stops working with them: Discord, Facebook Messenger, LINE, mail.ru, links shortened by X (t.co), and signing in to other websites with Facebook. A time limit on social is gentler. It counts the time and warns, and closes nothing yet.",
+      "has_list": true,
+      "id": "social-networks",
+      "leaves_open": "YouTube with its Shorts, Twitch, WhatsApp and Telegram. Apps, except where they stop working because their website is blocked, and networks that are on no list yet.",
+      "name": "Social networks, completely"
+    },
+    {
+      "ask_first": "Does the user have money or open trades on one of these sites? Blocking closes the way to them. Take the money out first, or agree on how to reach it.",
+      "categories": [
+        "high-risk-trading"
+      ],
+      "covers": "About 160 websites for trading that works like betting: crypto exchanges such as Coinbase, Binance and Kraken, meme coins, forex, contracts for difference (CFDs), spread bets, binary options, and paid trading challenges. It closes a whole exchange, also for somebody who only wants to save in crypto. A site can be allowed by name.",
+      "has_list": true,
+      "id": "high-risk-trading",
+      "leaves_open": "Banks, pensions, news, wallets, and brokers that also offer ordinary shares, such as Robinhood, Webull, Interactive Brokers, eToro and IG. They have risky trading too, and can be blocked by name. Trading apps, except where they stop working because their website is blocked, and the many sites that are not on this short list.",
+      "name": "High-risk trading and crypto exchanges"
+    },
+    {
+      "categories": [],
+      "covers": "Search for images on Google, DuckDuckGo, Bing, Brave Search, Yahoo, Yandex, Startpage and Ecosia. Pictures among their other results are hidden, harmless ones too.",
+      "has_list": false,
+      "id": "image-search",
+      "leaves_open": "Every browser without Vigil's extension, or where the extension is not connected to Vigil on that computer. Pictures on websites, and in apps.",
+      "name": "Image search",
+      "switch": "block_image_search"
+    },
+    {
+      "categories": [],
+      "covers": "Search for videos on the same search engines.",
+      "has_list": false,
+      "id": "video-search",
+      "leaves_open": "Every browser without Vigil's extension, or where the extension is not connected to Vigil on that computer. Videos among other results, on YouTube and other websites, and in apps.",
+      "name": "Video search",
+      "switch": "block_video_search"
+    }
+  ],
   "key_text": "vigil_mod_v1_248H248H248H248H248H248H248H248H248H248H248H248H248T6H4J28",
   "now": 1797600000,
   "profiles": [
@@ -299,6 +441,58 @@
         "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
         "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":10,\"daily_budget_minutes\":90,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:social\",\"category:video\"],\"block_end_local\":\"07:00\",\"block_start_local\":\"22:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"nightly-rest-curfew\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":7200,\"heartbeat_interval_sec\":600,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_focus_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
         "signature_ed25519": "H3eTnjZb2itWVHSMvlTptQ8wYB5pZjOc2QkikggyVmWwaPSBJhdG-eHvimMOVB6g2jBBgwXEzKejqtZ1zCCfDg"
+      },
+      "profile": "focus"
+    }
+  ],
+  "signed_with_all_choices": [
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"daily_budget_minutes\":120,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"soft\"}],\"schedules\":[{\"apps\":[\"category:gambling\"],\"block_end_local\":\"00:00\",\"block_start_local\":\"00:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"no-gambling-apps\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"gambling\",\"anonymizer\",\"search-engines\",\"ai-assistants\",\"dating\",\"social-networks\",\"high-risk-trading\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":14400,\"heartbeat_interval_sec\":900,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_standard_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "jH_vjzIErxqhQu8OcZz_tvkdQCnwO5_SBRXw7_zCnPbo0gzeg_Q_x6B0W-6iIAxxTJhBlO352hIpHZy4ukgaCg"
+      },
+      "profile": "standard"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":15,\"daily_budget_minutes\":60,\"id\":\"social-video-budget\",\"include_websites\":true,\"max_opens_per_day\":20,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:gambling\"],\"block_end_local\":\"00:00\",\"block_start_local\":\"00:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"no-gambling-apps\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"anonymizer\",\"search-engines\",\"gambling\",\"ai-assistants\",\"dating\",\"social-networks\",\"high-risk-trading\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":1800,\"heartbeat_interval_sec\":300,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\",\"cc0-bypass-terms-v1\"],\"url_path_deny\":[\"/nsfw\",\"/proxy\"]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_strict_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"strict\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "CB3sn1--p6iSdyaRpRrDj-yod0gcP_Yl30kkacWZw2ZwdyqJWQqzpyOqBF2Zz6ozly4ZO99jK_7PEIdryGO7Ag"
+      },
+      "profile": "strict"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":10,\"daily_budget_minutes\":90,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:social\",\"category:video\"],\"block_end_local\":\"07:00\",\"block_start_local\":\"22:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"nightly-rest-curfew\",\"timezone\":\"Europe/Oslo\"},{\"apps\":[\"category:gambling\"],\"block_end_local\":\"00:00\",\"block_start_local\":\"00:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"no-gambling-apps\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[\"adult\",\"explicit-video\",\"proxy-bypass\",\"ai-companions\",\"gambling\",\"anonymizer\",\"search-engines\",\"ai-assistants\",\"dating\",\"social-networks\",\"high-risk-trading\"]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":7200,\"heartbeat_interval_sec\":600,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_focus_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"block_image_search\":true,\"block_video_search\":true,\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "OB2ATU_E6N0epw8DQF9oGaMPfo8WvewI7BHFvrnZu2XMsreBPdm6mGFJnAMfI1mXmJ4kA_IaserNiJloTXfkBw"
+      },
+      "profile": "focus"
+    }
+  ],
+  "signed_with_no_choice": [
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"daily_budget_minutes\":120,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"soft\"}],\"schedules\":[]},\"categories\":{\"deny\":[]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":14400,\"heartbeat_interval_sec\":900,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_standard_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "vhyrF3oey5KcAURR0B5GBBHVzcukQw2IEZ_0WU8MtTtaiscvk8bpjE7ZFWX44OTUAZk1jB_2rD_5XclZC0zqCA"
+      },
+      "profile": "standard"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":15,\"daily_budget_minutes\":60,\"id\":\"social-video-budget\",\"include_websites\":true,\"max_opens_per_day\":20,\"mode\":\"strict\"}],\"schedules\":[]},\"categories\":{\"deny\":[]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":1800,\"heartbeat_interval_sec\":300,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\",\"cc0-bypass-terms-v1\"],\"url_path_deny\":[\"/nsfw\",\"/proxy\"]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_strict_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"strict\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "NX6O3beXnsoOcQETiKxjXVdeIe7uD_ZJrQCvCIlKmcPKKmXh41COUq60XcU_Kvewl0RqmyHiER11pNsoYfTHBQ"
+      },
+      "profile": "strict"
+    },
+    {
+      "envelope": {
+        "moderator_key_id": "modkey_ELpoLIrRNROXHotW",
+        "payload_jcs": "{\"anti_bypass\":{\"allowed_vpn_endpoints\":[],\"block_doh_endpoints\":true,\"block_icloud_private_relay\":true,\"block_third_party_dns\":true,\"block_unauthorized_vpn\":true},\"apps\":{\"deny\":[],\"limits\":[{\"apps\":[\"category:social\",\"category:video\"],\"cool_down_minutes\":10,\"daily_budget_minutes\":90,\"id\":\"social-video-budget\",\"include_websites\":true,\"mode\":\"strict\"}],\"schedules\":[{\"apps\":[\"category:social\",\"category:video\"],\"block_end_local\":\"07:00\",\"block_start_local\":\"22:00\",\"days\":[\"mon\",\"tue\",\"wed\",\"thu\",\"fri\",\"sat\",\"sun\"],\"id\":\"nightly-rest-curfew\",\"timezone\":\"Europe/Oslo\"}]},\"categories\":{\"deny\":[]},\"domains\":{\"allow\":[],\"deny\":[]},\"enforcement\":{\"block_quic_for_monitored\":true,\"fail_closed_on_clock_tamper\":true,\"heartbeat_grace_sec\":7200,\"heartbeat_interval_sec\":600,\"min_protection_tier\":\"TIER_2_HARDENED\",\"strip_ech_records\":true},\"expires_at\":1805376000,\"issued_at\":1797600000,\"keywords\":{\"search_query_deny_lists\":[\"cc0-explicit-terms-v1\"],\"url_path_deny\":[]},\"local_ai\":{\"confidence_threshold\":0.88,\"consecutive_frames\":2,\"enabled\":false,\"extra_excluded_apps\":[],\"mode\":\"metadata_only\",\"monitored_app_categories\":[\"browsers\",\"social\"],\"sample_interval_ms\":5000},\"not_before\":1797600000,\"policy_id\":\"pol_focus_1797600000_00ff00ff00ff00ff\",\"policy_version\":1,\"safesearch\":{\"bing\":\"strict\",\"duckduckgo\":\"strict\",\"google\":\"strict\",\"youtube\":\"moderate\"},\"schema_version\":1,\"user_id\":\"usr_sam\"}",
+        "signature_ed25519": "hoLUcrB9LiWYuNR6akOygq7MNWf5y4IDPJJqxpH_UerpyMnw3wiyGCOjOaCkDDiOYe8BAobSLXeQwP9Gu03XBg"
       },
       "profile": "focus"
     }

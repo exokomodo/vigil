@@ -293,16 +293,19 @@ matches does the page show the public key, which goes into the registration requ
 ### Page for the first rules
 
 `/rules-setup` lets a moderator sign the first rules for somebody without a terminal. It offers the starter profiles
-that `vigilctl init-policy` uses, shows exactly what is signed, takes the
+that `vigilctl init-policy` uses and what `vigilctl block-choices` lists, shows exactly what is signed, takes the
 [signing key](./trust-and-keys.md#moderator-signing-key) and gives back a file with the signed rules. The moderator
 publishes that file in the console under **Publish Signed Rules**, where the page says what the rules do.
 
 - **The key stays in the browser.** The page has the content security policy of the [key setup page](#key-setup-page), so
-  it cannot send anything. It also stores nothing, and it needs HTTPS for the same reasons. The profiles are part of
-  the page, because it cannot ask the server for them. The console links to it with the person's ID after `#`, which a
+  it cannot send anything. It also stores nothing, and it needs HTTPS for the same reasons. The profiles and
+  the choices are part of the page, because it cannot ask the server for them. The console links to it with the person's ID after `#`, which a
   browser does not send.
 - **Whoever runs the server controls the page** and could change it to keep keys or to sign other rules. A moderator who
   does not trust them should use `vigilctl` on their own computer.
+- **The ticked boxes decide what is blocked**, and the rest comes from the profile. What the profile blocks, adult content
+  and gambling are ticked at the start. Each box says what it covers, what stays open and where it works, and a ticked one
+  what to ask the person first.
 - **It makes version 1 only.** Devices refuse a second version 1, so later rules come from `vigilctl`.
 - **The rules name no category list**, so sites are not blocked by category until a version
   [with a list](#category-lists) is published. They apply to all devices of the person, last 90 days, and use the time

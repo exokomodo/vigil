@@ -1240,21 +1240,26 @@ async fn list_starter_profiles() -> Json<Vec<StarterProfileMetadata>> {
 
 /// What a policy can block, in plain words.
 #[derive(Debug, Serialize)]
-struct BlockChoiceResp {
+pub(crate) struct BlockChoiceResp {
     #[serde(flatten)]
-    choice: BlockChoice,
+    pub(crate) choice: BlockChoice,
     /// Whether there is a recommended list of sites for it.
     has_list: bool,
 }
 
 async fn list_block_choices() -> Result<Json<Vec<BlockChoiceResp>>, ApiError> {
+    block_choices().map(Json)
+}
+
+/// What a policy can block, in the order to show it.
+pub(crate) fn block_choices() -> Result<Vec<BlockChoiceResp>, ApiError> {
     let choices = BlockChoices::bundled().map_err(|e| ApiError::Internal(e.to_string()))?;
     let sources = ListSources::bundled().map_err(|e| ApiError::Internal(e.to_string()))?;
     let answer = choices.choices.into_iter().map(|choice| BlockChoiceResp {
         has_list: choice.has_list(&sources),
         choice,
     });
-    Ok(Json(answer.collect()))
+    Ok(answer.collect())
 }
 
 async fn mod_user_digest(

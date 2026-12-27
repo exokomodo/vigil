@@ -204,6 +204,10 @@ p { text-wrap: pretty; }
 .check-group { display: flex; flex-wrap: wrap; align-items: end; gap: 0.5rem 1rem; min-width: 0; margin: 0; padding: 0.6rem 0.75rem 0.75rem; border: var(--rule-thin) solid var(--color-rule); }
 .check-group legend { padding-inline: 0.3rem; font-size: 0.9375rem; font-weight: 600; }
 .form-stack .check-group .check { font-weight: 400; }
+.choice-group { display: block; }
+.choice-group p { margin: 0.35rem 0; font-size: 0.9375rem; }
+.choice-group #sign-choices > div { margin-block-start: 1rem; }
+.form-stack .choice-group .check { font-weight: 600; }
 .form-problem { margin: 0; font-weight: 600; }
 .form-problem:empty { display: none; }
 .form-stack[hidden] { display: none; }
