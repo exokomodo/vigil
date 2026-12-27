@@ -39,6 +39,10 @@ const BROWSER_PROBLEMS = {
         "It is a Snap or Flatpak package, and nobody saw all of Vigil's settings and its extension work in it",
         "Install the package of your distribution or of the browser's maker instead.",
     ],
+    version_too_old: [
+        "It is too old to know all of Vigil's settings",
+        "Update the browser, or install a newer version.",
+    ],
     extension_missing: [
         "It ran without a connection from Vigil's extension",
         "Check that the extension is turned on and set up as the hardening guide describes.",

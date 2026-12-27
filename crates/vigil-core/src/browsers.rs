@@ -18,6 +18,8 @@ pub enum BrowserProblem {
     UnverifiedPackage,
     /// The browser ran for a while without a connection from the Vigil extension. Sent only to a server that said it reads this.
     ExtensionMissing,
+    /// The browser does not know all of Vigil's settings yet. Sent only to a server that said it reads this.
+    VersionTooOld,
     /// The device could not find out.
     Unknown,
 }

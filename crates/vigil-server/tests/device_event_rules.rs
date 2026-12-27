@@ -679,9 +679,17 @@ async fn a_browser_report_alerts_only_about_a_problem_and_the_latest_one_counts(
     );
     assert_eq!(coverage()[0].extension, None, "not looked for");
 
+    let old = json!({ "not_covered": { "Firefox": "version_too_old" } });
+    let report = event("evt_old", kind, TelemetrySeverity::Info, old);
+    h.heartbeat(3, &[report]).await;
+    assert_eq!(
+        json!(coverage()[0].not_covered),
+        json!({ "Firefox": "version_too_old" })
+    );
+
     let unreadable = json!({ "not_covered": { "Opera": "a reason of the future" } });
     let report = event("evt_3", kind, TelemetrySeverity::Info, unreadable);
-    h.heartbeat(3, &[report]).await;
+    h.heartbeat(4, &[report]).await;
     assert_eq!(coverage().len(), 1);
     assert_eq!(coverage()[0].not_covered, None, "unknown, not covered");
 }

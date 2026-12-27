@@ -952,7 +952,7 @@ set. Without the file, the page came through the proxy. With it, the page came d
 Zen 1.28b, Waterfox 6.7.10 and Floorp 12.21.6, and then the browser started with our file. Each turned it off,
 refused another add-on with that permission, and ran add-ons without it, Vigil's among them. FoxyProxy stayed off when the file was
 taken away again. An add-on that asks for the permission later was not tried, nor a version before 153, which does not
-have the setting. The daemon does not look at the version of a browser.
+have the setting.
 
 **Tor and VPN.** Tried with a window on a hidden desktop, with the file and without it:
 
@@ -1040,6 +1040,13 @@ it. Added settings and the strict form of YouTube's restricted mode are fine.
 - **Snap and Flatpak packages** are reported as `unverified_package`, even if the settings that they read are in place. For the
   Flatpak packages of Chromium and Firefox, a missing or changed [file of their own](#flatpak-packages) is reported as
   such instead. No file is compared for the other packages.
+- **An old Firefox**, or an old browser built on it, does not know all of the settings and is reported as `version_too_old`. The
+  oldest version that will do is `OLDEST_FIREFOX` in `crates/vigil-daemon/src/templates.rs`. The daemon reads the version of
+  Firefox that the browser is built on from `platform.ini` in its package and never starts the browser. It finds the package through the link or
+  the script in `/usr/bin` or `/usr/local/bin`, or in the usual directories. A version that cannot be read, such as that of a
+  browser behind a link into a home directory, is `unknown`. A problem with the settings is reported first. On 2026-12-26 it found the version in the packages of Debian, Fedora,
+  openSUSE, Mozilla and LibreWolf, and in the archives of Zen, Waterfox and Floorp, set up as in the AUR. The package of Arch was tried only as a copy of its script in a test. Versions of the
+  browsers built on Chromium, and of Snap and Flatpak packages, are not looked at.
 - **A check that fails** twice in a row is reported as `unknown`. If a directory of programs cannot be read, that is every
   browser in the list.
 - **What "covered" does not mean:** the extension is there. That is checked only where an administrator

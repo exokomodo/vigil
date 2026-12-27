@@ -3,7 +3,7 @@
 #[expect(dead_code, reason = "the other tests use the rest")]
 mod common;
 
-use common::{T0, UPTIME, World};
+use common::{Link, T0, UPTIME, World};
 use serde_json::json;
 use vigil_core::{BrowserProblem, TelemetrySeverity};
 use vigil_daemon::DaemonAgent;
@@ -90,4 +90,39 @@ async fn a_problem_that_ends_before_the_server_can_be_reached_is_still_reported(
         severity(vigil_core::TamperEventKind::BrowserNotCovered),
         TelemetrySeverity::Warn
     );
+}
+
+#[tokio::test]
+async fn a_server_learns_that_a_browser_is_too_old_once_it_reads_that() {
+    let old = || BrowserSurvey::from([("Firefox", Some(BrowserProblem::VersionTooOld))]);
+    let report = |problem: &str| {
+        let metadata = json!({ "not_covered": { "Firefox": problem } });
+        (NOT_COVERED.to_owned(), metadata)
+    };
+    let mut world = World::new().await;
+    let tmp = tempfile::tempdir().expect("tempdir");
+    let mut agent = world.enroll(tmp.path()).await;
+
+    // An older server hears that the browser is not known to be covered, in words that it knows.
+    world.set_link(Link::HidesBrowserVersions).await;
+    beat(&world, &mut agent, 10).await;
+    agent.report_browsers(old(), None);
+    beat(&world, &mut agent, 20).await;
+    assert_eq!(reports(&world), [report("unknown")]);
+
+    world.set_link(Link::Up).await;
+    beat(&world, &mut agent, 30).await;
+    agent.report_browsers(old(), None);
+    beat(&world, &mut agent, 40).await;
+    let both = [report("unknown"), report("version_too_old")];
+    assert_eq!(reports(&world), both);
+
+    // A new process does not take its words back before the first answer.
+    drop(agent);
+    let mut agent = world.restart(tmp.path(), T0 + 50).await.expect("restart");
+    agent.report_browsers(old(), None);
+    beat(&world, &mut agent, 60).await;
+    agent.report_browsers(old(), None);
+    beat(&world, &mut agent, 70).await;
+    assert_eq!(reports(&world), both);
 }

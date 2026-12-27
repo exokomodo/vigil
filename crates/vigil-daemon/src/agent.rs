@@ -36,7 +36,8 @@ use crate::app_limits::{AppLimitTracker, Moment, unnamed_browser};
 use crate::app_sessions;
 use crate::browser_link::{BrowserGrant, BrowserState};
 use crate::browsers::{
-    BrowserSurvey, add_missing_extensions, browser_report, wait_for_second_failure,
+    BrowserSurvey, add_missing_extensions, browser_report, hold_back_versions,
+    wait_for_second_failure,
 };
 use crate::category_list::CategoryListFile;
 use crate::dns_proxy::{DnsProxy, UpstreamResolver};
@@ -371,6 +372,8 @@ pub struct DaemonAgent {
     extension_watch: ExtensionWatch,
     /// Whether the server's last answer said that it reads what such a report says about the extension.
     server_reads_extension: bool,
+    /// Whether the server's last answer said that it reads versions in such a report. `None` before the first one.
+    server_reads_versions: Option<bool>,
     /// Whether the server's last answer said that it reads reports about browsers.
     server_reads_browsers: bool,
     /// What was last reported about the denied categories. `None` before the first report.
@@ -724,6 +727,7 @@ impl DaemonAgent {
             extension_reported: None,
             extension_watch: ExtensionWatch::default(),
             server_reads_extension: false,
+            server_reads_versions: None,
             browsers_failed: BTreeSet::new(),
             server_reads_browsers: false,
             categories_reported: None,
@@ -1210,6 +1214,8 @@ impl DaemonAgent {
         if let Some(reported) = &self.browsers_reported {
             wait_for_second_failure(&mut survey, reported, &mut self.browsers_failed);
         }
+        let browsers = self.browsers_reported.clone().unwrap_or_default();
+        hold_back_versions(&mut survey, &browsers, self.server_reads_versions);
         let reported = self.extension_reported.as_ref();
         let look = look.filter(|_| self.server_reads_extension || reported.is_some());
         let extension = look.map(|look| {
@@ -1712,6 +1718,7 @@ impl DaemonAgent {
     ) {
         self.server_reads_browsers = answer.reads_browser_reports;
         self.server_reads_extension = answer.reads_extension_reports;
+        self.server_reads_versions = Some(answer.reads_browser_versions);
         self.server_reads_categories = answer.reads_category_reports;
         // The version in the answer also confirms that the usage in the heartbeat was stored. Without
         // it, the usage is sent again.

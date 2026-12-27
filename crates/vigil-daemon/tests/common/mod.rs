@@ -71,6 +71,8 @@ pub enum Link {
     LosesEvents,
     /// Only the answers from `/api/v1/events` are lost.
     LosesEventAnswers,
+    /// The server's answers do not say that it reads the versions of browsers.
+    HidesBrowserVersions,
 }
 
 /// Forwards connections from `listener` to `server` until the link goes down.
@@ -83,6 +85,14 @@ async fn relay(listener: TcpListener, server: SocketAddr, link: watch::Receiver<
             return;
         };
         tokio::spawn(forward(client, upstream, link.clone()));
+    }
+}
+
+/// Give a field in `answer` a name that nobody knows, of the same length.
+fn rename_field(answer: &mut [u8], field: &[u8; 22], unknown: &[u8; 22]) {
+    let start = answer.windows(field.len()).position(|part| part == field);
+    if let Some(start) = start {
+        answer[start..start + field.len()].copy_from_slice(unknown);
     }
 }
 
@@ -107,6 +117,9 @@ async fn forward(mut client: TcpStream, mut server: TcpStream, link: watch::Rece
             }
             read = server.read(&mut answer) => {
                 let Ok(n @ 1..) = read else { return };
+                if *link.borrow() == Link::HidesBrowserVersions {
+                    rename_field(&mut answer[..n], b"reads_browser_versions", b"unknown_field_of_later");
+                }
                 let lost = match *link.borrow() {
              Link::LosesAnswers => true,
              Link::LosesEventAnswers => for_events,
