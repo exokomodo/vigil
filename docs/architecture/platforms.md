@@ -40,7 +40,7 @@ These jobs run on pull requests to `main`. A row says what is checked, not that 
   It also checks that an upgrade without room for a backup leaves the old version installed and running.
 - The Rust tests use in-memory stand-ins for the firewall on every platform. They show that the shared logic
   works there, not that anything is enforced.
-- `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment, blocked names and
+- `make test/e2e/linux` runs the real programs in network namespaces of their own: enrollment on a computer whose lookups already go to the daemon, blocked names and
   blocked direct DNS, removed rules, a temporary grant, and a daemon that is killed or stopped. An account that is
   not root plays the person who tries to get around it.
 - `make test/e2e/browser-ext` loads `browser-ext/` into a headless Chromium and a headless Firefox with managed
@@ -319,6 +319,9 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   the same ID and the same question, or an error with no question. It handles up to 256 queries at
   once and drops more than that, along with upstream answers it cannot parse. A socket error does not end it.
   A dropped query is only logged. `dns_proxy_active` turns false when the proxy itself stops answering.
+  It starts after enrollment, because there are no rules before. If the system cannot look up the server until then, for
+  example because it already sends its lookups to the proxy, the daemon asks `--upstream-dns` itself
+  (`agent/find_server.rs`). It asks only for the host in `--server-url`, and no other program gets the answer.
 - An `nftables` table named `inet vigil` (`firewall.rs`). It blocks direct DNS, known DNS-over-HTTPS
   resolvers, QUIC, and common VPN and Tor ports. Direct DNS means UDP and TCP on ports 53 and 853, which
   includes DNS over TLS and DNS over QUIC. Each block applies to IPv4 and IPv6, both to traffic the host
