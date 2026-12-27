@@ -2,12 +2,16 @@
 //
 // Populates `blocked.html` with block metadata via textContent (XSS-safe).
 
+import { readAllyAnswer, wordsForPress, wordsForStatus, type AllyQuestion, type AllyReply, type AllyWords } from "./ask-ally.js";
 import { enginesIn } from "./engines.js";
 import { helpFor } from "./help.js";
 import { kindWords, timeLeft, type KindWords } from "./kind-words.js";
 import { describeReason } from "./reason.js";
 
-declare const chrome: { runtime?: { sendMessage(message: { type: string }): Promise<unknown> } };
+declare const chrome: { runtime?: { sendMessage(message: { type: string; question?: AllyQuestion }): Promise<unknown> } };
+
+/** Something that moves under the pointer as the button appears is not meant for it. */
+const NEW_BUTTON_MS = 500;
 
 const params = new URLSearchParams(window.location.search);
 const hostEl = document.getElementById("blocked-host");
@@ -103,20 +107,21 @@ function showKindly({ title, text, messageFirst, waitSecs }: KindWords): void {
       }),
     );
   }
-  const [actions, message] = [part("blocked-actions"), part("blocked-message")];
+  const [actions, ask, message] = [part("blocked-actions"), part("blocked-ask"), part("blocked-message")];
   const [details] = part("blocked-details");
   details?.removeAttribute("open");
   details?.append(...part("blocked-intro"));
   document
     .querySelector("main")
     ?.append(
-      ...(messageFirst ? [...message, ...actions] : [...actions, ...message]),
+      ...(messageFirst ? [...ask, ...message, ...actions] : [...actions, ...ask, ...message]),
       ...part("blocked-help"),
       ...part("blocked-exception"),
       ...part("blocked-details"),
     );
   for (const section of message) section.hidden = false;
   if (waitSecs !== null) startWait(waitSecs);
+  void offerAlly();
   document.getElementById("copy-message")?.addEventListener("click", () => void copyMessage());
 }
 
@@ -141,6 +146,67 @@ function startWait(secs: number): void {
   const timer = setInterval(show, 1_000);
   show();
   section.hidden = false;
+}
+
+/** Asks the daemon through the background script. Only a press of the button may be an `ask`. */
+async function tellVigil(question: AllyQuestion): Promise<AllyReply> {
+  try {
+    const reply = await chrome.runtime?.sendMessage({ type: "vigil:ally", question });
+    return reply === null ? null : readAllyAnswer(reply);
+  } catch {
+    return "unknown";
+  }
+}
+
+/**
+ * Shows the button that asks the ally to get in touch, if Vigil on this computer can do that, and what became of the
+ * last request.
+ */
+async function offerAlly(): Promise<void> {
+  const [section, offer, status, lead, text, button] = [
+    "blocked-ask",
+    "ask-offer",
+    "ask-status",
+    "ask-lead",
+    "ask-text",
+    "ask-ally",
+  ].map((id) => document.getElementById(id));
+  // Another page may lie over a frame, so that somebody presses what they do not see.
+  if (!section || !offer || !status || !lead || !text || !button || window !== window.top) {
+    return;
+  }
+  const show = (words: AllyWords): void => {
+    lead.textContent = words.lead;
+    text.textContent = words.text;
+    // The button that had the focus is gone. What became of it is what to read next.
+    if (!words.offersButton && offer.contains(document.activeElement)) status.focus();
+    offer.hidden = !words.offersButton;
+  };
+  const last = wordsForStatus(await tellVigil("status"), new Date());
+  if (!last) {
+    return;
+  }
+  show(last);
+  section.hidden = false;
+  const shownAt = performance.now();
+  let isAsking = false;
+  const press = async (): Promise<void> => {
+    isAsking = true;
+    // It keeps the focus, which a button that is disabled loses.
+    button.setAttribute("aria-disabled", "true");
+    [lead.textContent, text.textContent] = ["", "Asking…"];
+    const reply = await tellVigil("ask");
+    show(wordsForPress(reply, new Date()));
+    button.removeAttribute("aria-disabled");
+    isAsking = false;
+    if (reply !== "unknown") return;
+    // The answer may only be late.
+    const later = wordsForStatus(await tellVigil("status"), new Date());
+    if (later && !later.offersButton) show(later);
+  };
+  button.addEventListener("click", (event) => {
+    if (event.isTrusted && !isAsking && performance.now() - shownAt >= NEW_BUTTON_MS) void press();
+  });
 }
 
 /** Puts the message on the clipboard, and nowhere else. */

@@ -165,6 +165,19 @@ class ChromiumPage extends Page {
     return (await this.browser.send("Page.captureScreenshot", { format: "png" }, this.sessionId)).data;
   }
 
+  /** Presses the element as a person does, and not as a script. */
+  async press(selector) {
+    const place = await this.eval(`(() => {
+      const element = document.querySelector(${JSON.stringify(selector)});
+      element.scrollIntoView({ block: "center" });
+      const { x, y, width, height } = element.getBoundingClientRect();
+      return { x: x + width / 2, y: y + height / 2 };
+    })()`);
+    for (const type of ["mousePressed", "mouseReleased"]) {
+      await this.browser.send("Input.dispatchMouseEvent", { type, ...place, button: "left", clickCount: 1 }, this.sessionId);
+    }
+  }
+
   /** The frame that shows an address beginning with `urlPrefix`, if there is one. It is from another website. */
   async frame(urlPrefix) {
     const target = await this.browser.target("iframe", urlPrefix);

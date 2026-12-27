@@ -89,6 +89,26 @@ function writePicturesHelper() {
   return writeAnsweringHelper("pictures", { message, pictures, slow: ["slow.test"] });
 }
 
+/** When the person asked, by the stand-in for the daemon. */
+const ASKED_AT = Math.floor(Date.now() / 1000);
+
+/** The same for a daemon that can ask the ally to get in touch, and for one that cannot. */
+function writeAskingHelper(name, asks_ally) {
+  const time = timekeeper.signTime(DEVICE, ASKED_AT);
+  const policy = ally.signRules({ interrupts: { steps: ["pause"] } });
+  const answers = {
+    status: { state: "none", asked_at: null, is_new: false },
+    ask: { state: "sent", asked_at: ASKED_AT, is_new: true },
+  };
+  return writeAnsweringHelper(name, { message: { time, grants: [], policy, asks_ally }, ally: answers });
+}
+
+/** What the daemon was asked for the ally so far. */
+async function askedForAlly(name) {
+  const lines = await readFile(join(WORK, `${name}.ally`), "utf8").catch(() => "");
+  return lines.split("\n").filter(Boolean).map((line) => JSON.parse(line));
+}
+
 async function writeAnsweringHelper(name, answers) {
   const [helper, file] = [join(WORK, `${name}-helper`), join(WORK, name)];
   await writeFile(file, JSON.stringify(answers));
@@ -751,6 +771,62 @@ const PICTURE_CHECKS = {
   },
 };
 
+const isShown = (selector) => `document.querySelector("${selector}").checkVisibility()`;
+
+/** A tab with the kind block page. */
+async function openKindBlock(browser) {
+  const tab = await browser.open("http://search.test/find?q=free+bet");
+  await tab.assertBlocked("search_query_keyword_deny");
+  await until("the kind words", async () => (await tab.eval("document.body.className")) === "kind");
+  return tab;
+}
+
+/** With a daemon that can ask the ally to get in touch. */
+const ASKING_CHECKS = {
+  async "a press on the block page asks the ally once, and nothing else does"(browser) {
+    const tab = await openKindBlock(browser);
+    await until("the button", () => tab.eval(isShown("#ask-ally")));
+    await sleep(600);
+    await tab.eval("void document.getElementById('ask-ally').click()");
+    await sleep(500);
+    assert.equal(await tab.eval("document.getElementById('ask-lead').textContent"), "", "a script pressed it");
+    assert.deepEqual(new Set(await askedForAlly("asking")), new Set(["status"]));
+
+    await tab.press("#ask-ally");
+    await until("the answer", async () =>
+      (await tab.eval("document.getElementById('ask-lead').textContent")) === "Your request was sent.");
+    assert.equal(await tab.eval(isShown("#ask-ally")), false);
+    assert.equal(await tab.eval("document.activeElement.id"), "ask-status");
+    assert.equal((await askedForAlly("asking")).filter((question) => question === "ask").length, 1);
+  },
+
+  async "the block page has no such button in a tab where no search was blocked, or in a frame"(browser) {
+    const address = await (await openKindBlock(browser)).eval("location.href");
+    const before = await askedForAlly("asking");
+    const copy = await browser.open(address);
+    const page = await browser.open("http://fine.test/with-searching-frame");
+    const frame = await until("the block page in the frame", () => page.frame(address.split("?")[0]));
+    for (const place of [copy, frame]) {
+      await until("the kind words", async () => (await place.eval("document.body.className")) === "kind");
+      await sleep(500);
+      assert.equal(await place.eval(isShown("#blocked-ask")), false);
+      assert.equal(await place.eval(isShown("#copy-message")), true);
+    }
+    assert.deepEqual(await askedForAlly("asking"), before);
+  },
+};
+
+/** With a daemon that cannot, or that is older. */
+const NOT_ASKING_CHECKS = {
+  async "without a daemon that can ask the ally, the block page is as it was"(browser) {
+    const tab = await openKindBlock(browser);
+    await sleep(1000);
+    assert.equal(await tab.eval(isShown("#blocked-ask")), false);
+    assert.equal(await tab.eval(isShown("#copy-message")), true);
+    assert.deepEqual(await askedForAlly("not-asking"), []);
+  },
+};
+
 /** With the managed setting, and without a daemon or a policy. */
 const MANAGED_CHECKS = {
   async "the managed settings hide pictures too, without an answer"(browser) {
@@ -888,6 +964,7 @@ const CONTENTS = new Map([
      <iframe src="http://fine.test/"></iframe><div id="box"></div>
      <script>box.attachShadow({ mode: "open" }).innerHTML = '<input type="password" name="in-shadow">';</script>`,
   ],
+  ["/with-searching-frame", '<iframe src="http://search.test/find?q=free+bet"></iframe>'],
   ["/with-denied-frame", '<iframe src="http://denied.test/"></iframe>'],
   ["/with-sandboxed-frame", '<iframe sandbox="allow-scripts" src="http://denied.test/"></iframe>'],
   ...["linked", "passed-on", "named", "shop", "files", "icons"].map((kind) => [`/${kind}`, tiles(kind)]),
@@ -977,6 +1054,8 @@ try {
   await run(LISTED_CHECKS, listed);
   await run(PICTURE_CHECKS, await writePicturesHelper());
   await run(MANAGED_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, hide_unknown_site_images: true });
+  await run(ASKING_CHECKS, await writeAskingHelper("asking", true));
+  await run(NOT_ASKING_CHECKS, await writeAskingHelper("not-asking", undefined));
   await run(SILENT_CHECKS, { ...listed, path: "/bin/false" }, { ...SETTINGS, block_unlisted_sites: true });
 } finally {
   server.closeAllConnections();

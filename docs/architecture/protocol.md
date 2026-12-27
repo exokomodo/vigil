@@ -561,7 +561,10 @@ asked gets it. `is_new` is `false` if this question made no new request, because
 therefore sends nothing until a heartbeat response had `"reads_ally_requests": true`, and says `"asks_ally": false` until then.
 An older daemon ends the connection over the question, so an extension asks only after `"asks_ally": true`. An extension that
 does not know that field ignores it, and never gets the answer. Upgrade the server first, then the daemon and the extension in
-any order. No released extension has the button yet (#56).
+any order.
+
+The answers do not say which question they are for, so an extension sends the next question only after the answer to the last
+one. [The block page](./platforms.md#asking-the-ally-from-the-block-page) has the button.
 
 ## Heartbeats
 

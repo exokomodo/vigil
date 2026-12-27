@@ -344,7 +344,7 @@ Fragments of IP packets and IPv6 packets with extension headers are not carried.
   the app limits below, and nowhere else. The third asks [what a host is](#unlisted-sites), and is answered and forgotten, except in [the learning week](#the-learning-week). The fourth [asks the ally to get in
   touch](./protocol.md#asking-an-ally-to-get-in-touch). A website cannot reach the socket, but a program on the computer can
   send this too. Its text is therefore fixed, each account can ask once in 30 minutes, and each account hears only about its
-  own requests. The extension does not send it yet (#56). Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
+  own requests. [The block page of the extension](#asking-the-ally-from-the-block-page) sends it. Offline codes are not sent. The browser starts `vigil-browser-helper` as the user, and that only
   copies between the browser and the socket. Any local account can connect and read the policy, with the websites it
   names, and the grants, with their reasons, so it is off until an administrator [turns it
   on](../linux-hardening.md#exceptions-in-the-browser-extension).
@@ -1564,7 +1564,8 @@ cargo build --release --target aarch64-apple-ios -p vigil-ffi
   `moments.ts` keeps in local storage when the last such search was and how many there were, up to four, without the search or
   the website. It deletes that after those 30 minutes, or as long as the ally set, which is a day at most, or when the
   browser starts next. What is blocked within 10 seconds of the last one counts
-  as the same search. If that cannot be read or saved, the page has the first prompt. Nothing is reported.
+  as the same search. If that cannot be read or saved, the page has the first prompt. Nothing about the search is reported.
+  The page can also [ask the ally to get in touch](#asking-the-ally-from-the-block-page).
 - "Go Back" on the block page opens the page that the tab showed before, or a new tab if that was no web page. The history
   of the tab would often lead to the blocked page again. For that, `background.ts` keeps the addresses of the last two
   pages in each tab in the session storage of the extension, which is in memory only, until the tab is closed. An address
@@ -1643,6 +1644,29 @@ prompts of a policy like `crates/vigil-core/src/interrupts.rs`, so a change to o
   other sites turned the automated browser away, so they are not measured.
 - When the managed settings cannot be read or have the wrong type, it blocks every page.
 - Content analysis is planned in #55.
+
+### Asking the ally from the block page
+
+The block page for searches on the explicit and gambling lists has the button "Ask my ally to get in touch", where the
+extension is connected to a Linux daemon that [can send that](./protocol.md#asking-an-ally-to-get-in-touch). `ask-ally.ts`
+holds its words. Without such a daemon there is no button, and the message to copy stays.
+
+- **Only a press sends it.** A blocked search sends nothing. When the page opens, it only asks the daemon what became of the
+  last request, and that stays on the computer.
+- **What the allies learn** is that the person wants to talk, when they asked, and that a device sent it. It is a check-in with
+  the mood `tempted` and a fixed sentence. The extension hands the daemon the word `ask` and nothing else: not the search, not
+  the site, and not that there was a search. The page says this before the press, and that every ally in Vigil gets it.
+- **The page says what is known.** "Your request was sent" stands there only once the server has it, and never that somebody read
+  it. If the server cannot be reached, the page says that the request goes out later and that the ally does not know yet. If
+  the daemon was asked and gave no answer in 20 seconds, or the connection ended, it says that nobody knows whether it
+  worked. It then asks once more what became of it.
+- **Who can ask.** Only the block page itself, in a page that fills its tab, and only while the last thing in that tab was such
+  a blocked search. `background.ts` remembers that beside the addresses for "Go Back", in memory only. A website can open the
+  block page too, and gets one without the button. A press that a script made does not count.
+- **After a restart of the browser** a block page that it opens again has no button, because the browser forgot that.
+- **People who share an account** of the computer see each other's last request, with its time. The daemon knows accounts, not
+  people.
+- **If the daemon goes away** while the page is open, the button stays, and a press says that Vigil cannot ask right now.
 
 ### Managed policies on Linux
 
