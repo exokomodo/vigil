@@ -18,7 +18,6 @@ use std::sync::{Arc, Mutex};
 
 use argon2::{Argon2, PasswordHash, PasswordHasher, PasswordVerifier};
 use hmac::{Hmac, KeyInit, Mac};
-use rand_core::{OsRng, RngCore};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Transaction, TransactionBehavior, params};
 use serde::{Deserialize, Serialize};
@@ -4534,9 +4533,7 @@ fn undecryptable_alert_channels(
 /// Encrypt secret bytes using SHA-256 CTR keystream + HMAC-SHA256 encrypt-then-MAC (`nonce[16] || ct || tag[32]`).
 #[allow(clippy::missing_panics_doc)]
 fn encrypt_secret(master_key: &[u8; 32], plaintext: &[u8]) -> Vec<u8> {
-    let mut nonce = [0u8; 16];
-    OsRng.fill_bytes(&mut nonce);
-
+    let nonce: [u8; 16] = crate::random_bytes();
     let ciphertext = xor_keystream(master_key, &nonce, plaintext);
 
     let mut mac = HmacSha256::new_from_slice(master_key).expect("HMAC accepts 32-byte key");
@@ -5402,5 +5399,13 @@ mod tests {
         let key = crate::generate_master_key();
         let blob = encrypt_secret(&key, b"secret");
         assert_eq!(decrypt_secret(&key, &blob).expect("decrypt"), b"secret");
+    }
+
+    #[test]
+    fn encrypt_secret_draws_a_new_nonce_each_time() {
+        let key = crate::generate_master_key();
+        let [first, second] = [(); 2].map(|()| encrypt_secret(&key, b"secret"));
+        assert_ne!(first[..16], second[..16]);
+        assert_ne!(first[16..22], second[16..22]);
     }
 }
