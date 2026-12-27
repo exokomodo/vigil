@@ -14,6 +14,7 @@ import { evidenceLines, findingText, unavailableText } from "./findings.js";
 import { runningApprovalsHtml } from "./grant-pickup.js";
 import { setupHeldPasscodes } from "./held-passcodes.js";
 import { holdersHtml, setupKeyChecks } from "./key-checks.js";
+import { lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
 import { gapGrantNote, pauseTotalText } from "./pauses.js";
 import { recordViewText } from "./record-views.js";
@@ -209,6 +210,7 @@ async function loadDashboard(notice) {
         void releaseDevice.show(data.moderator_id, users, distinct, data.release_keys ?? []);
         addDevice.show(data.moderator_id, users, data.devices);
         void alertChannels.show(data.moderator_id);
+        void loadLastBackup();
         void keyChecks.show();
         void suggestionAnswers.show(users);
         void heldPasscodes.load(data.moderator_id, users, distinct);
@@ -242,6 +244,18 @@ async function loadDashboard(notice) {
         renderGapsUnknown("mod");
     }
 }
+async function loadLastBackup() {
+    const load = ++latestBackupLoad;
+    let html;
+    try {
+        html = lastBackupHtml(await apiFetch("/api/v1/mod/last-backup"));
+    }
+    catch (err) {
+        html = escapeHtml(reportFailure("load_last_backup", err));
+    }
+    if (load === latestBackupLoad)
+        byId("last-backup").innerHTML = html;
+}
 function renderModeratorKpis(data) {
     const digests = data.digests ?? [];
     const healthyDevices = data.devices.filter((d) => d.deadman_state === "healthy").length;
@@ -256,6 +270,8 @@ function renderModeratorUnavailable() {
         byId(`mod-kpi-${id}`).textContent = UNKNOWN;
     }
     renderTriage(byId("triage-list"), undefined, []);
+    latestBackupLoad++;
+    byId("last-backup").textContent = "Not loaded, so it is not known when the last backup was made.";
     renderCheckIns(byId("mod-checkins-list"), undefined);
     latestModTimeUse++;
     latestModKeyHolders++;
@@ -372,6 +388,7 @@ function renderTimeUse(view, week, reason) {
     const label = deviceLabels(week.signed_limits.map((device) => ({ id: device.device_id, name: device.device_name })));
     notes.innerHTML = timeUseNotesHtml(week, formatDuration, escapeHtml, label);
 }
+let latestBackupLoad = 0;
 let latestModTimeUse = 0;
 async function loadModeratorTimeUse(userId) {
     const thisLoad = ++latestModTimeUse;

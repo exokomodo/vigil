@@ -9,6 +9,7 @@ const KEY_SETUP_HTML: &str = include_str!("../../../web/dist/key-setup.html");
 const KEY_SETUP_JS: &str = include_str!("../../../web/dist/key-setup.js");
 const KEY_TEXT_JS: &str = include_str!("../../../web/dist/key-text.js");
 const KEY_CHECKS_JS: &str = include_str!("../../../web/dist/key-checks.js");
+const LAST_BACKUP_JS: &str = include_str!("../../../web/dist/last-backup.js");
 const PASSCODE_JS: &str = include_str!("../../../web/dist/passcode.js");
 const STATUS_JS: &str = include_str!("../../../web/dist/status.js");
 const TABS_JS: &str = include_str!("../../../web/dist/tabs.js");
@@ -111,6 +112,11 @@ pub async fn held_passcodes_js() -> Response {
 /// Serve the module for key check-ups.
 pub async fn key_checks_js() -> Response {
     script(KEY_CHECKS_JS)
+}
+
+/// Serve the module that says when the last backup was made.
+pub async fn last_backup_js() -> Response {
+    script(LAST_BACKUP_JS)
 }
 
 /// Serve the module that shows and announces status messages.

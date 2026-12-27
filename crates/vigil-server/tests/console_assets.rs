@@ -11,6 +11,10 @@ use vigil_server::db::Database;
 use vigil_server::notify::AlertDispatcher;
 use vigil_server::{AppState, build_app, generate_master_key};
 
+/// Every link of the console that leads away from this server. A browser opens one only after a click.
+const LINKS_AWAY: [&str; 1] =
+    ["https://github.com/exokomodo/vigil/blob/main/docs/self-hosting.md#6-practise-a-restore"];
+
 async fn get(path: &str) -> (StatusCode, String, String) {
     let state = AppState::with_components(
         Database::open_in_memory(generate_master_key()).expect("db"),
@@ -54,6 +58,11 @@ async fn every_file_of_the_console_comes_from_this_server() {
         .map(str::to_owned)
         .collect();
     assert!(paths.contains(&"/assets/favicon.svg".to_owned()));
+    for link in LINKS_AWAY {
+        assert!(console.contains(&format!("<a href=\"{link}\">")), "{link}");
+        let found = paths.iter().position(|path| path == link);
+        paths.remove(found.expect("the link is on the page once"));
+    }
 
     let mut next = 0;
     while let Some(path) = paths.get(next).cloned() {

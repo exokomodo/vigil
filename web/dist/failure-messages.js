@@ -319,6 +319,10 @@ const WORDINGS = {
             409: "Your key was not proven. This check-up has expired, was already answered, or was replaced by a newer one. Start a new one.",
         },
     },
+    load_last_backup: {
+        failed: "It is not known when the last backup was made, because it could not be loaded.",
+        view: "mod",
+    },
     load_releases: {
         failed: "It is not known whether a release waits for signatures, because it could not be loaded.",
         view: "mod",

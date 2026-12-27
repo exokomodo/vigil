@@ -635,6 +635,7 @@ fn remaining_calls() -> Vec<Call> {
         "events",
         "audit",
         "key-checks",
+        "last-backup",
         "alerts/channels",
     ]
     .into_iter()
@@ -812,6 +813,8 @@ async fn every_route_that_shows_a_record_records_the_view() {
         "/api/v1/mod/alerts/email",
         // Says only when the caller proved their own key.
         "/api/v1/mod/key-checks",
+        // About the server, and the same for every moderator.
+        "/api/v1/mod/last-backup",
     ];
     let reads = reading_calls().into_iter().chain(remaining_calls());
     for call in reads.filter(|c| c.method == Method::GET) {

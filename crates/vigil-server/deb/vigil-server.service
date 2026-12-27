@@ -17,6 +17,7 @@ ExecStart=/usr/bin/vigil-server \
   --db /var/lib/vigil-server/vigil.db \
   --bootstrap-token-file /etc/vigil-server/bootstrap-token \
   --metrics-token-file /etc/vigil-server/metrics-token \
+  --backup-dir /var/backups/vigil-server \
   $VIGIL_SERVER_OPTIONS
 Restart=on-failure
 RestartSec=5

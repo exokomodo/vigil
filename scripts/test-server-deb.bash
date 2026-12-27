@@ -81,6 +81,7 @@ mode() { stat --format '%a %U:%G' "$1"; }
 query() { runuser -u vigil-server -- sqlite3 -readonly "$1" "$2"; }
 copies() { find "${backups}" -name 'vigil-*.db' | wc -l; }
 newest_copy() { find "${backups}" -name 'vigil-*.db' | sort | tail -n 1; }
+last_backup() { curl -fsS "${server}/api/v1/mod/last-backup" -H "Authorization: Bearer $1" | jq -er .state; }
 login() {
   curl -fsS "${server}/api/v1/mod/login" -H 'Content-Type: application/json' \
     -d "$(jq -n --arg pw "${password}" '{email: "mod@example.test", password: $pw}')" | jq -er .token
@@ -150,12 +151,18 @@ inside() {
   wait_for "it starts again without the used token" 30 ready
 
   step "Back up every day"
+  # A new server has no backup, and says so.
+  [[ $(last_backup "${token}") == none_found ]] || fail "it knows of a backup that nobody made"
+  echo old >"${backups}/vigil-20200101T000000Z.db"
   touch --date '40 days ago' "${backups}/vigil-20200101T000000Z.db"
+  [[ $(last_backup "${token}") == old ]] || fail "it does not say that the last backup is old"
   systemctl enable --now vigil-backup.timer
   systemctl start vigil-backup.service
   [[ $(query "$(newest_copy)" 'SELECT display_name FROM users') == "Samantha Quill" ]] || fail "the copy is not complete"
   [[ $(copies) == 1 ]] || fail "the copy from 40 days ago is still there"
   ok "the copy is complete, and old ones go"
+  [[ $(last_backup "${token}") == recent ]] || fail "the server does not know of the new backup"
+  ok "the server knows of no backup at first, then of an old one, then of the new one"
 
   step "Upgrade without room for a backup"
   sleep 1

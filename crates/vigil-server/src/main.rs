@@ -8,6 +8,7 @@ use std::time::Duration;
 use clap::{Parser, Subcommand};
 use tokio::net::TcpListener;
 use vigil_core::CrossCheckRules;
+use vigil_server::backups::BackupDir;
 use vigil_server::bootstrap::{BOOTSTRAP_TOKEN_ENV, BOOTSTRAP_TOKEN_HEADER, BootstrapToken};
 use vigil_server::clock::{ServerClock, SystemServerClock};
 use vigil_server::deadman::spawn_deadman_scheduler;
@@ -97,6 +98,12 @@ struct Args {
     /// `data/cross-check-rules.toml`. Without it, the rules built into the server apply.
     #[arg(long, value_name = "PATH")]
     cross_check_rules: Option<PathBuf>,
+
+    /// Directory in which `vigil-backup` keeps copies of the database, such as `/var/backups/vigil-server`.
+    /// The console then tells moderators how old the newest one is. The server reads the names, sizes and
+    /// times of the files, never their content. Without it, the console says that no backup is known.
+    #[arg(long, value_name = "PATH")]
+    backup_dir: Option<PathBuf>,
 
     /// Without a command, run the server.
     #[command(subcommand)]
@@ -206,6 +213,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(address) = args.public_address {
         state = state.with_public_address(address);
     }
+    if let Some(dir) = args.backup_dir {
+        state = state.with_backup_dir(BackupDir::new(dir));
+    }
     let mail_account = MailAccount::from_operator(
         std::env::var_os(MAIL_ACCOUNT_ENV),
         args.mail_account_file.as_deref(),
@@ -229,6 +239,9 @@ async fn main() -> Result<(), Box<dyn std::error::Error>> {
         state = state.with_bootstrap_token(token);
     }
     let state = Arc::new(state);
+    // Now, so that a wrong directory is in the log at the start and not only once a moderator looks.
+    let first_look = Arc::clone(&state);
+    tokio::spawn(async move { first_look.last_backup().await });
 
     let scheduler = spawn_deadman_scheduler(
         Arc::clone(&state),

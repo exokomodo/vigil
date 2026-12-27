@@ -8,6 +8,7 @@ pub mod access_requests;
 pub mod alert_groups;
 pub mod alert_retries;
 pub mod api;
+pub mod backups;
 pub mod block_suggestions;
 pub mod bootstrap;
 pub mod category_lists;
@@ -54,6 +55,7 @@ use rand_core::{OsRng, RngCore};
 use tokio::net::TcpListener;
 use vigil_core::{CrossCheckRules, ServerKeypair};
 
+use crate::backups::{BackupDir, LastBackup};
 use crate::bootstrap::BootstrapToken;
 use crate::clock::{ServerClock, SystemServerClock};
 use crate::db::Database;
@@ -103,6 +105,8 @@ pub struct AppState {
     pub metrics_token: Option<MetricsToken>,
     /// Where people reach this server. Without it, alerts have no link.
     pub public_address: Option<PublicAddress>,
+    /// Where the copies of the database are. Without it, no backup is known.
+    pub backup_dir: Option<BackupDir>,
 }
 
 impl AppState {
@@ -144,6 +148,7 @@ impl AppState {
             metrics,
             metrics_token: None,
             public_address: None,
+            backup_dir: None,
         }
     }
 
@@ -194,6 +199,21 @@ impl AppState {
     pub fn with_public_address(mut self, address: PublicAddress) -> Self {
         self.public_address = Some(address);
         self
+    }
+
+    /// Say when the newest copy of the database in `dir` was made.
+    #[must_use]
+    pub fn with_backup_dir(mut self, dir: BackupDir) -> Self {
+        self.backup_dir = Some(dir);
+        self
+    }
+
+    /// When the last backup was made, at the server clock's current time.
+    pub async fn last_backup(&self) -> LastBackup {
+        match &self.backup_dir {
+            Some(dir) => dir.last_backup(self.clock.now_unix_ts()).await,
+            None => LastBackup::NotSetUp,
+        }
     }
 
     /// Allow the first moderator to register with `token`.
