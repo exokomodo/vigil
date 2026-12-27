@@ -81,6 +81,8 @@ pub enum NoticeKind {
     ReleaseKeysChanged,
     /// A moderator closed the entry of a device whose setup never finished.
     UnfinishedSetupClosed,
+    /// A moderator who enrolled devices of the user has no role any more that may act.
+    EnrolledDevicesToCheck,
     /// A new version of the rules loosens something for at least one device.
     RulesLoosened,
     /// The server cannot tell whether a new version of the rules loosens something.
@@ -108,6 +110,7 @@ impl AlertKind {
             Self::Notice(NoticeKind::KeyHolderChangeRequested) => "KEY_HOLDER_CHANGE_REQUESTED",
             Self::Notice(NoticeKind::ReleaseKeysChanged) => "RELEASE_KEYS_CHANGED",
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => "UNFINISHED_SETUP_CLOSED",
+            Self::Notice(NoticeKind::EnrolledDevicesToCheck) => "ENROLLED_DEVICES_TO_CHECK",
             Self::Notice(NoticeKind::RulesLoosened) => "RULES_LOOSENED",
             Self::Notice(NoticeKind::RulesMayBeLoosened) => "RULES_MAY_BE_LOOSENED",
             Self::Notice(NoticeKind::WeeklyTimeUseDigest) => "WEEKLY_TIME_USE_DIGEST",
@@ -206,6 +209,9 @@ impl AlertKind {
             Self::Notice(NoticeKind::UnfinishedSetupClosed) => {
                 "An ally closed a setup that never finished"
             }
+            Self::Notice(NoticeKind::EnrolledDevicesToCheck) => {
+                "The role of a moderator who enrolled devices changed"
+            }
             Self::Notice(NoticeKind::RulesLoosened) => "New rules loosen something",
             Self::Notice(NoticeKind::RulesMayBeLoosened) => {
                 "New rules, and it is unknown whether they loosen something"
@@ -290,6 +296,13 @@ pub enum AlertDetails {
         holder_id: String,
         /// When they last confirmed it.
         confirmed_at: u64,
+    },
+    /// The role of the moderator who enrolled devices no longer lets them act.
+    EnrolledBy {
+        /// The moderator.
+        moderator_id: String,
+        /// The devices that they enrolled and that were not released.
+        device_ids: Vec<String>,
     },
     /// New rules were published. This never says which settings changed.
     NewRules {
@@ -391,6 +404,10 @@ impl AlertDetails {
                 "loosened_device_ids": loosened_device_ids,
                 "unknown_device_ids": unknown_device_ids,
             }),
+            Self::EnrolledBy {
+                moderator_id,
+                device_ids,
+            } => serde_json::json!({ "moderator_id": moderator_id, "device_ids": device_ids }),
             Self::Repeated { count, from, to } => {
                 serde_json::json!({ "repeated": count, "from": from, "to": to })
             }
@@ -442,6 +459,14 @@ impl AlertDetails {
                 }
                 format!("{text}\n{SIGN_IN}")
             }
+            Self::EnrolledBy {
+                moderator_id,
+                device_ids,
+            } => format!(
+                "{moderator_id} enrolled {} and can no longer act for this person. Check that each device is \
+                 still in use. This change does nothing to the devices.\n{SIGN_IN}",
+                short_list(device_ids)
+            ),
             Self::Repeated { count, from, to } => {
                 let reports = if *count == 1 { "report" } else { "reports" };
                 let minutes = to.saturating_sub(*from).div_ceil(60).max(1);

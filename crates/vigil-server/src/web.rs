@@ -41,6 +41,7 @@ const ELEMENTS_JS: &str = include_str!("../../../web/dist/elements.js");
 const FAVICON_SVG: &str = include_str!("../../../web/dist/favicon.svg");
 const FINDINGS_JS: &str = include_str!("../../../web/dist/findings.js");
 const PAUSES_JS: &str = include_str!("../../../web/dist/pauses.js");
+const DEVICE_ENROLLER_JS: &str = include_str!("../../../web/dist/device-enroller.js");
 const RECORD_VIEWS_JS: &str = include_str!("../../../web/dist/record-views.js");
 const TIME_USE_JS: &str = include_str!("../../../web/dist/time-use.js");
 const SESSION_FORMS_JS: &str = include_str!("../../../web/dist/session-forms.js");
@@ -235,6 +236,11 @@ pub async fn pauses_js() -> Response {
 /// Serve the module that says when moderators opened a user's record.
 pub async fn record_views_js() -> Response {
     script(RECORD_VIEWS_JS)
+}
+
+/// Serve the module that says who enrolled a device.
+pub async fn device_enroller_js() -> Response {
+    script(DEVICE_ENROLLER_JS)
 }
 
 /// Serve the module that shows a week of time use.
