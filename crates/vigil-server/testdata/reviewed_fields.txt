@@ -254,6 +254,9 @@ column operators.created_at INTEGER clear
 column operators.id TEXT clear
 column operators.name TEXT clear
 column operators.password_hash TEXT clear
+column organization_setup_tokens.expires_at INTEGER clear
+column organization_setup_tokens.organization_id TEXT clear
+column organization_setup_tokens.token_hash TEXT clear
 column organizations.display_name TEXT clear
 column organizations.id TEXT clear
 column policies.created_at INTEGER clear
@@ -521,6 +524,10 @@ field CreateEnrollmentTokenResp.server_pk_b64: String
 field CreateEnrollmentTokenResp.user_id: String
 field CreateUserReq.display_name: String
 field CreateUserReq.email: Option<String>
+field Created.id: String
+field Created.setup_token: String
+field CreatedOrganizationResp.id: String
+field CreatedOrganizationResp.setup_token: String
 field CrossCheckFinding.confidence: String
 field CrossCheckFinding.confidence_label: String
 field CrossCheckFinding.device_id: String
@@ -863,8 +870,13 @@ field OperationalStatus.service_state: Option<String>
 field OperatorLoginReq.name: String
 field OperatorLoginReq.password: String
 field OperatorLoginResp.token: String
+field OrganizationNameReq.display_name: String
+field OrganizationRecord.display_name: Option<String>
+field OrganizationRecord.id: String
 field Outbox.dropped: BTreeMap<String, DroppedEvents>
 field Outcome::Compared.not_compared: Vec<String>
+field Own.display_name: Option<String>
+field Own.id: String
 field ParsedUrl.host: String
 field ParsedUrl.normalized_path: String
 field ParsedUrl.query_params: Vec<(String, String)>
@@ -968,6 +980,7 @@ field SafeSearchTomlFile.providers: BTreeMap<String, SafeSearchProvider>
 field SendCodeReq.address: String
 field ServerEmailConfig.to: String
 field ServerStatusResp.version: &'static str
+field Session.token: String
 field SessionFront::Window.class: Option<String>
 field SessionReport.session: String
 field SetupClosure.closed_by: String

@@ -4,6 +4,7 @@ mod block_choices;
 mod fetch_lists;
 mod key_command;
 mod known_sites;
+mod organization;
 mod policy_changes;
 mod prove_key;
 mod release;
@@ -362,6 +363,10 @@ enum Commands {
         server_key: String,
     },
 
+    /// Add an organization to a server, or show or rename the one of your account.
+    #[command(subcommand)]
+    Organization(organization::Organization),
+
     /// Generate Android Device Owner factory-reset QR provisioning JSON.
     AndroidQr {
         /// HTTPS URL where the Vigil Android APK can be downloaded during setup.
@@ -608,6 +613,7 @@ fn run(cli: Cli) -> Result<(), String> {
             category,
             out,
         } => cmd_compile_lists(&inputs, &category, &out),
+        Commands::Organization(command) => organization::run(&command),
         Commands::FetchLists(args) => fetch_lists::run(&args, unix_now_secs()),
         Commands::CompileKnownSites(args) => known_sites::run(&args, unix_now_secs()),
         Commands::VerifyLists {

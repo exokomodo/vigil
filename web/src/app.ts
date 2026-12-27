@@ -17,6 +17,7 @@ import { setupHeldPasscodes } from "./held-passcodes.js";
 import { type KeyHolders, holdersHtml, setupKeyChecks } from "./key-checks.js";
 import { type LastBackup, lastBackupHtml } from "./last-backup.js";
 import { keepKeysOut, looksLikeVigilKey } from "./key-text.js";
+import { type Organization, setupOrganization } from "./organization.js";
 import { setupModerators } from "./moderators.js";
 import { type GapGrant, type PauseSummary, gapGrantNote, pauseTotalText } from "./pauses.js";
 import { setupReadiness } from "./readiness.js";
@@ -399,6 +400,15 @@ const askAccess = setupAskAccess({
   },
 });
 
+const organization = setupOrganization({
+  box: byId<HTMLDivElement>("mod-organization"),
+  text: byId<HTMLParagraphElement>("mod-organization-text"),
+  change: byId<HTMLDetailsElement>("mod-organization-change"),
+  input: byId<HTMLInputElement>("organization-name"),
+  request: (init) => apiFetch<Organization>("/api/v1/mod/organization", init),
+  setStatus,
+});
+
 async function loadProfiles(): Promise<void> {
   const grid = byId<HTMLDivElement>("profiles-grid");
   try {
@@ -476,6 +486,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     readiness.show(deviceLabels(data.devices));
     void alertChannels.show(data.moderator_id);
     void loadLastBackup();
+    void organization.show();
     void keyChecks.show();
     void suggestionAnswers.show(users);
     void heldPasscodes.load(data.moderator_id, users, distinct);
@@ -493,6 +504,7 @@ async function loadDashboard(notice?: string): Promise<void> {
     moderators.showUnavailable();
     readiness.showUnavailable();
     alertChannels.showUnavailable();
+    organization.clear();
     keyChecks.showUnavailable();
     heldPasscodes.showUnavailable();
     suggestionAnswers.showUnavailable();
@@ -1629,6 +1641,7 @@ window.addEventListener("DOMContentLoaded", () => {
   onSubmit(alertChannels.emailForm, alertChannels.submitEmail);
   onSubmit(alertChannels.codeForm, alertChannels.submitCode);
   onSubmit(keyChecks.form, keyChecks.submit);
+  onSubmit(byId<HTMLFormElement>("organization-form"), organization.submit);
   byId<HTMLButtonElement>("mod-login-code-btn").addEventListener(
     "click",
     () => void handleCreateLoginCode()

@@ -1,4 +1,5 @@
-//! Accounts for the people who run the server, and the only thing they can see: how the server is doing.
+//! Accounts for the people who run the server, and the only thing they can see: how the server is doing. They can also
+//! add an organization, in `organizations.rs`, but not look into one.
 //!
 //! An operator is not a moderator (#39). Their accounts and sessions are in tables of their own, so a route for
 //! moderators, users or devices cannot accept an operator's session even if it forgets a check, and the other way
@@ -141,7 +142,10 @@ pub(crate) fn routes() -> Router<Arc<AppState>> {
 
 /// Require an operator's session in the `Authorization` header, and return the ID of the operator. No cookie holds
 /// one, so another page cannot make a browser send it.
-fn authenticate_operator(state: &AppState, headers: &HeaderMap) -> Result<String, ApiError> {
+pub(crate) fn authenticate_operator(
+    state: &AppState,
+    headers: &HeaderMap,
+) -> Result<String, ApiError> {
     let token = extract_bearer_token(headers)
         .ok_or_else(|| ApiError::Unauthorized("missing operator session token".to_owned()))?;
     state
